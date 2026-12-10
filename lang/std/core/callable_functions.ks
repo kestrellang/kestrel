@@ -94,51 +94,12 @@ extend mutating (P0, P1, P2, P3, P4, P5) -> R: MutatingCallable {
     public mutating func callMutating(args: (P0, P1, P2, P3, P4, P5)) -> R { self(args.0, args.1, args.2, args.3, args.4, args.5) }
 }
 
-// ===== `any (…) -> R`: Callable =====
+// `any (…) -> R` needs no extension: it is an existential of `Callable`,
+// and an existential conforms to its own bounds.
 
-extend any () -> R: Callable {
-    type Args = ();
-    type Result = R;
-    public func call(args: ()) -> R { self() }
-}
-
-extend any (P0) -> R: Callable {
-    type Args = (P0,);
-    type Result = R;
-    public func call(args: (P0,)) -> R { self(args.0) }
-}
-
-extend any (P0, P1) -> R: Callable {
-    type Args = (P0, P1);
-    type Result = R;
-    public func call(args: (P0, P1)) -> R { self(args.0, args.1) }
-}
-
-extend any (P0, P1, P2) -> R: Callable {
-    type Args = (P0, P1, P2);
-    type Result = R;
-    public func call(args: (P0, P1, P2)) -> R { self(args.0, args.1, args.2) }
-}
-
-extend any (P0, P1, P2, P3) -> R: Callable {
-    type Args = (P0, P1, P2, P3);
-    type Result = R;
-    public func call(args: (P0, P1, P2, P3)) -> R { self(args.0, args.1, args.2, args.3) }
-}
-
-extend any (P0, P1, P2, P3, P4) -> R: Callable {
-    type Args = (P0, P1, P2, P3, P4);
-    type Result = R;
-    public func call(args: (P0, P1, P2, P3, P4)) -> R { self(args.0, args.1, args.2, args.3, args.4) }
-}
-
-extend any (P0, P1, P2, P3, P4, P5) -> R: Callable {
-    type Args = (P0, P1, P2, P3, P4, P5);
-    type Result = R;
-    public func call(args: (P0, P1, P2, P3, P4, P5)) -> R { self(args.0, args.1, args.2, args.3, args.4, args.5) }
-}
-
-// ===== `any consuming (…) -> R`: ConsumingCallable =====
+// ===== one-shot closure literals: ConsumingCallable =====
+// A `some consuming` closure literal's call signature is the one-shot
+// function type (internally the `any consuming` kind); it conforms here.
 
 extend any consuming () -> R: ConsumingCallable {
     type Args = ();

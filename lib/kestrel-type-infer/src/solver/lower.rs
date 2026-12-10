@@ -410,9 +410,22 @@ pub(crate) fn opaque_bound(
     let TySlot::Resolved(kind) = ctx.slot(resolved) else {
         return None;
     };
-    let kind = kind.clone();
-    match kind {
+    match kind.clone() {
         TyKind::Protocol { entity, args } => Some(((entity, args), Vec::new())),
+        kind @ TyKind::Function { .. } => function_bound(ctx, &kind),
+        _ => None,
+    }
+}
+
+/// A function type as the calling protocol of its tier, with `Args` /
+/// `Result` pinned: a `mutating` / borrowed parameter is a `&mutating T` /
+/// `&T` element of `Args`. This is also what a closure literal's own type
+/// answers for those associated types (`solve_associated`).
+pub(crate) fn function_bound(
+    ctx: &mut InferCtx<'_>,
+    kind: &TyKind,
+) -> Option<((Entity, Vec<TyVar>), Vec<(Entity, TyVar)>)> {
+    match kind.clone() {
         TyKind::Function {
             kind,
             params,

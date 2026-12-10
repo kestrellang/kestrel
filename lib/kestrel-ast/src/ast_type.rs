@@ -58,6 +58,37 @@ pub enum FnTypeKind {
     C,
 }
 
+/// A closure form as diagnostics name it: the calling tier, and whether it is
+/// erased behind the `any` holder (`any (A) -> R`, `any mutating`, `any
+/// consuming`). E624 compares two of these.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ClosureForm {
+    pub tier: FnTypeKind,
+    pub erased: bool,
+}
+
+impl ClosureForm {
+    /// An erased closure called at `tier`.
+    pub fn erased(tier: FnTypeKind) -> Self {
+        Self { tier, erased: true }
+    }
+}
+
+impl From<FnTypeKind> for ClosureForm {
+    /// A function type's kind. The legacy boxed kinds name their erased
+    /// forms.
+    fn from(kind: FnTypeKind) -> Self {
+        match kind {
+            FnTypeKind::Escaping => Self::erased(FnTypeKind::Normal),
+            FnTypeKind::Consuming => Self::erased(FnTypeKind::Consuming),
+            tier => Self {
+                tier,
+                erased: false,
+            },
+        }
+    }
+}
+
 impl FnTypeKind {
     /// The **view tier**: the environment holds views into the enclosing frame
     /// and owns nothing, so the value is frame-bound (E494) and its captures
@@ -162,6 +193,10 @@ pub enum AstType {
     /// `span` covers the keyword when one is present.
     Function {
         kind: FnTypeKind,
+        /// Written with the `any` holder (`any (A) -> R`, `any mutating`,
+        /// `any consuming`): an erased, boxed closure. `kind` is then the
+        /// calling tier alone (`Normal`, `Mutating` or `Consuming`).
+        erased: bool,
         params: Vec<AstType>,
         param_conventions: Vec<ParamConvention>,
         return_type: Box<AstType>,

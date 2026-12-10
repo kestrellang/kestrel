@@ -325,7 +325,7 @@ impl OssaBodyCtx<'_, '_> {
         let mut concrete_params = None;
         if let (Some(c), Some(env_named)) = (&concrete, env_named_ty) {
             let [self_conv, args_conv] = self.concrete_closure_conventions(c);
-            let args_ty = self.args_tuple_ty(&param_tys);
+            let args_ty = self.args_tuple_ty(&param_tys, &param_convs);
             let mut param = |body: &mut OssaBody, name: &str, ty, conv, index: u32| {
                 let ownership = match conv {
                     ParamConvention::Consuming => Ownership::Owned,
@@ -452,15 +452,27 @@ impl OssaBodyCtx<'_, '_> {
         if let (Some(c), Some((self_val, args_val, args_conv)), Some(env_named)) =
             (&concrete, concrete_params, env_named_ty)
         {
+            let elem_tys: Vec<TyId> = param_tys
+                .iter()
+                .zip(&param_convs)
+                .map(|(&ty, &conv)| self.args_elem_ty(ty, conv))
+                .collect();
             let elems: Vec<ValueId> = if args_conv == ParamConvention::Consuming {
-                self.emit_destructure_tuple(args_val, &param_tys)
+                self.emit_destructure_tuple(args_val, &elem_tys)
             } else {
-                (0..param_tys.len())
-                    .map(|i| self.emit_tuple_extract(args_val, i as u32, param_tys[i]))
+                (0..elem_tys.len())
+                    .map(|i| self.emit_tuple_extract(args_val, i as u32, elem_tys[i]))
                     .collect()
             };
-            for (cp, &value) in params.iter().zip(&elems) {
-                self.local_map.insert(cp.local, LocalBinding::Ssa(value));
+            // A by-value parameter is its element; a borrowed / `mutating`
+            // one is the element's address, bound as a place like a view
+            // capture, so reads load through it and writes store back.
+            for ((cp, &value), conv) in params.iter().zip(&elems).zip(&param_convs) {
+                let binding = match conv {
+                    ParamConvention::Consuming => LocalBinding::Ssa(value),
+                    _ => LocalBinding::Var(value),
+                };
+                self.local_map.insert(cp.local, binding);
             }
             let bindings = self.bind_concrete_captures(c, self_val, env_named, &slot_tys);
             for ((slot, binding), &ty) in slots.iter().zip(bindings).zip(&slot_tys) {
@@ -712,7 +724,7 @@ impl OssaBodyCtx<'_, '_> {
                 .map(|(i, &v)| (FieldIdx::new(i), v))
                 .collect();
             let env = self.emit_struct(env_named, fields);
-            let args_ty = self.args_tuple_ty(&param_tys);
+            let args_ty = self.args_tuple_ty(&param_tys, &param_convs);
             self.register_closure_witness(c, env_named, closure_entity, type_args, args_ty, ret_ty);
             return env;
         }
@@ -944,7 +956,7 @@ impl OssaBodyCtx<'_, '_> {
     /// address. Never consumes, copies (clones) or moves `v`: an @owned value
     /// is borrowed for the store, a @guaranteed one is stored directly
     /// (`emit_store_init_borrowed` is the no-CopyValue store).
-    fn anchor_value_in_slot(&mut self, v: ValueId, cap_ty: TyId) -> ValueId {
+    pub(crate) fn anchor_value_in_slot(&mut self, v: ValueId, cap_ty: TyId) -> ValueId {
         if let Some(addr) = self.unsized_borrow_addr(v, cap_ty) {
             return addr;
         }

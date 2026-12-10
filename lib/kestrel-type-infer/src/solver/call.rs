@@ -67,6 +67,24 @@ pub(super) fn solve_call(
         });
     }
 
+    // `f(x)` on an erased closure (`any (A) -> R` is a box over a raw
+    // existential of a calling protocol): peel the box the way
+    // `f.call((x,))` would, then call the raw existential below.
+    if !ctx.type_callee_calls.contains(&expr)
+        && crate::existential::erased_closure_destination(ctx, callee).is_some()
+        && !ctx.indirection_peels.contains_key(&expr)
+        && let Some(pointee) =
+            crate::solver::member::try_indirection_peel(ctx, &kind, callee, expr, &span)
+    {
+        return SolveResult::Deferred(Constraint::Call {
+            callee: pointee,
+            args,
+            result,
+            expr,
+            span,
+        });
+    }
+
     // `f(x)` on a value whose type conforms to a calling protocol
     // (`F: Callable`, a user type with `extend T: Callable`): the strongest
     // call method its type offers. A function value calls directly below;

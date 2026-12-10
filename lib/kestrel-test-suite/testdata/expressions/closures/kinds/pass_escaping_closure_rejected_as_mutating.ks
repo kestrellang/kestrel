@@ -1,5 +1,5 @@
 // test: diagnostics
-// stdlib: false
+// stdlib: true
 
 // Passing table, `escaping` row — the single rejected cell. An `escaping`
 // closure passes as normal, `consuming`, or `escaping`, but NOT as `mutating`:

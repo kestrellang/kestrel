@@ -12,7 +12,7 @@ module Test
 
 import std.numeric.(Int64)
 
-func makeCounter(start: Int64) -> any () -> Int64 {
+func makeCounter(start: Int64) -> any mutating () -> Int64 {
     var count = start;
     { count = count + 1; count }
 }
@@ -21,7 +21,7 @@ func bumpTwice(mutating f: mutating () -> ()) { f(); f(); }
 
 func runOnce(consuming f: any consuming () -> Int64) -> Int64 { f() }
 
-func callEscaping(f: any () -> Int64) -> Int64 { f() }
+func callEscaping(mutating f: any mutating () -> Int64) -> Int64 { f() }
 
 @main
 func main() -> lang.i64 {
@@ -38,7 +38,7 @@ func main() -> lang.i64 {
     if runOnce(once) != 6 { return 2 }
 
     // escaping -> escaping: the handle is shared, both sides drive one counter.
-    let e = makeCounter(0);
+    var e = makeCounter(0);
     if callEscaping(e) != 1 { return 3 }
     if e() != 2 { return 4 }
 

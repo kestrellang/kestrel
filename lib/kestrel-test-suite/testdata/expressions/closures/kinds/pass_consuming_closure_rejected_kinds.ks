@@ -1,5 +1,5 @@
 // test: diagnostics
-// stdlib: false
+// stdlib: true
 
 // Passing table, `consuming` row (docs/design/closures.md — "Passing: What
 // Fits Where"): a `consuming` closure value is one-shot and uniquely owned, so

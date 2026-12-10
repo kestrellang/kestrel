@@ -3,6 +3,7 @@ pub mod closure;
 pub mod closure_box;
 pub(crate) mod closure_type;
 pub mod control;
+pub(crate) mod erased_view;
 mod existential;
 pub mod expr;
 pub(crate) mod indirect;

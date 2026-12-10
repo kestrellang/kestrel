@@ -28,9 +28,9 @@ module Test
 
 import std.numeric.(Int64)
 
-func callEscaping(f: any () -> Int64) -> Int64 { f() }
+func callEscaping(mutating f: any mutating () -> Int64) -> Int64 { f() }
 
-func makeCounter(start: Int64) -> any () -> Int64 {
+func makeCounter(start: Int64) -> any mutating () -> Int64 {
     var count = start;
     { count = count + 1; count }
 }
@@ -45,7 +45,7 @@ func main() -> lang.i64 {
     if total != 10 { return 1 }
 
     // (2) `(escaping () -> Int64) -> Int64` — the PARAM is escaping-kind
-    let g: (any () -> Int64) -> Int64 = callEscaping;
+    let g: (any mutating () -> Int64) -> Int64 = callEscaping;
     let next = makeCounter(0);
     if g(next) != 1 { return 2 }
     if g(next) != 2 { return 3 }   // shared environment survived the hand-off

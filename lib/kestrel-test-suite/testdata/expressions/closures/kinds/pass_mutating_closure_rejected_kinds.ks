@@ -1,5 +1,5 @@
 // test: diagnostics
-// stdlib: false
+// stdlib: true
 
 // Passing table, `mutating` row (docs/design/closures.md — "Passing: What Fits
 // Where"): a `mutating` closure value fits only a `mutating` slot. Its calls

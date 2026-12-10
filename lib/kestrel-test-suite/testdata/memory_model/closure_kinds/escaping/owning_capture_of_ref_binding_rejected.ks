@@ -1,5 +1,5 @@
 // test: diagnostics
-// stdlib: false
+// stdlib: true
 
 // Plan D4 (docs/plans/closure-kinds/closure-kinds-plan.md), owning-tier
 // capture rejections: an owning environment rejects "any capture whose type

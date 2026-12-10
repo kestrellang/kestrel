@@ -64,8 +64,8 @@ pub(super) fn solve_equal(ctx: &mut InferCtx<'_>, a: TyVar, b: TyVar, span: Span
         // closure tier — E624, not a generic "type mismatch".
         Err(UnifyError::KindMismatch { expected, actual }) => {
             SolveResult::Error(InferError::KindMismatch {
-                expected,
-                actual,
+                expected: expected.into(),
+                actual: actual.into(),
                 span,
             })
         },
@@ -597,8 +597,8 @@ pub(super) fn solve_coerce(
         Err(UnifyError::KindMismatch { expected, actual }) => {
             ctx.errored_coerce_exprs.insert(expr);
             return SolveResult::Error(InferError::KindMismatch {
-                expected,
-                actual,
+                expected: expected.into(),
+                actual: actual.into(),
                 span,
             });
         },
@@ -636,9 +636,20 @@ pub(super) fn solve_coerce(
     // check leaf, before promotion: an existential target is never
     // `FromValue`.
     if let Some(result) = crate::existential::try_convert(ctx, from, to, expr, &span) {
+        if let SolveResult::Error(err) = &result {
+            ctx.errored_coerce_exprs.insert(expr);
+            // A closure-kind mismatch leaves the closure well-typed: each
+            // other use that can't take it reports its own E624.
+            if !matches!(err, InferError::KindMismatch { .. }) {
+                ctx.poison(from);
+            }
+        }
+        return result;
+    }
+
+    if let Some(result) = crate::existential::try_view(ctx, from, to, expr, &span) {
         if matches!(result, SolveResult::Error(_)) {
             ctx.errored_coerce_exprs.insert(expr);
-            ctx.poison(from);
         }
         return result;
     }
@@ -660,7 +671,15 @@ pub(super) fn solve_coerce(
                 protocol,
                 &[output],
             );
-            if pinned.is_err() || unify::unify(ctx, from, output).is_err() {
+            // An existential payload (`(any P)?`, `(any (A) -> R)?`) takes
+            // the source by its own conversion first (Box / Unsize / Upcast).
+            let payload_ok = pinned.is_ok()
+                && (unify::unify(ctx, from, output).is_ok()
+                    || matches!(
+                        crate::existential::try_convert(ctx, from, output, expr, &span),
+                        Some(SolveResult::Solved)
+                    ));
+            if !payload_ok {
                 ctx.errored_coerce_exprs.insert(expr);
                 return SolveResult::Error(InferError::TypeMismatch {
                     expected: output,
@@ -794,8 +813,8 @@ pub(super) fn reconcile_fn_kinds(
             // Report the literal as what it is, a closure, even when its
             // kind was already taken from the expected type.
             return Some(SolveResult::Error(InferError::KindMismatch {
-                expected: to_kind,
-                actual: kestrel_ast::FnTypeKind::Normal,
+                expected: to_kind.into(),
+                actual: kestrel_ast::FnTypeKind::Normal.into(),
                 span: span.clone(),
             }));
         }
@@ -828,8 +847,8 @@ pub(super) fn reconcile_fn_kinds(
     if !kind_passes(from_kind, to_kind) {
         ctx.errored_coerce_exprs.insert(expr);
         return Some(SolveResult::Error(InferError::KindMismatch {
-            expected: to_kind,
-            actual: from_kind,
+            expected: to_kind.into(),
+            actual: from_kind.into(),
             span: span.clone(),
         }));
     }

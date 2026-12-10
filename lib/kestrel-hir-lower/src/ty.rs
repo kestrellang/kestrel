@@ -59,6 +59,9 @@ pub fn lower_ast_type(ctx: &QueryContext<'_>, owner: Entity, root: Entity, ty: &
 fn lower_bound_type(ctx: &QueryContext<'_>, owner: Entity, root: Entity, ty: &AstType) -> HirTy {
     match ty {
         AstType::Named { segments, span } => lower_named_type(ctx, owner, root, segments, span),
+        // `some consuming (A) -> R`: the bound names a calling tier, not an
+        // erased closure.
+        AstType::Function { .. } => lower_fn_type(ctx, owner, root, ty, false),
         other => lower_ast_type(ctx, owner, root, other),
     }
 }
@@ -191,26 +194,7 @@ fn lower_structural_type(
             HirTy::Tuple(lowered, span.clone())
         },
 
-        AstType::Function {
-            kind,
-            params,
-            param_conventions,
-            return_type,
-            span,
-        } => {
-            let lowered_params: Vec<HirTy> = params
-                .iter()
-                .map(|t| lower_ast_type(ctx, owner, root, t))
-                .collect();
-            let lowered_ret = Box::new(lower_ast_type(ctx, owner, root, return_type));
-            HirTy::Function {
-                kind: *kind,
-                params: lowered_params,
-                param_conventions: param_conventions.clone(),
-                ret: lowered_ret,
-                span: span.clone(),
-            }
-        },
+        AstType::Function { .. } => lower_fn_type(ctx, owner, root, ty, true),
 
         // Sugar types → resolve standard library entity + Struct.
         // The `Builtin` is the `@builtin(.XTypeOperator)` lang item that binds
@@ -376,6 +360,139 @@ fn lower_any_type(
         span: span.clone(),
     };
     // The box's other params (its allocator) take their defaults.
+    HirTy::Struct {
+        entity: box_entity,
+        args: fill_type_arg_defaults(ctx, root, box_entity, vec![raw]),
+        span: span.clone(),
+    }
+}
+
+/// A function type. `erase` lowers the boxed kinds (`any (A) -> R`, `any
+/// consuming (A) -> R`) to their existential; a `some` bound keeps the
+/// function type, whose kind is the calling tier.
+fn lower_fn_type(
+    ctx: &QueryContext<'_>,
+    owner: Entity,
+    root: Entity,
+    ty: &AstType,
+    erase: bool,
+) -> HirTy {
+    let AstType::Function {
+        kind,
+        erased,
+        params,
+        param_conventions,
+        return_type,
+        span,
+    } = ty
+    else {
+        return lower_ast_type(ctx, owner, root, ty);
+    };
+    let lowered_params: Vec<HirTy> = params
+        .iter()
+        .map(|t| lower_ast_type(ctx, owner, root, t))
+        .collect();
+    let lowered_ret = lower_ast_type(ctx, owner, root, return_type);
+    if erase && *erased {
+        let box_builtin = erased_fn_box(*kind);
+        return lower_erased_fn_type(
+            ctx,
+            root,
+            *kind,
+            box_builtin,
+            lowered_params,
+            param_conventions,
+            lowered_ret,
+            span,
+        );
+    }
+    HirTy::Function {
+        kind: *kind,
+        params: lowered_params,
+        param_conventions: param_conventions.clone(),
+        ret: Box::new(lowered_ret),
+        span: span.clone(),
+    }
+}
+
+/// The box an erased function type is written in: `any (A) -> R` and `any
+/// mutating (A) -> R` share their environment (`ClosureBox`), `any
+/// consuming (A) -> R` owns it (`ConsumingClosureBox`).
+fn erased_fn_box(kind: kestrel_ast::FnTypeKind) -> Builtin {
+    match kind {
+        kestrel_ast::FnTypeKind::Consuming => Builtin::ConsumingClosureBox,
+        _ => Builtin::ClosureBox,
+    }
+}
+
+/// `any (A, mutating B) -> R` → `ClosureBox[RawExistential { Callable,
+/// Args = (A, &mutating B), Result = R }]`: an erased closure is an
+/// ordinary existential of its calling protocol
+/// (docs/plans/closure-types/closure-types-design.md). The box, protocol
+/// and associated types are found by their `@builtin` tags.
+#[allow(clippy::too_many_arguments)]
+fn lower_erased_fn_type(
+    ctx: &QueryContext<'_>,
+    root: Entity,
+    kind: kestrel_ast::FnTypeKind,
+    box_builtin: Builtin,
+    params: Vec<HirTy>,
+    conventions: &[kestrel_ast::ParamConvention],
+    ret: HirTy,
+    span: &Span,
+) -> HirTy {
+    let resolve = |builtin| ctx.query(ResolveBuiltin { builtin, root });
+    let (Some(box_entity), Some(protocol), Some(args_assoc), Some(result_assoc)) = (
+        resolve(box_builtin),
+        resolve(kind.calling_protocol()),
+        resolve(Builtin::CallableArgs),
+        resolve(Builtin::CallableResult),
+    ) else {
+        ctx.accumulate(
+            Diagnostic::error()
+                .with_code("E141")
+                .with_message("the closure box or calling protocols are not defined")
+                .with_labels(vec![Label::primary(span.file_id, span.range())])
+                .with_notes(vec![
+                    "'any (A) -> R' needs the standard library; is it imported?".to_string(),
+                ]),
+        );
+        return HirTy::Error(span.clone());
+    };
+    // A `mutating` parameter is a `&mutating A` element of `Args`.
+    let elems = params
+        .into_iter()
+        .enumerate()
+        .map(|(i, ty)| match conventions.get(i) {
+            Some(kestrel_ast::ParamConvention::MutBorrow) => HirTy::Ref {
+                inner: Box::new(ty),
+                mutating: true,
+                span: span.clone(),
+            },
+            _ => ty,
+        })
+        .collect();
+    let mut bindings = vec![
+        HirAssocBinding {
+            assoc: args_assoc,
+            ty: HirTy::Tuple(elems, span.clone()),
+        },
+        HirAssocBinding {
+            assoc: result_assoc,
+            ty: ret,
+        },
+    ];
+    // Same canonical order as a written `any P[A = X]`.
+    bindings.sort_by_cached_key(|b| kestrel_ast_builder::qualified_name(ctx, b.assoc));
+    let raw = HirTy::RawExistential {
+        bounds: vec![HirTy::Protocol {
+            entity: protocol,
+            args: Vec::new(),
+            span: span.clone(),
+        }],
+        bindings,
+        span: span.clone(),
+    };
     HirTy::Struct {
         entity: box_entity,
         args: fill_type_arg_defaults(ctx, root, box_entity, vec![raw]),
@@ -1103,7 +1220,7 @@ pub fn reject_ref_types(
                 .into_iter()
                 .map(|b| HirAssocBinding {
                     assoc: b.assoc,
-                    ty: reject_ref_types(ctx, b.ty, RefPosition::GenericArg, RefPolicy::Strict),
+                    ty: reject_binding_refs(ctx, b.assoc, b.ty),
                 })
                 .collect(),
             span,
@@ -1115,6 +1232,43 @@ pub fn reject_ref_types(
         | HirTy::Infer(_)
         | HirTy::Error(_)) => leaf,
     }
+}
+
+/// A pinned associated type is Strict, except a calling protocol's `Args`
+/// tuple: its elements are an erased closure's parameters, and a borrowed /
+/// `mutating` parameter is a `&T` / `&mutating T` element (as for a
+/// function type's parameters, refs there are conventions, not stored refs).
+fn reject_binding_refs(ctx: &QueryContext<'_>, assoc: Entity, ty: HirTy) -> HirTy {
+    let is_args =
+        ctx.query(kestrel_name_res::EntityBuiltin { entity: assoc }) == Some(Builtin::CallableArgs);
+    let HirTy::Tuple(elems, span) = ty else {
+        return reject_ref_types(ctx, ty, RefPosition::GenericArg, RefPolicy::Strict);
+    };
+    if !is_args {
+        let ty = HirTy::Tuple(elems, span);
+        return reject_ref_types(ctx, ty, RefPosition::GenericArg, RefPolicy::Strict);
+    }
+    let elems = elems
+        .into_iter()
+        .map(|e| match e {
+            HirTy::Ref {
+                inner,
+                mutating,
+                span,
+            } if !matches!(*inner, HirTy::Ref { .. }) => HirTy::Ref {
+                inner: Box::new(reject_ref_types(
+                    ctx,
+                    *inner,
+                    RefPosition::Param,
+                    RefPolicy::Strict,
+                )),
+                mutating,
+                span,
+            },
+            e => reject_ref_types(ctx, e, RefPosition::Param, RefPolicy::Strict),
+        })
+        .collect();
+    HirTy::Tuple(elems, span)
 }
 
 fn reject_ref_args(ctx: &QueryContext<'_>, args: Vec<HirTy>, policy: RefPolicy) -> Vec<HirTy> {

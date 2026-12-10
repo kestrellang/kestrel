@@ -161,12 +161,16 @@ impl OssaBodyCtx<'_, '_> {
         let Some(typed) = self.typed.as_ref() else {
             return value;
         };
-        // An existential conversion at this check leaf (never alongside a
-        // promotion: an existential target isn't `FromValue`).
-        if let Some(conv) = typed.existential_conversions.get(&expr_id).cloned() {
-            return self.apply_existential_conversion(&conv, value);
-        }
-        let Some(promotion) = typed.promotions.get(&expr_id).cloned() else {
+        // An existential conversion at this check leaf. An existential
+        // target isn't `FromValue`, but an Optional of one is: the value is
+        // converted to the payload first, then promoted (`(any P)? = w`).
+        let conversion = typed.existential_conversions.get(&expr_id).cloned();
+        let promotion = typed.promotions.get(&expr_id).cloned();
+        let value = match conversion {
+            Some(conv) => self.apply_existential_conversion(&conv, value),
+            None => value,
+        };
+        let Some(promotion) = promotion else {
             return value;
         };
         // The `FromValue.from` requirement, dispatched through the target's

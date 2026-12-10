@@ -66,6 +66,157 @@ fn as_existential(ctx: &InferCtx<'_>, tv: TyVar) -> Option<Existential> {
     })
 }
 
+/// A closure literal headed for an erased closure `B[rawany Callable[Args =
+/// A, Result = R]]` (`any (A) -> R` and its `mutating` / `consuming`
+/// forms): it gets its own type, called at the bound's tier, owning its
+/// captures, and is then boxed by the ordinary Box rule.
+pub(crate) fn erased_closure_destination(
+    ctx: &InferCtx<'_>,
+    tv: TyVar,
+) -> Option<crate::ctx::ClosureDestination> {
+    use kestrel_ast::FnTypeKind;
+    use kestrel_hir::Builtin;
+    let existential = as_existential(ctx, tv)?;
+    let tiers = [
+        (Builtin::CallableProtocol, FnTypeKind::Normal),
+        (Builtin::MutatingCallableProtocol, FnTypeKind::Mutating),
+        (Builtin::ConsumingCallableProtocol, FnTypeKind::Consuming),
+    ];
+    let tier = existential.bounds.iter().find_map(|&protocol| {
+        tiers
+            .iter()
+            .find(|(tag, _)| ctx.resolver.builtin(*tag) == Some(protocol))
+            .map(|&(_, tier)| tier)
+    })?;
+    let pinned = |tag: Builtin| {
+        let assoc = ctx.resolver.builtin(tag)?;
+        existential
+            .bindings
+            .iter()
+            .find(|(a, _)| *a == assoc)
+            .map(|&(_, ty)| ty)
+    };
+    Some(crate::ctx::ClosureDestination {
+        tier,
+        owned: true,
+        args: pinned(Builtin::CallableArgs),
+        result: pinned(Builtin::CallableResult),
+    })
+}
+
+/// The closure form of `tv`, if it is a closure: an erased closure, or a
+/// function value that has an environment (a bare named function has none
+/// and fits every form, so it is `None`).
+fn closure_form(ctx: &InferCtx<'_>, tv: TyVar) -> Option<kestrel_ast::ClosureForm> {
+    if let Some(dest) = erased_closure_destination(ctx, tv) {
+        return Some(kestrel_ast::ClosureForm::erased(dest.tier));
+    }
+    let root = ctx.resolve(tv);
+    match ctx.slot(root) {
+        TySlot::Resolved(TyKind::Function { kind, .. }) if !ctx.kind_flex.contains(&root) => {
+            Some((*kind).into())
+        },
+        _ => None,
+    }
+}
+
+/// E624 for a closure that can't take an erased closure's place (closure-types
+/// design, "Coercions"): calling may only get weaker (normal → `mutating` →
+/// `consuming`), and a frame view is never boxed.
+fn erased_closure_mismatch(
+    ctx: &mut InferCtx<'_>,
+    from: TyVar,
+    to: TyVar,
+    span: &Span,
+) -> Option<SolveResult> {
+    use kestrel_ast::FnTypeKind::*;
+    let expected = closure_form(ctx, to)?;
+    let actual = closure_form(ctx, from)?;
+    let rank = |tier| match tier {
+        Mutating => 1,
+        Consuming => 2,
+        _ => 0,
+    };
+    let is_view = !actual.erased && matches!(actual.tier, Normal | Mutating);
+    if !is_view && rank(actual.tier) <= rank(expected.tier) {
+        return None;
+    }
+    Some(SolveResult::Error(InferError::KindMismatch {
+        expected,
+        actual,
+        span: span.clone(),
+    }))
+}
+
+/// An erased closure `from` lent where the frame view `to` (`(A) -> R` or
+/// `mutating (A) -> R`) is expected: the "borrow" cell of the coercion grid.
+/// Calling may only get weaker, so `any mutating` lends only a `mutating`
+/// view and `any consuming` lends none (E624). `None` when `from` is not an
+/// erased closure or `to` not a view.
+pub(crate) fn try_view(
+    ctx: &mut InferCtx<'_>,
+    from: TyVar,
+    to: TyVar,
+    expr: kestrel_hir::body::HirExprId,
+    span: &Span,
+) -> Option<SolveResult> {
+    use kestrel_ast::FnTypeKind::*;
+    let dest = erased_closure_destination(ctx, from)?;
+    let TySlot::Resolved(TyKind::Function {
+        kind,
+        params,
+        conventions,
+        ret,
+    }) = ctx.slot(ctx.resolve(to)).clone()
+    else {
+        return None;
+    };
+    if !matches!(kind, Normal | Mutating) {
+        return None;
+    }
+    let passes = match dest.tier {
+        Normal => true,
+        Mutating => kind == Mutating,
+        _ => false,
+    };
+    if !passes {
+        return Some(SolveResult::Error(InferError::KindMismatch {
+            expected: kind.into(),
+            actual: kestrel_ast::ClosureForm::erased(dest.tier),
+            span: span.clone(),
+        }));
+    }
+    // `Args` is the parameter tuple, a `mutating` parameter a `&mutating`
+    // element; `Result` is the return.
+    let elems: Vec<TyVar> = params
+        .iter()
+        .zip(&conventions)
+        .map(|(&p, conv)| match conv {
+            kestrel_ast::ParamConvention::MutBorrow => ctx.ref_ty(p, true),
+            _ => p,
+        })
+        .collect();
+    let tuple = ctx.tuple(elems);
+    let pinned_ok = dest
+        .args
+        .is_none_or(|a| unify::unify(ctx, a, tuple).is_ok())
+        && dest
+            .result
+            .is_none_or(|r| unify::unify(ctx, r, ret).is_ok());
+    if !pinned_ok {
+        return None;
+    }
+    ctx.existential_conversions.insert(
+        expr,
+        PendingConversion {
+            kind: ConversionKind::View,
+            from,
+            to,
+        },
+    );
+    Some(SolveResult::Solved)
+}
+
 /// Try to convert `from` to the existential `to`. `None` when `to` is not an
 /// existential, or no rule applies and the caller's ordinary mismatch should
 /// be reported. Both sides must already be concrete.
@@ -77,7 +228,40 @@ pub(crate) fn try_convert(
     span: &Span,
 ) -> Option<SolveResult> {
     let target = as_existential(ctx, to)?;
+    kestrel_debug::ktrace!(
+        "closure-type",
+        "convert {expr:?}: {:?} -> {:?}",
+        ctx.slot(ctx.resolve(from)),
+        ctx.slot(ctx.resolve(to))
+    );
+    // A view-typed literal headed here after its body was generated owns
+    // its captures from the start, like one checked against `to` directly.
+    // Only the literal itself: a binding of it (`let v = { x }; take(v)`)
+    // already holds a frame view, which E624 rejects below.
+    if let Some(dest) = erased_closure_destination(ctx, to) {
+        ctx.retype_literal_as_closure(from, expr, dest.tier);
+    }
+    if let Some(err) = erased_closure_mismatch(ctx, from, to, span) {
+        return Some(err);
+    }
     let kind = match as_existential(ctx, from) {
+        // `any (A) -> R` → `any consuming (A) -> R`: the shared handle is
+        // itself a closure (an existential conforms to its bounds), so it is
+        // boxed whole into the owned box: one allocation (closure-types
+        // design, "Coercions").
+        Some(source)
+            if source.box_entity != target.box_entity
+                && erased_closure_destination(ctx, from).is_some()
+                && erased_closure_destination(ctx, to).is_some() =>
+        {
+            // The handle conforms to its own bounds, so it fits when they
+            // imply the target's (`any` and `any mutating` both imply
+            // `ConsumingCallable`).
+            if !upcast_holds(ctx, &source, &target) {
+                return None;
+            }
+            ConversionKind::Box
+        },
         Some(source) => {
             if source.box_entity != target.box_entity {
                 return Some(SolveResult::Error(InferError::ExistentialBoxMismatch {
@@ -528,7 +712,11 @@ pub(crate) fn pinned_assoc_of(ctx: &InferCtx<'_>, kind: &TyKind, key: &AssocKey)
 }
 
 /// The type a raw existential pins for an associated type, if it pins it.
-fn pinned_assoc(ctx: &InferCtx<'_>, bindings: &[(Entity, TyVar)], key: &AssocKey) -> Option<TyVar> {
+pub(crate) fn pinned_assoc(
+    ctx: &InferCtx<'_>,
+    bindings: &[(Entity, TyVar)],
+    key: &AssocKey,
+) -> Option<TyVar> {
     bindings
         .iter()
         .find(|(assoc, _)| match key {

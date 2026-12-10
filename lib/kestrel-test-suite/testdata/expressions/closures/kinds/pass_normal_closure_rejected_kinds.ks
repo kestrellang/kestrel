@@ -1,5 +1,5 @@
 // test: diagnostics
-// stdlib: false
+// stdlib: true
 
 // Passing table, `normal` row (docs/design/closures.md — "Passing: What Fits
 // Where"): a normal closure VALUE holds frame views, so it is neither owned

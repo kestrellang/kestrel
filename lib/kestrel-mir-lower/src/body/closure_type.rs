@@ -162,12 +162,14 @@ impl OssaBodyCtx<'_, '_> {
                 .map(|i| {
                     let ty = field_ty(self, slot_tys[i]);
                     let field = self.emit_struct_extract(self_val, FieldIdx::new(i), ty);
-                    let value = self.emit_copy_value(field);
+                    // An owned capture stays @guaranteed, like a `Borrow`
+                    // param: the call only borrows `self`, so a consuming use
+                    // in the body copies (or, for a non-Copyable capture, is
+                    // rejected) instead of moving out of the environment.
                     if closure.owned {
-                        CaptureBinding::Value(value)
-                    } else {
-                        CaptureBinding::View(value)
+                        return CaptureBinding::Value(field);
                     }
+                    CaptureBinding::View(self.emit_copy_value(field))
                 })
                 .collect(),
         }
@@ -194,51 +196,95 @@ impl OssaBodyCtx<'_, '_> {
         ) else {
             return;
         };
-        self.ctx.register_name(protocol);
-        let mut witness = WitnessDef::new(protocol, env_named);
-        for (tag, ty) in [
-            (Builtin::CallableArgs, args_tuple),
-            (Builtin::CallableResult, ret),
-        ] {
-            if let Some(assoc) = self.builtin_entity(tag) {
-                witness.add_type_binding(assoc, ty);
-            }
-        }
         let members = self.ctx.query.query(kestrel_name_res::ProtocolMembers {
             protocol,
             root: self.ctx.root,
         });
-        for member in members.iter().filter(|m| m.extension.is_none()) {
-            let key = self.ctx.witness_method_key(member.entity);
-            if member.entity == method {
-                witness.add_method(WitnessMethodBinding::new(key, func, func_type_args.clone()));
-                continue;
-            }
-            let Some(name) =
-                kestrel_name_res::helpers::member_lookup_name(&self.ctx.query, member.entity)
-            else {
-                continue;
-            };
-            let default = members
-                .named(name)
-                .find(|m| m.extension.is_some())
-                .map(|m| m.entity);
-            if let Some(default) = default {
-                self.ctx.register_name(default);
-                witness.add_method(WitnessMethodBinding::new(key, default, Vec::new()));
-            }
-        }
-        kestrel_debug::ktrace!(
-            "closure-type",
-            "witness for closure {func:?}: {} methods",
-            witness.methods.len()
+        // One witness per protocol the tier refines too (`Callable` ⇒
+        // `MutatingCallable` ⇒ `ConsumingCallable`), as for any conformer:
+        // a table or projection keyed on a parent protocol (`Args` is
+        // declared on `ConsumingCallable`) finds its own witness.
+        let mut protocols = vec![protocol];
+        protocols.extend(
+            self.ctx
+                .query
+                .query(kestrel_name_res::ConformingProtocols {
+                    entity: protocol,
+                    root: self.ctx.root,
+                })
+                .iter()
+                .copied(),
         );
-        self.ctx.module.add_witness(witness);
+        for owner in protocols {
+            self.ctx.register_name(owner);
+            let mut witness = WitnessDef::new(owner, env_named);
+            for (tag, ty) in [
+                (Builtin::CallableArgs, args_tuple),
+                (Builtin::CallableResult, ret),
+            ] {
+                if let Some(assoc) = self.builtin_entity(tag)
+                    && self.ctx.world.parent_of(assoc) == Some(owner)
+                {
+                    witness.add_type_binding(assoc, ty);
+                }
+            }
+            for member in members
+                .iter()
+                .filter(|m| m.extension.is_none() && m.declaring_protocol == owner)
+            {
+                let key = self.ctx.witness_method_key(member.entity);
+                if member.entity == method {
+                    witness.add_method(WitnessMethodBinding::new(
+                        key,
+                        func,
+                        func_type_args.clone(),
+                    ));
+                    continue;
+                }
+                // A weaker call binds to its protocol-extension default.
+                let Some(name) =
+                    kestrel_name_res::helpers::member_lookup_name(&self.ctx.query, member.entity)
+                else {
+                    continue;
+                };
+                let default = members
+                    .named(name)
+                    .find(|m| m.extension.is_some())
+                    .map(|m| m.entity);
+                if let Some(default) = default {
+                    self.ctx.register_name(default);
+                    witness.add_method(WitnessMethodBinding::new(key, default, Vec::new()));
+                }
+            }
+            kestrel_debug::ktrace!(
+                "closure-type",
+                "witness of {owner:?} for closure {func:?}: {} methods",
+                witness.methods.len()
+            );
+            self.ctx.module.add_witness(witness);
+        }
     }
 
     /// `MirTy` of a closure parameter list's `Args` tuple.
-    pub(crate) fn args_tuple_ty(&mut self, param_tys: &[TyId]) -> TyId {
-        self.ctx.intern(MirTy::Tuple(param_tys.to_vec()))
+    /// The closure's `Args` tuple: a borrowed / `mutating` parameter is a
+    /// `&T` / `&mutating T` element, as type-infer pins `Args`
+    /// (`function_bound`) and as an erased call packs it.
+    pub(crate) fn args_tuple_ty(&mut self, param_tys: &[TyId], convs: &[ParamConvention]) -> TyId {
+        let elems = param_tys
+            .iter()
+            .zip(convs)
+            .map(|(&ty, conv)| self.args_elem_ty(ty, *conv))
+            .collect();
+        self.ctx.intern(MirTy::Tuple(elems))
+    }
+
+    /// One `Args` element for a parameter of type `ty` passed by `conv`.
+    pub(crate) fn args_elem_ty(&mut self, ty: TyId, conv: ParamConvention) -> TyId {
+        match conv {
+            ParamConvention::Borrow => self.ctx.module.ty_arena.ref_ty(ty, false),
+            ParamConvention::MutBorrow => self.ctx.module.ty_arena.ref_ty(ty, true),
+            ParamConvention::Consuming => ty,
+        }
     }
 }
 

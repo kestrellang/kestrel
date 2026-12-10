@@ -1,5 +1,5 @@
 // test: diagnostics
-// stdlib: false
+// stdlib: true
 
 // docs/design/closures.md — the passing table: escaping -> mutating is
 // "✗ shared, not exclusive". An escaping closure's calls are shared/multi-handle,

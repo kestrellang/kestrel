@@ -10,7 +10,7 @@ module Test
 
 import std.numeric.Int64
 
-func makeCounter(start: Int64) -> any () -> Int64 {
+func makeCounter(start: Int64) -> any mutating () -> Int64 {
     var count = start;
     { () in count = count + 1; count }   // snapshots count; mutates its own copy
 }

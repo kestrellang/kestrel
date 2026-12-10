@@ -196,8 +196,10 @@ fn lower_fn_type(f: &ast::TyFunction, span: Span, file_id: usize) -> AstType {
         }
     }
     let return_type = lower_opt_type(f.ty(), file_id).unwrap_or(AstType::Unit(span.clone()));
+    let (kind, erased) = fn_type_kind(f);
     AstType::Function {
-        kind: fn_type_kind(f),
+        kind,
+        erased,
         params,
         param_conventions,
         return_type: Box::new(return_type),
@@ -205,28 +207,22 @@ fn lower_fn_type(f: &ast::TyFunction, span: Span, file_id: usize) -> AstType {
     }
 }
 
-/// The kind keywords before the parameter list. The holder `any` (and the
-/// removed `escaping`, already reported by the parser as E812) is contextual,
-/// so it arrives as an `Identifier` and is matched by text.
-///
-/// `any (…) -> R` is the shared boxed kind (`Escaping` internally) and
-/// `any consuming (…) -> R` the owned boxed one (`Consuming`). A bare
-/// `consuming (…) -> R` (E813) also builds `Consuming` so later passes see
-/// the intended type.
-fn fn_type_kind(f: &ast::TyFunction) -> FnTypeKind {
+/// The kind keywords before the parameter list: the calling tier, and
+/// whether the contextual `any` holder erases the closure. `any` (and the
+/// removed `escaping`, already reported by the parser as E812) arrives as an
+/// `Identifier`.
+fn fn_type_kind(f: &ast::TyFunction) -> (FnTypeKind, bool) {
     // The parser only builds a convention attribute for `@extern(.C)`.
     if f.convention().is_some() {
-        return FnTypeKind::C;
+        return (FnTypeKind::C, false);
     }
     let tokens = f.kind_tokens();
     let calling = tokens.iter().find(|t| t.kind() != SyntaxKind::Identifier);
     let erased = tokens.iter().any(|t| t.kind() == SyntaxKind::Identifier);
-    match (erased, calling.map(|t| t.kind())) {
-        (_, Some(SyntaxKind::Consuming)) => FnTypeKind::Consuming,
-        // `any mutating` is rejected by the parser until it is implemented.
-        (true, _) => FnTypeKind::Escaping,
-        (false, Some(SyntaxKind::Mutating)) => FnTypeKind::Mutating,
-        _ => FnTypeKind::Normal,
+    match calling.map(|t| t.kind()) {
+        Some(SyntaxKind::Consuming) => (FnTypeKind::Consuming, erased),
+        Some(SyntaxKind::Mutating) => (FnTypeKind::Mutating, erased),
+        _ => (FnTypeKind::Normal, erased),
     }
 }
 

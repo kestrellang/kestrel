@@ -176,6 +176,10 @@ pub enum ConversionKind {
     /// `B[rawany Q]` becomes `B[rawany P]` for a `P` that `Q` implies; the
     /// table pointer moves to the parent table.
     Upcast,
+    /// An erased closure (`any (A) -> R`) lent as a frame view `(A) -> R`:
+    /// a view closure whose one capture borrows the handle and calls
+    /// through it. Here `to` is the function type, not an existential.
+    View,
 }
 
 /// One accepted existential conversion, fully resolved.

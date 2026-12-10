@@ -1041,6 +1041,7 @@ pub(super) fn solve_member(
                     ctx.slot(resolved),
                     TySlot::Resolved(TyKind::Function { .. })
                 )
+                && crate::existential::erased_closure_destination(ctx, resolved).is_none()
             {
                 return SolveResult::Error(InferError::NoMember {
                     receiver,

@@ -177,6 +177,11 @@ impl OssaBodyCtx<'_, '_> {
         use kestrel_type_infer::result::ConversionKind;
         let from_ty = crate::ty::lower_resolved_ty(self.ctx, &conv.from);
         let to_ty = crate::ty::lower_resolved_ty(self.ctx, &conv.to);
+        if conv.kind == ConversionKind::View {
+            return self
+                .emit_erased_view(value, from_ty, to_ty)
+                .unwrap_or(value);
+        }
         let MirTy::Named {
             entity: boxed,
             type_args,
@@ -200,6 +205,7 @@ impl OssaBodyCtx<'_, '_> {
                 };
                 self.emit_unsize(made, boxed_ty, to_ty, boxed, &bounds, from_ty)
             },
+            ConversionKind::View => value,
             ConversionKind::Unsize => {
                 let payload = match self.ctx.module.ty_arena.get(from_ty) {
                     MirTy::Named { type_args, .. } => type_args.first().copied(),

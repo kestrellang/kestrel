@@ -173,12 +173,16 @@ impl BodyCheck for ClosureAnalyzer {
             // Only an OWNING env rejects frame provenance (E624). A view env
             // is frame-bound, so it captures ref bindings and `not Static`
             // values like any other place — the retirement of E212.
-            let owning_kind = matches!(
-                cx.typed.expr_types.get(&expr_id),
-                Some(ResolvedTy::Function { kind, .. })
-                    if !matches!(kind, kestrel_ast::FnTypeKind::Normal
-                        | kestrel_ast::FnTypeKind::Mutating)
-            );
+            // A literal with its own type owns its captures when it is
+            // boxed into an erased closure (or held by a `some` that owns).
+            let owning_kind = match cx.typed.expr_types.get(&expr_id) {
+                Some(ResolvedTy::Function { kind, .. }) => !matches!(
+                    kind,
+                    kestrel_ast::FnTypeKind::Normal | kestrel_ast::FnTypeKind::Mutating
+                ),
+                Some(ResolvedTy::Closure { owned, .. }) => *owned,
+                _ => false,
+            };
 
             let mut capture_roots: Vec<LocalId> = capture_plan
                 .get(expr_id)

@@ -53,21 +53,61 @@ impl OssaBodyCtx<'_, '_> {
         method: Entity,
         args: &[HirCallArg],
     ) -> ValueId {
-        let Some(protocol) = self.ctx.world.parent_of(method) else {
+        if self.ctx.world.parent_of(method).is_none() {
             return self.emit_resolved_call(expr_id, callee_expr, args);
+        }
+        let receiver_ty = self.resolve_expr_type(callee_expr);
+        let recv_conv = self.callable_receiver_convention(method);
+        let wb_mark = self.pending_writebacks.len();
+        // `f(x)` on an erased closure (`any (A) -> R`, a box over a raw
+        // existential): peel the box like `f.call((x,))` would.
+        let receiver = match self.prepare_peeled_receiver(expr_id, callee_expr, recv_conv) {
+            Some(peeled) => peeled,
+            None => PeeledReceiver {
+                arg: self.prepare_call_arg_for_expr(callee_expr, recv_conv),
+                ty: receiver_ty,
+                consumed_box: None,
+            },
+        };
+        self.finish_callable_call(expr_id, method, receiver, args, wb_mark)
+    }
+
+    /// The receiver convention calling requirement `method` declares:
+    /// `call` borrows, `callMutating` borrows mutably, `callOnce` consumes.
+    fn callable_receiver_convention(&mut self, method: Entity) -> ParamConvention {
+        let Some(protocol) = self.ctx.world.parent_of(method) else {
+            return ParamConvention::Borrow;
+        };
+        let method_key = self.ctx.witness_method_key(method);
+        self.collect_witness_conventions(protocol, &method_key)
+            .first()
+            .copied()
+            .unwrap_or(ParamConvention::Borrow)
+    }
+
+    /// The call half of [`Self::lower_callable_call`], once the receiver is
+    /// prepared: pack `args` into the `Args` tuple and call `method` on the
+    /// receiver, through its function table when it is a raw existential.
+    fn finish_callable_call(
+        &mut self,
+        expr_id: HirExprId,
+        method: Entity,
+        receiver: PeeledReceiver,
+        args: &[HirCallArg],
+        wb_mark: usize,
+    ) -> ValueId {
+        let PeeledReceiver {
+            arg: receiver_arg,
+            ty: receiver_ty,
+            consumed_box,
+        } = receiver;
+        let Some(protocol) = self.ctx.world.parent_of(method) else {
+            return self.emit_lowering_gap(expr_id, "calling requirement has no protocol");
         };
         self.ctx.register_name(protocol);
-        let receiver_ty = self.resolve_expr_type(callee_expr);
         let result_ty = self.resolve_expr_type(expr_id);
         let method_key = self.ctx.witness_method_key(method);
         let conventions = self.collect_witness_conventions(protocol, &method_key);
-        let recv_conv = conventions
-            .first()
-            .copied()
-            .unwrap_or(ParamConvention::Borrow);
-
-        let wb_mark = self.pending_writebacks.len();
-        let receiver_arg = self.prepare_call_arg_for_expr(callee_expr, recv_conv);
         // The `Args` tuple owns its elements, like a tuple literal.
         let elem_tys: Vec<TyId> = args
             .iter()
@@ -93,6 +133,19 @@ impl OssaBodyCtx<'_, '_> {
                 convention: args_conv,
             },
         ];
+        // A raw existential receiver dispatches through its function table.
+        if matches!(
+            self.ctx.module.ty_arena.get(receiver_ty),
+            MirTy::RawExistential { .. }
+        ) && let Some(result) =
+            self.emit_dynamic_call(method, receiver_ty, call_args.clone(), result_ty)
+        {
+            if let Some((box_val, borrow)) = consumed_box {
+                self.emit_release_consumed_box(box_val, borrow);
+            }
+            self.drain_writebacks(wb_mark);
+            return result;
+        }
         let callee = Callee::Witness {
             protocol,
             method: method_key,
@@ -102,6 +155,40 @@ impl OssaBodyCtx<'_, '_> {
         let result = self.emit_call_for_expr(expr_id, callee, call_args, result_ty);
         self.drain_writebacks(wb_mark);
         result
+    }
+
+    /// The receiver of call `expr_id` reached through the `Indirection`
+    /// peels inference recorded for it (`wrapper.method()` with no `method`
+    /// on the wrapper, or `f(x)` on a boxed existential). `None` when the
+    /// receiver is not peeled.
+    fn prepare_peeled_receiver(
+        &mut self,
+        expr_id: HirExprId,
+        receiver_expr: HirExprId,
+        recv_conv: ParamConvention,
+    ) -> Option<PeeledReceiver> {
+        let peels = self.indirection_peels_of(expr_id)?;
+        if let Some((arg, held)) =
+            self.existential_consuming_receiver(receiver_expr, &peels, recv_conv)
+        {
+            // A consuming requirement on an existential: keep the owned box
+            // so the payload can be given up after the call.
+            return Some(PeeledReceiver {
+                arg,
+                ty: lower_resolved_ty(self.ctx, &peels[0].target),
+                consumed_box: Some(held),
+            });
+        }
+        let mutating = recv_conv == ParamConvention::MutBorrow;
+        let view = self.lower_indirection_chain(receiver_expr, &peels, mutating);
+        Some(PeeledReceiver {
+            arg: CallArg {
+                value: view,
+                convention: recv_conv,
+            },
+            ty: lower_resolved_ty(self.ctx, &peels.last()?.target),
+            consumed_box: None,
+        })
     }
 
     pub fn lower_method_call_expr(
@@ -188,6 +275,43 @@ impl OssaBodyCtx<'_, '_> {
             });
             if let Some((se, field_idx)) = field_info
                 && let Some(field_ty) = self.ctx.resolve_field_ty(se, field_idx)
+                && let Some(method) = self
+                    .typed
+                    .as_ref()
+                    .and_then(|t| t.callable_calls.get(&expr_id).copied())
+            {
+                // `self.transform(x)` on a callable field (an erased closure
+                // `any (A) -> R`, or a user type conforming to a calling
+                // protocol): borrow the field and call it.
+                let base_val = self.lower_expr_for_borrow(receiver_expr);
+                let field_val = self.emit_struct_extract(base_val, field_idx, field_ty);
+                let wb_mark = self.pending_writebacks.len();
+                let mut receiver = PeeledReceiver {
+                    arg: CallArg {
+                        value: field_val,
+                        convention: ParamConvention::Borrow,
+                    },
+                    ty: field_ty,
+                    consumed_box: None,
+                };
+                if let Some(peels) = self.indirection_peels_of(expr_id) {
+                    let mutating =
+                        self.callable_receiver_convention(method) == ParamConvention::MutBorrow;
+                    let view =
+                        self.apply_indirection_chain(receiver.arg, field_ty, &peels, mutating);
+                    receiver = PeeledReceiver {
+                        arg: CallArg {
+                            value: view,
+                            convention: self.callable_receiver_convention(method),
+                        },
+                        ty: lower_resolved_ty(self.ctx, &peels.last().unwrap().target),
+                        consumed_box: None,
+                    };
+                }
+                return self.finish_callable_call(expr_id, method, receiver, args, wb_mark);
+            }
+            if let Some((se, field_idx)) = field_info
+                && let Some(field_ty) = self.ctx.resolve_field_ty(se, field_idx)
                 && matches!(
                     self.ctx.module.ty_arena.get(field_ty),
                     MirTy::FuncThick { .. } | MirTy::FuncThin { .. } | MirTy::FuncC { .. }
@@ -271,25 +395,14 @@ impl OssaBodyCtx<'_, '_> {
             // == MutBorrow) peels through the mutating accessor. `receiver_ty`
             // is retargeted to the pointee so the callee's type args resolve
             // against the pointee, not the wrapper.
-            let receiver_arg = if let Some(peels) = self.indirection_peels_of(expr_id)
-                && let Some((arg, held)) =
-                    self.existential_consuming_receiver(receiver_expr, &peels, recv_conv)
+            let receiver_arg = match self.prepare_peeled_receiver(expr_id, receiver_expr, recv_conv)
             {
-                // A consuming requirement on an existential: keep the owned
-                // box so the payload can be given up after the call.
-                receiver_ty = lower_resolved_ty(self.ctx, &peels[0].target);
-                consumed_box = Some(held);
-                arg
-            } else if let Some(peels) = self.indirection_peels_of(expr_id) {
-                let mutating = recv_conv == ParamConvention::MutBorrow;
-                let view = self.lower_indirection_chain(receiver_expr, &peels, mutating);
-                receiver_ty = lower_resolved_ty(self.ctx, &peels.last().unwrap().target);
-                CallArg {
-                    value: view,
-                    convention: recv_conv,
-                }
-            } else {
-                self.prepare_call_arg_for_expr(receiver_expr, recv_conv)
+                Some(peeled) => {
+                    receiver_ty = peeled.ty;
+                    consumed_box = peeled.consumed_box;
+                    peeled.arg
+                },
+                None => self.prepare_call_arg_for_expr(receiver_expr, recv_conv),
             };
             let mut a = vec![receiver_arg];
             a.extend(self.lower_call_args_bound(
@@ -1423,4 +1536,14 @@ impl OssaBodyCtx<'_, '_> {
             _ => inferred,
         }
     }
+}
+
+/// A call receiver reached through `Indirection` peels.
+struct PeeledReceiver {
+    arg: CallArg,
+    /// The pointee type: the receiver type the callee resolves against.
+    ty: TyId,
+    /// The owned box a consuming existential call gives up afterwards, and
+    /// its borrow.
+    consumed_box: Option<(ValueId, ValueId)>,
 }

@@ -221,6 +221,7 @@ pub(crate) fn split_fn_bounds(
     for bound in bounds {
         let AstType::Function {
             kind,
+            erased: false,
             params,
             param_conventions,
             return_type,

@@ -148,6 +148,16 @@ pub(crate) fn solve_associated(
         ctx.equal(result, bound, span);
         return SolveResult::Solved;
     }
+    // A closure literal's own type answers `Args` / `Result` from its
+    // signature directly: a borrowed or `mutating` parameter has no `lang`
+    // function-type extension to answer through.
+    if let TyKind::Closure { sig, .. } = &kind
+        && let Some((_, pins)) = super::lower::function_bound(ctx, sig)
+        && let Some(bound) = crate::existential::pinned_assoc(ctx, &pins, &key)
+    {
+        ctx.equal(result, bound, span);
+        return SolveResult::Solved;
+    }
 
     // A projection off a param bounded `where T: P[Args]` names the
     // conformance those args select: a type conforming to `P[A]` and `P[B]`

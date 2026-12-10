@@ -1,5 +1,5 @@
 // test: diagnostics
-// stdlib: false
+// stdlib: true
 
 // docs/design/closures.md — owning capture table: a non-Copyable place owned by
 // the frame is MOVED into an `escaping` environment at creation. The source is

@@ -465,6 +465,10 @@ pub struct InferCtx<'a> {
     /// convention upgrade to literals only — a named function value's
     /// conventions reflect its real ABI and must not be rewritten.
     pub(crate) closure_literal_exprs: HashSet<HirExprId>,
+    /// The closure literal each view-typed literal TyVar was generated for,
+    /// so a later coercion into an erased closure can retype the literal as
+    /// its own owning closure type (`retype_literal_as_closure`).
+    pub(crate) closure_literal_tvs: HashMap<TyVar, HirExprId>,
     /// Collection-literal arguments generated as a placeholder and checked
     /// against the param's type later (`gen_call_args_phased`). Their
     /// coercion is what hands them that type, so it never waits.
@@ -679,6 +683,7 @@ impl<'a> InferCtx<'a> {
             type_tests: HashMap::default(),
             literal_pats: HashMap::default(),
             closure_literal_exprs: HashSet::default(),
+            closure_literal_tvs: HashMap::default(),
             postponed_literal_args: HashSet::default(),
             never_fallback_targets: HashSet::default(),
             expectation: None,
@@ -1163,6 +1168,48 @@ impl<'a> InferCtx<'a> {
             ret,
         }));
         TyVar(idx)
+    }
+
+    /// A view-typed closure literal reached an erased closure only after its
+    /// body was generated (an enum case's `any` payload): retype it in place
+    /// as its own closure type, called at `tier` and owning its captures, as
+    /// if the destination had been known. `false` when `tv` is not such a
+    /// literal, or `at` (the expression being converted) is not the literal
+    /// itself.
+    pub(crate) fn retype_literal_as_closure(
+        &mut self,
+        tv: TyVar,
+        at: HirExprId,
+        tier: kestrel_ast::FnTypeKind,
+    ) -> bool {
+        let root = self.resolve(tv);
+        let Some(&expr) = self.closure_literal_tvs.get(&root) else {
+            return false;
+        };
+        if expr != at {
+            return false;
+        }
+        let TySlot::Resolved(TyKind::Function {
+            params,
+            conventions,
+            ret,
+            ..
+        }) = self.types[root.0 as usize].clone()
+        else {
+            return false;
+        };
+        self.types[root.0 as usize] = TySlot::Resolved(TyKind::Closure {
+            owner: self.owner,
+            expr,
+            sig: Box::new(TyKind::Function {
+                kind: tier,
+                params,
+                conventions,
+                ret,
+            }),
+            owned: true,
+        });
+        true
     }
 
     /// Overwrite the resolved `TyKind::Function` *kind* of `tv` in place — the

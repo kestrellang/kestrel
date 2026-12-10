@@ -1237,7 +1237,12 @@ fn gen_expr(ctx: &mut InferCtx<'_>, hir: &HirBody, id: HirExprId) -> TyVar {
             let expected_fn = expect.map(|(e, _)| e);
             match expected_fn.and_then(|e| closure_destination(ctx, e)) {
                 Some(dest) => gen_concrete_closure(ctx, hir, id, params, body, dest),
-                None => gen_closure(ctx, hir, params, body, expected_fn),
+                None => {
+                    let tv = gen_closure(ctx, hir, params, body, expected_fn);
+                    let root = ctx.resolve(tv);
+                    ctx.closure_literal_tvs.insert(root, id);
+                    tv
+                },
             }
         },
 
@@ -2610,6 +2615,12 @@ fn closure_destination(
             .as_ref()
             .map(|i| (ctx.resolve(i.concrete_tv), i.callable.is_some()))
     );
+    // Look through an Optional and a ref (`let f: (any F)? = { … }`, a
+    // `dict(k)` place), as `expected_closure_shape` does.
+    let erased = peel_ref_var(ctx, optional_payload(ctx, target).unwrap_or(target));
+    if let Some(dest) = crate::existential::erased_closure_destination(ctx, erased) {
+        return Some(dest);
+    }
     if !matches!(ctx.slot(target), TySlot::Unresolved { literal: None }) {
         return None;
     }
@@ -2626,6 +2637,14 @@ fn closure_destination(
         {
             holders.push(ctx.resolve(*to));
         }
+    }
+    // A pending coercion into an erased closure (an enum case's `any`
+    // payload, reached before the argument is checked against it).
+    if let Some(dest) = holders.iter().skip(1).find_map(|&h| {
+        let h = peel_ref_var(ctx, optional_payload(ctx, h).unwrap_or(h));
+        crate::existential::erased_closure_destination(ctx, h)
+    }) {
+        return Some(dest);
     }
     let tiers = [
         (Builtin::CallableProtocol, kestrel_ast::FnTypeKind::Normal),

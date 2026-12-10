@@ -1,5 +1,5 @@
 // test: diagnostics
-// stdlib: false
+// stdlib: true
 
 // docs/design/closures.md passing table, row `escaping` → `mutating`: ✗ —
 // "shared, not exclusive". An escaping closure is duplicable and its copies

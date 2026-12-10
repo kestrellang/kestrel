@@ -1,5 +1,5 @@
 // test: diagnostics
-// stdlib: false
+// stdlib: true
 
 // "a `consuming (T) -> U` parameter must be `consuming`. The compiler enforces
 // the pairing." (docs/design/closures.md — "Passing: What Fits Where".)

@@ -10,7 +10,7 @@ import std.numeric.(Int64)
 
 func adapt(f: () -> Int64) -> mutating () -> Int64 { f }
 
-func makeCounter(start: Int64) -> any () -> Int64 {
+func makeCounter(start: Int64) -> any mutating () -> Int64 {
     var count = start;
     { count = count + 1; count }
 }
@@ -24,7 +24,7 @@ func main() -> lang.i64 {
     base = 5;
     if mutatingView() != 5 { return 2 }
 
-    let shared: any () -> Int64 = makeCounter(10);
+    let shared: any mutating () -> Int64 = makeCounter(10);
     let normalView: () -> Int64 = shared;
     if normalView() != 11 { return 3 }
     if shared() != 12 { return 4 }

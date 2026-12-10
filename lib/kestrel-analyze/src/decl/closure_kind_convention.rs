@@ -85,20 +85,27 @@ impl DeclCheck for ClosureKindConventionAnalyzer {
         };
         let mut out = Vec::new();
         for param in &callable.params {
-            let Some(AstType::Function { kind, .. }) = &param.ty else {
+            let Some(AstType::Function { kind, erased, .. }) = &param.ty else {
                 continue;
             };
             let Some(required) = required_convention(*kind) else {
                 continue;
             };
             let declared = declared_convention(param);
-            if declared == required {
+            // An owned `any mutating` handle is exclusive too: taking it
+            // `consuming` (to store it) satisfies the pairing.
+            let owned_erased = *erased && *kind == FnTypeKind::Mutating && declared == "consuming";
+            if declared == required || owned_erased {
                 continue;
             }
             let name = &param.name;
-            // The type's spelling (`mutating`, `any consuming`), distinct
-            // from the access-mode keyword the parameter needs.
-            let spelled = kind.keyword().unwrap_or(required);
+            // The type's spelling (`mutating`, `any mutating`, `any
+            // consuming`), distinct from the access-mode keyword the
+            // parameter needs.
+            let spelled = match (*kind, *erased) {
+                (FnTypeKind::Mutating, true) => "any mutating",
+                _ => kind.keyword().unwrap_or(required),
+            };
             out.push(AnalyzeDiagnostic {
                 descriptor_id: DESCRIPTORS[0].id,
                 severity: DESCRIPTORS[0].default_severity,

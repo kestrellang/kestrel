@@ -1,5 +1,5 @@
 // test: diagnostics
-// stdlib: false
+// stdlib: true
 
 // A non-Copyable projected Read capture is moved into an owning environment.
 // It is a partial move (docs/design/partial-moves.md): only `h.resource`

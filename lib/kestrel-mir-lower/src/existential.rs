@@ -783,7 +783,7 @@ fn box_witnesses(ctx: &mut LowerCtx, box_ty: TyId, boxed: Entity, raw: TyId) {
     }
 }
 
-fn collect_type_params(arena: &kestrel_mir::TyArena, ty: TyId, out: &mut Vec<Entity>) {
+pub(crate) fn collect_type_params(arena: &kestrel_mir::TyArena, ty: TyId, out: &mut Vec<Entity>) {
     match arena.get(ty) {
         MirTy::TypeParam(p) => {
             if !out.contains(p) {
@@ -805,7 +805,9 @@ fn collect_type_params(arena: &kestrel_mir::TyArena, ty: TyId, out: &mut Vec<Ent
                 collect_type_params(arena, *t, out);
             }
         },
-        MirTy::Pointer(p) | MirTy::Ref { pointee: p, .. } => collect_type_params(arena, *p, out),
+        MirTy::Pointer(p)
+        | MirTy::Ref { pointee: p, .. }
+        | MirTy::AssociatedProjection { base: p, .. } => collect_type_params(arena, *p, out),
         MirTy::Tuple(elems) => {
             for &e in elems {
                 collect_type_params(arena, e, out);

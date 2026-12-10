@@ -27,7 +27,7 @@ struct Res: not Copyable {
     deinit { releases = releases + 1; }
 }
 
-func makeCounter() -> any () -> Int64 {
+func makeCounter() -> any mutating () -> Int64 {
     var count = 0;
     let r = Res(id: 100);                    // method call widens to `r`: moved into the env
     { () in count = count + 1; count + r.value() }

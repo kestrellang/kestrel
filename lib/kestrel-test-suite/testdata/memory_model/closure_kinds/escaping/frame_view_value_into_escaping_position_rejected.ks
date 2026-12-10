@@ -1,5 +1,5 @@
 // test: diagnostics
-// stdlib: false
+// stdlib: true
 
 // docs/design/closures.md — the passing table: normal (frame view) -> escaping
 // is "✗ frame-bound". An existing view-kind closure VALUE can never be laundered
