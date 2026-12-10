@@ -753,10 +753,7 @@ pub(super) fn solve_coerce(
 /// The diagonal is handled by the caller (equal kinds never reach here).
 pub(super) fn kind_passes(from: kestrel_ast::FnTypeKind, to: kestrel_ast::FnTypeKind) -> bool {
     use kestrel_ast::FnTypeKind::*;
-    matches!(
-        (from, to),
-        (Normal, Mutating) | (Escaping, Normal) | (Escaping, Consuming)
-    )
+    matches!((from, to), (Normal, Mutating))
 }
 
 /// Reconcile a closure/function value's KIND against an expected function type.

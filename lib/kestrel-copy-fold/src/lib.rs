@@ -67,7 +67,6 @@ pub fn fn_kind_semantics(kind: kestrel_ast::FnTypeKind) -> CopySemantics {
         kestrel_ast::FnTypeKind::Mutating | kestrel_ast::FnTypeKind::Consuming => {
             CopySemantics::NotCopyable
         },
-        kestrel_ast::FnTypeKind::Escaping => CopySemantics::Cloneable,
     }
 }
 

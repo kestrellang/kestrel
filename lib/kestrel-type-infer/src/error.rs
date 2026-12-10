@@ -351,13 +351,12 @@ pub fn describe_fn_kind(form: kestrel_ast::ClosureForm) -> String {
     use kestrel_ast::FnTypeKind::*;
     match (form.tier, form.erased) {
         (C, _) => "a C function".into(),
-        (Normal | Escaping, true) => "an 'any' closure".into(),
+        (Normal, true) => "an 'any' closure".into(),
         (Mutating, true) => "an 'any mutating' closure".into(),
         (Consuming, true) => "an 'any consuming' closure".into(),
         (Normal, false) => "a normal closure".into(),
         (Mutating, false) => "a 'mutating' closure".into(),
         (Consuming, false) => "a 'some consuming' closure".into(),
-        (Escaping, false) => "an 'any' closure".into(),
     }
 }
 

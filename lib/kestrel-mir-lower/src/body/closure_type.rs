@@ -266,6 +266,41 @@ impl OssaBodyCtx<'_, '_> {
     }
 
     /// `MirTy` of a closure parameter list's `Args` tuple.
+    /// The signature `closure` is called as: its parameter types, their
+    /// conventions and its return type. Lowered part by part, since the
+    /// signature's tier (`consuming`, say) is no value type of its own.
+    pub(crate) fn concrete_sig_shape(
+        &mut self,
+        closure: &ConcreteClosure,
+    ) -> (Vec<TyId>, Vec<ParamConvention>, TyId) {
+        let ResolvedTy::Function {
+            params,
+            conventions,
+            ret,
+            ..
+        } = &closure.sig
+        else {
+            unreachable!("ICE: a concrete closure's signature is a function type")
+        };
+        let tys = params
+            .iter()
+            .map(|p| crate::ty::lower_resolved_ty_preserving(self.ctx, p))
+            .collect();
+        let convs = (0..params.len())
+            .map(|i| {
+                conventions
+                    .get(i)
+                    .copied()
+                    .map_or(ParamConvention::Consuming, crate::ty::to_mir_convention)
+            })
+            .collect();
+        (
+            tys,
+            convs,
+            crate::ty::lower_resolved_ty_preserving(self.ctx, ret),
+        )
+    }
+
     /// The closure's `Args` tuple: a borrowed / `mutating` parameter is a
     /// `&T` / `&mutating T` element, as type-infer pins `Args`
     /// (`function_bound`) and as an erased call packs it.

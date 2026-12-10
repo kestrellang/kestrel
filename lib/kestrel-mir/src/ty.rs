@@ -11,62 +11,32 @@ pub enum ParamConvention {
     Consuming,
 }
 
-/// The closure tier a `FuncThick` names — the MIR mirror of
-/// `kestrel_ast::FnTypeKind` (this crate does not depend on the AST, exactly
-/// like [`ParamConvention`]). Lowering maps the two 1:1.
+/// The calling tier a `FuncThick` (a frame-view closure) names — the MIR
+/// mirror of the view tiers of `kestrel_ast::FnTypeKind` (this crate does not
+/// depend on the AST, exactly like [`ParamConvention`]).
 ///
 /// The kind is part of the type's interned identity, so it participates in
 /// mangling and witness `match_pattern`: two instantiations differing only in
 /// kind must not collide.
 ///
-/// - **View tier** (`Normal` / `Mutating`): the environment holds *addresses*
-///   into the enclosing frame and owns nothing; the value is frame-bound.
-/// - **Owning tier** (`Consuming` / `Escaping`): the environment owns its
-///   captures and may outlive the frame (Phase E2).
+/// A `FuncThick` environment holds *addresses* into the enclosing frame and
+/// owns nothing; the value is frame-bound. Owning closures are not
+/// `FuncThick`: an `any` closure is a boxed existential of its calling
+/// protocol, and a literal with its own type is its environment struct.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum FnKind {
     #[default]
     Normal,
     Mutating,
-    Consuming,
-    Escaping,
 }
 
 impl FnKind {
-    /// A view kind holds addresses into the frame and owns no captures.
-    pub fn is_view(self) -> bool {
-        matches!(self, FnKind::Normal | FnKind::Mutating)
-    }
-
     /// Display/mangle tag — stable, one char per kind.
     pub fn tag(self) -> char {
         match self {
             FnKind::Normal => 'n',
             FnKind::Mutating => 'm',
-            FnKind::Consuming => 'c',
-            FnKind::Escaping => 'e',
         }
-    }
-
-    /// This kind heap-boxes its environment and therefore carries the
-    /// type-erased share/release pair inline (4-word layout, `ApplyPartial`
-    /// `retain`/`release`, the `expand.rs` erased dispatch).
-    ///
-    /// BOTH owning kinds are boxed, each through its own binding:
-    /// `Escaping` in `@builtin(.ClosureBox)` (a shared box: many handles,
-    /// many calls), `Consuming` in `@builtin(.ConsumingClosureBox)` (one
-    /// owner, one call), which holds `Optional[E]` so the call can take the
-    /// environment out and the release drops only what is left (plan D5).
-    pub fn is_boxed(self) -> bool {
-        matches!(self, FnKind::Consuming | FnKind::Escaping)
-    }
-
-    /// This kind's environment is SHARED — duplicating the value is the box's
-    /// share operation (a retain), so the value is Cloneable and its container
-    /// becomes Cloneable too. `Consuming` is boxed but NOT shared: it is
-    /// `not Copyable`, so no retain path may ever be reachable for it.
-    pub fn is_shared(self) -> bool {
-        matches!(self, FnKind::Escaping)
     }
 
     /// Rendering suffix for `display.rs` — `""` for the unmarked `Normal`.
@@ -74,8 +44,6 @@ impl FnKind {
         match self {
             FnKind::Normal => "",
             FnKind::Mutating => "[mutating]",
-            FnKind::Consuming => "[consuming]",
-            FnKind::Escaping => "[escaping]",
         }
     }
 }
@@ -205,12 +173,11 @@ pub fn is_fat(lookup: &mut dyn TailLookup, ty: TyId) -> bool {
     }
 }
 
-/// Machine words in a `FuncThick` value of `kind` — the SINGLE source of the
-/// closure-value width, shared by `passes/layout.rs`, both codegen `ty.rs`
-/// classifiers and both `compile_apply_partial`s (lockstep 9).
-pub fn func_thick_words(kind: FnKind) -> u64 {
-    if kind.is_boxed() { 4 } else { 2 }
-}
+/// Machine words in a `FuncThick` value: the code pointer and the frame
+/// environment pointer. The SINGLE source of the closure-value width, shared
+/// by `passes/layout.rs`, both codegen `ty.rs` classifiers and both
+/// `compile_apply_partial`s (lockstep 9).
+pub const FUNC_THICK_WORDS: u64 = 2;
 
 impl TyArena {
     pub fn new() -> Self {

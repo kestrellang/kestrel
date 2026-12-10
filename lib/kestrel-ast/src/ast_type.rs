@@ -48,10 +48,9 @@ pub enum FnTypeKind {
     Normal,
     /// `mutating (T) -> R` — `&mutating` views, not Copyable, exclusive calls.
     Mutating,
-    /// `consuming (T) -> R` — owned captures, not Copyable, one-shot.
+    /// The one-shot tier: `any consuming (T) -> R` and `some consuming
+    /// (T) -> R` holders call it once. Never a frame view.
     Consuming,
-    /// `escaping (T) -> R` — owned shared snapshot, Cloneable, may outlive the frame.
-    Escaping,
     /// `@extern(.C) (T) -> R` — the address of a C-ABI function: no
     /// environment, Copyable, FFISafe when its params and result are.
     /// Only a named `@export(.C)` / `@extern(.C)` function makes one.
@@ -75,11 +74,10 @@ impl ClosureForm {
 }
 
 impl From<FnTypeKind> for ClosureForm {
-    /// A function type's kind. The legacy boxed kinds name their erased
-    /// forms.
+    /// A function type's kind. A `consuming` function type is only ever
+    /// held erased.
     fn from(kind: FnTypeKind) -> Self {
         match kind {
-            FnTypeKind::Escaping => Self::erased(FnTypeKind::Normal),
             FnTypeKind::Consuming => Self::erased(FnTypeKind::Consuming),
             tier => Self {
                 tier,
@@ -100,14 +98,12 @@ impl FnTypeKind {
     }
 
     /// The source keyword(s), or `None` for the unmarked `Normal` kind. The
-    /// boxed kinds are spelled with the `any` holder: `Escaping` is
-    /// `any (…) -> R`, `Consuming` is `any consuming (…) -> R`.
+    /// one-shot tier is spelled with its `any` holder.
     pub fn keyword(self) -> Option<&'static str> {
         match self {
             FnTypeKind::Normal => None,
             FnTypeKind::Mutating => Some("mutating"),
             FnTypeKind::Consuming => Some("any consuming"),
-            FnTypeKind::Escaping => Some("any"),
             FnTypeKind::C => None,
         }
     }
@@ -121,7 +117,7 @@ impl FnTypeKind {
         match self {
             FnTypeKind::Mutating => Builtin::MutatingCallableProtocol,
             FnTypeKind::Consuming => Builtin::ConsumingCallableProtocol,
-            FnTypeKind::Normal | FnTypeKind::Escaping | FnTypeKind::C => Builtin::CallableProtocol,
+            FnTypeKind::Normal | FnTypeKind::C => Builtin::CallableProtocol,
         }
     }
 
@@ -131,7 +127,7 @@ impl FnTypeKind {
         match self {
             FnTypeKind::Mutating => "some mutating ",
             FnTypeKind::Consuming => "some consuming ",
-            FnTypeKind::Normal | FnTypeKind::Escaping | FnTypeKind::C => "some ",
+            FnTypeKind::Normal | FnTypeKind::C => "some ",
         }
     }
 
@@ -142,7 +138,6 @@ impl FnTypeKind {
             FnTypeKind::Normal => "",
             FnTypeKind::Mutating => "mutating ",
             FnTypeKind::Consuming => "any consuming ",
-            FnTypeKind::Escaping => "any ",
             FnTypeKind::C => "@extern(.C) ",
         }
     }

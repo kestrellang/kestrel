@@ -18,8 +18,6 @@ pub struct CallArg {
 pub enum CalleeSite {
     Call,
     ApplyPartialTarget,
-    ApplyPartialRetain,
-    ApplyPartialRelease,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -55,9 +53,10 @@ pub enum InstKind {
     DestroyValue {
         operand: ValueId,
     },
-    /// Rebuild a thick function value at another accepted closure kind.
-    /// `Escaping -> Consuming` transfers ownership; the view-tier conversions
-    /// only read the operand, which remains the adapted value's backing owner.
+    /// Relabel a frame-view closure at another view tier (`Normal ->
+    /// Mutating`, or a bare function adopting its destination's tier). Both
+    /// tiers share the 2-word layout; the operand is only read and remains the
+    /// adapted value's backing owner.
     CoerceFnKind {
         result: ValueId,
         operand: ValueId,
@@ -234,21 +233,9 @@ pub enum InstKind {
         /// instantiation to the first thunk — see the mono `rewrite_callees`
         /// and `compile_apply_partial` handling.
         callee: Callee,
-        /// View tier / bare: the values packed into a freshly allocated stack
-        /// environment (codegen owns the packing).
-        ///
-        /// Owning tier (`FnKind::Escaping`): exactly ONE pointer-sized value —
-        /// the already-boxed environment handle — which becomes word 1
-        /// verbatim; codegen allocates no environment. `retain`/`release` are
-        /// then `Some` and pack into words 2/3.
+        /// The values packed into a freshly allocated stack environment
+        /// (codegen owns the packing).
         captures: Vec<ValueId>,
-        /// Owning tier only: the per-environment type-erased retain shim
-        /// (`(handle) -> ()`, "share this environment"). Packed as word 2 so a
-        /// `CopyValue` on a type-erased `escaping (…) -> …` value can retain
-        /// without knowing the environment type. A new mono root.
-        retain: Option<Callee>,
-        /// Owning tier only: the matching release shim, packed as word 3.
-        release: Option<Callee>,
     },
 
     // -- Address projection --
@@ -268,23 +255,12 @@ pub enum InstKind {
 
 impl InstKind {
     /// Returns every callable referenced by this instruction.
-    pub fn callees(&self) -> SmallVec<[(CalleeSite, &Callee); 3]> {
+    pub fn callees(&self) -> SmallVec<[(CalleeSite, &Callee); 1]> {
         let mut callees = SmallVec::new();
         match self {
             InstKind::Call { callee, .. } => callees.push((CalleeSite::Call, callee)),
-            InstKind::ApplyPartial {
-                callee,
-                retain,
-                release,
-                ..
-            } => {
+            InstKind::ApplyPartial { callee, .. } => {
                 callees.push((CalleeSite::ApplyPartialTarget, callee));
-                if let Some(retain) = retain {
-                    callees.push((CalleeSite::ApplyPartialRetain, retain));
-                }
-                if let Some(release) = release {
-                    callees.push((CalleeSite::ApplyPartialRelease, release));
-                }
             },
             _ => {},
         }
@@ -292,23 +268,12 @@ impl InstKind {
     }
 
     /// Returns every callable referenced by this instruction for mutation.
-    pub fn callees_mut(&mut self) -> SmallVec<[(CalleeSite, &mut Callee); 3]> {
+    pub fn callees_mut(&mut self) -> SmallVec<[(CalleeSite, &mut Callee); 1]> {
         let mut callees = SmallVec::new();
         match self {
             InstKind::Call { callee, .. } => callees.push((CalleeSite::Call, callee)),
-            InstKind::ApplyPartial {
-                callee,
-                retain,
-                release,
-                ..
-            } => {
+            InstKind::ApplyPartial { callee, .. } => {
                 callees.push((CalleeSite::ApplyPartialTarget, callee));
-                if let Some(retain) = retain {
-                    callees.push((CalleeSite::ApplyPartialRetain, retain));
-                }
-                if let Some(release) = release {
-                    callees.push((CalleeSite::ApplyPartialRelease, release));
-                }
             },
             _ => {},
         }

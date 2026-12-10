@@ -1,6 +1,6 @@
+pub mod box_member;
 pub mod call;
 pub mod closure;
-pub mod closure_box;
 pub(crate) mod closure_type;
 pub mod control;
 pub(crate) mod erased_view;
@@ -3639,48 +3639,15 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
         captures: Vec<ValueId>,
         result_ty: TyId,
     ) -> ValueId {
-        self.emit_apply_partial_shimmed(callee, captures, result_ty, None)
-    }
-
-    /// `emit_apply_partial` plus the owning tier's type-erased share/release
-    /// pair (`Some` only for a boxed closure — see `lower_closure_expr`).
-    pub fn emit_apply_partial_shimmed(
-        &mut self,
-        callee: Callee,
-        captures: Vec<ValueId>,
-        result_ty: TyId,
-        shims: Option<(Callee, Callee)>,
-    ) -> ValueId {
         let result = self.alloc_value(result_ty, Ownership::Owned);
 
-        // Escape provenance (#174), gated on the closure KIND (plan D5/D7).
-        //
-        // VIEW kinds: the environment holds addresses into THIS frame, so the
-        // closure value cannot outlive it — exactly like a `&local`. Root it at
-        // the join over `Local(cap)` for every capture; a no-capture closure is
-        // a bare function pointer (`Static`, returnable).
-        //
-        // OWNING kinds: the environment is heap-boxed and owns snapshots. A
-        // self-rooted capture (`value(c).root == Local(c)`) is a fresh owned
-        // copy that contributes nothing — filter it out and join only the
-        // survivors, so a closure over pure snapshots is `Static` (returnable)
-        // while one that still carries a frame-derived value stays tainted.
-        // Joining the captures' own `Local(copy_id)` roots instead would never
-        // return: a fresh copy self-roots and `join` can never rank below
-        // `Local`.
-        let owning = matches!(
-            self.ctx.module.ty_arena.get(result_ty),
-            MirTy::FuncThick { kind, .. } if kind.is_boxed()
-        );
-        let roots: Vec<RootProvenance> = if owning {
-            captures
-                .iter()
-                .map(|&c| self.body.value(c).root)
-                .filter(|r| !matches!(r, RootProvenance::Local(l) if captures.contains(l)))
-                .collect()
-        } else {
-            captures.iter().map(|&c| RootProvenance::Local(c)).collect()
-        };
+        // Escape provenance (#174): the environment holds addresses into THIS
+        // frame, so the closure value cannot outlive it — exactly like a
+        // `&local`. Root it at the join over `Local(cap)` for every capture; a
+        // no-capture closure is a bare function pointer (`Static`,
+        // returnable).
+        let roots: Vec<RootProvenance> =
+            captures.iter().map(|&c| RootProvenance::Local(c)).collect();
         match roots.split_first() {
             Some((&first, rest)) => {
                 let convs = self.current_param_convs();
@@ -3693,27 +3660,10 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
         for &v in &captures {
             self.consume(v);
         }
-        // Representation conversion (1), bare → owning (plan D5): a named
-        // function or enum-case constructor used at an `escaping` slot has no
-        // environment, so it widens 2→4 words with a null handle and the
-        // shared NO-OP shim pair. Every boxed closure VALUE must carry a
-        // callable share/release pair — the erased dispatch calls them
-        // unconditionally.
-        let shims = match (shims, owning) {
-            (Some(s), _) => Some(s),
-            (None, true) => Some(crate::body::closure_box::nop_shims(self.ctx)),
-            (None, false) => None,
-        };
-        let (retain, release) = match shims {
-            Some((r, d)) => (Some(r), Some(d)),
-            None => (None, None),
-        };
         self.push_inst(InstKind::ApplyPartial {
             result,
             callee,
             captures,
-            retain,
-            release,
         });
         self.track_owned(result);
         result

@@ -859,16 +859,6 @@ impl<'m> DeepCloneQuery<'m> {
                 }
                 need
             },
-            // The `String`-field route for closures (plan D6, lockstep 8): a
-            // struct holding an `escaping` closure field must get a clone shim
-            // and `type_info.copy = Clone(cloneable_proto)`, so copying the
-            // struct SHARES the environment handle (a retain) instead of
-            // bit-copying it. `is_shared`, NOT `is_boxed`: a `consuming`
-            // closure is NotCopyable, not Cloneable — it makes its container
-            // non-Copyable (`copy_behavior` answers `None`, which the aggregate
-            // fold propagates) instead of giving it a clone shim that has
-            // nothing to clone.
-            MirTy::FuncThick { kind, .. } if kind.is_shared() => CloneNeed::ALWAYS,
             // A tuple has no nominal of its own: a struct whose only
             // non-trivial field is `(String, String)` still needs a clone, and
             // its `CopyValue` is deep-cloned element-wise during expand.
@@ -886,11 +876,10 @@ impl<'m> DeepCloneQuery<'m> {
 }
 
 /// The old shallow rule, kept for user-`clone()` types: any named or
-/// type-param field (or a tuple or shared closure holding one).
+/// type-param field (or a tuple holding one).
 fn ty_has_named_field(arena: &TyArena, ty: TyId) -> bool {
     match arena.get(ty) {
         MirTy::Named { .. } | MirTy::TypeParam(_) => true,
-        MirTy::FuncThick { kind, .. } => kind.is_shared(),
         MirTy::Tuple(elems) => elems.clone().iter().any(|&e| ty_has_named_field(arena, e)),
         _ => false,
     }
@@ -1156,11 +1145,14 @@ mod tests {
     fn enum_shim_arms_return_directly() {
         let mut module = module_with_cloneable();
         let i64_ty = module.ty_arena.i64();
-        let shared = module.ty_arena.intern(MirTy::FuncThick {
-            kind: crate::ty::FnKind::Escaping,
-            params: vec![],
-            ret: i64_ty,
-        });
+        // Stands in for `String`: the front end already decided it clones.
+        let shared = add_struct(&mut module, 11, "Str", &[i64_ty]);
+        module
+            .structs
+            .get_mut(&Entity::from_raw(11))
+            .unwrap()
+            .type_info
+            .copy = CopyBehavior::Clone(Entity::from_raw(11));
         add_enum(&mut module, 10, "E", &[&[i64_ty], &[shared], &[]]);
 
         let mut next_entity = 1000;

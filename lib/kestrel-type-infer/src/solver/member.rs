@@ -615,29 +615,6 @@ pub(super) fn solve_member(
         return SolveResult::Solved;
     }
 
-    // `escaping` closures are Cloneable (docs/design/closures.md §"escaping"),
-    // and `clone()` is the environment's SHARE operation — a retain, not an
-    // independent duplicate. A function type has no nominal entity to resolve
-    // a protocol requirement against, so answer the requirement's shape
-    // (`clone() -> Self`) directly here; MIR lowers it to the same `CopyValue`
-    // an implicit copy emits (`body/call/mod.rs`).
-    // The resolution is the tagged `Cloneable.clone` requirement — MIR keys
-    // the share off it, never off the written name.
-    if let TyKind::Function { kind, .. } = &recv_kind
-        && *kind == kestrel_ast::FnTypeKind::Escaping
-        && is_call
-        && args.is_empty()
-        && let Some(clone) = ctx.resolver.builtin(Builtin::CloneMethod)
-        && ctx
-            .query_ctx
-            .get::<kestrel_ast_builder::Name>(clone)
-            .is_some_and(|n| n.0 == name)
-    {
-        ctx.resolutions.insert(expr, clone);
-        ctx.equal(result, receiver, span);
-        return SolveResult::Solved;
-    }
-
     // Resolve the member via the type resolver.
     // Try instance members first, fall back to static members for type-level calls
     // (e.g., Box.wrap() where wrap is a static method in an extension).

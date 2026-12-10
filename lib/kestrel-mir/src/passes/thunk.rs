@@ -202,10 +202,9 @@ pub fn run_thunk_pass(module: &mut MirModule, next_entity: &mut u32) {
         // param is deliberately TYPE-ERASED — `Pointer[()]` — because the thunk
         // is what an indirect closure call lands on and its signature must be
         // uniform across every closure; the target closure declares the concrete
-        // env it wants (`Pointer[<synthesized env struct>]`, or the box binding's
-        // raw pointer for a boxed closure — see mir-lower `closure.rs` `env_ty`
-        // and `closure_box.rs::unwrap_handle_to_pointer`, both of which always
-        // bottom out in `MirTy::Pointer`). Two different pointees, one machine
+        // env it wants (`Pointer[<synthesized env struct>]` — see mir-lower
+        // `closure.rs` `env_ty`, which always bottoms out in
+        // `MirTy::Pointer`). Two different pointees, one machine
         // word; codegen reinterprets. So the strongest check that is still
         // correct at index 0 is "the target's env param is pointer-shaped".
         //
@@ -415,8 +414,6 @@ mod tests {
                 result: result_val,
                 callee: Callee::direct(target),
                 captures: vec![],
-                retain: None,
-                release: None,
             }));
 
         let unit_val = body.alloc_value(ValueDef::owned(unit_ty));
@@ -507,8 +504,6 @@ mod tests {
                     result: r1,
                     callee: Callee::direct(target),
                     captures: vec![],
-                    retain: None,
-                    release: None,
                 }));
             let r2 = body.alloc_value(ValueDef::owned(thick_ty));
             body.block_mut(entry)
@@ -517,8 +512,6 @@ mod tests {
                     result: r2,
                     callee: Callee::direct(target),
                     captures: vec![],
-                    retain: None,
-                    release: None,
                 }));
 
             let uv = body.alloc_value(ValueDef::owned(unit_ty));

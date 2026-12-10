@@ -1824,19 +1824,9 @@ impl<'a> FlowVerifier<'a> {
                 self.try_consume(*operand, idx);
             },
             InstKind::CoerceFnKind {
-                result,
-                operand,
-                from,
-                to,
+                result, operand, ..
             } => {
-                if matches!(
-                    (from, to),
-                    (crate::FnKind::Escaping, crate::FnKind::Consuming)
-                ) {
-                    self.try_consume(*operand, idx);
-                } else {
-                    self.assert_readable(*operand, idx);
-                }
+                self.assert_readable(*operand, idx);
                 self.define_owned(*result);
             },
 

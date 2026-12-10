@@ -20,10 +20,6 @@ pub struct LowerCtx<'w> {
     pub module: MirModule,
     pub closure_counter: u32,
     synthetic_counter: u32,
-    /// The module-wide no-op retain/release shim used by capture-free
-    /// `escaping` closure values (see `body/closure_box.rs`). Synthesized on
-    /// first use so a module with no escaping closures gains nothing.
-    pub escaping_nop_shim: Option<Entity>,
     /// Existential thunks and table templates built so far.
     pub existentials: crate::existential::ExistentialState,
     /// The environment struct entity of each closure literal that has its
@@ -73,7 +69,6 @@ impl<'w> LowerCtx<'w> {
             module,
             closure_counter: 0,
             synthetic_counter: 0,
-            escaping_nop_shim: None,
             existentials: Default::default(),
             closure_types: Default::default(),
         }

@@ -28,7 +28,7 @@ use kestrel_hecs::Entity;
 use crate::body::OssaBody;
 use crate::callee::Callee;
 use crate::immediate::ImmediateKind;
-use crate::inst::{InstKind, Instruction};
+use crate::inst::InstKind;
 use crate::item::enum_def::EnumDef;
 use crate::item::function::{FunctionDef, FunctionKind, WhereConstraint};
 use crate::item::protocol::ProtocolDef;
@@ -519,17 +519,6 @@ fn monomorphize_body(
                     ..
                 }
             );
-            // `Cloneable.clone()` on an escaping closure: the closure is a
-            // shared handle with no witness function; cloning it is a retain.
-            if let Some(copy) =
-                closure_clone_as_copy(arena, &inst.kind, &subst, witnesses, env.cloneable_protocol)
-            {
-                adapted.push(Instruction {
-                    kind: copy,
-                    span: inst.span.clone(),
-                });
-                continue;
-            }
             substitute_inst(
                 arena,
                 witnesses,
@@ -613,46 +602,6 @@ fn monomorphize_body(
         is_main,
         inline,
     }
-}
-
-/// `x.clone()` dispatched through `Cloneable` at an `escaping` closure type
-/// becomes `copy_value x` (a refcount retain of the shared environment):
-/// closure types conform to `Cloneable` structurally, without a witness.
-fn closure_clone_as_copy(
-    arena: &mut TyArena,
-    kind: &InstKind,
-    subst: &SubstMap,
-    witnesses: &[WitnessDef],
-    cloneable_protocol: Option<Entity>,
-) -> Option<InstKind> {
-    let InstKind::Call {
-        result: Some(result),
-        callee:
-            Callee::Witness {
-                protocol,
-                self_type,
-                ..
-            },
-        args,
-    } = kind
-    else {
-        return None;
-    };
-    // `Cloneable` has exactly one requirement (`clone_shim::clone_witness_key`
-    // relies on the same invariant), so the protocol alone names it.
-    if Some(*protocol) != cloneable_protocol {
-        return None;
-    }
-    let concrete = collect::substitute_and_resolve(arena, witnesses, *self_type, subst);
-    let is_shared_closure = matches!(
-        arena.get(concrete),
-        MirTy::FuncThick { kind, .. } if kind.is_shared()
-    );
-    let receiver = args.first()?;
-    is_shared_closure.then_some(InstKind::CopyValue {
-        result: *result,
-        operand: receiver.value,
-    })
 }
 
 /// The first argument of a resolved witness call whose passing convention
@@ -1350,15 +1299,9 @@ pub(super) fn concrete_copy(
             }
             first_clone.unwrap_or(CopyBehavior::Bitwise)
         },
-        // Explicit arm — the pre-mono `ty_query::copy_behavior` FuncThick arm's
-        // post-mono twin (lockstep 1). Falling into the `_` catch-all below
-        // would silently answer Bitwise for an owning closure and make the two
-        // sides of the mono boundary disagree.
-        MirTy::FuncThick { kind, .. } => match (kind, cloneable_proto) {
-            (crate::ty::FnKind::Consuming, _) => CopyBehavior::None,
-            (crate::ty::FnKind::Escaping, Some(p)) => CopyBehavior::Clone(p),
-            _ => CopyBehavior::Bitwise,
-        },
+        // A frame-view closure owns nothing: bit-copied (lockstep 1 with the
+        // pre-mono `ty_query::copy_behavior`).
+        MirTy::FuncThick { .. } => CopyBehavior::Bitwise,
         _ => CopyBehavior::Bitwise,
     }
 }
@@ -1818,7 +1761,7 @@ mod tests {
     }
 
     #[test]
-    fn monomorphize_apply_partial_rewrites_every_callee() {
+    fn monomorphize_apply_partial_rewrites_its_callee() {
         let mut module = MirModule::new("test");
         let unit = module.ty_arena.unit();
         let i64_ty = module.ty_arena.i64();
@@ -1848,11 +1791,7 @@ mod tests {
         };
 
         let target_entity = entity(2);
-        let retain_entity = entity(3);
-        let release_entity = entity(4);
         module.add_function(generic_stub(target_entity, entity(21), "target"));
-        module.add_function(generic_stub(retain_entity, entity(22), "retain"));
-        module.add_function(generic_stub(release_entity, entity(23), "release"));
 
         let result = ValueId::new(0);
         let maker = FunctionDef {
@@ -1868,16 +1807,6 @@ mod tests {
                     result,
                     callee: Callee::direct_with_args(target_entity, vec![maker_param_ty], None),
                     captures: vec![],
-                    retain: Some(Callee::direct_with_args(
-                        retain_entity,
-                        vec![maker_param_ty],
-                        None,
-                    )),
-                    release: Some(Callee::direct_with_args(
-                        release_entity,
-                        vec![maker_param_ty],
-                        None,
-                    )),
                 })],
                 result,
                 vec![ValueDef::owned(unit)],
@@ -1919,29 +1848,21 @@ mod tests {
             .iter()
             .find(|f| f.source == entity(5))
             .unwrap();
-        let InstKind::ApplyPartial {
-            callee,
-            retain,
-            release,
-            ..
-        } = &maker.body.as_ref().unwrap().blocks[0].insts[0].kind
+        let InstKind::ApplyPartial { callee, .. } =
+            &maker.body.as_ref().unwrap().blocks[0].insts[0].kind
         else {
             panic!("expected ApplyPartial");
         };
         assert!(matches!(callee, Callee::Resolved(_)));
-        assert!(matches!(retain, Some(Callee::Resolved(_))));
-        assert!(matches!(release, Some(Callee::Resolved(_))));
-        for source in [target_entity, retain_entity, release_entity] {
-            assert!(
-                mono.functions
-                    .iter()
-                    .any(|f| f.source == source && f.type_args == vec![i64_ty])
-            );
-        }
+        assert!(
+            mono.functions
+                .iter()
+                .any(|f| f.source == target_entity && f.type_args == vec![i64_ty])
+        );
     }
 
     #[test]
-    fn monomorphize_apply_partial_resolves_every_witness_callee() {
+    fn monomorphize_apply_partial_resolves_its_witness_callee() {
         let mut module = MirModule::new("test");
         let unit = module.ty_arena.unit();
         let i64_ty = module.ty_arena.i64();
@@ -1949,23 +1870,15 @@ mod tests {
         module.add_protocol(ProtocolDef::new(protocol_entity, "ClosureLifecycle"));
 
         let target_key = WitnessMethodKey::new("target", vec![]);
-        let retain_key = WitnessMethodKey::new("retain", vec![]);
-        let release_key = WitnessMethodKey::new("release", vec![]);
         let mut witness = WitnessDef::new(protocol_entity, i64_ty);
-        for (key, function) in [
-            (target_key.clone(), entity(2)),
-            (retain_key.clone(), entity(3)),
-            (release_key.clone(), entity(4)),
-        ] {
-            witness.add_method(WitnessMethodBinding::new(key, function, vec![]));
-        }
+        witness.add_method(WitnessMethodBinding::new(
+            target_key.clone(),
+            entity(2),
+            vec![],
+        ));
         module.add_witness(witness);
 
-        for (function, name) in [
-            (entity(2), "target"),
-            (entity(3), "retain"),
-            (entity(4), "release"),
-        ] {
+        for (function, name) in [(entity(2), "target")] {
             let ret = ValueId::new(0);
             module.add_function(FunctionDef {
                 entity: function,
@@ -2003,8 +1916,6 @@ mod tests {
                     result,
                     callee: witness_callee(target_key),
                     captures: vec![],
-                    retain: Some(witness_callee(retain_key)),
-                    release: Some(witness_callee(release_key)),
                 })],
                 result,
                 vec![ValueDef::owned(unit)],

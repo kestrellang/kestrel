@@ -82,8 +82,7 @@ pub fn compile_inst<'ctx>(
             }
         },
 
-        // Thick-function layouts are prefix-compatible: view kinds are the
-        // first two words of the four-word owning layout.
+        // Both view tiers share the 2-word layout.
         InstKind::CoerceFnKind {
             result, operand, ..
         } => {
@@ -428,10 +427,8 @@ pub fn compile_inst<'ctx>(
             result,
             callee,
             captures,
-            retain,
-            release,
         } => {
-            let val = compile_apply_partial(fc, builder, callee, captures, retain, release)?;
+            let val = compile_apply_partial(fc, builder, callee, captures)?;
             fc.map_value(*result, val);
         },
 
@@ -757,7 +754,7 @@ fn compile_op1<'ctx>(
             mem::load_from_repr(cx, builder, ptr_size, TypeRepr::Scalar(ScalarTy::I64), base)
         },
         // A fat (data, table) value is addressed like a closure value.
-        Op::ClosureWord(i) | Op::FatWord(i) => {
+        Op::FatWord(i) => {
             let base = mem::field_gep(cx, builder, arg.into_pointer_value(), i as u64 * ptr_size);
             mem::load_from_repr(
                 cx,
@@ -1448,40 +1445,12 @@ fn compile_apply_partial<'ctx>(
     builder: &Builder<'ctx>,
     callee: &Callee,
     captures: &[ValueId],
-    retain: &Option<Callee>,
-    release: &Option<Callee>,
 ) -> Result<BasicValueEnum<'ctx>, CodegenError> {
     let cx = fc.ctx.cx;
     let ptr_size = fc.ctx.ptr_size;
     let ptr_scalar = fc.ctx.tc.ptr_scalar;
 
     let func_addr = resolve_func_addr(fc, callee)?;
-
-    // Owning tier (lockstep 9): 4 words, `captures[0]` IS the already-boxed
-    // environment handle (word 1) and the two type-erased shims are words 2/3.
-    // No environment is allocated here.
-    if let (Some(retain), Some(release)) = (retain.as_ref(), release.as_ref()) {
-        let handle = match captures.first() {
-            Some(&h) => fc.resolve_scalar(builder, h),
-            None => mem::null_ptr(cx).into(),
-        };
-        let retain_addr = resolve_func_addr(fc, retain)?;
-        let release_addr = resolve_func_addr(fc, release)?;
-        let thick = fc.alloca(ptr_size * 4, ptr_size);
-        for (i, w) in [
-            func_addr.into(),
-            handle,
-            retain_addr.into(),
-            release_addr.into(),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let dest = mem::field_gep(cx, builder, thick, i as u64 * ptr_size);
-            mem::store_to_repr(cx, builder, ptr_size, TypeRepr::Scalar(ptr_scalar), dest, w);
-        }
-        return Ok(thick.into());
-    }
 
     let mut env_size = 0u64;
     let mut env_align = 1u64;

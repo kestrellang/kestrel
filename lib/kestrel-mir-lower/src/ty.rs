@@ -19,7 +19,7 @@ use crate::context::LowerCtx;
 /// MIR convention. The two enums are structurally identical; this is the
 /// crate boundary where the conversion happens (mir keeps its own enum so
 /// codegen can depend on mir without an ast edge).
-fn to_mir_convention(c: kestrel_ast::ParamConvention) -> ParamConvention {
+pub(crate) fn to_mir_convention(c: kestrel_ast::ParamConvention) -> ParamConvention {
     match c {
         kestrel_ast::ParamConvention::Borrow => ParamConvention::Borrow,
         kestrel_ast::ParamConvention::MutBorrow => ParamConvention::MutBorrow,
@@ -27,15 +27,18 @@ fn to_mir_convention(c: kestrel_ast::ParamConvention) -> ParamConvention {
     }
 }
 
-/// The closure kind rides the type from parse through inference into MIR: the
-/// view tiers (`Normal`/`Mutating`) lower captures as frame addresses, the
-/// owning tiers own their environment. Single mapping point.
+/// The tier of a function-type value: a frame view (`Normal` / `Mutating`),
+/// whose captures are frame addresses. Single mapping point. An erased
+/// closure is a boxed existential, and a literal headed for a `consuming`
+/// holder has its own type, so a `Consuming` function type reaching MIR is an
+/// ICE.
 pub(crate) fn to_mir_fn_kind(k: kestrel_ast::FnTypeKind) -> FnKind {
     match k {
         kestrel_ast::FnTypeKind::Normal => FnKind::Normal,
         kestrel_ast::FnTypeKind::Mutating => FnKind::Mutating,
-        kestrel_ast::FnTypeKind::Consuming => FnKind::Consuming,
-        kestrel_ast::FnTypeKind::Escaping => FnKind::Escaping,
+        kestrel_ast::FnTypeKind::Consuming => {
+            unreachable!("ICE: a `consuming` function type is never a value type")
+        },
         kestrel_ast::FnTypeKind::C => unreachable!("C function types lower to MirTy::FuncC"),
     }
 }

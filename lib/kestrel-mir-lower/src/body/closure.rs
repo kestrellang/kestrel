@@ -4,9 +4,9 @@
 //! kestrel-type-infer/src/captures.rs) — the single source of truth. This
 //! module only *emits* that decision; it does not recompute captures.
 //!
-//! Two capture tiers, selected by the closure type's [`FnKind`]:
+//! Two capture tiers:
 //!
-//! **View tier (`Normal` / `Mutating`)** — the shipped default. EVERY captured
+//! **View tier** — a `FuncThick` value (`Normal` / `Mutating`). EVERY captured
 //! place is captured by ADDRESS: the env field is `Pointer[T]` and holds a
 //! pointer into the enclosing frame. The body binds each capture the way a
 //! `MutBorrow` param is bound, so reads load through the pointer AT EACH USE
@@ -15,30 +15,12 @@
 //! nothing is copied, cloned, moved or dropped, and the closure value stays
 //! frame-bound (E494). See docs/design/closures.md §"How it is captured".
 //!
-//! **Owning tier (`Consuming` / `Escaping`)** — the env struct is BY VALUE
-//! throughout (bit-copy a Copyable capture, `clone()` a Cloneable one, MOVE a
-//! non-Copyable one) and lives on the heap in a box (`closure_box.rs`), so the
-//! value may leave the frame. The two owning kinds differ only in the box and
-//! how the body reaches the environment:
-//! - `Escaping` — the SHARED box. The body borrows the payload in place
-//!   (`sharedMutRef()`) and binds each capture to its FIELD ADDRESS inside the
-//!   shared storage, so state persists across calls and aliases observe it.
-//! - `Consuming` — the UNIQUE box. The ONE call takes the whole environment
-//!   out (`takeValue()`) and DESTRUCTURES it into per-capture @owned locals in
-//!   the body's frame; each is then an ordinary local, which is what lets the
-//!   body move a capture out while the rest drop normally.
-//!
-//! A module with no box binding (a `stdlib: false` fixture) falls back to the
-//! historical stack-env snapshot path further down:
-//! - a **whole local** (`Whole`) — captured by value if *duplicable* (Copyable
-//!   or Cloneable: the env owns a bitwise copy / clone and the source stays
-//!   live, so capturing an `RcBox` bumps its refcount), else by reference (a
-//!   `Pointer[T]` to a stack snapshot, for move-only `not Copyable` types whose
-//!   sole owner is moved into the env);
-//! - a **projected place** (`Place`, e.g. `self.cap`) — always a Copyable,
-//!   read-only field captured by value. Non-Copyable or written places fall
-//!   back to whole-local capture (so behavior never regresses), because the
-//!   by-reference projection of an arbitrary place isn't expressible yet.
+//! **Owning tier** — a literal with its own type (`closure_type.rs`) headed
+//! for an `any` closure or an owning `some` holder. The env struct IS the
+//! value and is BY VALUE throughout (bit-copy a Copyable capture, `clone()` a
+//! Cloneable one, MOVE a non-Copyable one), so it may leave the frame; an
+//! `any` slot boxes it like any other existential payload. The call witness
+//! binds captures per its tier (`bind_concrete_captures`).
 //!
 //! OSSA notes:
 //! - Everything is ValueId, no Place/Operand/Rvalue.
@@ -59,7 +41,7 @@ use kestrel_mir::callee::Callee;
 use kestrel_mir::item::function::{FunctionDef, FunctionKind, ParamDef};
 use kestrel_mir::item::struct_def::{FieldDef, StructDef};
 use kestrel_mir::value::{Ownership, RootProvenance, ValueDef};
-use kestrel_mir::{FieldIdx, FnKind, Immediate, MirTy, Op, ParamConvention, TyId, ValueId};
+use kestrel_mir::{FieldIdx, Immediate, MirTy, Op, ParamConvention, TyId, ValueId};
 use kestrel_type_infer::captures::{CaptureKind, CapturedPlace};
 
 use super::closure_type::CaptureBinding;
@@ -141,13 +123,9 @@ impl OssaBodyCtx<'_, '_> {
         let concrete = self.concrete_closure(expr_id);
 
         // Captures decided post-inference; we only apply copyability here.
-        let owning = match &concrete {
-            Some(c) => c.owned,
-            None => matches!(
-                self.ctx.module.ty_arena.get(closure_ty),
-                MirTy::FuncThick { kind, .. } if kind.is_boxed()
-            ),
-        };
+        // Only a literal with its own type can own its captures; a
+        // `FuncThick` value is always a frame view.
+        let owning = concrete.as_ref().is_some_and(|c| c.owned);
         let slots = self.plan_slots(expr_id, owning);
 
         let closure_idx = self.ctx.closure_counter;
@@ -161,44 +139,32 @@ impl OssaBodyCtx<'_, '_> {
             .unwrap_or_default();
         let closure_name = format!("{}.closure.{}", parent_name, closure_idx);
 
-        // Determine the closure KIND, param types, per-param conventions, and
-        // return type from the closure's function type. A `MutBorrow` param is
-        // bound by-reference. An unresolved type falls back to the view tier
-        // (the default kind) — that is also today's single tier.
-        let shape_ty = match &concrete {
-            Some(c) => crate::ty::lower_resolved_ty(self.ctx, &c.sig),
-            None => closure_ty,
-        };
-        let (fn_kind, param_tys, param_convs, ret_ty) = match self.ctx.module.ty_arena.get(shape_ty)
-        {
-            MirTy::FuncThick { kind, params, ret } => {
-                let tys = params.iter().map(|(ty, _)| *ty).collect::<Vec<_>>();
-                let convs = params.iter().map(|(_, c)| *c).collect::<Vec<_>>();
-                (*kind, tys, convs, *ret)
-            },
-            _ => {
-                let p: Vec<TyId> = params
-                    .iter()
-                    .map(|p| self.resolve_local_type(p.local))
-                    .collect();
-                let convs = vec![ParamConvention::Consuming; p.len()];
-                let unit = self.ctx.module.ty_arena.unit();
-                (FnKind::Normal, p, convs, unit)
+        // Param types, per-param conventions and return type, from the
+        // signature the closure is called as. A `MutBorrow` param is bound
+        // by-reference. An unresolved type falls back to by-value params
+        // returning `()`.
+        let shape = match &concrete {
+            Some(c) => Some(self.concrete_sig_shape(c)),
+            None => match self.ctx.module.ty_arena.get(closure_ty) {
+                MirTy::FuncThick { params, ret, .. } => Some((
+                    params.iter().map(|(ty, _)| *ty).collect(),
+                    params.iter().map(|(_, c)| *c).collect(),
+                    *ret,
+                )),
+                _ => None,
             },
         };
-        // View tier: every capture is an address into this frame.
-        // A concrete closure views the frame unless it owns its captures.
-        let is_view = concrete.as_ref().map_or(fn_kind.is_view(), |c| !c.owned);
-        // Boxed (owning) tier: the env is an OWNED struct moved into a box at
-        // creation; the closure value carries the handle plus the type-erased
-        // retain/release shims. `escaping` boxes into the
-        // `@builtin(.ClosureBox)` binding, `consuming` into
-        // `@builtin(.ConsumingClosureBox)` as `Optional[E]`. A module with no such binding (a
-        // `stdlib: false` test) falls back to the historical stack env —
-        // unsound to return, but the escape check still rejects that, so
-        // nothing silently miscompiles.
-        let boxed = concrete.is_none() && fn_kind.is_boxed();
-        let unique = boxed && !fn_kind.is_shared();
+        let (param_tys, param_convs, ret_ty) = shape.unwrap_or_else(|| {
+            let p: Vec<TyId> = params
+                .iter()
+                .map(|p| self.resolve_local_type(p.local))
+                .collect();
+            let convs = vec![ParamConvention::Consuming; p.len()];
+            (p, convs, self.ctx.module.ty_arena.unit())
+        });
+        // Every capture is an address into this frame, unless the closure is
+        // a literal with its own type that owns its captures.
+        let is_view = !owning;
 
         // Per-slot capture type (whole-local type, or projected place type).
         let slot_tys: Vec<TyId> = slots.iter().map(|s| self.slot_ty(s)).collect();
@@ -233,28 +199,20 @@ impl OssaBodyCtx<'_, '_> {
             let mut env_def = StructDef::new(env_entity, &env_struct_name);
             env_def.type_params = env_tps.clone();
             for (i, &cap_ty) in slot_tys.iter().enumerate() {
-                // View tier: EVERY field is a `Pointer[T]` into the frame.
-                // Boxed tier (both owning kinds): EVERY field is BY VALUE — the
-                // environment owns its snapshots (bit-copy / clone / move per
-                // the D4 owning table) and is destroyed exactly once, by the
-                // shared box's last release, or the consuming box's drop when
-                // the closure was never called.
-                let field_ty = if boxed || concrete.as_ref().is_some_and(|c| c.owned) {
-                    cap_ty
-                } else if is_view || !self.captures_by_value(cap_ty) {
+                // A view field is a `Pointer[T]` into the frame; an owning
+                // one holds its snapshot BY VALUE (bit-copy / clone / move per
+                // the D4 owning table).
+                let field_ty = if is_view {
                     self.ctx.module.ty_arena.pointer(cap_ty)
                 } else {
                     cap_ty
                 };
                 env_def.add_field(FieldDef::new(format!("cap{i}"), field_ty));
             }
-            if boxed || concrete.is_some() {
-                // A boxed environment is MOVE-ONLY: it owns its snapshots
-                // (including moved-in `not Copyable` captures) and is never
-                // duplicated — sharing goes through the box HANDLE, not the
-                // payload. Leaving it `Bitwise` would trip Inv-3b the moment a
-                // non-Copyable capture lands in it, and would license a bitwise
-                // duplicate of an owned environment.
+            if concrete.is_some() {
+                // A concrete closure's environment IS its value: move-only, so
+                // a moved-in `not Copyable` capture never trips Inv-3b and an
+                // owned environment is never bit-duplicated.
                 env_def.type_info.copy = kestrel_mir::CopyBehavior::None;
             }
             let entity = env_def.entity;
@@ -303,17 +261,9 @@ impl OssaBodyCtx<'_, '_> {
                 .collect();
             self.ctx.module.ty_arena.named(env_entity, env_type_args)
         });
-        // Resolved once and reused for the body prologue, the creation site and
-        // the shims, so all three agree on the same binding instantiation.
-        let binding = match (boxed, env_named_ty) {
-            (true, Some(env_named)) if unique => self.resolve_consuming_box_binding(env_named),
-            (true, Some(env_named)) => self.resolve_box_binding(env_named),
-            _ => None,
-        };
-        let env_ty = match (&binding, env_named_ty) {
-            (Some(b), _) => b.raw_ty,
-            (None, Some(named)) => self.ctx.module.ty_arena.pointer(named),
-            (None, None) => {
+        let env_ty = match env_named_ty {
+            Some(named) => self.ctx.module.ty_arena.pointer(named),
+            None => {
                 let unit = self.ctx.module.ty_arena.unit();
                 self.ctx.module.ty_arena.pointer(unit)
             },
@@ -508,136 +458,54 @@ impl OssaBodyCtx<'_, '_> {
             }
         }
 
-        // Materialize captured slots from the env struct.
-        //
-        // By-value captures (duplicable: Copyable or Cloneable): env field is T
-        // — extract the value directly (copy/clone of the @guaranteed field).
-        // By-ref captures (move-only whole locals): env field is Pointer[T] —
-        // extract the pointer, then load through it to get the T value.
-        // BOXED TIER: the env param is the box handle's raw word. Project the
-        // payload IN PLACE through the binding's `sharedMutRef()` (borrow,
-        // never consume — one call must not release a multi-call environment)
-        // and bind each capture to its FIELD ADDRESS inside the shared
-        // storage. That is the reference semantics `escaping` marks: writes
-        // persist across calls and every alias observes them.
-        if let (Some(b), Some(env_named), true) = (&binding, env_named_ty, unique) {
-            // UNIQUE (`consuming`) TIER: the ONE call owns the environment.
-            // Move it out of the box and DESTRUCTURE it into per-capture @owned
-            // locals in THIS frame — that is what makes the body "the one place
-            // allowed to move captures out": each slot is now an ordinary local
-            // with its own move/drop state, so moving one out and dropping the
-            // rest is the existing partial-move machinery, not a special case.
-            // The box (now holding `.None`) is freed by the value's release shim.
-            let binding = b;
-            let env = self.emit_consuming_take(binding, env_val, env_named);
-            let fields = self.emit_destructure_struct(env, &slot_tys);
-            for (i, slot) in slots.iter().enumerate() {
-                // Each capture lives in a frame slot (like a `var`), so writes
-                // inside the body persist and the slot's drop tracking
-                // releases whatever was not moved out.
-                let ty = slot_tys[i];
-                let addr = self.emit_uninit(ty);
-                self.emit_store_init(addr, fields[i]);
-                let flag = self.maybe_alloc_var_flag(ty);
-                match slot {
-                    CaptureSlot::Whole(root) => {
-                        self.local_map.insert(*root, LocalBinding::Var(addr));
-                        self.track_var(addr, ty, Some(*root), flag);
-                    },
-                    CaptureSlot::Place(cp) => {
-                        self.place_capture_map
-                            .insert(cp.key.clone(), PlaceCapture::Addr(addr));
-                        self.track_var(addr, ty, None, flag);
-                    },
-                }
-            }
-        } else if let (Some(b), Some(env_named)) = (&binding, env_named_ty) {
-            let binding = b;
-            let payload_ptr = self.emit_box_payload_ptr(binding, env_val, env_named);
-            for (i, slot) in slots.iter().enumerate() {
-                let addr = self.emit_field_addr(payload_ptr, env_named, FieldIdx::new(i));
-                match slot {
-                    CaptureSlot::Whole(root) => {
-                        self.local_map.insert(*root, LocalBinding::Var(addr));
-                    },
-                    CaptureSlot::Place(cp) => {
-                        self.place_capture_map
-                            .insert(cp.key.clone(), PlaceCapture::Addr(addr));
-                    },
-                }
-            }
-        } else if env_struct_entity.is_some() && concrete.is_none() {
+        // Bind each capture from the env struct: every field is a
+        // `Pointer[T]` into the creating frame.
+        if env_struct_entity.is_some() && concrete.is_none() {
             let env_struct_ty = match self.ctx.module.ty_arena.get(env_ty) {
                 MirTy::Pointer(inner) => *inner,
                 _ => unreachable!("env_ty must be Pointer[EnvStruct]"),
             };
 
             // Borrow the env struct *in place* through the env pointer for
-            // multi-field extraction. We must not load it by value and destroy
-            // it: a by-value capture stores an @owned (cloned) field in the env,
-            // and destroying a per-call snapshot of the env would drop that
-            // field on every call, under-counting the refcount. Each extract
-            // from the borrow is @guaranteed; we copy/clone to get @owned.
+            // multi-field extraction; each extract from the borrow is
+            // @guaranteed, and a `Pointer[T]` field copies bitwise.
             let env_borrow = self.emit_begin_borrow_addr(env_val, env_struct_ty);
 
             for (i, slot) in slots.iter().enumerate() {
                 let cap_ty = slot_tys[i];
-                let is_ref_capture = is_view || !self.captures_by_value(cap_ty);
-                let field_ty = if is_ref_capture {
-                    self.ctx.module.ty_arena.pointer(cap_ty)
-                } else {
-                    cap_ty
-                };
+                let ptr_ty = self.ctx.module.ty_arena.pointer(cap_ty);
+                let field_val = self.emit_struct_extract(env_borrow, FieldIdx::new(i), ptr_ty);
+                let addr = self.emit_copy_value(field_val);
 
-                // Extract from borrow → @guaranteed, then copy → @owned
-                // (a `Pointer[T]` field copies bitwise — no clone, no move).
-                let field_val = self.emit_struct_extract(env_borrow, FieldIdx::new(i), field_ty);
-                let owned_field = self.emit_copy_value(field_val);
-
-                // VIEW TIER: bind the frame ADDRESS, exactly like a MutBorrow
-                // param — every read loads through it at its use site and every
-                // write stores back. The old eager `emit_load` prologue took a
-                // per-call snapshot, which could not observe a write that
-                // happened after the call started (reentrancy) or between calls.
                 // Protocol-`Self` keeps its borrow-alias binding: its abstract
-                // type has no loadable/copyable representation here.
-                if is_view && !self.is_protocol_self(cap_ty) {
+                // type has no loadable/copyable representation here, and
+                // load-and-own would drop the aliased receiver.
+                if self.is_protocol_self(cap_ty) {
+                    let value = self.emit_begin_borrow_addr(addr, cap_ty);
                     match slot {
                         CaptureSlot::Whole(root) => {
-                            self.local_map.insert(*root, LocalBinding::Var(owned_field));
-                            self.view_captured_locals.insert(*root);
+                            self.local_map.insert(*root, LocalBinding::Ssa(value));
                         },
                         CaptureSlot::Place(cp) => {
                             self.place_capture_map
-                                .insert(cp.key.clone(), PlaceCapture::Addr(owned_field));
+                                .insert(cp.key.clone(), PlaceCapture::Value(value));
                         },
                     }
                     continue;
                 }
 
-                let value = if is_ref_capture {
-                    if self.is_protocol_self(cap_ty) {
-                        // Borrow-alias capture (non-escaping protocol `Self`):
-                        // borrow through the env pointer; never load-and-own,
-                        // which would drop the aliased receiver and desync the
-                        // conformer's refcount.
-                        self.emit_begin_borrow_addr(owned_field, cap_ty)
-                    } else {
-                        let loaded = self.emit_load(owned_field, cap_ty);
-                        self.emit_destroy_value(owned_field);
-                        loaded
-                    }
-                } else {
-                    owned_field
-                };
-
+                // Bind the frame ADDRESS, exactly like a MutBorrow param:
+                // every read loads through it at its use site and every write
+                // stores back, so a write made after the call started
+                // (reentrancy) or between calls is observed.
                 match slot {
                     CaptureSlot::Whole(root) => {
-                        self.local_map.insert(*root, LocalBinding::Ssa(value));
+                        self.local_map.insert(*root, LocalBinding::Var(addr));
+                        self.view_captured_locals.insert(*root);
                     },
                     CaptureSlot::Place(cp) => {
                         self.place_capture_map
-                            .insert(cp.key.clone(), PlaceCapture::Value(value));
+                            .insert(cp.key.clone(), PlaceCapture::Addr(addr));
                     },
                 }
             }
@@ -690,10 +558,8 @@ impl OssaBodyCtx<'_, '_> {
         for (i, slot) in slots.iter().enumerate() {
             let cap = if is_view {
                 self.materialize_view_capture(slot, slot_tys[i])
-            } else if boxed || concrete.is_some() {
-                self.materialize_owning_capture(slot, slot_tys[i])
             } else {
-                self.materialize_capture(slot, slot_tys[i])
+                self.materialize_owning_capture(slot, slot_tys[i])
             };
             captures.push(cap);
         }
@@ -729,65 +595,7 @@ impl OssaBodyCtx<'_, '_> {
             return env;
         }
 
-        if !boxed {
-            return self.emit_apply_partial(callee, captures, closure_ty);
-        }
-
-        // BOXED TIER creation: build the owned environment, move it into the
-        // shared box and hand the raw handle word to `ApplyPartial` as word 1.
-        // A capture-free escaping value never allocates: null handle, shared
-        // no-op shims.
-        let (handle, shims) = match (&binding, env_named_ty) {
-            (Some(b), Some(env_named)) => {
-                let fields: Vec<(FieldIdx, ValueId)> = captures
-                    .iter()
-                    .enumerate()
-                    .map(|(i, &v)| (FieldIdx::new(i), v))
-                    .collect();
-                let env = self.emit_struct(env_named, fields);
-                // A consuming box holds `.Some(env)` until its one call.
-                let env = if unique {
-                    self.emit_once_payload(b, env)
-                } else {
-                    env
-                };
-                let handle = self.emit_box_env(b, env);
-                let type_params = self
-                    .ctx
-                    .module
-                    .functions
-                    .get(&self.func_entity)
-                    .map(|f| f.type_params.clone())
-                    .unwrap_or_default();
-                let shims = if unique {
-                    super::closure_box::synthesize_consuming_env_shims(
-                        self.ctx,
-                        b,
-                        &closure_name,
-                        type_params,
-                        type_args,
-                    )
-                } else {
-                    super::closure_box::synthesize_env_shims(
-                        self.ctx,
-                        b,
-                        env_named,
-                        &closure_name,
-                        type_params,
-                        type_args,
-                    )
-                };
-                (vec![handle], shims)
-            },
-            // No captures (or no binding): the environment is nothing at all.
-            _ => {
-                for &c in &captures {
-                    self.emit_destroy_value(c);
-                }
-                (Vec::new(), super::closure_box::nop_shims(self.ctx))
-            },
-        };
-        self.emit_apply_partial_shimmed(callee, handle, closure_ty, Some(shims))
+        self.emit_apply_partial(callee, captures, closure_ty)
     }
 
     // === Capture planning ===
