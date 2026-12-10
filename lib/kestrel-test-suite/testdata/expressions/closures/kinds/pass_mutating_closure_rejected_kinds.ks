@@ -9,9 +9,9 @@ module Test
 
 func takesNormal(f: () -> lang.i64) -> lang.i64 { f() }
 
-func takesConsuming(consuming f: consuming () -> lang.i64) -> lang.i64 { f() }
+func takesConsuming(consuming f: any consuming () -> lang.i64) -> lang.i64 { f() }
 
-func takesEscaping(f: escaping () -> lang.i64) -> lang.i64 { f() }
+func takesEscaping(f: any () -> lang.i64) -> lang.i64 { f() }
 
 // mutating -> normal: exclusive-call values do not weaken to shared calls.
 func mutatingToNormal() -> lang.i64 {

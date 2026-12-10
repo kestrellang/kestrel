@@ -17,6 +17,6 @@ struct Res: not Copyable {
 
 func test() -> lang.i64 {
     let r = Res(id: 7);
-    let g: escaping () -> lang.i64 = { r.value() };   // moves `r` into the environment
+    let g: any () -> lang.i64 = { r.value() };   // moves `r` into the environment
     r.id // ERROR(E500)
 }

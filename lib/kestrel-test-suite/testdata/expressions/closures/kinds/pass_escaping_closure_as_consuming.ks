@@ -11,12 +11,12 @@ module Test
 
 import std.numeric.(Int64)
 
-func makeCounter(start: Int64) -> escaping () -> Int64 {
+func makeCounter(start: Int64) -> any () -> Int64 {
     var count = start;
     { count = count + 1; count }
 }
 
-func runOnce(consuming f: consuming () -> Int64) -> Int64 { f() }
+func runOnce(consuming f: any consuming () -> Int64) -> Int64 { f() }
 
 @main
 func main() -> lang.i64 {

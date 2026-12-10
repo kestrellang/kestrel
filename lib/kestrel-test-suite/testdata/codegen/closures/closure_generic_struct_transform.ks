@@ -4,7 +4,7 @@
 module Test
 
 struct Transform[T, U] {
-    let transform: escaping (T) -> U
+    let transform: any (T) -> U
 }
 
 @main

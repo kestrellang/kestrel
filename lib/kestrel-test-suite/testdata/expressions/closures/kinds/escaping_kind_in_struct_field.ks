@@ -11,13 +11,13 @@ module Test
 
 import std.numeric.(Int64)
 
-func makeCounter(start: Int64) -> escaping () -> Int64 {
+func makeCounter(start: Int64) -> any () -> Int64 {
     var count = start;
     { count = count + 1; count }
 }
 
 struct Button {
-    let onClick: escaping () -> Int64
+    let onClick: any () -> Int64
 }
 
 @main

@@ -350,7 +350,8 @@ pub enum InferError {
 pub fn describe_fn_kind(kind: kestrel_ast::FnTypeKind) -> String {
     match kind {
         kestrel_ast::FnTypeKind::Normal => "a normal closure".into(),
-        kestrel_ast::FnTypeKind::Escaping => "an 'escaping' closure".into(),
+        kestrel_ast::FnTypeKind::Escaping => "an 'any' closure".into(),
+        kestrel_ast::FnTypeKind::Consuming => "an 'any consuming' closure".into(),
         kestrel_ast::FnTypeKind::C => "a C function".into(),
         // `keyword()` is the single source of truth for the spelling.
         other => format!("a '{}' closure", other.keyword().unwrap_or("")),
@@ -378,12 +379,12 @@ fn kind_mismatch_note(
     match (actual, expected) {
         // Frame views are not owned environments and cannot leave the frame.
         (Normal | Mutating, Consuming) => {
-            "a frame-view closure does not own its captures; a 'consuming' slot needs an owned \
-             environment"
+            "a frame-view closure does not own its captures; an 'any consuming' slot needs an \
+             owned environment"
                 .into()
         },
         (Normal | Mutating, Escaping) => {
-            "a frame-view closure is frame-bound and can never flow into an 'escaping' slot".into()
+            "a frame-view closure is frame-bound and can never be boxed into an 'any' slot".into()
         },
         // Exclusive-call values do not weaken to shared calls.
         (Mutating, Normal) => {
@@ -393,14 +394,13 @@ fn kind_mismatch_note(
         },
         // One-shot values fit nothing else.
         (Consuming, _) => {
-            "a 'consuming' closure runs exactly once and is uniquely owned; it fits only a \
-             'consuming' slot"
+            "an 'any consuming' closure runs exactly once and is uniquely owned; it fits only an \
+             'any consuming' slot"
                 .into()
         },
         // Shared handles are not exclusive.
         (Escaping, Mutating) => {
-            "an 'escaping' closure is shared (aliases may exist), so its calls are not exclusive"
-                .into()
+            "an 'any' closure is shared (aliases may exist), so its calls are not exclusive".into()
         },
         // Only a named `@export(.C)` / `@extern(.C)` function has a C address.
         (_, C) => "a closure has no C address; name an '@export(.C)' function instead".into(),

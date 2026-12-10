@@ -194,7 +194,7 @@ extend Iterator {
     /// [1, 2, 3].iter().map { it * 2 }.collect();         // [2, 4, 6]
     /// ["hi", "yo"].iter().map { it.count }.collect();    // [2, 2]
     /// ```
-    public consuming func map[U](consuming as transform: escaping (Item) -> U) -> MapIterator[Self, U] {
+    public consuming func map[U](consuming as transform: any (Item) -> U) -> MapIterator[Self, U] {
         MapIterator(inner: self, as: transform)
     }
 
@@ -206,7 +206,7 @@ extend Iterator {
     /// ```
     /// [1, 2, 3, 4, 5].iter().filter { it % 2 == 0 }.collect();   // [2, 4]
     /// ```
-    public consuming func filter(consuming where predicate: escaping (Item) -> Bool) -> FilterIterator[Self] {
+    public consuming func filter(consuming where predicate: any (Item) -> Bool) -> FilterIterator[Self] {
         FilterIterator(inner: self, where: predicate)
     }
 
@@ -221,7 +221,7 @@ extend Iterator {
     ///     .filterMap { Int64.parse(it) }
     ///     .collect();   // [1, 3]
     /// ```
-    public consuming func filterMap[U](consuming as transform: escaping (Item) -> U?) -> FilterMapIterator[Self, U] {
+    public consuming func filterMap[U](consuming as transform: any (Item) -> U?) -> FilterMapIterator[Self, U] {
         FilterMapIterator(inner: self, as: transform)
     }
 
@@ -269,7 +269,7 @@ extend Iterator {
     ///     .flatMap { if it % 2 == 0 { [it, it].iter() } else { [].iter() } }
     ///     .collect();   // [2, 2]
     /// ```
-    public consuming func flatMap[U](consuming as transform: escaping (Item) -> U) -> FlatMapIterator[Self, U] where U: Iterator, U: not Copyable {
+    public consuming func flatMap[U](consuming as transform: any (Item) -> U) -> FlatMapIterator[Self, U] where U: Iterator, U: not Copyable {
         FlatMapIterator(inner: self, as: transform)
     }
 
@@ -285,7 +285,7 @@ extend Iterator {
     ///     .scan(from: 0) { (acc, x) in acc + x }
     ///     .collect();   // [1, 3, 6, 10]
     /// ```
-    public consuming func scan[Acc](consuming from initial: Acc, consuming by combine: escaping (Acc, Item) -> Acc) -> ScanIterator[Self, Acc] where Acc: Copyable {
+    public consuming func scan[Acc](consuming from initial: Acc, consuming by combine: any (Acc, Item) -> Acc) -> ScanIterator[Self, Acc] where Acc: Copyable {
         ScanIterator(inner: self, from: initial, by: combine)
     }
 }
@@ -320,7 +320,7 @@ extend Iterator {
     ///     .takeWhile { it < 4 }
     ///     .collect();   // [1, 2, 3]
     /// ```
-    public consuming func takeWhile(consuming where predicate: escaping (Item) -> Bool) -> TakeWhileIterator[Self] {
+    public consuming func takeWhile(consuming where predicate: any (Item) -> Bool) -> TakeWhileIterator[Self] {
         TakeWhileIterator(inner: self, where: predicate)
     }
 
@@ -347,7 +347,7 @@ extend Iterator {
     ///     .skipWhile { it < 3 }
     ///     .collect();   // [3, 4, 1, 2]
     /// ```
-    public consuming func skipWhile(consuming where predicate: escaping (Item) -> Bool) -> SkipWhileIterator[Self] {
+    public consuming func skipWhile(consuming where predicate: any (Item) -> Bool) -> SkipWhileIterator[Self] {
         SkipWhileIterator(inner: self, where: predicate)
     }
 }
@@ -431,7 +431,7 @@ extend Iterator {
     ///     .inspect { print("after filter: \(it)") }
     ///     .collect();
     /// ```
-    public consuming func inspect(consuming inspector: escaping (Item) -> ()) -> InspectIterator[Self] {
+    public consuming func inspect(consuming inspector: any (Item) -> ()) -> InspectIterator[Self] {
         InspectIterator(inner: self, inspector: inspector)
     }
 
@@ -484,7 +484,7 @@ extend Iterator {
     ///     .intersperseWith { counter += 1; counter * 10 }
     ///     .collect();   // [1, 10, 2, 20, 3]
     /// ```
-    public consuming func intersperseWith(consuming with separator: escaping () -> Item) -> IntersperseWithIterator[Self] {
+    public consuming func intersperseWith(consuming with separator: any () -> Item) -> IntersperseWithIterator[Self] {
         IntersperseWithIterator(inner: self, with: separator)
     }
 }

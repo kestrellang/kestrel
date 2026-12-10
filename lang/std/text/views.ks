@@ -2511,7 +2511,7 @@ public struct SplitWhereViewIterator: Iterator, Cloneable {
     type Item = &StringSlice
 
     let slice: &StringSlice
-    fileprivate var predicate: escaping (Char) -> Bool
+    fileprivate var predicate: any (Char) -> Bool
     // Re-read on every access: the string may have changed since.
     fileprivate var sourcePtr: Pointer[UInt8] { self.slice._rawPtr() }
     fileprivate var sourceLen: Int64 { self.slice._len }
@@ -2567,7 +2567,7 @@ public struct SplitWhereView: Iterable, Cloneable {
     type TargetIterator = SplitWhereViewIterator
 
     let slice: &StringSlice
-    var predicate: escaping (Char) -> Bool
+    var predicate: any (Char) -> Bool
 
     public func clone() -> SplitWhereView {
         SplitWhereView(slice: self.slice, predicate: self.predicate)

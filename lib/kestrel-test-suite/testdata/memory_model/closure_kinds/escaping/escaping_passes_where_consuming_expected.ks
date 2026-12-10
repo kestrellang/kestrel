@@ -10,9 +10,9 @@ module Test
 
 import std.numeric.Int64
 
-func runOnce(consuming f: consuming () -> Int64) -> Int64 { f() }
+func runOnce(consuming f: any consuming () -> Int64) -> Int64 { f() }
 
-func makeCounter(start: Int64) -> escaping () -> Int64 {
+func makeCounter(start: Int64) -> any () -> Int64 {
     var count = start;
     { () in count = count + 1; count }
 }

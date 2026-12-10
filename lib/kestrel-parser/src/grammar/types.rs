@@ -4,6 +4,7 @@
 //! Ty        = '&' 'mutating'? Ty                      // TyRef / TyMutRef
 //!           | base ('?' | '??' | 'throws' Ty)*        // TyOptional / TyResult
 //! base      = 'some' bound ('and' bound)* ('and' 'not' bound)?   // TySome
+//!           | 'any' fnKind? '(' elems ')' '->' Ty     // TyFunction, erased closure
 //!           | 'any' ('[' Ty ']')? bound ('and' bound)*           // TyAny; `any` is contextual
 //!           | '!'                                     // TyNever
 //!           | '_'                                     // TyInferred
@@ -12,7 +13,9 @@
 //!           | '(' elems ')' ('->' Ty)?                // TyUnit / grouping / TyTuple / TyFunction
 //!           | '[' Ty (':' Ty)? ']'                    // TyArray / TyDictionary
 //!           | Path TypeArgumentList?                  // TyPath
-//! kind      = 'mutating' | 'consuming' | 'escaping'   // `escaping` is contextual
+//! kind      = 'mutating' | 'consuming'                // bare `consuming` is E813
+//! fnKind    = 'mutating' | 'consuming'
+//! (`escaping (…) -> R` still parses, reported as E812 so old code gets a fix)
 //! typeArg   = Ty | ident '=' Ty                       // TypeArgBinding: `Item = Int64`
 //! elem      = 'mutating'? Ty                          // per-param convention
 //! ```
@@ -122,6 +125,7 @@ fn base_ty(p: &mut Parser<'_>) -> Option<CompletedMarker> {
         Some(K::Underscore) => Some(leaf(p, K::TyInferred, K::Underscore)),
         Some(K::Mutating | K::Consuming) if at_kinded_fn(p) => Some(kinded_fn(p)),
         Some(K::Identifier) if p.nth_text(0) == "escaping" && at_kinded_fn(p) => Some(kinded_fn(p)),
+        Some(K::Identifier) if at_any_fn(p) => Some(any_fn(p)),
         Some(K::Identifier) if at_any_type(p) => Some(any_type(p)),
         Some(K::LParen) => paren_type(p),
         Some(K::At) => Some(c_fn(p)),
@@ -157,14 +161,30 @@ fn at_fn_parens(p: &Parser<'_>) -> bool {
     matching_close(p, open).is_some_and(|close| p.kind_at(close + 1) == Some(K::Arrow))
 }
 
-/// `mutating (T) -> R` / `consuming (…) -> R` / `escaping (…) -> R`.
+/// `mutating (T) -> R`, or one of the two removed spellings, which still
+/// parse whole so the error can name the replacement: `escaping (…) -> R`
+/// (E812, now `any`) and a bare `consuming (…) -> R` (E813, which needs a
+/// `some` or `any` holder because a one-shot closure cannot be a view).
 fn kinded_fn(p: &mut Parser<'_>) -> CompletedMarker {
     let m = p.start();
     let f = p.start();
+    let range = p.error_range();
     if p.at(K::Identifier) {
         // contextual `escaping` stays an Identifier token
+        p.push_error(SyntaxError::new(
+            codes::REMOVED_ESCAPING_KIND,
+            "the 'escaping' closure kind was removed; write 'any (…) -> …' for a boxed closure",
+            range,
+        ));
         p.bump(K::Identifier);
     } else {
+        if p.at(K::Consuming) {
+            p.push_error(SyntaxError::new(
+                codes::CONSUMING_FN_NEEDS_HOLDER,
+                "a consuming closure cannot be a view; write 'any consuming (…) -> …' to box it",
+                range,
+            ));
+        }
         p.bump_any();
     }
     fn_params(p);
@@ -364,6 +384,44 @@ fn type_argument_list_in(p: &mut Parser<'_>, allow_bindings: bool) {
         ty(p).is_some()
     });
     m.complete(p, K::TypeArgumentList);
+}
+
+/// `any (…) ->`, `any mutating (…) ->` or `any consuming (…) ->` at the
+/// cursor: an erased closure type.
+fn at_any_fn(p: &Parser<'_>) -> bool {
+    if p.nth_text(0) != "any" {
+        return false;
+    }
+    let open = match p.kind_at(p.token_pos() + 1) {
+        Some(K::LParen) => p.token_pos() + 1,
+        Some(K::Mutating | K::Consuming) if p.nth_at(2, K::LParen) => p.token_pos() + 2,
+        _ => return false,
+    };
+    matching_close(p, open).is_some_and(|close| p.kind_at(close + 1) == Some(K::Arrow))
+}
+
+/// `any mutating? consuming? (…) -> R`: a `TyFunction` whose kind tokens are
+/// the contextual `any` and the optional calling keyword.
+fn any_fn(p: &mut Parser<'_>) -> CompletedMarker {
+    let m = p.start();
+    let f = p.start();
+    p.bump(K::Identifier);
+    if !p.eat(K::Consuming) && p.at(K::Mutating) {
+        // TODO(closure-types PR 4): `any mutating` lands with the move of
+        // erased closures onto the existential path.
+        let range = p.error_range();
+        p.push_error(SyntaxError::new(
+            codes::UNEXPECTED_TOKEN,
+            "'any mutating' closures are not supported yet",
+            range,
+        ));
+        p.bump(K::Mutating);
+    }
+    fn_params(p);
+    p.expect(K::Arrow);
+    ty(p);
+    f.complete(p, K::TyFunction);
+    m.complete(p, K::Ty)
 }
 
 /// Contextual `any` at the cursor: `any` followed by a bound, or by a

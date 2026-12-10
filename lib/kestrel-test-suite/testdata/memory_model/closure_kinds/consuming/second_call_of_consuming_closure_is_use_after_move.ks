@@ -9,7 +9,7 @@ module Test
 
 import std.numeric.Int64
 
-func runTwice(consuming f: consuming () -> Int64) -> Int64 {
+func runTwice(consuming f: any consuming () -> Int64) -> Int64 {
     let a = f();
     let b = f(); // ERROR(E500)
     a + b

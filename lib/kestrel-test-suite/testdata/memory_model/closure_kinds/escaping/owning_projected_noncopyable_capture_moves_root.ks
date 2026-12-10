@@ -20,7 +20,7 @@ struct Holder: not Copyable {
 
 func test() -> lang.i64 {
     let h = Holder(resource: Res(id: 7));
-    let g: escaping () -> lang.i64 = { h.resource.value() };
+    let g: any () -> lang.i64 = { h.resource.value() };
     let _ = g;
     h.resource.value() // ERROR: use of moved value 'h.resource'
 }

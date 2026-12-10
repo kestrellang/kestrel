@@ -13,7 +13,7 @@ import std.numeric.Int64
 @main
 func main() -> lang.i64 {
     var x = 10;
-    let g: escaping () -> Int64 = { x };
+    let g: any () -> Int64 = { x };
     x = 20;
     if g() != 10 { return 1 }   // snapshot taken at creation, not a live view
     if x != 20 { return 2 }     // the source variable is untouched by the capture

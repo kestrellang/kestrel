@@ -25,15 +25,15 @@ struct Res: not Copyable {
     }
 }
 
-func run(consuming f: consuming () -> Res) -> Int64 {
+func run(consuming f: any consuming () -> Res) -> Int64 {
     let r = f();
     let id = r.id;
     id
 }
 
-func runInt(consuming f: consuming () -> Int64) -> Int64 { f() }
+func runInt(consuming f: any consuming () -> Int64) -> Int64 { f() }
 
-func counter(n: Int64) -> escaping () -> Int64 {
+func counter(n: Int64) -> any () -> Int64 {
     { () in n }
 }
 
@@ -41,7 +41,7 @@ func counter(n: Int64) -> escaping () -> Int64 {
 func callThenDrop() {
     let a = Res(id: 4);
     let b = Res(id: 5);
-    let f: consuming () -> () = { () in let _ = a.peek(); let _ = b.peek(); };
+    let f: any consuming () -> () = { () in let _ = a.peek(); let _ = b.peek(); };
     f();
 }
 

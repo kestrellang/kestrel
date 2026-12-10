@@ -3,7 +3,7 @@
 module Main
 
 // The returned closure owns its running total; each call adds to it.
-func foo(start: Float64) -> escaping (Float64) -> Float64 {
+func foo(start: Float64) -> any (Float64) -> Float64 {
     var sum = start;
     { (n: Float64) in
         sum = sum + n;

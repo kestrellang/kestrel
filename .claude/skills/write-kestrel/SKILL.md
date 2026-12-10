@@ -224,8 +224,8 @@ type asks for.
 ```kestrel
 (Int64) -> Int64             // normal (default) — read-only VIEWS of the frame
 mutating (Int64) -> ()       // &mutating views — assignments write back to the caller
-consuming () -> File         // owns its captures; called exactly once; may move them out
-escaping () -> Int64         // owns snapshots in a shared heap env; may outlive the frame
+any consuming () -> File         // owns its captures; called exactly once; may move them out
+any () -> Int64         // owns snapshots in a shared heap env; may outlive the frame
 ```
 
 | kind | captures | callable | copy class | can leave frame |
@@ -233,31 +233,31 @@ escaping () -> Int64         // owns snapshots in a shared heap env; may outlive
 | normal | views (see later writes) | many times, from `let` | Copyable | no (E494) |
 | `mutating` | `&mutating` views | many times, needs `var` | `not Copyable` | no |
 | `consuming` | owned; body may move them **out** | exactly once | `not Copyable` | yes |
-| `escaping` | owned snapshots, **shared** | many times, from `let` | Cloneable (clone = retain) | yes |
+| `any` | owned snapshots, **shared** | many times, from `let` | Cloneable (clone = retain) | yes |
 
 Which to reach for: **normal** for predicates/transforms/visitors — the default and ~86% of
 the stdlib; **`mutating`** when the callback writes back into caller variables (`forEach`);
-**`escaping`** when the callee stores or returns the callback (lazy adapters, struct fields);
+**`any`** when the callee stores or returns the callback (lazy adapters, struct fields);
 **`consuming`** for a one-shot hand-off that transfers a resource.
 
 A kind goes anywhere a function type goes — params, return types, `let` annotations, struct
-fields, protocol requirements, type aliases. `escaping` is a contextual keyword (still usable
+fields, protocol requirements, type aliases. `any` is a contextual keyword (still usable
 as an identifier); `mutating`/`consuming` are reserved.
 
 ```kestrel
 func each(mutating action: mutating (Int64) -> ()) { }        // kind + matching access mode
-func store(consuming f: escaping () -> Int64) -> Holder { }
-func makeCounter(start: Int64) -> escaping () -> Int64 {
+func store(consuming f: any () -> Int64) -> Holder { }
+func makeCounter(start: Int64) -> any () -> Int64 {
     var count = start;
-    { count = count + 1; count }                               // literal built as escaping
+    { count = count + 1; count }                               // literal built as `any`
 }
-struct Button { let onClick: escaping () -> Int64 }            // storable long-term
+struct Button { let onClick: any () -> Int64 }            // storable long-term
 let b2 = b; (b2.onClick)();                                    // shares one environment
 ```
 
 ### Capture Semantics per Kind
 
-Normal/`mutating` capture **views** — later writes are visible. `escaping`/`consuming`
+Normal/`mutating` capture **views** — later writes are visible. `any`/`consuming`
 capture **owned snapshots** at creation (bit-copy Copyable, `clone()` Cloneable, **move**
 non-Copyable → source dead, E500 on later use).
 
@@ -268,29 +268,29 @@ x = 20;
 f()                                        // 20  — NOT a snapshot
 
 var y = 10;
-let g: escaping () -> Int64 = { y };      // snapshot of 10
+let g: any () -> Int64 = { y };      // snapshot of 10
 y = 20;
 g()                                        // 10
 ```
 
-`escaping` closures have **reference semantics**: `clone`/copy retains one shared heap
+`any` closures have **reference semantics**: `clone`/copy retains one shared heap
 environment, so aliases see each other's mutations, and the captures drop once at last
-release. Refcounting does not collect **strong cycles** — a cycle of escaping environments
+release. Refcounting does not collect **strong cycles** — a cycle of `any` closure environments
 leaks and its captures are never deinitialized.
 
 ### Passing Rules (the ones that bite)
 
-| have ↓ \ expected → | normal | `mutating` | `consuming` | `escaping` |
+| have ↓ \ expected → | normal | `mutating` | `consuming` | `any` |
 |---|---|---|---|---|
 | normal | ✓ | ✓ (adapter) | ✗ E624 | ✗ E624 |
 | `mutating` | ✗ | ✓ | ✗ | ✗ |
 | `consuming` | ✗ | ✗ | ✓ | ✗ |
-| `escaping` | ✓ (view) | ✗ E624 | ✓ | ✓ |
+| `any` | ✓ (view) | ✗ E624 | ✓ | ✓ |
 
 - A closure **literal** adapts automatically — the expected type retrofits the kind, trailing
   closures included. An already-bound closure **value** does not: `let scale = { x * f };
   iter.map(as: scale)` is **E624**. Fix by annotating the expected kind where the closure is
-  created: `let scale: escaping (Int64) -> Int64 = { x * f };` (it is then built with owned
+  created: `let scale: any (Int64) -> Int64 = { x * f };` (it is then built with owned
   captures) — never by re-annotating the existing value.
 - A `mutating`-kind value must be held in `var` to be called; calling one held in `let` is the
   **E203** family, not E624.
@@ -356,7 +356,7 @@ func parse(input: String) -> Int64 throws ParseError { }
 (Int64, String)             // tuple
 [Int64]                     // array
 (Int64, Int64) -> Int64     // function type (normal kind)
-escaping () -> Int64        // kinded function type — see Closure Kinds
+any () -> Int64        // kinded function type — see Closure Kinds
 lang.ptr[Int64]             // pointer (unsafe)
 ```
 
@@ -596,10 +596,10 @@ struct Connection: not Copyable { deinit { self.close(); } }         // RAII
 - Inside a hand-written `clone()`, `self` is a **bitwise copy** — deep-clone heap fields explicitly; `clone() { self }` aliases them → double-free. (See *Writing `clone()`*.)
 - Multi-line method chaining (`.foo()\n.bar()`) **parses fine** (verified 2026-07 by compiling+running). The real chaining constraint: **a trailing closure only binds to an unlabeled closure param** — `iter().filter { it > 0 }` fails with "wrong label: expected 'where', got '_'"; write `filter(where: { it > 0 })`. `map` takes its closure positionally so `xs.map { it * 2 }` works, but `filter` is labeled on both Array and Iterator (`filter(where: { it % 2 == 0 })`), as are most adapters (`where:`, `as:`, `by:`) — when a trailing closure fails with a label error, spell the label.
 - `it` **works inside string-interpolation holes** — `map { "x \(it)" }` is fine (fixed 2026-07-17; older compilers errored "undefined name 'it'").
-- Normal/`mutating` closures that **capture** can't escape the defining function (E494) — return or store them by writing `escaping`/`consuming` in the expected type. Capture-free closures escape freely.
-- Normal closures capture **views**: they see writes made after creation. For a snapshot, use an `escaping`/`consuming` expected type.
+- Normal/`mutating` closures that **capture** can't escape the defining function (E494) — return or store them by writing `any`/`consuming` in the expected type. Capture-free closures escape freely.
+- Normal closures capture **views**: they see writes made after creation. For a snapshot, use an `any`/`consuming` expected type.
 - Kinds live **on function types only** — there is no `{ mutating () in … }` literal syntax, and no capture lists.
-- Stdlib kinds: `Iterator.forEach`/`tryForEach`, `Optional.inspect`, `Result.inspect`/`inspectErr` take `mutating` closures; the lazy builders (`Iterator.map`/`filter`/`filterMap`/`flatMap`/`scan`/`takeWhile`/`skipWhile`/`inspect`/`intersperseWith`, `ArraySlice.split(where:)`, `Str.split(where:)`) and the adapter/view inits take `escaping`. Everything else is normal.
+- Stdlib kinds: `Iterator.forEach`/`tryForEach`, `Optional.inspect`, `Result.inspect`/`inspectErr` take `mutating` closures; the lazy builders (`Iterator.map`/`filter`/`filterMap`/`flatMap`/`scan`/`takeWhile`/`skipWhile`/`inspect`/`intersperseWith`, `ArraySlice.split(where:)`, `Str.split(where:)`) and the adapter/view inits take `any`. Everything else is normal.
 - Calling a closure held in a **field** from outside the type needs parens — `(h.action)()`; inside the type `self.predicate(x)` works directly.
 - `F.Type` metatype syntax is not yet supported.
 - `!` is the Never type, not `Never`.

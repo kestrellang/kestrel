@@ -12,7 +12,7 @@ import std.numeric.Int64
 
 func callTwice(f: () -> Int64) -> Int64 { f() + f() }
 
-func makeCounter(start: Int64) -> escaping () -> Int64 {
+func makeCounter(start: Int64) -> any () -> Int64 {
     var count = start;
     { () in count = count + 1; count }
 }

@@ -10,6 +10,6 @@ module Test
 func takesMutating(mutating f: mutating () -> lang.i64) -> lang.i64 { f() }
 
 func escapingToMutating(x: lang.i64) -> lang.i64 {
-    var e: escaping () -> lang.i64 = { x };
+    var e: any () -> lang.i64 = { x };
     takesMutating(e) // ERROR(E624)
 }

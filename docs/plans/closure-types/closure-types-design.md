@@ -214,23 +214,25 @@ This is E625, kept as it is. A `mutating`-calling parameter (`mutating (A) -> R`
 | Name Res | None. |
 | HIR | `HirExpr::Closure` gets the literal's type entity. `HirTy::Function` keeps only view kinds. |
 | Type Infer | A literal is typed as its own closure type, not as `TyKind::Function`. The literal-retrofit half of `reconcile_fn_kinds` and `set_function_kind` goes away, replaced by a coercion from closure type to the expected type driven by Rules 1 and 2. View targets keep the current shape. `some` targets become ordinary conformance checks against `Callable*`. `any` targets become ordinary existential Box conversions. `kind_flex` stays for bare functions. `kind_passes` is replaced by the two-rule check. |
-| Analyzers | E624 is rephrased as the two rules. E626 (view closure in a field) is unchanged. E648 and E649 are new (below). The E494 fix-it says `any` instead of `escaping`. |
+| Analyzers | E624 is rephrased as the two rules. E626 (view closure in a field) is unchanged. E812 and E813 are new (below). The E494 fix-it says `any` instead of `escaping`. |
 | MIR / Codegen | View lowering is unchanged. `some` closures lower as plain structs with a synthesized `call` witness. `any` closures lower through `existential.rs`. `FnKind` loses `Escaping` and `Consuming`, and the mangle tags `e` and `c` are retired. `closure_box.rs` keeps the `Optional[E]` once-slot for the `any consuming` call. |
 
 ## Error cases
 
 | Condition | Diagnostic (full expected message) |
 |---|---|
-| `escaping (A) -> R` written | **E648** `the 'escaping' closure kind was removed; write 'any (A) -> R'` |
-| `consuming (A) -> R` with no `some`/`any` | **E649** `a consuming closure cannot be a view; write 'some consuming (A) -> R' for a parameter or 'any consuming (A) -> R' to store it` |
+| `escaping (A) -> R` written | **E812** `the 'escaping' closure kind was removed; write 'any (A) -> R'` |
+| `consuming (A) -> R` with no `some`/`any` | **E813** `a consuming closure cannot be a view; write 'some consuming (A) -> R' for a parameter or 'any consuming (A) -> R' to store it` |
 | view or view-holding `some` into `any` | **E624** `cannot box a closure that borrows from its frame into 'any (A) -> R'` |
 | calling capability strengthened (e.g. `mutating` → normal) | **E624** `expected a closure callable as 'normal', found one that is only 'mutating'` (existing `kind_mismatch_note` wording) |
 | two distinct literals into one unannotated `var` | E200 type mismatch, with the note `each closure literal has its own type; annotate the variable as 'any (A) -> R' to hold either` |
 | `some consuming` param not declared `consuming` | **E625** (existing) |
 | `any consuming` called twice | **E500** use after move (existing) |
 
-E648 and E649 take the next free E6xx codes, per `lib/kestrel-analyze/AGENTS.md`.
-They are migration diagnostics, so they can be retired after a release.
+E812 and E813 are syntax errors (the `E8xx` family in
+`kestrel-parser/src/syntax_error.rs`), because the old spellings are purely
+syntactic. They are migration diagnostics, so they can be retired after a
+release.
 
 ## Edge cases
 

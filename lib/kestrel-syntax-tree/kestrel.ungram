@@ -318,10 +318,12 @@ TyTuple =
 TyParen =
   '(' Ty ')'
 
-// A kind keyword (`mutating`/`consuming`, contextual `escaping`) then the
-// parameter list. `mutating` inside the list marks a by-reference parameter.
+// Kind tokens, then the parameter list: the contextual holder `any` (or the
+// removed `escaping`, E812) and an optional `mutating`/`consuming`. A bare
+// `consuming` is E813. `mutating` inside the list marks a by-reference
+// parameter.
 TyFunction =
-  Attribute? ('mutating' | 'consuming' | 'ident')? TyList '->' Ty
+  Attribute? 'ident'? ('mutating' | 'consuming')? TyList '->' Ty
 
 TyList =
   '(' ('mutating'? Ty (',' 'mutating'? Ty)* ','?)? ')'

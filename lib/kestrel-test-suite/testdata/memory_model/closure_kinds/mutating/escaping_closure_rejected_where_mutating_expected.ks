@@ -13,6 +13,6 @@ func each(mutating action: mutating (lang.i64) -> ()) {
 
 func test() {
     var seen = 0;
-    var tally: escaping (lang.i64) -> () = { seen = lang.i64_add(seen, it); };
+    var tally: any (lang.i64) -> () = { seen = lang.i64_add(seen, it); };
     each(tally); // ERROR(E624)
 }

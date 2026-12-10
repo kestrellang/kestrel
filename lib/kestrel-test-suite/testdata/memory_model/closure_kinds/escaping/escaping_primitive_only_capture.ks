@@ -21,7 +21,7 @@ module Test
 
 import std.numeric.Int64
 
-func capture(value: Int64) -> escaping () -> Int64 {
+func capture(value: Int64) -> any () -> Int64 {
     { () in value }
 }
 

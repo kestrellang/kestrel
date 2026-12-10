@@ -2810,8 +2810,8 @@ pub fn check_escapes(module: &MirModule) -> Vec<VerifyError> {
                             "a normal or `mutating` closure holds VIEWS into this frame, so it \
                              cannot leave it"
                                 .into(),
-                            "write an owning kind in the expected/return type — `escaping (…) \
-                             -> …` (shared environment, callable many times) or `consuming (…) \
+                            "write a boxed kind in the expected/return type — `any (…) -> …` \
+                             (shared environment, callable many times) or `any consuming (…) \
                              -> …` (unique environment, called once) — and the literal is \
                              rebuilt with owned captures"
                                 .into(),
@@ -4736,7 +4736,7 @@ mod tests {
         assert!(
             notes
                 .iter()
-                .any(|n| n.contains("escaping (…) -> …") && n.contains("consuming (…) -> …")),
+                .any(|n| n.contains("`any (…) -> …`") && n.contains("any consuming (…) -> …")),
             "E494 on a closure carrier must suggest an owning kind, got {notes:?}"
         );
     }

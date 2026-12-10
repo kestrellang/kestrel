@@ -17,7 +17,7 @@
 // comes from a named ref binding — references/bindings/binding_aliases_var.ks.
 module Test
 
-func store(f: escaping () -> lang.i64) {}
+func store(f: any () -> lang.i64) {}
 
 func test() {
     var x: lang.i64 = 1;

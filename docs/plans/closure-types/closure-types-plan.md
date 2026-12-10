@@ -29,8 +29,8 @@ exactly `any consuming` (owned box). This PR changes spelling and nothing else.
 - [ ] `syntax/any_closure_types_parse.ks`: `any (A) -> R`,
       `any mutating (A) -> R` and `any consuming (A) -> R` in parameter, field,
       return and `let` annotation positions.
-- [ ] `syntax/escaping_is_removed.ks`: E648 with its full message.
-- [ ] `syntax/bare_consuming_fn_type_is_error.ks`: E649 with its full message.
+- [ ] `syntax/escaping_is_removed.ks`: E812 with its full message.
+- [ ] `syntax/bare_consuming_fn_type_is_error.ks`: E813 with its full message.
 
 ### Phase 1: parser and CST
 Files: `kestrel-parser/src/grammar/types.rs`, `kestrel-syntax-tree/kestrel.ungram`
@@ -38,8 +38,8 @@ Files: `kestrel-parser/src/grammar/types.rs`, `kestrel-syntax-tree/kestrel.ungra
 - [ ] `any_type` parses a function-type bound: an optional kind token, then
       `TyList -> Ty`. This needs a new `AnyBound` alternative in the ungram.
 - [ ] `kinded_fn` stops treating `escaping` as a kind. It still parses
-      `escaping (…)` into an error node, so that E648 can point at it.
-- [ ] A bare `consuming (A) -> R` still parses, so that E649 can point at it.
+      `escaping (…)` into an error node, so that E812 can point at it.
+- [ ] A bare `consuming (A) -> R` still parses, so that E813 can point at it.
 
 ### Phase 2: AST
 Files: `kestrel-ast/src/ast_type.rs`, `kestrel-ast-builder/src/ast_type.rs`
@@ -58,9 +58,9 @@ Files: `type-infer/src/solver/equality.rs`, `error.rs`
 
 ### Phase 4: analyzers
 Files: `kestrel-analyze/src/decl/` (new `fn_type_syntax.rs`), `AGENTS.md`
-- [ ] Add E648 and E649 as DeclChecks over every `AstType::Function` in a
+- [ ] Add E812 and E813 as DeclChecks over every `AstType::Function` in a
       signature, plus a BodyCheck for annotations inside bodies.
-- [ ] Allocate E648 and E649 in `lib/kestrel-analyze/AGENTS.md`, and bump the
+- [ ] Allocate E812 and E813 in `lib/kestrel-analyze/AGENTS.md`, and bump the
       "next free" note.
 - [ ] Change the E494 fix-it text from `escaping` to `any`.
 

@@ -205,20 +205,27 @@ fn lower_fn_type(f: &ast::TyFunction, span: Span, file_id: usize) -> AstType {
     }
 }
 
-/// The kind keyword before the parameter list. `escaping` is contextual,
+/// The kind keywords before the parameter list. The holder `any` (and the
+/// removed `escaping`, already reported by the parser as E812) is contextual,
 /// so it arrives as an `Identifier` and is matched by text.
+///
+/// `any (…) -> R` is the shared boxed kind (`Escaping` internally) and
+/// `any consuming (…) -> R` the owned boxed one (`Consuming`). A bare
+/// `consuming (…) -> R` (E813) also builds `Consuming` so later passes see
+/// the intended type.
 fn fn_type_kind(f: &ast::TyFunction) -> FnTypeKind {
     // The parser only builds a convention attribute for `@extern(.C)`.
     if f.convention().is_some() {
         return FnTypeKind::C;
     }
-    let Some(tok) = f.kind_token() else {
-        return FnTypeKind::Normal;
-    };
-    match tok.kind() {
-        SyntaxKind::Mutating => FnTypeKind::Mutating,
-        SyntaxKind::Consuming => FnTypeKind::Consuming,
-        SyntaxKind::Identifier if tok.text() == "escaping" => FnTypeKind::Escaping,
+    let tokens = f.kind_tokens();
+    let calling = tokens.iter().find(|t| t.kind() != SyntaxKind::Identifier);
+    let erased = tokens.iter().any(|t| t.kind() == SyntaxKind::Identifier);
+    match (erased, calling.map(|t| t.kind())) {
+        (_, Some(SyntaxKind::Consuming)) => FnTypeKind::Consuming,
+        // `any mutating` is rejected by the parser until it is implemented.
+        (true, _) => FnTypeKind::Escaping,
+        (false, Some(SyntaxKind::Mutating)) => FnTypeKind::Mutating,
         _ => FnTypeKind::Normal,
     }
 }

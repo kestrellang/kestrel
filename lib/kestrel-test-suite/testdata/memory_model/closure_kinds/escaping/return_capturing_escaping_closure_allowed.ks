@@ -10,7 +10,7 @@ module Test
 
 import std.numeric.Int64
 
-func adder(base: Int64) -> escaping () -> Int64 {
+func adder(base: Int64) -> any () -> Int64 {
     let bonus = 5;
     { base + bonus }         // owns copies of `base` and `bonus`; outlives this frame
 }

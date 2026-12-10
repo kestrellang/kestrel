@@ -47,7 +47,7 @@ func sum(l: List) -> Int64 {
     }
 }
 
-func adder(n: Int64) -> escaping (Int64) -> Int64 {
+func adder(n: Int64) -> any (Int64) -> Int64 {
     { (x) in x + n }
 }
 

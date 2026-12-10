@@ -16,7 +16,7 @@ func take(consuming r: R) { }
 func straight() {
     let a = R(id: 1);
     take(a);
-    let f: consuming () -> () = { () in take(a) }; // ERROR: use of moved value 'a'
+    let f: any consuming () -> () = { () in take(a) }; // ERROR: use of moved value 'a'
     f();
 }
 
@@ -24,7 +24,7 @@ func inLoop() {
     let a = R(id: 1);
     var i = 0;
     while i < 2 {
-        let f: consuming () -> () = { () in take(a) }; // ERROR: value 'a' may have been moved
+        let f: any consuming () -> () = { () in take(a) }; // ERROR: value 'a' may have been moved
         f();
         i = i + 1;
     }

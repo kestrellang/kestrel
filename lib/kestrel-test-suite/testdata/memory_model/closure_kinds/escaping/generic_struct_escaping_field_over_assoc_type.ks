@@ -13,7 +13,7 @@ protocol P { type A }
 struct S: P { type A = Int64; }
 struct W[I] where I: P {
     var i: I;
-    let f: escaping (I.A) -> Bool;
+    let f: any (I.A) -> Bool;
 }
 
 @main

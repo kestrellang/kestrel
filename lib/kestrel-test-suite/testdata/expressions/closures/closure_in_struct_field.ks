@@ -4,7 +4,7 @@
 module Main
 
 struct Callback {
-    let action: escaping () -> lang.i64
+    let action: any () -> lang.i64
 }
 
 func test() -> lang.i64 {

@@ -5,11 +5,13 @@ Closures are anonymous functions that capture values from their surrounding scop
 A Kestrel closure holds its environment the way its **kind** says it does, and the kind is spelled in the type. There are four:
 
 ```kestrel
-        (Int64) -> Int64     // normal    — read-only views of the frame
-mutating (Int64) -> Int64    // mutating  — writes back to the originals
-consuming (Int64) -> Int64   // consuming — owns its captures, runs once
-escaping (Int64) -> Int64    // escaping  — owns its captures, shared, outlives the frame
+              (Int64) -> Int64   // normal        — read-only views of the frame
+mutating      (Int64) -> Int64   // mutating      — writes back to the originals
+any consuming (Int64) -> Int64   // any consuming — owns its captures (boxed), runs once
+any           (Int64) -> Int64   // any           — owns its captures (boxed, shared), outlives the frame
 ```
+
+> **Renamed.** `escaping (T) -> U` is now `any (T) -> U` (E812 points at the old spelling), and a bare `consuming (T) -> U` is now `any consuming (T) -> U` (E813). The `any` holder says the closure is boxed and erased, the same word as `any P` for protocols. See [the closure types plan](../plans/closure-types/closure-types-design.md) for where this is heading.
 
 Plain `(T) -> U` is right for the vast majority of closures. The keywords appear only when an API needs write-back, hand-off, or storage beyond the frame. You never write a kind on the closure *literal* — the expected type picks the kind, and the literal is built for it.
 
@@ -271,24 +273,24 @@ let sumTo: (Int64) -> Int64 = { (n) in
 A function type may carry a kind prefix:
 
 ```
-fn_type ::= ['mutating' | 'consuming' | 'escaping'] '(' param_types ')' '->' type
+fn_type ::= ['mutating' | 'any' | 'any' 'consuming'] '(' param_types ')' '->' type
 ```
 
 | kind | captures | body may | callable | copy class | leaves the frame |
 |---|---|---|---|---|---|
 | **normal** — `(T) -> U` | views of the frame | read | many times, from a `let` | Copyable | no |
 | **`mutating`** — `mutating (T) -> U` | `&mutating` views | write back to the originals | many times; calls are exclusive (needs a `var`) | not Copyable | no |
-| **`consuming`** — `consuming (T) -> U` | owned (moved / copied in) | move captures out | exactly once — the call consumes it | not Copyable | yes |
-| **`escaping`** — `escaping (T) -> U` | owned snapshots, **shared** | read and mutate its own state | many times, from a `let` | Cloneable (clone = share) | yes |
+| **`any consuming`** — `any consuming (T) -> U` | owned (moved / copied in) | move captures out | exactly once — the call consumes it | not Copyable | yes |
+| **`any`** — `any (T) -> U` | owned snapshots, **shared** | read and mutate its own state | many times, from a `let` | Cloneable (clone = share) | yes |
 
 The prefix is a normal part of the type, so it appears anywhere a function type does: `let` annotations, parameters, return types, struct fields, generic arguments, and protocol requirements.
 
 ```kestrel
-let f: escaping () -> Int64 = { 7 };                   // let annotation
-func store(f: escaping () -> Int64) { }                // parameter
-func make() -> escaping () -> Int64 { { 7 } }          // return type
-struct Button { let onClick: escaping () -> () }       // field
-var fns = Array[escaping () -> Int64]();               // generic argument
+let f: any () -> Int64 = { 7 };                   // let annotation
+func store(f: any () -> Int64) { }                // parameter
+func make() -> any () -> Int64 { { 7 } }          // return type
+struct Button { let onClick: any () -> () }       // field
+var fns = Array[any () -> Int64]();               // generic argument
 ```
 
 ### Which kind should I use?
@@ -297,10 +299,10 @@ var fns = Array[escaping () -> Int64]();               // generic argument
 |---|---|
 | filter, transform, compare, or visit — the callback just reads | **normal** (write nothing) |
 | let the callback update a variable in the calling function | **`mutating`** |
-| return a closure, or store one in a field that outlives the call | **`escaping`** |
+| return a closure, or store one in a field that outlives the call | **`any`** |
 | hand a resource to a callback that runs at most once | **`consuming`** |
 
-Start with normal. Reach for a keyword when the compiler tells you to — E603 points at `mutating`, and E494 points at `escaping` / `consuming`.
+Start with normal. Reach for a keyword when the compiler tells you to — E603 points at `mutating`, and E494 points at `any` / `consuming`.
 
 ## Capture Semantics
 
@@ -340,11 +342,11 @@ let f: () -> Int64 = {
 
 ### Owning Kinds Capture Snapshots
 
-A `consuming` or `escaping` environment must own its contents, so each captured place is copied, cloned, or moved **at creation time**:
+A `consuming` or `any` environment must own its contents, so each captured place is copied, cloned, or moved **at creation time**:
 
 ```kestrel
 var x = 10;
-let g: escaping () -> Int64 = { x };   // snapshots x == 10
+let g: any () -> Int64 = { x };   // snapshots x == 10
 x = 20;
 g()                                     // 10 — the source is untouched
 ```
@@ -393,11 +395,11 @@ An **owning** kind does move it, and the original is dead afterwards:
 
 ```kestrel
 let r = Res(id: 7);
-let g: escaping () -> Int64 = { r.peek() };   // moves `r` into the environment
+let g: any () -> Int64 = { r.peek() };   // moves `r` into the environment
 r.id   // ERROR[E500]: use of moved value 'r'
 ```
 
-A multi-call body — normal, `mutating`, or `escaping` — owns at most one copy of each capture, so moving a capture *out* of the body is E506:
+A multi-call body — normal, `mutating`, or `any` — owns at most one copy of each capture, so moving a capture *out* of the body is E506:
 
 ```kestrel
 func runNormal(f: () -> Res) -> Int64 { f().id }
@@ -484,12 +486,12 @@ for i in 1..=3 {
 }
 ```
 
-Collecting closures for later use is exactly what the owning kinds are for. Give the container an `escaping` element type and each iteration snapshots its own values:
+Collecting closures for later use is exactly what the owning kinds are for. Give the container an `any` element type and each iteration snapshots its own values:
 
 ```kestrel
-var fns = Array[escaping () -> Int64]();
+var fns = Array[any () -> Int64]();
 for i in 1..=3 {
-    fns.append({ i * 10 });   // the element type supplies the escaping kind
+    fns.append({ i * 10 });   // the element type supplies the `any` kind
 }
 (fns(0))();   // 10 — still valid after the loop ended
 (fns(2))();   // 30
@@ -538,12 +540,12 @@ let record: (Int64) -> () = { (x) in log = log * 10 + x };
 
 There is no exclusivity rule: two `mutating` closures over the same place are permitted.
 
-## `escaping`: Closures That Outlive the Frame
+## `any`: Closures That Outlive the Frame
 
-An `escaping` closure owns snapshots of its captures in a **shared heap environment**. It is the kind that makes closure factories work:
+An `any` closure owns snapshots of its captures in a **shared heap environment**. It is the kind that makes closure factories work:
 
 ```kestrel
-func makeCounter(start: Int64) -> escaping () -> Int64 {
+func makeCounter(start: Int64) -> any () -> Int64 {
     var count = start;
     { () in count = count + 1; count }   // snapshots count; mutates its own copy
 }
@@ -555,7 +557,7 @@ next();   // 12
 
 ### Reference Semantics
 
-An `escaping` closure is **Cloneable, not bitwise-Copyable**: duplicating a handle *shares* the environment rather than duplicating it. Copies see one another's mutations. This is the deliberate exception to Kestrel's value semantics, and the keyword marks it.
+An `any` closure is **Cloneable, not bitwise-Copyable**: duplicating a handle *shares* the environment rather than duplicating it. Copies see one another's mutations. This is the deliberate exception to Kestrel's value semantics, and the keyword marks it.
 
 ```kestrel
 let next = makeCounter(10);
@@ -567,11 +569,11 @@ next();             // 13 — one counter, two handles
 
 ### Storing Closures in Fields
 
-An `escaping` field keeps a struct storable long-term, and the aggregate copy rules follow: the struct becomes Cloneable and copying it shares the handle.
+An `any` field keeps a struct storable long-term, and the aggregate copy rules follow: the struct becomes Cloneable and copying it shares the handle.
 
 ```kestrel
 struct Button {
-    let onClick: escaping () -> Int64
+    let onClick: any () -> Int64
 }
 
 func makeButton() -> Button {
@@ -592,21 +594,21 @@ A field of *normal* kind is fine for short-lived helper structs, but it makes th
 Captures in an acyclic environment are dropped exactly once, at the last release — so a captured resource's `deinit` runs at a predictable point:
 
 ```kestrel
-func makeReader() -> escaping () -> Int64 {
+func makeReader() -> any () -> Int64 {
     let r = Res(id: 7);
     { r.peek() }         // `r` is moved into the environment
 }
 // when the last handle dies, `r.deinit` runs — exactly once
 ```
 
-**Caveat:** the environment is refcounted, and refcounting does not collect strong cycles. A cycle of escaping environments leaks, and its captures are never deinitialized. Break such cycles explicitly until weak references exist.
+**Caveat:** the environment is refcounted, and refcounting does not collect strong cycles. A cycle of `any` closure environments leaks, and its captures are never deinitialized. Break such cycles explicitly until weak references exist.
 
 ## `consuming`: One-Shot Hand-Off
 
-A `consuming` closure owns its captures in a unique (unshared) environment. Calling it **consumes** it, so a second call is an ordinary use-after-move:
+An `any consuming` closure owns its captures in a unique (unshared) environment. Calling it **consumes** it, so a second call is an ordinary use-after-move:
 
 ```kestrel
-func runTwice(consuming f: consuming () -> Int64) -> Int64 {
+func runTwice(consuming f: any consuming () -> Int64) -> Int64 {
     let a = f();
     let b = f();   // ERROR[E500]: use of moved value 'f'
     a + b
@@ -617,7 +619,7 @@ Because it runs at most once, its body is the one place allowed to move captures
 
 ```kestrel
 func transfer(consuming r: Res) { }
-func onDone(consuming f: consuming () -> ()) { f(); }
+func onDone(consuming f: any consuming () -> ()) { f(); }
 
 let file = Res(id: 3);
 onDone({ () in transfer(file) });   // `file` moves in, then out — deinit runs exactly once
@@ -626,7 +628,7 @@ onDone({ () in transfer(file) });   // `file` moves in, then out — deinit runs
 It owns everything it holds, so it may leave the frame:
 
 ```kestrel
-func makeThunk(n: Int64) -> consuming () -> Int64 {
+func makeThunk(n: Int64) -> any consuming () -> Int64 {
     { n + 1 }
 }
 
@@ -634,7 +636,7 @@ let t = makeThunk(41);
 t();   // 42
 ```
 
-`consuming` closures are not Copyable — handing one around is a move — and a `consuming` closure that is never called still drops its environment, dropping every capture exactly once.
+`any consuming` closures are not Copyable — handing one around is a move — and an `any consuming` closure that is never called still drops its environment, dropping every capture exactly once.
 
 ## Capture-Free Closures Satisfy Every Kind
 
@@ -647,32 +649,32 @@ func constant() -> () -> Int64 {
     { 42 }                                  // no captures: freely returnable
 }
 
-let cb: escaping () -> Int64 = { 7 };       // no allocation; null environment
+let cb: any () -> Int64 = { 7 };       // no allocation; null environment
 var m:  mutating () -> Int64 = seven;
-let c:  consuming () -> Int64 = seven;
+let c:  any consuming () -> Int64 = seven;
 ```
 
 ## Passing Closures Around
 
 The expected type declares both how the callee may call the closure and what ownership it receives. A **literal** is built directly for the expected kind. For an existing closure **value**:
 
-| have ↓ \ expected → | normal | `mutating` | `consuming` | `escaping` |
+| have ↓ \ expected → | normal | `mutating` | `consuming` | `any` |
 |---|---|---|---|---|
 | normal | ✓ | ✓ | ✗ a frame view is not owned | ✗ frame-bound |
 | `mutating` | ✗ | ✓ | ✗ a frame view is not owned | ✗ frame-bound |
 | `consuming` | ✗ | ✗ | ✓ | ✗ one-shot |
-| `escaping` | ✓ | ✗ shared, not exclusive | ✓ | ✓ |
+| `any` | ✓ | ✗ shared, not exclusive | ✓ | ✓ |
 
 A rejected cell is **E624**, with a note naming the property the source cannot supply. The two you are most likely to hit:
 
 ```kestrel
-func store(f: escaping () -> Int64) { }
+func store(f: any () -> Int64) { }
 
 var x: Int64 = 1;
 let view = { x };
 store(view);
-// error[E624]: closure kind mismatch: expected an 'escaping' closure, found a normal closure
-//            = a frame-view closure is frame-bound and can never flow into an 'escaping' slot
+// error[E624]: closure kind mismatch: expected an 'any' closure, found a normal closure
+//            = a frame-view closure is frame-bound and can never be boxed into an 'any' slot
 ```
 
 ```kestrel
@@ -688,9 +690,9 @@ The fix in both cases is usually to write the literal directly against the expec
 store({ x });   // OK — built as an owning literal, snapshotting x
 ```
 
-An owning literal also refuses to launder frame-bound state into owned storage: capturing a ref binding (`let r = &x;`) in an `escaping` or `consuming` literal is E624. Copy the referenced value into a `let` first and capture that.
+An owning literal also refuses to launder frame-bound state into owned storage: capturing a ref binding (`let r = &x;`) in an `any` or `consuming` literal is E624. Copy the referenced value into a `let` first and capture that.
 
-A conversion never recompiles the body or grants it new capture powers. Normal → `mutating` is an exclusive-call adapter over the same frame views, and `escaping` → normal produces a non-owning *view* of the shared environment (frame-bound, rooted at the original handle):
+A conversion never recompiles the body or grants it new capture powers. Normal → `mutating` is an exclusive-call adapter over the same frame views, and `any` → normal produces a non-owning *view* of the shared environment (frame-bound, rooted at the original handle):
 
 ```kestrel
 func callNormal(f: () -> Int64) -> Int64 { f() }
@@ -714,7 +716,7 @@ func each(mutating action: mutating (Int64) -> ()) { }   // OK
 The two keywords sit next to each other in the `consuming` case — the first is the parameter's access mode, the second is the closure's kind:
 
 ```kestrel
-func onDone(consuming f: consuming () -> ()) { f(); }
+func onDone(consuming f: any consuming () -> ()) { f(); }
 //          ^^^^^^^^^    ^^^^^^^^^
 //          access mode  closure kind
 ```
@@ -805,7 +807,7 @@ transform(5, { (x) in x * 2 });
 let h = { (x) in x };
 ```
 
-The expected type also supplies the **kind**. An expected normal type is never silently upgraded — if the body writes to a capture, you get E603 rather than an implicit `mutating`. Without any expected type, a read-only body infers normal, assignment through a capture infers `mutating`, and moving a capture out infers `consuming`; escaping is never inferred, so the marker stays honest.
+The expected type also supplies the **kind**. An expected normal type is never silently upgraded — if the body writes to a capture, you get E603 rather than an implicit `mutating`. Without any expected type, a read-only body infers normal, assignment through a capture infers `mutating`, and moving a capture out infers `any consuming`; `any` is never inferred, so the marker stays honest.
 
 ### Type Inference with `it`
 
@@ -836,14 +838,14 @@ apply(10, { it + 1 })  // 11
 
 ### Returned from Functions
 
-A capture-free closure returns at any kind. A **capturing** closure must be returned at an owning kind — write `escaping` (shared, multi-call) or `consuming` (unique, one-shot) in the return type:
+A capture-free closure returns at any kind. A **capturing** closure must be returned at an owning kind — write `any` (shared, multi-call) or `consuming` (unique, one-shot) in the return type:
 
 ```kestrel
 func makeTripler() -> (Int64) -> Int64 {
     { (x) in x * 3 }            // OK: captures nothing
 }
 
-func makeMultiplier(n: Int64) -> escaping (Int64) -> Int64 {
+func makeMultiplier(n: Int64) -> any (Int64) -> Int64 {
     { (x) in x * n }            // OK: owned snapshot of `n`
 }
 
@@ -856,7 +858,7 @@ func makeAdder(n: Int64) -> (Int64) -> Int64 {
 The E494 diagnostic tells you the fix directly:
 
 > *a normal or `mutating` closure holds VIEWS into this frame, so it cannot leave it*
-> *write an owning kind in the expected/return type — `escaping (…) -> …` (shared environment, callable many times) or `consuming (…) -> …` (unique environment, called once) — and the literal is rebuilt with owned captures*
+> *write an owning kind in the expected/return type — `any (…) -> …` (shared environment, callable many times) or `any consuming (…) -> …` (unique environment, called once) — and the literal is rebuilt with owned captures*
 
 The check is provenance-based, not syntactic, so laundering a view closure through a `let` binding or a struct field is caught too:
 
@@ -882,11 +884,11 @@ let h = Handler(action: { it * 2 });
 
 Parentheses around the field access are required when calling: `(h.action)(arg)`.
 
-A normal-kind field makes the struct frame-bound. Use `escaping` for a struct that is returned or stored:
+A normal-kind field makes the struct frame-bound. Use `any` for a struct that is returned or stored:
 
 ```kestrel
 struct Handler {
-    let action: escaping (Int64) -> Int64
+    let action: any (Int64) -> Int64
 }
 ```
 
@@ -917,13 +919,13 @@ let p = Provider[Int64](provide: { 42 });
 (p.provide)()  // 42
 ```
 
-Kinds participate in type identity, so `Array[escaping () -> Int64]` and `Array[() -> Int64]` are different types, and a protocol requirement's kind must match its witness exactly:
+Kinds participate in type identity, so `Array[any () -> Int64]` and `Array[() -> Int64]` are different types, and a protocol requirement's kind must match its witness exactly:
 
 ```kestrel
 protocol Runner {
-    func runOnce(consuming f: consuming () -> Int64) -> Int64
+    func runOnce(consuming f: any consuming () -> Int64) -> Int64
     func runEach(mutating f: mutating (Int64) -> ())
-    func store(f: escaping () -> Int64) -> Int64
+    func store(f: any () -> Int64) -> Int64
 }
 ```
 
@@ -947,15 +949,15 @@ Currying needs an owning inner kind, because the inner closure is *returned* out
 let g: (Int64) -> (Int64) -> Int64 = { (x) in { (y) in x + y } };
 
 // OK once the inner type owns its captures
-func adderFactory(x: Int64) -> escaping (Int64) -> Int64 {
+func adderFactory(x: Int64) -> any (Int64) -> Int64 {
     { (y) in x + y }
 }
 ```
 
-An escaping closure's body may still build ordinary view closures — they are rooted in the *call's* frame, not the environment:
+An `any` closure's body may still build ordinary view closures — they are rooted in the *call's* frame, not the environment:
 
 ```kestrel
-func makeAccumulator(start: Int64) -> escaping (Int64) -> Int64 {
+func makeAccumulator(start: Int64) -> any (Int64) -> Int64 {
     var total = start;
     { (n) in
         let double = { n * 2 };      // nested view closure: this call's frame
@@ -1020,18 +1022,18 @@ let j: Int64 = { 42 };
 
 ### Composition
 
-Composition builds a closure over its arguments and returns it, so both the parameters and the result are `escaping`:
+Composition builds a closure over its arguments and returns it, so both the parameters and the result are `any`:
 
 ```kestrel
 func compose(
-    f: escaping (Int64) -> Int64,
-    g: escaping (Int64) -> Int64
-) -> escaping (Int64) -> Int64 {
+    f: any (Int64) -> Int64,
+    g: any (Int64) -> Int64
+) -> any (Int64) -> Int64 {
     { (x) in g(f(x)) }
 }
 
-let add10: escaping (Int64) -> Int64 = { it + 10 };
-let double: escaping (Int64) -> Int64 = { it * 2 };
+let add10: any (Int64) -> Int64 = { it + 10 };
+let double: any (Int64) -> Int64 = { it * 2 };
 let composed = compose(add10, double);
 composed(11)  // (11 + 10) * 2 = 42
 ```
@@ -1048,14 +1050,14 @@ func applyTwice(f: (Int64) -> Int64, x: Int64) -> Int64 {
 applyTwice({ (x) in x + 10 }, 22)  // 42
 ```
 
-That split is the stdlib's rule of thumb too: eager operations (`fold`, `sorted(by:)`, `any(where:)`, `find(where:)`) take normal closures; lazy builders that store the callback (`Iterator.map`, `filter`, `filterMap`, `scan`, `Str.split(where:)`) take `escaping` ones.
+That split is the stdlib's rule of thumb too: eager operations (`fold`, `sorted(by:)`, `any(where:)`, `find(where:)`) take normal closures; lazy builders that store the callback (`Iterator.map`, `filter`, `filterMap`, `scan`, `Str.split(where:)`) take `any` ones.
 
 ## Common Patterns
 
 ### Factory Functions
 
 ```kestrel
-func makeCounter(start: Int64) -> escaping () -> Int64 {
+func makeCounter(start: Int64) -> any () -> Int64 {
     var count = start;
     { () in
         count = count + 1;
@@ -1072,7 +1074,7 @@ next();  // 2
 
 ```kestrel
 struct Button {
-    let onClick: escaping () -> ()
+    let onClick: any () -> ()
 }
 
 let button = Button(onClick: {
@@ -1108,7 +1110,7 @@ var total: Int64 = 0;
 ### Resource Hand-Off
 
 ```kestrel
-func onDone(consuming f: consuming () -> ()) { f(); }
+func onDone(consuming f: any consuming () -> ()) { f(); }
 
 let file = openFile();
 onDone({ () in close(file) });   // `file` moves into the closure, then out
@@ -1131,7 +1133,7 @@ body ::= statement* expression?
 
 fn_type ::= closure_kind? '(' param_types ')' '->' type
 
-closure_kind ::= 'mutating' | 'consuming' | 'escaping'
+closure_kind ::= 'mutating' | 'any' | 'any' 'consuming'
 
 // Note: when no closure_params are given and the body uses `it`,
 // the implicit single-parameter form is used.
@@ -1151,10 +1153,10 @@ closure_kind ::= 'mutating' | 'consuming' | 'escaping'
 | Code | Meaning |
 |---|---|
 | [E203](../error-codes.md#e200e211--mutability-access-modes--assignment) | Calling a `mutating`-kind closure held in a `let` — calls are exclusive, so hold it in a `var` |
-| [E494](../error-codes.md#e480e499--references--escape-checking) | A view-kind closure (or a value carrying one) would leave its frame — use `escaping` / `consuming` |
-| [E500](../error-codes.md#e500e507--moves--ownership) | Use after an owning capture moved a non-`Copyable`; also a second call of a `consuming` closure |
+| [E494](../error-codes.md#e480e499--references--escape-checking) | A view-kind closure (or a value carrying one) would leave its frame — use `any` / `consuming` |
+| [E500](../error-codes.md#e500e507--moves--ownership) | Use after an owning capture moved a non-`Copyable`; also a second call of an `any consuming` closure |
 | [E503](../error-codes.md#e500e507--moves--ownership) | Owning capture of a non-`Copyable` value the frame only borrows |
-| [E506](../error-codes.md#e500e507--moves--ownership) | Moving a capture out of a normal / `mutating` / `escaping` body (lifted in `consuming`) |
+| [E506](../error-codes.md#e500e507--moves--ownership) | Moving a capture out of a normal / `mutating` / `any` body (lifted in `consuming`) |
 | [E507](../error-codes.md#e500e507--moves--ownership) | The freeze rule: destroying a viewed place, or letting a view outlive it |
 | [E108](../error-codes.md#e100e141--type-checking-names-parameters--literals) | `it` used where the expected arity isn't 1 — caught by the solver (the E600 descriptor is reserved and never fires) |
 | [E601](../error-codes.md#e600e614-e623--closures-externs--declaration-shape) | Closure parameter count doesn't match the expected type |
@@ -1172,7 +1174,7 @@ closure_kind ::= 'mutating' | 'consuming' | 'escaping'
 - **No explicit return-type annotation** on a literal.
 - **`consuming` parameter conventions inside function types** (`(consuming T) -> R`) are not yet supported; only `mutating` is.
 - **Nested-closure captures widen** to the whole enclosing local rather than the narrowest place, which makes the freeze rule coarser inside nested closures.
-- **Strong cycles between `escaping` environments leak** — refcounting does not collect them, and the captures are never deinitialized.
+- **Strong cycles between `any` environments leak** — refcounting does not collect them, and the captures are never deinitialized.
 
 ## See Also
 

@@ -18,7 +18,7 @@ struct Point {
 @main
 func main() -> lang.i64 {
     var p = Point(x: 1, y: 2);
-    let bump: escaping () -> Int64 = { p.x = p.x + 10; p.x };
+    let bump: any () -> Int64 = { p.x = p.x + 10; p.x };
     if bump() != 11 { return 1 }
     if p.x != 1 { return 2 }     // the original is untouched — a copy, not a view
     p.x = 100;

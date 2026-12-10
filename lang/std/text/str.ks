@@ -328,7 +328,7 @@ extend StringSlice {
     /// ```
     /// "hello world".split(where: { (c) in c.isWhitespace }).count;  // 2
     /// ```
-    public func split(consuming where predicate: escaping (Char) -> Bool) -> SplitWhereView {
+    public func split(consuming where predicate: any (Char) -> Bool) -> SplitWhereView {
         SplitWhereView(slice: self, predicate: predicate)
     }
 

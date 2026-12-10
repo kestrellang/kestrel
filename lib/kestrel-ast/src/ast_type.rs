@@ -62,19 +62,21 @@ impl FnTypeKind {
     /// The **view tier**: the environment holds views into the enclosing frame
     /// and owns nothing, so the value is frame-bound (E494) and its captures
     /// are neither copied nor moved. The complement is the *owning* tier
-    /// (`consuming`/`escaping`), whose environment owns its captures and may
+    /// (`any consuming` / `any`), whose environment owns its captures and may
     /// outlive the frame. Single source of truth for the tier split.
     pub fn is_view(self) -> bool {
         matches!(self, FnTypeKind::Normal | FnTypeKind::Mutating)
     }
 
-    /// The source keyword, or `None` for the unmarked `Normal` kind.
+    /// The source keyword(s), or `None` for the unmarked `Normal` kind. The
+    /// boxed kinds are spelled with the `any` holder: `Escaping` is
+    /// `any (…) -> R`, `Consuming` is `any consuming (…) -> R`.
     pub fn keyword(self) -> Option<&'static str> {
         match self {
             FnTypeKind::Normal => None,
             FnTypeKind::Mutating => Some("mutating"),
-            FnTypeKind::Consuming => Some("consuming"),
-            FnTypeKind::Escaping => Some("escaping"),
+            FnTypeKind::Consuming => Some("any consuming"),
+            FnTypeKind::Escaping => Some("any"),
             FnTypeKind::C => None,
         }
     }
@@ -85,8 +87,8 @@ impl FnTypeKind {
         match self {
             FnTypeKind::Normal => "",
             FnTypeKind::Mutating => "mutating ",
-            FnTypeKind::Consuming => "consuming ",
-            FnTypeKind::Escaping => "escaping ",
+            FnTypeKind::Consuming => "any consuming ",
+            FnTypeKind::Escaping => "any ",
             FnTypeKind::C => "@extern(.C) ",
         }
     }

@@ -178,10 +178,10 @@ Protocols define a set of requirements (methods, properties) that a type must fu
 
 ## Closures
 
-A closure holds its environment the way its **kind** says it does, and the kind is spelled in the type: `(T) -> U` (normal), `mutating (T) -> U`, `consuming (T) -> U`, and `escaping (T) -> U`. There is no kind on the literal — the expected type selects it.
+A closure holds its environment the way its **kind** says it does, and the kind is spelled in the type: `(T) -> U` (normal), `mutating (T) -> U`, `any consuming (T) -> U`, and `any (T) -> U`. There is no kind on the literal — the expected type selects it.
 
 -   **Normal** and **`mutating`** closures capture *views* of the enclosing frame, so reads see later writes and nothing is copied or moved. They are frame-bound: returning one, or storing it somewhere longer-lived, is E494/E507.
--   **`consuming`** and **`escaping`** closures *own* their captures — each captured place is copied, cloned, or moved at creation time — so they may leave the frame. `escaping` environments are shared (Cloneable, reference semantics); `consuming` ones are unique and one-shot.
+-   **`consuming`** and **`any`** closures *own* their captures — each captured place is copied, cloned, or moved at creation time — so they may leave the frame. `any` environments are shared (Cloneable, reference semantics); `consuming` ones are unique and one-shot.
 -   Captured variables are read-only in a normal body (E603); `mutating` closures write back to the originals.
 -   Closures are first-class values and can be passed around; which kinds convert to which is fixed by a small passing table (E624).
 -   `{ it }` syntax is sugar for single-argument closures.

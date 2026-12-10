@@ -10,7 +10,7 @@ module Test
 
 import std.numeric.Int64
 
-func makeThunk(n: Int64) -> consuming () -> Int64 {
+func makeThunk(n: Int64) -> any consuming () -> Int64 {
     { n + 1 }
 }
 

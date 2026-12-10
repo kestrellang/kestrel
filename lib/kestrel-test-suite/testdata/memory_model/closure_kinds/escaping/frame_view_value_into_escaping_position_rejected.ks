@@ -7,11 +7,11 @@
 // directly against an `escaping` expected type gets an owned environment.
 module Test
 
-func store(f: escaping () -> lang.i64) {}
+func store(f: any () -> lang.i64) {}
 
 func test() {
     var x: lang.i64 = 1;
     let view = { x };                                   // inferred normal: holds a frame view
-    let owned: escaping () -> lang.i64 = view; // ERROR(E624)
+    let owned: any () -> lang.i64 = view; // ERROR(E624)
     store(view); // ERROR(E624)
 }

@@ -17,12 +17,12 @@ func callNormal(f: () -> Int64) -> Int64 { f() }
 
 func callMutating(mutating f: mutating () -> Int64) -> Int64 { f() }
 
-func callConsuming(consuming f: consuming () -> Int64) -> Int64 { f() }
+func callConsuming(consuming f: any consuming () -> Int64) -> Int64 { f() }
 
-func callEscaping(f: escaping () -> Int64) -> Int64 { f() }
+func callEscaping(f: any () -> Int64) -> Int64 { f() }
 
 // A capture-free function pointer escapes freely, so it may be returned.
-func escapingSeven() -> escaping () -> Int64 { seven }
+func escapingSeven() -> any () -> Int64 { seven }
 
 @main
 func main() -> lang.i64 {
@@ -31,13 +31,13 @@ func main() -> lang.i64 {
     if callConsuming(seven) != 7 { return 3 }
     if callEscaping(seven) != 7 { return 4 }
 
-    let e: escaping () -> Int64 = seven;
+    let e: any () -> Int64 = seven;
     if e() != 7 { return 5 }
 
     var m: mutating () -> Int64 = seven;
     if m() != 7 { return 6 }
 
-    let c: consuming () -> Int64 = seven;
+    let c: any consuming () -> Int64 = seven;
     if c() != 7 { return 7 }
 
     if (escapingSeven())() != 7 { return 8 }

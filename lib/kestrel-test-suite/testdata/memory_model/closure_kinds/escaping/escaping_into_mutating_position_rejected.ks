@@ -9,7 +9,7 @@ module Test
 
 func each(mutating f: mutating () -> ()) { f(); }
 
-func makeSink() -> escaping () -> () {
+func makeSink() -> any () -> () {
     var n: lang.i64 = 0;
     { n = 1; }                 // escaping bodies may assign their own captures
 }

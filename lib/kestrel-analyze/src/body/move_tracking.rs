@@ -2057,7 +2057,7 @@ fn freeze_diagnostic(
     let note = match reason {
         FreezeReason::Outlives => format!(
             "'{name}' is destroyed when its scope ends, but this binding lives longer; \
-             give the closure an owning type (`escaping`/`consuming`) or move the \
+             give the closure a boxed type (`any`/`any consuming`) or move the \
              binding inside"
         ),
         _ => format!(

@@ -158,15 +158,17 @@ impl ImportDeclaration {
 }
 
 impl TyFunction {
-    /// The kind keyword before the parameter list (`mutating`, `consuming`,
-    /// contextual `escaping`), as the token written. Tokens inside the
+    /// Every kind token before the parameter list, in order: the holder
+    /// (`any`, contextual so an `Identifier`) then the calling keyword
+    /// (`mutating` / `consuming`), each optional. Tokens inside the
     /// `TyList` belong to the parameters.
-    pub fn kind_token(&self) -> Option<SyntaxToken> {
+    pub fn kind_tokens(&self) -> Vec<SyntaxToken> {
         self.syntax()
             .children_with_tokens()
             .take_while(|e| e.kind() != SyntaxKind::TyList)
             .filter_map(|e| e.into_token())
-            .find(|t| !t.kind().is_trivia())
+            .filter(|t| !t.kind().is_trivia())
+            .collect()
     }
 
     /// The convention attribute of a C function type (`@extern(.C)`).

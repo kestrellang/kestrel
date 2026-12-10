@@ -24,9 +24,9 @@ struct Ctx { var base: Int64 }
 
 // The router stores every route as one erased closure type.
 struct Router {
-    var routes: Array[escaping (Int64, Ctx) -> Int64]
+    var routes: Array[any (Int64, Ctx) -> Int64]
 
-    mutating func on[I](handler: escaping (Ctx, I) -> Int64 throws HttpError) where I: FromRequest {
+    mutating func on[I](handler: any (Ctx, I) -> Int64 throws HttpError) where I: FromRequest {
         self.routes.append({ (raw: Int64, ctx: Ctx) in
             let input = match I.extract(from: raw) { .Ok(i) => i, .Err(e) => return e.status };
             match handler(ctx, input) { .Ok(v) => v, .Err(e) => e.status }

@@ -741,11 +741,8 @@ pub(super) static RULES: &[(K, R)] = &[
         K::TyFunction,
         R::Seq(&[
             R::Opt(&R::Kind(K::Attribute)),
-            R::Opt(&R::Alt(&[
-                R::Kind(K::Mutating),
-                R::Kind(K::Consuming),
-                R::Kind(K::Identifier),
-            ])),
+            R::Opt(&R::Kind(K::Identifier)),
+            R::Opt(&R::Alt(&[R::Kind(K::Mutating), R::Kind(K::Consuming)])),
             R::Kind(K::TyList),
             R::Kind(K::Arrow),
             R::Kind(K::Ty),

@@ -7,9 +7,9 @@
 // in its own function so one E624 cannot mask the next.
 module Test
 
-func takesConsuming(consuming f: consuming () -> lang.i64) -> lang.i64 { f() }
+func takesConsuming(consuming f: any consuming () -> lang.i64) -> lang.i64 { f() }
 
-func takesEscaping(f: escaping () -> lang.i64) -> lang.i64 { f() }
+func takesEscaping(f: any () -> lang.i64) -> lang.i64 { f() }
 
 // normal -> consuming: a frame view is not an owned environment.
 func normalToConsuming(x: lang.i64) -> lang.i64 {

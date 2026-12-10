@@ -101,7 +101,7 @@ impl DeclCheck for ClosureFieldAnalyzer {
                 is_primary: true,
             }],
             notes: vec![
-                "write `escaping` (shared, callable many times) or `consuming` (called once) in \
+                "write `any` (shared, callable many times) or `any consuming` (called once) in \
                  the type, so the closure owns copies of what it captures"
                     .into(),
             ],

@@ -28,7 +28,7 @@ the type checker, and the code is assigned in one place,
 - [E641–E646 — `unsafe`](#e641e646--unsafe)
 - [E647 — C callbacks](#e647--c-callbacks)
 - [E700–E710 — String & character literals, escapes, format specs](#e700e710--string--character-literals-escapes-format-specs)
-- [E800–E811 — Syntax](#e800e811--syntax)
+- [E800–E813 — Syntax](#e800e813--syntax)
 - [E900–E999 — Attributes & derives](#e900e999--attributes--derives)
 
 ---
@@ -618,7 +618,7 @@ See [language/functions.md](language/functions.md#callbacks).
 | E709 | empty character literal | `''` — a character literal needs one codepoint. |
 | E710 | character literal may only contain one codepoint | `'ab'` — use a string for more than one codepoint. |
 
-## E800–E811 — Syntax
+## E800–E813 — Syntax
 
 Emitted by the parser (`kestrel-parser`, `syntax_error.rs`). Every syntax
 error carries one of these codes; the message names what was expected and
@@ -639,6 +639,8 @@ is reported on the token *before* the gap, where it belongs.
 | E809 | expected a name, found {token} | A declaration's name is missing; a keyword in name position (`func case()`) is reported here. |
 | E810 | associated-type binding '{name} = ...' is only allowed in an 'any' bound | `Item = Int64` inside `[...]` pins an associated type of an existential (`any Iterator[Item = Int64]`); anywhere else it has no meaning. |
 | E811 | \`_\` here isn't a placeholder | `_` is a placeholder only inside a call's arguments (`f(_, 1)`, `map(_.name)`). A closure literal is a boundary: inside `{ … }` use `it`. |
+| E812 | the 'escaping' closure kind was removed | `escaping (T) -> U` is now spelled `any (T) -> U`: a boxed, shared closure that may outlive the frame. |
+| E813 | a consuming closure cannot be a view | A one-shot closure moves its captures out, so it cannot borrow them from the frame. Write `any consuming (T) -> U` to box it. |
 
 ## E900–E999 — Attributes & derives
 

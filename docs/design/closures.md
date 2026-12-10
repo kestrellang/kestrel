@@ -1,5 +1,10 @@
 # Closure Semantics
 
+> **Spelling superseded (2026-12).** `escaping (T) -> U` is now written
+> `any (T) -> U` and `consuming (T) -> U` is `any consuming (T) -> U`; the
+> semantics below are unchanged. The ongoing redesign is
+> [closure-types-design.md](../plans/closure-types/closure-types-design.md).
+
 **Status: implemented (2026-08-08).** Shipped in full — all four kinds, the
 passing table, the freeze rule, and the owning-tier lowering. The
 implementation record (decisions D1–D10, including E2b's amended
