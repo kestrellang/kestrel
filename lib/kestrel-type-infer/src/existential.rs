@@ -509,7 +509,9 @@ fn stand_in_default(
 /// shadowed.
 pub(crate) fn pinned_assoc_of(ctx: &InferCtx<'_>, kind: &TyKind, key: &AssocKey) -> Option<TyVar> {
     match kind {
-        TyKind::RawExistential { bindings, .. } => pinned_assoc(ctx, bindings, key),
+        TyKind::RawExistential { bindings, .. } | TyKind::Opaque { bindings, .. } => {
+            pinned_assoc(ctx, bindings, key)
+        },
         TyKind::Struct { args, .. } | TyKind::Enum { args, .. }
             if matches!(key, AssocKey::Entity(_)) =>
         {

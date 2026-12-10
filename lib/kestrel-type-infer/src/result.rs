@@ -318,6 +318,16 @@ pub enum ResolvedTy {
         conventions: Vec<kestrel_ast::ParamConvention>,
         ret: Box<ResolvedTy>,
     },
+    /// A closure literal's own type (see `TyKind::Closure`). `sig` is a
+    /// `Function`; `args` are the owner's generic params as seen here (the
+    /// identity inside the owner, substituted through an opaque return).
+    Closure {
+        owner: Entity,
+        expr: kestrel_hir::body::HirExprId,
+        sig: Box<ResolvedTy>,
+        owned: bool,
+        args: Vec<(Entity, ResolvedTy)>,
+    },
     /// The raw existential `any P and Q` — a box's payload type. Bounds in
     /// canonical order with their type args; `bindings` pins associated types.
     RawExistential {
@@ -332,6 +342,8 @@ pub enum ResolvedTy {
     Opaque {
         origin: Entity,
         bounds: Vec<(Entity, Vec<ResolvedTy>)>,
+        /// Pinned associated types (`some (A) -> R` pins `Args` / `Result`).
+        bindings: Vec<(Entity, ResolvedTy)>,
         origin_args: Vec<ResolvedTy>,
         index: u32,
         not_copyable: bool,
@@ -400,6 +412,23 @@ fn resolve_to_concrete(ctx: &InferCtx<'_>, tv: TyVar) -> ResolvedTy {
 /// reduce/resolve it — those surface as Error so consumers don't see ambiguous types.
 fn kind_to_resolved(ctx: &InferCtx<'_>, kind: &TyKind) -> ResolvedTy {
     match kind {
+        TyKind::Closure {
+            owner,
+            expr,
+            sig,
+            owned,
+        } => ResolvedTy::Closure {
+            owner: *owner,
+            expr: *expr,
+            sig: Box::new(kind_to_resolved(ctx, sig)),
+            owned: *owned,
+            // Inside its owner the closure is generic over the owner's own
+            // params; an opaque return substitutes them for each caller.
+            args: crate::opaque::origin_type_params(ctx.query_ctx, *owner)
+                .into_iter()
+                .map(|entity| (entity, ResolvedTy::Param { entity }))
+                .collect(),
+        },
         TyKind::Struct { entity, args }
         | TyKind::Enum { entity, args }
         | TyKind::Protocol { entity, args } => ResolvedTy::Named {
@@ -445,12 +474,17 @@ fn kind_to_resolved(ctx: &InferCtx<'_>, kind: &TyKind) -> ResolvedTy {
         TyKind::Opaque {
             origin,
             bounds,
+            bindings,
             origin_args,
             index,
             not_copyable,
         } => ResolvedTy::Opaque {
             origin: *origin,
             not_copyable: *not_copyable,
+            bindings: bindings
+                .iter()
+                .map(|&(e, tv)| (e, resolve_to_concrete(ctx, tv)))
+                .collect(),
             bounds: bounds
                 .iter()
                 .map(|(e, args)| {
@@ -648,6 +682,22 @@ fn describe_tykind(ctx: &InferCtx<'_>, kind: &TyKind) -> String {
         return existential;
     }
     match kind {
+        // Named by what it is called as: `some (Int64) -> Int64`.
+        TyKind::Closure { sig, .. } => {
+            let TyKind::Function {
+                kind, params, ret, ..
+            } = sig.as_ref()
+            else {
+                return "some ?".into();
+            };
+            let p: Vec<_> = params.iter().map(|&tv| describe_tyvar(ctx, tv)).collect();
+            format!(
+                "{}({}) -> {}",
+                kind.some_prefix(),
+                p.join(", "),
+                describe_tyvar(ctx, *ret)
+            )
+        },
         TyKind::Struct { entity, args }
         | TyKind::Enum { entity, args }
         | TyKind::Protocol { entity, args }

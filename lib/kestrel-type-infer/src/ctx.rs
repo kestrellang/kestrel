@@ -572,6 +572,24 @@ pub(crate) struct OpaqueReturnInfo {
     /// so the post-solve Copyable check on `concrete_tv` is skipped.
     pub not_copyable: bool,
     pub span: Span,
+    /// A function-type bound (`-> some mutating (A) -> R`): its calling tier
+    /// and pinned `Args` / `Result`, so a closure literal returned here gets
+    /// its own owned closure type.
+    pub callable: Option<ClosureDestination>,
+}
+
+/// A `some` holder a closure literal is headed for: a `some (A) -> R`
+/// parameter's generic or a `some` closure return. The literal gets its own
+/// closure type (`TyKind::Closure`) instead of a function view.
+#[derive(Clone, Debug)]
+pub(crate) struct ClosureDestination {
+    /// The calling tier the holder needs (`Normal`, `Mutating`, `Consuming`).
+    pub tier: kestrel_ast::FnTypeKind,
+    /// Captures by value (a return, or a one-shot `some consuming`).
+    pub owned: bool,
+    /// The pinned `Args` tuple and `Result`, when known.
+    pub args: Option<TyVar>,
+    pub result: Option<TyVar>,
 }
 
 impl<'a> InferCtx<'a> {
@@ -1085,6 +1103,24 @@ impl<'a> InferCtx<'a> {
     }
 
     /// Allocate a TyVar bound to a Tuple type.
+    /// A closure literal's own type (see `TyKind::Closure`).
+    pub(crate) fn closure_type(
+        &mut self,
+        owner: Entity,
+        expr: kestrel_hir::body::HirExprId,
+        sig: TyKind,
+        owned: bool,
+    ) -> TyVar {
+        let tv = TyVar(self.types.len() as u32);
+        self.types.push(TySlot::Resolved(TyKind::Closure {
+            owner,
+            expr,
+            sig: Box::new(sig),
+            owned,
+        }));
+        tv
+    }
+
     pub fn tuple(&mut self, elements: Vec<TyVar>) -> TyVar {
         let idx = self.types.len() as u32;
         self.types.push(TySlot::Resolved(TyKind::Tuple(elements)));
@@ -1269,6 +1305,10 @@ impl<'a> InferCtx<'a> {
                 .collect(),
             TyKind::Ref { pointee, .. } => vec![*pointee],
             TyKind::AssocProjection { base, .. } => vec![*base],
+            closure @ TyKind::Closure { .. } => {
+                let (params, ret) = closure.fn_parts().expect("closure sig is a function");
+                params.iter().copied().chain(std::iter::once(ret)).collect()
+            },
             _ => Vec::new(),
         };
         children

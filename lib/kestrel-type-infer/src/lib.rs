@@ -658,17 +658,32 @@ fn create_return_type_with_opaque(
             let concrete_ret = ctx.fresh();
 
             let mut opaque_bounds = Vec::new();
+            let mut callable = None;
             for bound in bounds {
                 let bound_tv = generate::lower_hir_ty(ctx, bound);
-                let resolved = ctx.resolve(bound_tv);
-                if let ty::TySlot::Resolved(ty::TyKind::Protocol {
-                    entity: proto,
-                    args,
-                }) = &ctx.types[resolved.0 as usize]
-                {
-                    opaque_bounds.push((*proto, args.clone()));
-                    ctx.conforms_typearg(concrete_ret, *proto, span.clone());
+                let Some(((proto, args), pins)) = solver::lower::opaque_bound(ctx, bound_tv) else {
+                    continue;
+                };
+                if let kestrel_hir::ty::HirTy::Function { kind, .. } = bound {
+                    let pinned = |tag| {
+                        let assoc = ctx.resolver.builtin(tag)?;
+                        pins.iter().find(|(a, _)| *a == assoc).map(|(_, t)| *t)
+                    };
+                    callable = Some(ctx::ClosureDestination {
+                        tier: *kind,
+                        owned: true,
+                        args: pinned(kestrel_hir::Builtin::CallableArgs),
+                        result: pinned(kestrel_hir::Builtin::CallableResult),
+                    });
                 }
+                ctx.conforms_typearg(concrete_ret, proto, span.clone());
+                // Inside the body the concrete type must agree with what the
+                // annotation pins (`Args`, `Result` of a function bound).
+                for (assoc, pinned) in pins {
+                    let projected = ctx.project_associated(concrete_ret, assoc, span.clone());
+                    ctx.equal(projected, pinned, span.clone());
+                }
+                opaque_bounds.push((proto, args));
             }
 
             ctx.opaque_return = Some(ctx::OpaqueReturnInfo {
@@ -676,6 +691,7 @@ fn create_return_type_with_opaque(
                 bounds: opaque_bounds,
                 not_copyable: *not_copyable,
                 span: span.clone(),
+                callable,
             });
 
             concrete_ret

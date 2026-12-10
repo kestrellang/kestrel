@@ -1,8 +1,9 @@
 # Closure Types Design
 
 **Status: in progress (2026-12-10).** PR 1 (rename) and PR 2 (calling
-protocols, `some` / where-clause function bounds) are implemented; PRs 3 and
-4 are not. This design builds on
+protocols, `some` / where-clause function bounds) are implemented. PR 3 is
+implemented for `some` destinations (parameters and returns); `let` keeping
+the concrete type is not done yet. PR 4 is not started. This design builds on
 [docs/design/closures.md](../../design/closures.md), the shipped four-kind
 design, and replaces its type syntax. The capture, freeze, copy and drop rules
 of that document stay as they are unless a section below says otherwise.

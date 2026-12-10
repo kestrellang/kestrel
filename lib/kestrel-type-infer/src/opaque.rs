@@ -126,6 +126,22 @@ fn expand(
             base: Box::new(expand(ctx, base, root)?),
             assoc: *assoc,
         },
+        ResolvedTy::Closure {
+            owner,
+            expr,
+            sig,
+            owned,
+            args,
+        } => ResolvedTy::Closure {
+            owner: *owner,
+            expr: *expr,
+            sig: Box::new(expand(ctx, sig, root)?),
+            owned: *owned,
+            args: args
+                .iter()
+                .map(|(p, t)| Ok((*p, expand(ctx, t, root)?)))
+                .collect::<Result<_, OpaqueConcrete>>()?,
+        },
         ResolvedTy::Ref { pointee, mutating } => ResolvedTy::Ref {
             pointee: Box::new(expand(ctx, pointee, root)?),
             mutating: *mutating,
@@ -206,6 +222,22 @@ pub fn substitute_resolved_ty(
             base: Box::new(substitute_resolved_ty(base, type_params, args)),
             assoc: *assoc,
         },
+        ResolvedTy::Closure {
+            owner,
+            expr,
+            sig,
+            owned,
+            args: closure_args,
+        } => ResolvedTy::Closure {
+            owner: *owner,
+            expr: *expr,
+            sig: Box::new(substitute_resolved_ty(sig, type_params, args)),
+            owned: *owned,
+            args: closure_args
+                .iter()
+                .map(|(p, t)| (*p, substitute_resolved_ty(t, type_params, args)))
+                .collect(),
+        },
         ResolvedTy::Ref { pointee, mutating } => ResolvedTy::Ref {
             pointee: Box::new(substitute_resolved_ty(pointee, type_params, args)),
             mutating: *mutating,
@@ -213,11 +245,16 @@ pub fn substitute_resolved_ty(
         ResolvedTy::Opaque {
             origin,
             bounds,
+            bindings,
             origin_args,
             index,
             not_copyable,
         } => ResolvedTy::Opaque {
             origin: *origin,
+            bindings: bindings
+                .iter()
+                .map(|(e, t)| (*e, substitute_resolved_ty(t, type_params, args)))
+                .collect(),
             // A bound's own arguments can mention the params being substituted
             // (`some Collection[T]`), as can the args the opaque was produced
             // with. The bound protocol entity itself is not a type.

@@ -349,7 +349,7 @@ fn check_call_args(
 fn arg_is_closure_value(cx: &BodyContext<'_>, arg_id: HirExprId) -> bool {
     matches!(
         cx.typed.expr_types.get(&arg_id),
-        Some(ResolvedTy::Function { .. })
+        Some(ResolvedTy::Function { .. } | ResolvedTy::Closure { .. })
     )
 }
 

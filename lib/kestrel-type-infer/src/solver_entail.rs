@@ -47,6 +47,12 @@ impl<'a, 'i> SolverLayer<'a, 'i> {
 
     /// Kernel view of a resolved solver type.
     pub(crate) fn kind_ety(&self, kind: &TyKind) -> ETy {
+        // A closure literal's type conforms exactly as the function type it
+        // is called as: its calling tier picks the calling protocol, and
+        // `Args` / `Result` come from the signature.
+        if let TyKind::Closure { sig, .. } = kind {
+            return self.kind_ety(sig);
+        }
         // A function type with an extension target is that synthetic `lang`
         // entity (args: params, then result), so `extend (A) -> R: Callable`
         // supplies its conformances and associated types.
@@ -66,6 +72,9 @@ impl<'a, 'i> SolverLayer<'a, 'i> {
                 args: args.iter().map(|&a| self.ety(a)).collect(),
             },
             TyKind::Tuple(elems) => ETy::Tuple(elems.iter().map(|&a| self.ety(a)).collect()),
+            TyKind::Closure { .. } => {
+                unreachable!("closure types are read through their sig above")
+            },
             TyKind::Never => ETy::Never,
             TyKind::Param { entity } => ETy::Param(*entity),
             TyKind::AssocProjection { base, assoc } => ETy::Proj {

@@ -846,6 +846,7 @@ fn analyze_expr(
             // into it, so moving it out would still duplicate an owner. That
             // must be an error, not an OSSA ICE.
             let kind = closure_kind_of(mcx, id);
+            let holds_views = closure_holds_views(mcx, id);
             let captured_borrow: HashSet<LocalId> = if kind == kestrel_ast::FnTypeKind::Consuming {
                 captured_roots
                     .iter()
@@ -883,7 +884,7 @@ fn analyze_expr(
             // env holds addresses into this frame, so every place it captures
             // is frozen against destruction for the rest of its lexical
             // extent. Owning kinds freeze nothing — their captures are theirs.
-            if kind.is_view() {
+            if holds_views {
                 let closure_span = util::expr_span(hir, id);
                 for cap in mcx.captures.get(id) {
                     let captured_scope_depth =
@@ -908,7 +909,7 @@ fn analyze_expr(
             // This must stay in lockstep with the MIR view-tier lowering, which
             // emits no `Take` for a view capture: removing one without the
             // other reopens the "consumed more than once" OSSA ICE.
-            if !kind.is_view() {
+            if !holds_views {
                 for place in captured_moves {
                     // An owning capture moves the place INTO the closure, so it
                     // must still be live here (a capture in a loop body sees the
@@ -2103,7 +2104,7 @@ fn collect_carried(mcx: &MoveCtx<'_>, state: &State, expr: HirExprId, out: &mut 
     let hir = mcx.cx.hir;
     match &hir.exprs[expr] {
         HirExpr::Closure { .. } => {
-            if closure_kind_of(mcx, expr).is_view() {
+            if closure_holds_views(mcx, expr) {
                 out.extend(mcx.captures.get(expr).iter().map(|cap| cap.key.clone()));
             }
         },
@@ -2317,7 +2318,22 @@ fn callable_call_consumes(mcx: &MoveCtx<'_>, call: HirExprId) -> bool {
 fn closure_kind_of(mcx: &MoveCtx<'_>, closure: HirExprId) -> kestrel_ast::FnTypeKind {
     match mcx.cx.typed.expr_types.get(&closure) {
         Some(ResolvedTy::Function { kind, .. }) => *kind,
+        // A closure with its own type is called at its tier.
+        Some(ResolvedTy::Closure { sig, .. }) => match sig.as_ref() {
+            ResolvedTy::Function { kind, .. } => *kind,
+            _ => kestrel_ast::FnTypeKind::Normal,
+        },
         _ => kestrel_ast::FnTypeKind::Normal,
+    }
+}
+
+/// Whether a closure literal's environment holds views into this frame
+/// (so its captures freeze instead of moving): the view kinds, and a
+/// closure with its own type that does not own its captures.
+fn closure_holds_views(mcx: &MoveCtx<'_>, closure: HirExprId) -> bool {
+    match mcx.cx.typed.expr_types.get(&closure) {
+        Some(ResolvedTy::Closure { owned, .. }) => !owned,
+        _ => closure_kind_of(mcx, closure).is_view(),
     }
 }
 
@@ -2431,6 +2447,9 @@ impl kestrel_semantics::CopyShapeLayer for MoveCopyLayer<'_, '_> {
                 not_copyable: *not_copyable,
             },
             ResolvedTy::Function { kind, .. } => CopyShape::Function(*kind),
+            // A closure literal's own type is move-only (type-infer's
+            // `copy_semantics_of` is the twin).
+            ResolvedTy::Closure { .. } => CopyShape::Leaf(CopySemantics::NotCopyable),
             ResolvedTy::RawExistential { bounds, .. } => {
                 CopyShape::RawExistential(bounds.iter().map(|(protocol, _)| *protocol).collect())
             },

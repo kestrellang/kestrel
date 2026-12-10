@@ -26,6 +26,11 @@ pub struct LowerCtx<'w> {
     pub escaping_nop_shim: Option<Entity>,
     /// Existential thunks and table templates built so far.
     pub existentials: crate::existential::ExistentialState,
+    /// The environment struct entity of each closure literal that has its
+    /// own type (`some` holders), keyed by its site (owner body, literal).
+    /// Allocated on first sight: a caller may lower the type (through an
+    /// opaque return) before the owner's body builds the struct.
+    closure_types: std::collections::HashMap<(Entity, kestrel_hir::body::HirExprId), Entity>,
 }
 
 impl<'w> LowerCtx<'w> {
@@ -70,7 +75,23 @@ impl<'w> LowerCtx<'w> {
             synthetic_counter: 0,
             escaping_nop_shim: None,
             existentials: Default::default(),
+            closure_types: Default::default(),
         }
+    }
+
+    /// The environment struct entity that is closure literal `expr`'s own
+    /// type (see `closure_types`).
+    pub fn closure_type_entity(
+        &mut self,
+        owner: Entity,
+        expr: kestrel_hir::body::HirExprId,
+    ) -> Entity {
+        if let Some(&entity) = self.closure_types.get(&(owner, expr)) {
+            return entity;
+        }
+        let entity = self.next_synthetic_entity();
+        self.closure_types.insert((owner, expr), entity);
+        entity
     }
 
     /// Register an entity's qualified name in the module's name map.

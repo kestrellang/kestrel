@@ -100,13 +100,12 @@ pub(super) fn lower_opaque_aware(
         }
 
         let mut opaque_bounds = Vec::new();
+        let mut bindings = Vec::new();
         for bound in bounds {
             let bound_tv = lower_hir_ty_sub(ctx, bound, self_entity, recv_tv, subs);
-            let resolved = ctx.resolve(bound_tv);
-            if let crate::ty::TySlot::Resolved(crate::ty::TyKind::Protocol { entity, args }) =
-                &ctx.types[resolved.0 as usize]
-            {
-                opaque_bounds.push((*entity, args.clone()));
+            if let Some((protocol, pins)) = opaque_bound(ctx, bound_tv) {
+                opaque_bounds.push(protocol);
+                bindings.extend(pins);
             }
         }
 
@@ -117,6 +116,7 @@ pub(super) fn lower_opaque_aware(
         ctx.types[resolved.0 as usize] = crate::ty::TySlot::Resolved(crate::ty::TyKind::Opaque {
             origin: callee,
             bounds: opaque_bounds,
+            bindings,
             origin_args,
             index: 0,
             not_copyable: *not_copyable,
@@ -395,4 +395,51 @@ fn bound_protocol_args(
         .iter()
         .map(|p| subs.iter().find(|(e, _)| e == p).map(|&(_, tv)| tv))
         .collect()
+}
+
+/// One `some` bound as an opaque type keeps it: the protocol with its args,
+/// plus the associated types the bound pins. A function-type bound
+/// (`-> some mutating (A) -> R`) is its calling protocol with `Args` and
+/// `Result` pinned, the same desugar `split_fn_bounds` applies to `some`
+/// parameters. Shared by the defining body and every caller's view.
+pub(crate) fn opaque_bound(
+    ctx: &mut InferCtx<'_>,
+    bound_tv: TyVar,
+) -> Option<((Entity, Vec<TyVar>), Vec<(Entity, TyVar)>)> {
+    let resolved = ctx.resolve(bound_tv);
+    let TySlot::Resolved(kind) = ctx.slot(resolved) else {
+        return None;
+    };
+    let kind = kind.clone();
+    match kind {
+        TyKind::Protocol { entity, args } => Some(((entity, args), Vec::new())),
+        TyKind::Function {
+            kind,
+            params,
+            conventions,
+            ret,
+        } => {
+            let protocol = ctx.resolver.builtin(kind.calling_protocol())?;
+            let elems = params
+                .iter()
+                .zip(&conventions)
+                .map(|(&param, convention)| match convention {
+                    kestrel_ast::ParamConvention::MutBorrow => ctx.ref_ty(param, true),
+                    kestrel_ast::ParamConvention::Borrow => ctx.ref_ty(param, false),
+                    kestrel_ast::ParamConvention::Consuming => param,
+                })
+                .collect();
+            let args = ctx.tuple(elems);
+            let pins = [
+                (kestrel_hir::Builtin::CallableArgs, args),
+                (kestrel_hir::Builtin::CallableResult, ret),
+            ];
+            let bindings = pins
+                .into_iter()
+                .filter_map(|(tag, ty)| Some((ctx.resolver.builtin(tag)?, ty)))
+                .collect();
+            Some(((protocol, Vec::new()), bindings))
+        },
+        _ => None,
+    }
 }

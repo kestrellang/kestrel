@@ -242,6 +242,9 @@ fn contains_error(ty: &ResolvedTy) -> bool {
         },
         ResolvedTy::AssocProjection { base, .. } => contains_error(base),
         ResolvedTy::Ref { pointee, .. } => contains_error(pointee),
+        ResolvedTy::Closure { sig, args, .. } => {
+            contains_error(sig) || args.iter().any(|(_, t)| contains_error(t))
+        },
         ResolvedTy::Opaque {
             bounds,
             origin_args,

@@ -62,6 +62,7 @@ use kestrel_mir::value::{Ownership, RootProvenance, ValueDef};
 use kestrel_mir::{FieldIdx, FnKind, Immediate, MirTy, Op, ParamConvention, TyId, ValueId};
 use kestrel_type_infer::captures::{CaptureKind, CapturedPlace};
 
+use super::closure_type::CaptureBinding;
 use super::{LocalBinding, LoopInfo, OssaBodyCtx, PlaceCapture, ScopeFrame};
 
 /// One resolved capture slot for a closure, after applying copyability to the
@@ -136,12 +137,17 @@ impl OssaBodyCtx<'_, '_> {
             return result;
         }
         let closure_ty = self.resolve_expr_type(expr_id);
+        // A literal with its own type (a `some` holder): see closure_type.rs.
+        let concrete = self.concrete_closure(expr_id);
 
         // Captures decided post-inference; we only apply copyability here.
-        let owning = matches!(
-            self.ctx.module.ty_arena.get(closure_ty),
-            MirTy::FuncThick { kind, .. } if kind.is_boxed()
-        );
+        let owning = match &concrete {
+            Some(c) => c.owned,
+            None => matches!(
+                self.ctx.module.ty_arena.get(closure_ty),
+                MirTy::FuncThick { kind, .. } if kind.is_boxed()
+            ),
+        };
         let slots = self.plan_slots(expr_id, owning);
 
         let closure_idx = self.ctx.closure_counter;
@@ -159,25 +165,30 @@ impl OssaBodyCtx<'_, '_> {
         // return type from the closure's function type. A `MutBorrow` param is
         // bound by-reference. An unresolved type falls back to the view tier
         // (the default kind) — that is also today's single tier.
-        let (fn_kind, param_tys, param_convs, ret_ty) =
-            match self.ctx.module.ty_arena.get(closure_ty) {
-                MirTy::FuncThick { kind, params, ret } => {
-                    let tys = params.iter().map(|(ty, _)| *ty).collect::<Vec<_>>();
-                    let convs = params.iter().map(|(_, c)| *c).collect::<Vec<_>>();
-                    (*kind, tys, convs, *ret)
-                },
-                _ => {
-                    let p: Vec<TyId> = params
-                        .iter()
-                        .map(|p| self.resolve_local_type(p.local))
-                        .collect();
-                    let convs = vec![ParamConvention::Consuming; p.len()];
-                    let unit = self.ctx.module.ty_arena.unit();
-                    (FnKind::Normal, p, convs, unit)
-                },
-            };
+        let shape_ty = match &concrete {
+            Some(c) => crate::ty::lower_resolved_ty(self.ctx, &c.sig),
+            None => closure_ty,
+        };
+        let (fn_kind, param_tys, param_convs, ret_ty) = match self.ctx.module.ty_arena.get(shape_ty)
+        {
+            MirTy::FuncThick { kind, params, ret } => {
+                let tys = params.iter().map(|(ty, _)| *ty).collect::<Vec<_>>();
+                let convs = params.iter().map(|(_, c)| *c).collect::<Vec<_>>();
+                (*kind, tys, convs, *ret)
+            },
+            _ => {
+                let p: Vec<TyId> = params
+                    .iter()
+                    .map(|p| self.resolve_local_type(p.local))
+                    .collect();
+                let convs = vec![ParamConvention::Consuming; p.len()];
+                let unit = self.ctx.module.ty_arena.unit();
+                (FnKind::Normal, p, convs, unit)
+            },
+        };
         // View tier: every capture is an address into this frame.
-        let is_view = fn_kind.is_view();
+        // A concrete closure views the frame unless it owns its captures.
+        let is_view = concrete.as_ref().map_or(fn_kind.is_view(), |c| !c.owned);
         // Boxed (owning) tier: the env is an OWNED struct moved into a box at
         // creation; the closure value carries the handle plus the type-erased
         // retain/release shims. `escaping` boxes into the
@@ -186,26 +197,41 @@ impl OssaBodyCtx<'_, '_> {
         // `stdlib: false` test) falls back to the historical stack env —
         // unsound to return, but the escape check still rejects that, so
         // nothing silently miscompiles.
-        let boxed = fn_kind.is_boxed();
+        let boxed = concrete.is_none() && fn_kind.is_boxed();
         let unique = boxed && !fn_kind.is_shared();
 
         // Per-slot capture type (whole-local type, or projected place type).
         let slot_tys: Vec<TyId> = slots.iter().map(|s| self.slot_ty(s)).collect();
 
         // Create env struct for captures
-        let env_struct_entity = if !slots.is_empty() {
+        // The parent's type params, in the order the environment takes them:
+        // a concrete closure's type is lowered (maybe by a caller, through an
+        // opaque return) in its owner's `origin_type_params` order.
+        let parent_tps = self
+            .ctx
+            .module
+            .functions
+            .get(&self.func_entity)
+            .map(|f| f.type_params.clone())
+            .unwrap_or_default();
+        let env_tps = match &concrete {
+            Some(_) => kestrel_type_infer::origin_type_params(&self.ctx.query, self.func_entity)
+                .into_iter()
+                .filter_map(|e| parent_tps.iter().find(|tp| tp.entity == e).cloned())
+                .collect(),
+            None => parent_tps,
+        };
+        // A concrete closure always has an environment: it is the value.
+        let env_struct_entity = if !slots.is_empty() || concrete.is_some() {
             let env_struct_name = format!("{}.env", closure_name);
-            let env_entity = self.ctx.next_synthetic_entity();
+            let env_entity = match &concrete {
+                Some(_) => self.ctx.closure_type_entity(self.func_entity, expr_id),
+                None => self.ctx.next_synthetic_entity(),
+            };
             self.ctx.module.register_name(env_entity, &env_struct_name);
 
             let mut env_def = StructDef::new(env_entity, &env_struct_name);
-            env_def.type_params = self
-                .ctx
-                .module
-                .functions
-                .get(&self.func_entity)
-                .map(|f| f.type_params.clone())
-                .unwrap_or_default();
+            env_def.type_params = env_tps.clone();
             for (i, &cap_ty) in slot_tys.iter().enumerate() {
                 // View tier: EVERY field is a `Pointer[T]` into the frame.
                 // Boxed tier (both owning kinds): EVERY field is BY VALUE — the
@@ -213,7 +239,7 @@ impl OssaBodyCtx<'_, '_> {
                 // the D4 owning table) and is destroyed exactly once, by the
                 // shared box's last release, or the consuming box's drop when
                 // the closure was never called.
-                let field_ty = if boxed {
+                let field_ty = if boxed || concrete.as_ref().is_some_and(|c| c.owned) {
                     cap_ty
                 } else if is_view || !self.captures_by_value(cap_ty) {
                     self.ctx.module.ty_arena.pointer(cap_ty)
@@ -222,7 +248,7 @@ impl OssaBodyCtx<'_, '_> {
                 };
                 env_def.add_field(FieldDef::new(format!("cap{i}"), field_ty));
             }
-            if boxed {
+            if boxed || concrete.is_some() {
                 // A boxed environment is MOVE-ONLY: it owns its snapshots
                 // (including moved-in `not Copyable` captures) and is never
                 // duplicated — sharing goes through the box HANDLE, not the
@@ -269,13 +295,8 @@ impl OssaBodyCtx<'_, '_> {
         // the closure value), and the body projects the payload through the
         // binding's `sharedMutRef()`.
         let env_named_ty = env_struct_entity.map(|env_entity| {
-            let tp_entities: Vec<kestrel_hecs::Entity> = self
-                .ctx
-                .module
-                .functions
-                .get(&self.func_entity)
-                .map(|f| f.type_params.iter().map(|tp| tp.entity).collect())
-                .unwrap_or_default();
+            let tp_entities: Vec<kestrel_hecs::Entity> =
+                env_tps.iter().map(|tp| tp.entity).collect();
             let env_type_args: Vec<TyId> = tp_entities
                 .iter()
                 .map(|&e| self.ctx.intern(MirTy::TypeParam(e)))
@@ -298,15 +319,52 @@ impl OssaBodyCtx<'_, '_> {
             },
         };
 
+        // A concrete closure's function IS its tier's call witness: it takes
+        // `self` (the environment, by the requirement's receiver convention)
+        // and the `Args` tuple, which the prologue below unpacks.
+        let mut concrete_params = None;
+        if let (Some(c), Some(env_named)) = (&concrete, env_named_ty) {
+            let [self_conv, args_conv] = self.concrete_closure_conventions(c);
+            let args_ty = self.args_tuple_ty(&param_tys);
+            let mut param = |body: &mut OssaBody, name: &str, ty, conv, index: u32| {
+                let ownership = match conv {
+                    ParamConvention::Consuming => Ownership::Owned,
+                    _ => Ownership::Guaranteed,
+                };
+                let val = body.alloc_value(ValueDef {
+                    ty,
+                    ownership,
+                    borrow_source: None,
+                    root: RootProvenance::Param(index),
+                    span: None,
+                });
+                body.value_names.insert(val, name.to_string());
+                func_def.params.push(ParamDef::new(name, val, ty, conv));
+                body.param_count += 1;
+                val
+            };
+            let self_val = param(&mut closure_body, "self", env_named, self_conv, 0);
+            let args_val = param(&mut closure_body, "args", args_ty, args_conv, 1);
+            concrete_params = Some((self_val, args_val, args_conv));
+        }
+
         // Env param is the first ValueId (index 0) in the closure body
-        let env_val =
-            closure_body.alloc_value(ValueDef::owned(env_ty).with_root(RootProvenance::Param(0)));
-        func_def.params.push(ParamDef::env("env", env_val, env_ty));
-        closure_body.param_count += 1;
+        let env_val = if let Some((self_val, ..)) = concrete_params {
+            self_val
+        } else {
+            let env_val = closure_body
+                .alloc_value(ValueDef::owned(env_ty).with_root(RootProvenance::Param(0)));
+            func_def.params.push(ParamDef::env("env", env_val, env_ty));
+            closure_body.param_count += 1;
+            env_val
+        };
 
         // Closure params — sequential ValueIds after env
         let mut closure_local_map: HashMap<HirLocalId, LocalBinding> = HashMap::new();
         for (i, cp) in params.iter().enumerate() {
+            if concrete_params.is_some() {
+                break;
+            }
             let ty = param_tys
                 .get(i)
                 .copied()
@@ -389,6 +447,55 @@ impl OssaBodyCtx<'_, '_> {
         // body_context already set to Normal by the mem::replace above
         self.push_scope();
 
+        // CONCRETE closure: unpack `Args` into the params, then bind each
+        // capture from `self` (see `bind_concrete_captures`).
+        if let (Some(c), Some((self_val, args_val, args_conv)), Some(env_named)) =
+            (&concrete, concrete_params, env_named_ty)
+        {
+            let elems: Vec<ValueId> = if args_conv == ParamConvention::Consuming {
+                self.emit_destructure_tuple(args_val, &param_tys)
+            } else {
+                (0..param_tys.len())
+                    .map(|i| self.emit_tuple_extract(args_val, i as u32, param_tys[i]))
+                    .collect()
+            };
+            for (cp, &value) in params.iter().zip(&elems) {
+                self.local_map.insert(cp.local, LocalBinding::Ssa(value));
+            }
+            let bindings = self.bind_concrete_captures(c, self_val, env_named, &slot_tys);
+            for ((slot, binding), &ty) in slots.iter().zip(bindings).zip(&slot_tys) {
+                let (root, key) = match slot {
+                    CaptureSlot::Whole(root) => (Some(*root), None),
+                    CaptureSlot::Place(cp) => (None, Some(cp.key.clone())),
+                };
+                let (local, place) = match binding {
+                    CaptureBinding::View(ptr) => {
+                        if let Some(root) = root {
+                            self.view_captured_locals.insert(root);
+                        }
+                        (LocalBinding::Var(ptr), PlaceCapture::Addr(ptr))
+                    },
+                    CaptureBinding::Addr(addr) => {
+                        (LocalBinding::Var(addr), PlaceCapture::Addr(addr))
+                    },
+                    CaptureBinding::Slot(addr, flag) => {
+                        self.track_var(addr, ty, root, flag);
+                        (LocalBinding::Var(addr), PlaceCapture::Addr(addr))
+                    },
+                    CaptureBinding::Value(v) => (LocalBinding::Ssa(v), PlaceCapture::Value(v)),
+                };
+                match (root, key) {
+                    (Some(root), _) => {
+                        self.local_map.insert(root, local);
+                    },
+                    (None, Some(key)) => {
+                        self.place_capture_map.insert(key, place);
+                    },
+                    (None, None) => {},
+                }
+            }
+        }
+
         // Materialize captured slots from the env struct.
         //
         // By-value captures (duplicable: Copyable or Cloneable): env field is T
@@ -447,7 +554,7 @@ impl OssaBodyCtx<'_, '_> {
                     },
                 }
             }
-        } else if env_struct_entity.is_some() {
+        } else if env_struct_entity.is_some() && concrete.is_none() {
             let env_struct_ty = match self.ctx.module.ty_arena.get(env_ty) {
                 MirTy::Pointer(inner) => *inner,
                 _ => unreachable!("env_ty must be Pointer[EnvStruct]"),
@@ -571,7 +678,7 @@ impl OssaBodyCtx<'_, '_> {
         for (i, slot) in slots.iter().enumerate() {
             let cap = if is_view {
                 self.materialize_view_capture(slot, slot_tys[i])
-            } else if boxed {
+            } else if boxed || concrete.is_some() {
                 self.materialize_owning_capture(slot, slot_tys[i])
             } else {
                 self.materialize_capture(slot, slot_tys[i])
@@ -595,6 +702,20 @@ impl OssaBodyCtx<'_, '_> {
             .map(|&e| self.ctx.intern(MirTy::TypeParam(e)))
             .collect();
         let callee = Callee::direct_with_args(closure_entity, type_args.clone(), None);
+
+        // CONCRETE: the value is the environment itself, and the closure
+        // function is registered as its type's call witness.
+        if let (Some(c), Some(env_named)) = (&concrete, env_named_ty) {
+            let fields: Vec<(FieldIdx, ValueId)> = captures
+                .iter()
+                .enumerate()
+                .map(|(i, &v)| (FieldIdx::new(i), v))
+                .collect();
+            let env = self.emit_struct(env_named, fields);
+            let args_ty = self.args_tuple_ty(&param_tys);
+            self.register_closure_witness(c, env_named, closure_entity, type_args, args_ty, ret_ty);
+            return env;
+        }
 
         if !boxed {
             return self.emit_apply_partial(callee, captures, closure_ty);

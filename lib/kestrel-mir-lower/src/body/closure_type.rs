@@ -1,0 +1,255 @@
+//! Closure literals with their own type (closure-types design, PR 3).
+//!
+//! A literal headed for a `some` holder (a `some (A) -> R` parameter's
+//! generic, a `some` closure return) is typed by inference as
+//! `ResolvedTy::Closure`: a type of its own, not a function view. Its value
+//! is its environment struct, held inline with no box; calling it goes
+//! through the calling protocols, so the synthesized closure function *is*
+//! the witness for its tier's call requirement (`call`, `callMutating` or
+//! `callOnce`), taking `self` (the environment) and the `Args` tuple.
+//!
+//! How the environment holds a capture is the literal's `owned` flag:
+//! - **view** (a `some` / `some mutating` parameter): a `Pointer[T]` into the
+//!   defining frame, exactly the view tier's field;
+//! - **owned** (a return, a `some consuming` parameter): `T` by value,
+//!   copied, cloned or moved in at creation like the owning tiers.
+//!
+//! `closure.rs` builds the literal; this module holds the pieces that
+//! differ: the tier's requirement, the witness signature, the body prologue
+//! and the witness registration.
+
+use kestrel_ast::FnTypeKind;
+use kestrel_ast_builder::Callable;
+use kestrel_hecs::Entity;
+use kestrel_hir::Builtin;
+use kestrel_hir::body::HirExprId;
+use kestrel_mir::item::witness::{WitnessDef, WitnessMethodBinding};
+use kestrel_mir::{FieldIdx, MirTy, ParamConvention, TyId, ValueId};
+use kestrel_type_infer::result::ResolvedTy;
+
+use super::OssaBodyCtx;
+
+/// A closure literal that has its own type.
+#[derive(Clone, Debug)]
+pub(crate) struct ConcreteClosure {
+    /// The calling tier its holder needs.
+    pub tier: FnTypeKind,
+    /// Captures by value (see the module docs).
+    pub owned: bool,
+    /// The signature it is called as (a `ResolvedTy::Function`).
+    pub sig: ResolvedTy,
+}
+
+impl ConcreteClosure {
+    /// The calling protocol and its call requirement for this tier.
+    fn requirement_tags(&self) -> (Builtin, Builtin) {
+        match self.tier {
+            FnTypeKind::Mutating => (
+                Builtin::MutatingCallableProtocol,
+                Builtin::MutatingCallableCallMethod,
+            ),
+            FnTypeKind::Consuming => (
+                Builtin::ConsumingCallableProtocol,
+                Builtin::ConsumingCallableCallMethod,
+            ),
+            _ => (Builtin::CallableProtocol, Builtin::CallableCallMethod),
+        }
+    }
+}
+
+impl OssaBodyCtx<'_, '_> {
+    /// The closure type inference gave literal `expr`, if it has one.
+    pub(crate) fn concrete_closure(&self, expr: HirExprId) -> Option<ConcreteClosure> {
+        let ResolvedTy::Closure { sig, owned, .. } = self.typed.as_ref()?.expr_types.get(&expr)?
+        else {
+            return None;
+        };
+        let ResolvedTy::Function { kind, .. } = sig.as_ref() else {
+            return None;
+        };
+        Some(ConcreteClosure {
+            tier: *kind,
+            owned: *owned,
+            sig: sig.as_ref().clone(),
+        })
+    }
+
+    fn builtin_entity(&self, builtin: Builtin) -> Option<Entity> {
+        self.ctx.query.query(kestrel_name_res::ResolveBuiltin {
+            builtin,
+            root: self.ctx.root,
+        })
+    }
+
+    /// The conventions of the tier's call requirement: `[self, args]`. The
+    /// closure function is that requirement's witness, so it takes exactly
+    /// these.
+    pub(crate) fn concrete_closure_conventions(
+        &self,
+        closure: &ConcreteClosure,
+    ) -> [ParamConvention; 2] {
+        let (_, method) = closure.requirement_tags();
+        let convs = self
+            .builtin_entity(method)
+            .and_then(|m| self.ctx.world.get::<Callable>(m))
+            .map(|c| super::call::args::conventions_from_callable(c, false))
+            .unwrap_or_default();
+        let self_conv = convs.first().copied().unwrap_or(match closure.tier {
+            FnTypeKind::Mutating => ParamConvention::MutBorrow,
+            FnTypeKind::Consuming => ParamConvention::Consuming,
+            _ => ParamConvention::Borrow,
+        });
+        let args_conv = convs.get(1).copied().unwrap_or(ParamConvention::Borrow);
+        [self_conv, args_conv]
+    }
+
+    /// Bind each capture inside the closure body from `self`, the
+    /// environment, per the tier and holding:
+    /// - `callOnce` (owned `self`): destructure into owned locals, so the
+    ///   body may move captures out (the consuming box's take, minus the box);
+    /// - `callMutating` (`self` is the environment's address): an owned
+    ///   capture is its field's address, so writes persist across calls; a
+    ///   view capture loads the frame pointer from its field;
+    /// - `call` (borrowed `self`): extract each field; a view capture is the
+    ///   frame pointer, an owned one a copy of the value.
+    ///
+    /// Returns the `(slot index, binding)` of each capture.
+    pub(crate) fn bind_concrete_captures(
+        &mut self,
+        closure: &ConcreteClosure,
+        self_val: ValueId,
+        env_named: TyId,
+        slot_tys: &[TyId],
+    ) -> Vec<CaptureBinding> {
+        let field_ty = |this: &mut Self, cap_ty: TyId| {
+            if closure.owned {
+                cap_ty
+            } else {
+                this.ctx.module.ty_arena.pointer(cap_ty)
+            }
+        };
+        match closure.tier {
+            FnTypeKind::Consuming => {
+                let field_tys: Vec<TyId> = slot_tys.iter().map(|&t| field_ty(self, t)).collect();
+                let fields = self.emit_destructure_struct(self_val, &field_tys);
+                fields
+                    .into_iter()
+                    .zip(slot_tys)
+                    .map(|(field, &cap_ty)| {
+                        if !closure.owned {
+                            return CaptureBinding::View(field);
+                        }
+                        // A frame slot like a `var`: writes persist, and drop
+                        // tracking releases whatever the body did not move out.
+                        let addr = self.emit_uninit(cap_ty);
+                        self.emit_store_init(addr, field);
+                        let flag = self.maybe_alloc_var_flag(cap_ty);
+                        CaptureBinding::Slot(addr, flag)
+                    })
+                    .collect()
+            },
+            FnTypeKind::Mutating => (0..slot_tys.len())
+                .map(|i| {
+                    let addr = self.emit_field_addr(self_val, env_named, FieldIdx::new(i));
+                    if closure.owned {
+                        return CaptureBinding::Addr(addr);
+                    }
+                    let ptr_ty = field_ty(self, slot_tys[i]);
+                    CaptureBinding::View(self.emit_load(addr, ptr_ty))
+                })
+                .collect(),
+            _ => (0..slot_tys.len())
+                .map(|i| {
+                    let ty = field_ty(self, slot_tys[i]);
+                    let field = self.emit_struct_extract(self_val, FieldIdx::new(i), ty);
+                    let value = self.emit_copy_value(field);
+                    if closure.owned {
+                        CaptureBinding::Value(value)
+                    } else {
+                        CaptureBinding::View(value)
+                    }
+                })
+                .collect(),
+        }
+    }
+
+    /// Register the closure type's conformance: one witness for its tier's
+    /// protocol, binding the call requirement to `func`, every other member
+    /// to its protocol-extension default, and `Args` / `Result` to the
+    /// signature. Inherited protocols are reached through this witness (the
+    /// mono selector's descendant pass), as for any refining conformance.
+    pub(crate) fn register_closure_witness(
+        &mut self,
+        closure: &ConcreteClosure,
+        env_named: TyId,
+        func: Entity,
+        func_type_args: Vec<TyId>,
+        args_tuple: TyId,
+        ret: TyId,
+    ) {
+        let (protocol_tag, method_tag) = closure.requirement_tags();
+        let (Some(protocol), Some(method)) = (
+            self.builtin_entity(protocol_tag),
+            self.builtin_entity(method_tag),
+        ) else {
+            return;
+        };
+        self.ctx.register_name(protocol);
+        let mut witness = WitnessDef::new(protocol, env_named);
+        for (tag, ty) in [
+            (Builtin::CallableArgs, args_tuple),
+            (Builtin::CallableResult, ret),
+        ] {
+            if let Some(assoc) = self.builtin_entity(tag) {
+                witness.add_type_binding(assoc, ty);
+            }
+        }
+        let members = self.ctx.query.query(kestrel_name_res::ProtocolMembers {
+            protocol,
+            root: self.ctx.root,
+        });
+        for member in members.iter().filter(|m| m.extension.is_none()) {
+            let key = self.ctx.witness_method_key(member.entity);
+            if member.entity == method {
+                witness.add_method(WitnessMethodBinding::new(key, func, func_type_args.clone()));
+                continue;
+            }
+            let Some(name) =
+                kestrel_name_res::helpers::member_lookup_name(&self.ctx.query, member.entity)
+            else {
+                continue;
+            };
+            let default = members
+                .named(name)
+                .find(|m| m.extension.is_some())
+                .map(|m| m.entity);
+            if let Some(default) = default {
+                self.ctx.register_name(default);
+                witness.add_method(WitnessMethodBinding::new(key, default, Vec::new()));
+            }
+        }
+        kestrel_debug::ktrace!(
+            "closure-type",
+            "witness for closure {func:?}: {} methods",
+            witness.methods.len()
+        );
+        self.ctx.module.add_witness(witness);
+    }
+
+    /// `MirTy` of a closure parameter list's `Args` tuple.
+    pub(crate) fn args_tuple_ty(&mut self, param_tys: &[TyId]) -> TyId {
+        self.ctx.intern(MirTy::Tuple(param_tys.to_vec()))
+    }
+}
+
+/// How one capture is bound inside a concrete closure's body.
+pub(crate) enum CaptureBinding {
+    /// A frame pointer (view capture): bound like the view tier's.
+    View(ValueId),
+    /// The capture's field address inside the environment.
+    Addr(ValueId),
+    /// An owned frame slot, with its drop flag.
+    Slot(ValueId, Option<ValueId>),
+    /// A read-only copy of the value.
+    Value(ValueId),
+}

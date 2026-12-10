@@ -303,6 +303,9 @@ leaks and its captures are never deinitialized.
   with `Args == (A,)`, `Result == R`. It takes named functions, literals, `any` closures and
   user types that conform by hand (`type Args = (Int64,); type Result = Int64;
   public func call(args: (Int64,)) -> Int64`). `f(x)` on any conformer calls through the protocol.
+- **`some` closure returns:** `func makeCounter() -> some mutating () -> Int64 { var n = 0; { n = n + 1; n } }`
+  returns an unboxed closure that owns its captures (move-only). A literal passed to a `some`
+  param is unboxed too and views the frame (`some consuming` owns its captures and may move them out).
 
 ### The Freeze Rule (view kinds)
 

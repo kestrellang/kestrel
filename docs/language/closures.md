@@ -769,6 +769,31 @@ A `some consuming` parameter is consumed by its first call. Calling it twice is 
 
 Unlike an ordinary generic parameter, a `some` closure bound does not require the argument to be `Static` or `Copyable`. That is what lets a closure that views the caller's frame, or an `any consuming` closure, be passed to it.
 
+### Closure literals have their own type
+
+A closure literal written where a `some` holder expects it gets a type of its own: a struct of its captures, with no box and no allocation. How it holds its captures depends on where it goes:
+
+| Destination | Captures |
+|---|---|
+| a `some` or `some mutating` parameter | by reference, like a view: writes reach the caller's variables |
+| a `some consuming` parameter | by value: the one call may move them out |
+| a `some (A) -> R` return type | by value: the closure outlives the frame |
+
+So a function can return a capturing closure without boxing it:
+
+```kestrel
+func makeCounter(start: Int64) -> some mutating () -> Int64 {
+    var n = start;
+    { n = n + 1; n }        // owns its own `n`
+}
+
+var a = makeCounter(10);
+a();                        // 11
+a();                        // 12
+```
+
+A returned `some` closure is move-only for now. A literal everywhere else (a `let`, a view parameter, an `any` slot) still builds a function value of the kind its expected type names, as described above.
+
 ## Parameter Conventions
 
 A closure's *parameters* carry access modes just like a function's, and this axis is **independent of the closure's kind**. `(mutating T) -> R` says the callback mutates its argument; it says nothing about how the closure captures.

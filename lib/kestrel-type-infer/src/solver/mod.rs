@@ -43,7 +43,7 @@ pub(crate) mod call;
 mod conformance;
 mod defaults;
 mod equality;
-mod lower;
+pub(crate) mod lower;
 mod member;
 pub(crate) use assoc::solve_associated;
 use assoc::*;
@@ -297,14 +297,20 @@ pub(super) fn contains_unresolved_type_args(ctx: &InferCtx<'_>, tv: TyVar) -> bo
             },
             TySlot::Resolved(TyKind::Ref { pointee, .. }) => walk(ctx, *pointee, seen),
             TySlot::Resolved(TyKind::AssocProjection { base, .. }) => walk(ctx, *base, seen),
+            TySlot::Resolved(closure @ TyKind::Closure { .. }) => {
+                let (params, ret) = closure.fn_parts().expect("closure sig is a function");
+                params.iter().any(|&param| walk(ctx, param, seen)) || walk(ctx, ret, seen)
+            },
             TySlot::Resolved(TyKind::Opaque {
                 bounds,
+                bindings,
                 origin_args,
                 ..
             }) => {
                 bounds
                     .iter()
                     .any(|(_, args)| args.iter().any(|&a| walk(ctx, a, seen)))
+                    || bindings.iter().any(|&(_, t)| walk(ctx, t, seen))
                     || origin_args.iter().any(|&a| walk(ctx, a, seen))
             },
             TySlot::Resolved(TyKind::RawExistential { bounds, bindings }) => {

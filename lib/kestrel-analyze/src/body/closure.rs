@@ -296,6 +296,11 @@ impl BodyCheck for ClosureAnalyzer {
 fn closure_kind_of(cx: &BodyContext<'_>, closure: HirExprId) -> FnTypeKind {
     match cx.typed.expr_types.get(&closure) {
         Some(ResolvedTy::Function { kind, .. }) => *kind,
+        // A closure with its own type is called at its tier.
+        Some(ResolvedTy::Closure { sig, .. }) => match sig.as_ref() {
+            ResolvedTy::Function { kind, .. } => *kind,
+            _ => FnTypeKind::Normal,
+        },
         _ => FnTypeKind::Normal,
     }
 }

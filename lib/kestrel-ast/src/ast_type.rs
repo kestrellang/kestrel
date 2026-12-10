@@ -81,6 +81,29 @@ impl FnTypeKind {
         }
     }
 
+    /// The calling protocol a function-type *bound* (`some (A) -> R`,
+    /// `where F: mutating (A) -> R`) desugars to: how the holder may call it.
+    /// Single source of truth for the ast-builder parameter desugar and the
+    /// type-infer opaque-return desugar.
+    pub fn calling_protocol(self) -> crate::builtin::Builtin {
+        use crate::builtin::Builtin;
+        match self {
+            FnTypeKind::Mutating => Builtin::MutatingCallableProtocol,
+            FnTypeKind::Consuming => Builtin::ConsumingCallableProtocol,
+            FnTypeKind::Normal | FnTypeKind::Escaping | FnTypeKind::C => Builtin::CallableProtocol,
+        }
+    }
+
+    /// Rendering prefix of a closure literal's own type called at this tier:
+    /// `some `, `some mutating ` or `some consuming `.
+    pub fn some_prefix(self) -> &'static str {
+        match self {
+            FnTypeKind::Mutating => "some mutating ",
+            FnTypeKind::Consuming => "some consuming ",
+            FnTypeKind::Normal | FnTypeKind::Escaping | FnTypeKind::C => "some ",
+        }
+    }
+
     /// Rendering prefix — `""` for `Normal`, `"<keyword> "` otherwise.
     /// Single source of truth for every function-type renderer.
     pub fn prefix(self) -> &'static str {

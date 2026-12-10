@@ -323,6 +323,21 @@ pub fn lower_resolved_ty_preserving(ctx: &mut LowerCtx, ty: &ResolvedTy) -> TyId
             let lowered_ret = lower_resolved_ty_preserving(ctx, ret);
             intern_fn_ty(ctx, *kind, lowered_params, lowered_ret)
         },
+        // A closure literal's own type is its environment struct, generic
+        // over its owner's params in `origin_type_params` order.
+        ResolvedTy::Closure {
+            owner, expr, args, ..
+        } => {
+            let entity = ctx.closure_type_entity(*owner, *expr);
+            let type_args: Vec<TyId> = origin_type_params(&ctx.query, *owner)
+                .into_iter()
+                .map(|param| match args.iter().find(|(p, _)| *p == param) {
+                    Some((_, arg)) => lower_resolved_ty_preserving(ctx, arg),
+                    None => ctx.intern(MirTy::TypeParam(param)),
+                })
+                .collect();
+            ctx.module.ty_arena.named(entity, type_args)
+        },
         ResolvedTy::Opaque {
             origin,
             origin_args,
@@ -719,6 +734,7 @@ mod tests {
                 origin_args: vec![ResolvedTy::Param { entity: param }],
                 index: 3,
                 not_copyable: true,
+                bindings: Vec::new(),
             },
             &params,
             &args,

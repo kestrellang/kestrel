@@ -746,7 +746,7 @@ impl TypeResolver for WorldResolver<'_> {
             // synthetic `lang` entities, so `().Mark` finds a binding declared in
             // `extend (): Marked { type Mark = … }` (#215) — mirrors the member
             // and conformance lookups in `resolve_member` / `conforms_to`.
-            TyKind::Tuple(_) | TyKind::Never => {
+            TyKind::Tuple(_) | TyKind::Never | TyKind::Function { .. } | TyKind::Closure { .. } => {
                 let (entity, _) = self.structural_view(container)?;
                 self.find_associated_type_in_entity_and_extensions(entity, name)
             },
@@ -1235,6 +1235,9 @@ impl WorldResolver<'_> {
             TyKind::Tuple(elems) => (LangType::Tuple(elems.len()), elems.clone()),
             TyKind::Never => (LangType::Never, Vec::new()),
             TyKind::Function { .. } => return function_structural_view(self.ctx, self.root, ty),
+            // A closure literal's type extends like the function type it is
+            // called as (its calling-protocol conformance and `Args`).
+            TyKind::Closure { sig, .. } => return self.structural_view(sig),
             _ => return None,
         };
         let entity = kestrel_name_res::extensions::resolve_lang_type(self.ctx, self.root, lang_ty)?;
@@ -2813,6 +2816,9 @@ impl WorldResolver<'_> {
             // A closure value's copy class is its KIND's (plan D6) — the twin
             // of the `solver_copy_class` arm.
             TyKind::Function { kind, .. } => kestrel_copy_fold::fn_kind_semantics(*kind),
+            // A closure literal's own type is move-only for now: its
+            // environment may hold `&mutating` views or owned captures.
+            TyKind::Closure { .. } => CopySemantics::NotCopyable,
             // Tuple elements aren't resolvable here; Never/Error and reducible
             // aliases never block a Copyable bound. Permissive — the MIR layer
             // is element-aware for the cases that matter.

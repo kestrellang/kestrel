@@ -1,6 +1,7 @@
 pub mod call;
 pub mod closure;
 pub mod closure_box;
+pub(crate) mod closure_type;
 pub mod control;
 mod existential;
 pub mod expr;

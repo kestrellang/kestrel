@@ -111,47 +111,40 @@ diagnostics print the new spellings through `FnTypeKind::keyword()` / `prefix()`
 
 ## PR 3: per-literal closure types (unboxed `some`)
 
-This is the largest PR. It replaces the literal retrofit in type-infer.
+### As built (first step)
 
-### Phase 0: tests
-- [ ] `concrete/let_keeps_concrete_type.ks`: execution test, no allocation
-      (checked with an allocation-counting allocator, as in
-      `boxes_use_their_allocator.ks`).
-- [ ] `concrete/var_reassign_distinct_literal_is_e200.ks`: E200 with the
-      `any` note.
-- [ ] `concrete/some_consuming_param_moves_capture_out.ks` and
-      `…_unboxed_no_alloc.ks`.
-- [ ] `concrete/some_return_captures_by_value.ks`: a counter factory with no
-      allocation.
-- [ ] `concrete/view_holding_some_into_any_is_e624.ks`.
-- [ ] `concrete/ternary_of_two_literals_is_e200.ks`.
-- [ ] `concrete/generic_struct_stores_closure.ks`:
-      `struct S[F: (Int) -> Int] { f: F }`.
-- [ ] One execution test per remaining grid cell (`some` row), with drop
-      counts.
+Only a literal headed for a `some` holder gets its own type. Every other
+literal keeps today's function-kind retrofit, so nothing that compiled
+before changes shape.
 
-### Phases
-- [ ] HIR: add a closure type entity per literal, created in hir-lower and
-      recorded in the `BodySourceMap`. Mark it with a `ClosureType` component
-      that holds the literal's id, for incremental stability.
-- [ ] type-infer:
-      - `gen_closure` types the literal as its closure type.
-      - The calling-protocol conformance comes from the capture plan in
-        `captures.rs`: read-only, writes, or moves out.
-      - Replace `reconcile_fn_kinds` case 1 and `set_function_kind` with a
-        closure-type → expected-type coercion that applies Rule 1 and Rule 2.
-      - View targets keep today's view construction. `some` targets are
-        conformance. `any` targets are a Box conversion.
-- [ ] Capture planning: the destination's ownership need (from the expected
-      type) selects by-reference or by-value per capture. `some consuming`
-      moves in exactly the captures it moves out.
-- [ ] Analyzers: the view → `any` rejection under E624, with the new message.
-      Keep E507/E494 provenance for view-holding concrete closures.
-- [ ] mir-lower: a closure type lowers to a struct of its captures plus a
-      `call` witness. View coercion takes the address of that struct, so it
-      becomes a fat ref.
-- [ ] Mono: closure types monomorphize like any nominal type. Watch the mangle
-      names, since a closure type is named by its literal's def path and index.
+- [x] `-> some (A) -> R` return types: `TyKind::Opaque` / `ResolvedTy::Opaque`
+      gained `bindings` (pinned `Args` / `Result`), filled by
+      `solver::lower::opaque_bound`, the one desugar for both views (the body
+      and every caller). A function-bound opaque is move-only for callers.
+- [x] `TyKind::Closure { owner, expr, sig, owned }` and
+      `ResolvedTy::Closure`. `closure_destination` (generate.rs) finds the
+      holder: the opaque return, or a generic reached through the argument's
+      pending coercion that must conform to a calling protocol.
+      `gen_concrete_closure` types the params from the pinned `Args`.
+- [x] Conformance and projections read a closure type through its `sig`
+      (`kind_ety`, `structural_view`), so the std function-type extensions
+      supply `Callable*` and `Args` / `Result`.
+- [x] mir-lower (`body/closure_type.rs`): the value is the environment struct
+      (entity from `LowerCtx::closure_type_entity`, generic over the owner's
+      params in `origin_type_params` order). The closure function is the
+      tier requirement's witness (`self`, `args` tuple); other members bind
+      to the protocol-extension defaults.
+- [x] Move checker: `closure_holds_views` decides freeze vs move by `owned`.
+- [x] Tests in `concrete/`: returned counters and adders, `some` params that
+      view and write the frame, `some consuming` moving a capture out, E603.
+
+### Not done yet
+- [ ] `let f = { ... }` keeping the concrete type, and E200 for two literals
+      in one `var` (needs closure type → view / `any` coercions).
+- [ ] `some (mutating A) -> R` literals (`&mutating` elements in `Args`).
+- [ ] Copy class as the fold of the captures (closure types are move-only).
+- [ ] `some consuming` moving in only the captures it moves out (it owns all
+      of them today).
 
 ## PR 4: `any` closures through the existential path
 

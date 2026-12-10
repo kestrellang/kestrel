@@ -301,6 +301,12 @@ fn lower_structural_type(
                         ]),
                 );
             }
+            // A function-type bound (`some (A) -> R`) hides a closure, whose
+            // environment may be move-only: callers treat it as one.
+            let not_copyable = not_copyable
+                || hir_bounds
+                    .iter()
+                    .any(|b| matches!(b, HirTy::Function { .. }));
             HirTy::Opaque {
                 bounds: hir_bounds,
                 not_copyable,

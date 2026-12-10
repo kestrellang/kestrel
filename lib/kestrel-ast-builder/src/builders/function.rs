@@ -1,6 +1,6 @@
 //! Function, initializer, and deinit declaration builders.
 
-use kestrel_ast::{AstType, Builtin, FnTypeKind, PathSegment};
+use kestrel_ast::{AstType, Builtin, PathSegment};
 use kestrel_hecs::{Entity, World};
 use kestrel_span::Span;
 use kestrel_syntax_tree::SyntaxNode;
@@ -230,12 +230,7 @@ pub(crate) fn split_fn_bounds(
             protocols.push(bound.clone());
             continue;
         };
-        let protocol = match kind {
-            FnTypeKind::Mutating => Builtin::MutatingCallableProtocol,
-            FnTypeKind::Consuming => Builtin::ConsumingCallableProtocol,
-            _ => Builtin::CallableProtocol,
-        };
-        protocols.push(AstType::Builtin(protocol, span.clone()));
+        protocols.push(AstType::Builtin(kind.calling_protocol(), span.clone()));
         for relaxed in [Builtin::Static, Builtin::Copyable] {
             extra.push(WhereConstraint::NegativeBound {
                 subject: subject.clone(),
