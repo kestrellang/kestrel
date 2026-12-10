@@ -54,6 +54,26 @@ impl<'q, 'c> FrontEndLayer<'q, 'c> {
     /// `HirTy` → kernel type. `Infer` is an open var (Unknown); `Error` is
     /// poison (Holds).
     pub(crate) fn hir_to_ety(&self, ty: &HirTy) -> ETy {
+        // A function type with an extension target is its synthetic `lang`
+        // entity (see `function_lang_entity`).
+        if let HirTy::Function {
+            kind,
+            params,
+            param_conventions,
+            ret,
+            ..
+        } = ty
+            && let Some(entity) = self.function_lang_entity(*kind, params.len(), param_conventions)
+        {
+            return ETy::Nominal {
+                entity,
+                args: params
+                    .iter()
+                    .chain(std::iter::once(ret.as_ref()))
+                    .map(|a| self.hir_to_ety(a))
+                    .collect(),
+            };
+        }
         match ty {
             HirTy::Struct { entity, args, .. }
             | HirTy::Enum { entity, args, .. }
@@ -91,6 +111,22 @@ impl<'q, 'c> FrontEndLayer<'q, 'c> {
     /// staticness). Only called on types without `Var`.
     fn ety_to_hir(&self, ty: &ETy) -> HirTy {
         let span = Span::synthetic(0);
+        // The synthetic function entity stands for the function type.
+        if let ETy::Nominal { entity, args } = ty
+            && let Some((kind, arity)) =
+                kestrel_name_res::extensions::lang_function_type(self.ctx, *entity)
+            && args.len() == arity + 1
+        {
+            let mut hir: Vec<HirTy> = args.iter().map(|a| self.ety_to_hir(a)).collect();
+            let ret = hir.pop().unwrap_or(HirTy::Error(span.clone()));
+            return HirTy::Function {
+                kind,
+                params: hir,
+                param_conventions: vec![kestrel_ast::ParamConvention::Consuming; arity],
+                ret: Box::new(ret),
+                span,
+            };
+        }
         match ty {
             ETy::Nominal { entity, args } => {
                 let args = args.iter().map(|a| self.ety_to_hir(a)).collect();
@@ -212,6 +248,11 @@ impl<'q, 'c> FrontEndLayer<'q, 'c> {
     fn abstract_for_classifier(&self, ty: &ETy) -> bool {
         match ty {
             ETy::Param(_) | ETy::SelfTy | ETy::Proj { .. } => true,
+            // Function types keep their pre-extension classifier answer:
+            // their copy class rides the closure kind, decided elsewhere.
+            ETy::Nominal { entity, .. } => {
+                kestrel_name_res::extensions::lang_function_type(self.ctx, *entity).is_some()
+            },
             ETy::Abstract(i) => matches!(
                 self.abstracts.borrow()[*i as usize],
                 HirTy::SelfType(..)
@@ -221,6 +262,24 @@ impl<'q, 'c> FrontEndLayer<'q, 'c> {
             ),
             _ => false,
         }
+    }
+
+    /// The synthetic `lang` entity of a `kind (P…) -> R` function type, when
+    /// every parameter takes the default owned convention.
+    fn function_lang_entity(
+        &self,
+        kind: kestrel_ast::FnTypeKind,
+        arity: usize,
+        conventions: &[kestrel_ast::ParamConvention],
+    ) -> Option<Entity> {
+        if conventions
+            .iter()
+            .any(|c| *c != kestrel_ast::ParamConvention::Consuming)
+        {
+            return None;
+        }
+        let ty = kestrel_ast_builder::LangType::Function { kind, arity };
+        kestrel_name_res::extensions::resolve_lang_type(self.ctx, self.root, ty)
     }
 
     /// Who supplies `entity[..]: protocol`.

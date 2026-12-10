@@ -66,11 +66,13 @@ impl QueryFn for TypeParamSizeRequirement {
         // A compiler intrinsic's params (`lang.ptr[T]`, `lang.&`, `lang.*`
         // functions) work at the ABI level and accept an unsized argument —
         // the same reason the implicit-bound injection skips intrinsics.
-        // Tuples (`lang.(,)`) are the exception: they store their elements
-        // by value, so every element is sized.
+        // Tuples (`lang.(,)`) and function types are the exception: a tuple
+        // stores its elements by value, and a function takes its parameters
+        // and returns its result by value, so every one is sized.
         if ctx.parent_of(self.param).is_some_and(|owner| {
             ctx.get::<Intrinsic>(owner).is_some()
                 && kestrel_name_res::extensions::lang_tuple_arity(ctx, owner).is_none()
+                && kestrel_name_res::extensions::lang_function_type(ctx, owner).is_none()
         }) {
             return SizeRequirement::MayBeUnsized;
         }
@@ -110,7 +112,8 @@ impl QueryFn for TypeParamSizeRequirement {
                             return SizeRequirement::RequiresSized;
                         }
                     },
-                    WhereConstraint::Equality { .. } => {},
+                    WhereConstraint::Equality { .. }
+                    | WhereConstraint::CallableSignature { .. } => {},
                 }
             }
         }

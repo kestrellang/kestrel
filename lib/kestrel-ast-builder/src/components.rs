@@ -569,6 +569,20 @@ pub enum WhereConstraint {
         protocol: AstType,
         node: SyntaxNodePtr,
     },
+    /// The signature half of a function-type bound (`some (A) -> R`): pins
+    /// the subject's calling-protocol associated types, `T.Args = args` and
+    /// `T.Result = result`. Desugared from the bound alongside a plain
+    /// `Bound` on the calling protocol; it is an equality whose left sides
+    /// are named by `@builtin` tag (`CallableArgs` / `CallableResult`), not
+    /// by spelling.
+    CallableSignature {
+        subject: AstType,
+        args: AstType,
+        result: AstType,
+        /// The function-type bound as written, for rendering it back.
+        written: AstType,
+        node: SyntaxNodePtr,
+    },
 }
 
 // ===== Type relations =====
@@ -703,6 +717,14 @@ pub enum LangType {
     },
     /// Synthetic `(A, B, …)` extension target of this arity (≥ 2).
     Tuple(usize),
+    /// Synthetic function-type extension target: `kind (P0, …) -> R` of this
+    /// arity, every parameter at the default (owned) convention. Type params
+    /// are the parameters then the result, so `extend (A) -> R: Callable`
+    /// binds `A` and `R` positionally.
+    Function {
+        kind: kestrel_ast::FnTypeKind,
+        arity: usize,
+    },
 }
 
 impl LangType {
@@ -725,6 +747,9 @@ impl LangType {
             LangType::Ref { mutating: false } => "&",
             LangType::Ref { mutating: true } => "&mutating",
             LangType::Tuple(arity) => return crate::lang_module::lang_tuple_name(arity),
+            LangType::Function { kind, arity } => {
+                return crate::lang_module::lang_function_name(kind, arity);
+            },
         };
         fixed.to_string()
     }

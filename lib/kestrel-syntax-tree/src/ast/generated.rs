@@ -2141,6 +2141,9 @@ impl TypeBound {
     pub fn type_argument_lists(&self) -> AstChildren<TypeArgumentList> {
         support::children(&self.syntax)
     }
+    pub fn types(&self) -> AstChildren<Ty> {
+        support::children(&self.syntax)
+    }
     pub fn and_token(&self) -> Option<SyntaxToken> {
         support::token(&self.syntax, SyntaxKind::And)
     }

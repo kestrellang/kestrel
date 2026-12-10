@@ -260,6 +260,22 @@ pub enum Builtin {
     NarrowsFromProtocol,
     RoundsFromProtocol,
 
+    // ===== Calling protocols (closure types) =====
+    /// `ConsumingCallable` / `MutatingCallable` / `Callable`: the calling
+    /// protocols behind `some (A) -> R`, refining each other like Rust's
+    /// `FnOnce` / `FnMut` / `Fn`. A call `f(x)` on a value whose type
+    /// conforms dispatches to the strongest of their call methods.
+    ConsumingCallableProtocol,
+    MutatingCallableProtocol,
+    CallableProtocol,
+    /// `callOnce` / `callMutating` / `call`, the requirement of each.
+    ConsumingCallableCallMethod,
+    MutatingCallableCallMethod,
+    CallableCallMethod,
+    /// `ConsumingCallable.Args` (the argument tuple) and `.Result`.
+    CallableArgs,
+    CallableResult,
+
     // ===== Iterator / Iterable =====
     IteratorProtocol,
     IteratorNextMethod,
@@ -596,6 +612,14 @@ impl Builtin {
             Self::RoundsFromProtocol => "RoundsFrom",
 
             // Iterator / Iterable
+            Self::ConsumingCallableProtocol => "ConsumingCallableProtocol",
+            Self::MutatingCallableProtocol => "MutatingCallableProtocol",
+            Self::CallableProtocol => "CallableProtocol",
+            Self::ConsumingCallableCallMethod => "ConsumingCallableCallMethod",
+            Self::MutatingCallableCallMethod => "MutatingCallableCallMethod",
+            Self::CallableCallMethod => "CallableCallMethod",
+            Self::CallableArgs => "CallableArgs",
+            Self::CallableResult => "CallableResult",
             Self::IteratorProtocol => "IteratorProtocol",
             Self::IteratorNextMethod => "IteratorNextMethod",
             Self::IterableProtocol => "IterableProtocol",
@@ -863,6 +887,14 @@ impl Builtin {
             "RoundsFromProtocol" => Some(Self::RoundsFromProtocol),
 
             // Iterator / Iterable
+            "ConsumingCallableProtocol" => Some(Self::ConsumingCallableProtocol),
+            "MutatingCallableProtocol" => Some(Self::MutatingCallableProtocol),
+            "CallableProtocol" => Some(Self::CallableProtocol),
+            "ConsumingCallableCallMethod" => Some(Self::ConsumingCallableCallMethod),
+            "MutatingCallableCallMethod" => Some(Self::MutatingCallableCallMethod),
+            "CallableCallMethod" => Some(Self::CallableCallMethod),
+            "CallableArgs" => Some(Self::CallableArgs),
+            "CallableResult" => Some(Self::CallableResult),
             "IteratorProtocol" => Some(Self::IteratorProtocol),
             "IteratorNextMethod" => Some(Self::IteratorNextMethod),
             "IterableProtocol" => Some(Self::IterableProtocol),
@@ -1181,6 +1213,15 @@ impl Builtin {
             Self::ConvertibleProtocol | Self::NarrowsFromProtocol | Self::RoundsFromProtocol => {
                 BuiltinKind::protocol()
             },
+
+            // Calling protocols
+            Self::ConsumingCallableProtocol
+            | Self::MutatingCallableProtocol
+            | Self::CallableProtocol => BuiltinKind::protocol(),
+            Self::ConsumingCallableCallMethod
+            | Self::MutatingCallableCallMethod
+            | Self::CallableCallMethod => BuiltinKind::ProtocolMethod,
+            Self::CallableArgs | Self::CallableResult => BuiltinKind::TypeAlias,
 
             // Iterator / Iterable
             Self::IteratorProtocol | Self::IterableProtocol => BuiltinKind::protocol(),

@@ -272,6 +272,10 @@ pub struct InferCtx<'a> {
     /// Surfaced on `TypedBody.direct_iterators`.
     pub(crate) direct_iterators: HashSet<HirExprId>,
 
+    /// Calls `f(x)` dispatched through a calling protocol, with the tagged
+    /// requirement called. Surfaced on `TypedBody.callable_calls`.
+    pub(crate) callable_calls: HashMap<HirExprId, Entity>,
+
     /// Place reads typed `&mutating T` (see `mutating_place_reads`).
     /// Surfaced on `TypedBody.mutating_lends`.
     pub(crate) mutating_lends: HashSet<HirExprId>,
@@ -617,6 +621,7 @@ impl<'a> InferCtx<'a> {
             compound_place_calls: HashSet::default(),
             for_loop_iter_calls: HashSet::default(),
             direct_iterators: HashSet::default(),
+            callable_calls: HashMap::default(),
             mutating_lends: HashSet::default(),
             optional_ref_decays: HashSet::default(),
             call_return_tvs: HashMap::default(),

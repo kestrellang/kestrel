@@ -85,6 +85,12 @@ pub struct TypedBody {
     /// by inference; the move checker and MIR lowering both read it.
     pub direct_iterators: HashSet<HirExprId>,
 
+    /// Calls `f(x)` on a value whose type conforms to a calling protocol
+    /// (`Callable` / `MutatingCallable` / `ConsumingCallable`): the tagged
+    /// requirement to call. MIR lowering packs the arguments into the `Args`
+    /// tuple and calls it as a witness.
+    pub callable_calls: HashMap<HirExprId, Entity>,
+
     /// Subscript / computed-property reads that lend a MUTABLE place: a
     /// value returned as `&mutating T` (`func f(mutating xs: [T]) ->
     /// &mutating T { xs(0) }`). Inference types them `&mutating T`; MIR
@@ -225,6 +231,7 @@ impl Hash for TypedBody {
             kind_coercions,
             field_callee_types,
             direct_iterators,
+            callable_calls,
             mutating_lends,
             optional_ref_decays,
             ref_return_calls,
@@ -246,6 +253,7 @@ impl Hash for TypedBody {
         hash_sorted(arg_indirection_peels, state);
         hash_sorted(kind_coercions, state);
         hash_sorted(field_callee_types, state);
+        hash_sorted(callable_calls, state);
         let mut direct: Vec<_> = direct_iterators.iter().map(|e| e.raw()).collect();
         direct.sort_unstable();
         direct.hash(state);
@@ -569,6 +577,7 @@ pub fn build_result(ctx: &InferCtx<'_>) -> TypedBody {
         arg_indirection_peels: resolve_peels(ctx, &ctx.arg_indirection_peels),
         kind_coercions: ctx.kind_coercions.clone(),
         direct_iterators: ctx.direct_iterators.clone(),
+        callable_calls: ctx.callable_calls.clone(),
         mutating_lends: ctx.mutating_lends.clone(),
         optional_ref_decays: ctx.optional_ref_decays.clone(),
         ref_return_calls: ctx
@@ -1294,6 +1303,7 @@ mod tests {
             kind_coercions: HashMap::default(),
             field_callee_types: HashMap::default(),
             direct_iterators: HashSet::default(),
+            callable_calls: HashMap::default(),
             mutating_lends: HashSet::default(),
             optional_ref_decays: HashSet::default(),
             ref_return_calls: HashMap::default(),

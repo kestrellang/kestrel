@@ -581,7 +581,9 @@ fn check_where_clause_bounds(
             WhereConstraint::NegativeBound {
                 subject, protocol, ..
             } => (subject, std::slice::from_ref(protocol)),
-            WhereConstraint::Equality { .. } => continue,
+            WhereConstraint::Equality { .. } | WhereConstraint::CallableSignature { .. } => {
+                continue;
+            },
         };
 
         let mut subject_valid = true;

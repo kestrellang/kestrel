@@ -692,12 +692,16 @@ pub(super) static RULES: &[(K, R)] = &[
             R::Alt(&[
                 R::Kind(K::NegativeConformance),
                 R::Seq(&[
-                    R::Kind(K::Path),
-                    R::Opt(&R::Kind(K::TypeArgumentList)),
+                    R::Alt(&[
+                        R::Seq(&[R::Kind(K::Path), R::Opt(&R::Kind(K::TypeArgumentList))]),
+                        R::Kind(K::Ty),
+                    ]),
                     R::Rep(&R::Seq(&[
                         R::Kind(K::And),
-                        R::Kind(K::Path),
-                        R::Opt(&R::Kind(K::TypeArgumentList)),
+                        R::Alt(&[
+                            R::Seq(&[R::Kind(K::Path), R::Opt(&R::Kind(K::TypeArgumentList))]),
+                            R::Kind(K::Ty),
+                        ]),
                     ])),
                 ]),
             ]),

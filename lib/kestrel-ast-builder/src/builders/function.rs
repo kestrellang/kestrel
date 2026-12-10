@@ -1,7 +1,8 @@
 //! Function, initializer, and deinit declaration builders.
 
-use kestrel_ast::{AstType, PathSegment};
+use kestrel_ast::{AstType, Builtin, FnTypeKind, PathSegment};
 use kestrel_hecs::{Entity, World};
+use kestrel_span::Span;
 use kestrel_syntax_tree::SyntaxNode;
 use kestrel_syntax_tree::SyntaxNodePtr;
 use kestrel_syntax_tree::ast::{self, AstNode, HasName, HasStatic, HasUnsafe};
@@ -202,6 +203,88 @@ pub fn build_deinit(
     set_attributes(world, entity, node, file_id);
 }
 
+/// Split a bound list into its protocol bounds and the extra constraints its
+/// function-type bounds desugar to. `some (A) -> R` names a calling protocol
+/// by the function type's kind (`Callable`, `MutatingCallable` for
+/// `mutating`, `ConsumingCallable` for `consuming`), pins its `Args` /
+/// `Result`, and relaxes the implicit `Static` and `Copyable` bounds: a
+/// closure that borrows its frame, or a move-only one (`any consuming`, a
+/// `mutating` view), can be passed — the generic is a parameter the body
+/// calls, never stores or copies.
+pub(crate) fn split_fn_bounds(
+    subject: &AstType,
+    bounds: &[AstType],
+    node: SyntaxNodePtr,
+) -> (Vec<AstType>, Vec<WhereConstraint>) {
+    let mut protocols = Vec::new();
+    let mut extra = Vec::new();
+    for bound in bounds {
+        let AstType::Function {
+            kind,
+            params,
+            param_conventions,
+            return_type,
+            span,
+        } = bound
+        else {
+            protocols.push(bound.clone());
+            continue;
+        };
+        let protocol = match kind {
+            FnTypeKind::Mutating => Builtin::MutatingCallableProtocol,
+            FnTypeKind::Consuming => Builtin::ConsumingCallableProtocol,
+            _ => Builtin::CallableProtocol,
+        };
+        protocols.push(AstType::Builtin(protocol, span.clone()));
+        for relaxed in [Builtin::Static, Builtin::Copyable] {
+            extra.push(WhereConstraint::NegativeBound {
+                subject: subject.clone(),
+                protocol: AstType::Builtin(relaxed, span.clone()),
+                node,
+            });
+        }
+        extra.push(WhereConstraint::CallableSignature {
+            subject: subject.clone(),
+            args: callable_args_tuple(params, param_conventions, span),
+            result: return_type.as_ref().clone(),
+            written: bound.clone(),
+            node,
+        });
+    }
+    (protocols, extra)
+}
+
+/// The `Args` tuple of a function-type bound: each parameter, behind a
+/// reference when it takes one (`mutating A` is `&mutating A`). `()` for no
+/// parameters, `(A,)` for one.
+fn callable_args_tuple(
+    params: &[AstType],
+    conventions: &[kestrel_ast::ParamConvention],
+    span: &Span,
+) -> AstType {
+    if params.is_empty() {
+        return AstType::Unit(span.clone());
+    }
+    let elems = params
+        .iter()
+        .enumerate()
+        .map(|(i, p)| match conventions.get(i) {
+            Some(kestrel_ast::ParamConvention::MutBorrow) => AstType::Ref {
+                inner: Box::new(p.clone()),
+                mutating: true,
+                span: span.clone(),
+            },
+            Some(kestrel_ast::ParamConvention::Borrow) => AstType::Ref {
+                inner: Box::new(p.clone()),
+                mutating: false,
+                span: span.clone(),
+            },
+            _ => p.clone(),
+        })
+        .collect();
+    AstType::Tuple(elems, span.clone())
+}
+
 /// Desugar `some P` in parameter types to synthetic type parameters.
 ///
 /// `func draw(shape: some Drawable)` becomes:
@@ -255,11 +338,14 @@ fn desugar_opaque_params(
                 span: tp_span,
             };
 
+            let node = SyntaxNodePtr::new(cst_node);
+            let (protocols, signatures) = split_fn_bounds(&tp_ast, bounds, node);
             new_where_constraints.push(WhereConstraint::Bound {
                 subject: tp_ast.clone(),
-                protocols: bounds.clone(),
+                protocols,
                 node: SyntaxNodePtr::new(cst_node),
             });
+            new_where_constraints.extend(signatures);
 
             // `some P and not Copyable` in param position desugars to the
             // existing `where __opaque_N: not Copyable` machinery.

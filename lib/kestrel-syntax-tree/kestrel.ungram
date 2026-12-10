@@ -254,9 +254,11 @@ WhereClause =
 WhereConstraint =
   TypeBound | TypeEquality
 
+// A bound is a protocol path, or a function type (`where F: (A) -> R`,
+// sugar for the calling protocols).
 TypeBound =
   (Name | AssociatedTypeTarget) ':'
-  (NegativeConformance | Path TypeArgumentList? ('and' Path TypeArgumentList?)*)
+  (NegativeConformance | (Path TypeArgumentList? | Ty) ('and' (Path TypeArgumentList? | Ty))*)
 
 TypeEquality =
   AssociatedTypeTarget '=' Ty

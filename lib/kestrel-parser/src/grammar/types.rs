@@ -481,11 +481,42 @@ fn some_type(p: &mut Parser<'_>) -> CompletedMarker {
 }
 
 fn some_bound(p: &mut Parser<'_>) {
+    if at_fn_bound(p) {
+        fn_bound(p);
+        return;
+    }
     if !p.at(K::Identifier) {
         p.error_expected_what("protocol");
         return;
     }
     path_type(p);
+}
+
+/// A function-type bound at the cursor: `(…) -> R`, `mutating (…) -> R` or
+/// `consuming (…) -> R`, as in `some (Int64) -> Int64` (sugar for the
+/// calling protocols).
+pub(super) fn at_fn_bound(p: &Parser<'_>) -> bool {
+    match p.current() {
+        Some(K::LParen) => at_fn_parens(p),
+        Some(K::Mutating | K::Consuming) => at_kinded_fn(p),
+        _ => false,
+    }
+}
+
+/// A function-type bound: a `TyFunction` whose optional calling keyword
+/// says which calling protocol it names. Unlike a bare `consuming (…) -> R`
+/// type, `consuming` is fine here: the bound is a generic, not a view.
+pub(super) fn fn_bound(p: &mut Parser<'_>) -> CompletedMarker {
+    let m = p.start();
+    let f = p.start();
+    if p.at(K::Mutating) || p.at(K::Consuming) {
+        p.bump_any();
+    }
+    fn_params(p);
+    p.expect(K::Arrow);
+    ty(p);
+    f.complete(p, K::TyFunction);
+    m.complete(p, K::Ty)
 }
 
 /// A protocol bound of `any`, which may pin associated types.

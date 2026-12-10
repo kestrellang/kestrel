@@ -62,6 +62,14 @@ pub fn seed_lang_module(world: &mut World, root: Entity) -> Entity {
     for arity in 2..=MAX_EXTENDABLE_TUPLE_ARITY {
         seed_tuple(world, lang, arity);
     }
+    // Function types `kind (P…) -> R` likewise, per kind and arity, so std
+    // can conform them to the calling protocols (`extend (A) -> R:
+    // Callable`). `lang_function_type` is the reverse detector.
+    for kind in EXTENDABLE_FN_KINDS {
+        for arity in 0..=MAX_EXTENDABLE_FN_ARITY {
+            seed_function(world, lang, kind, arity);
+        }
+    }
 
     // Intrinsic functions
     seed_integer_ops(world, lang);
@@ -178,6 +186,55 @@ pub const MAX_EXTENDABLE_TUPLE_ARITY: usize = 12;
 /// `(,)`, `(,,)`, …. THE naming — seeding and every lookup use it.
 pub fn lang_tuple_name(arity: usize) -> String {
     format!("({})", ",".repeat(arity.saturating_sub(1)))
+}
+
+/// The largest function-type arity an extension can target.
+pub const MAX_EXTENDABLE_FN_ARITY: usize = 6;
+
+/// The function-type kinds an extension can target. `@extern(.C)` function
+/// types are not Kestrel callables.
+pub const EXTENDABLE_FN_KINDS: [kestrel_ast::FnTypeKind; 4] = [
+    kestrel_ast::FnTypeKind::Normal,
+    kestrel_ast::FnTypeKind::Mutating,
+    kestrel_ast::FnTypeKind::Escaping,
+    kestrel_ast::FnTypeKind::Consuming,
+];
+
+/// The name of the synthetic `lang` entity for `kind` function types of
+/// `arity`: `(_,_)->`, `mutating (_)->`, `any ()->`, …. THE naming.
+pub fn lang_function_name(kind: kestrel_ast::FnTypeKind, arity: usize) -> String {
+    format!("{}({})->", kind.prefix(), vec!["_"; arity].join(","))
+}
+
+/// Create the generic synthetic entity for `kind` function types of `arity`:
+/// one type parameter per parameter, then the result.
+fn seed_function(world: &mut World, lang: Entity, kind: kestrel_ast::FnTypeKind, arity: usize) {
+    let func = world.spawn();
+    world.set(func, NodeKind::Struct);
+    world.set(func, Name(lang_function_name(kind, arity)));
+    world.set(func, LangType::Function { kind, arity });
+    world.set(func, Vis::Public);
+    world.set(func, Typed);
+    world.set(func, Intrinsic);
+    world.set_parent(func, lang);
+
+    let params = (0..=arity)
+        .map(|i| {
+            let p = world.spawn();
+            world.set(p, NodeKind::TypeParameter);
+            world.set(
+                p,
+                Name(if i == arity {
+                    "R".into()
+                } else {
+                    format!("P{i}")
+                }),
+            );
+            world.set_parent(p, func);
+            p
+        })
+        .collect();
+    world.set(func, TypeParams(params));
 }
 
 /// Create the generic synthetic entity for `arity`-tuples, with one type

@@ -1,6 +1,8 @@
 # Closure Types Design
 
-**Status: proposed (2026-12-10).** Not implemented. This design builds on
+**Status: in progress (2026-12-10).** PR 1 (rename) and PR 2 (calling
+protocols, `some` / where-clause function bounds) are implemented; PRs 3 and
+4 are not. This design builds on
 [docs/design/closures.md](../../design/closures.md), the shipped four-kind
 design, and replaces its type syntax. The capture, freeze, copy and drop rules
 of that document stay as they are unless a section below says otherwise.
@@ -41,33 +43,68 @@ some consuming (A) -> R
 ```
 
 The `some` forms are sugar over three builtin-tagged protocols, which refine
-each other the way Rust's `Fn: FnMut: FnOnce` do:
+each other the way Rust's `Fn: FnMut: FnOnce` do. They use associated types,
+like `Iterator.Item`, so the existing where-clause and `any P[Item = X]`
+machinery applies unchanged (`lang/std/core/callable.ks`):
 
 ```kestrel
-@builtin(.ConsumingCallable)
-public protocol ConsumingCallable[Args, Result] {
-    consuming func call(_ args: Args) -> Result
+@builtin(.ConsumingCallableProtocol)
+public protocol ConsumingCallable {
+    @builtin(.CallableArgs) type Args      // the argument tuple
+    @builtin(.CallableResult) type Result
+    @builtin(.ConsumingCallableCallMethod)
+    consuming func callOnce(args: Args) -> Result
 }
 
-@builtin(.MutatingCallable)
-public protocol MutatingCallable[Args, Result]: ConsumingCallable[Args, Result] {
-    mutating func call(_ args: Args) -> Result
+@builtin(.MutatingCallableProtocol)
+public protocol MutatingCallable: ConsumingCallable {
+    @builtin(.MutatingCallableCallMethod)
+    mutating func callMutating(args: Args) -> Result
 }
 
-@builtin(.Callable)
-public protocol Callable[Args, Result]: MutatingCallable[Args, Result] {
-    func call(_ args: Args) -> Result
+@builtin(.CallableProtocol)
+public protocol Callable: MutatingCallable {
+    @builtin(.CallableCallMethod)
+    func call(args: Args) -> Result
 }
+// Protocol-extension defaults: `callMutating` calls `call`, `callOnce`
+// calls `callMutating`, so a conformer writes only its strongest call.
 ```
 
 | written | means |
 |---|---|
-| `f: some (A) -> R` | `f: F` with `F: Callable[(A), R]` |
-| `f: some mutating (A) -> R` | `F: MutatingCallable[(A), R]` |
-| `f: some consuming (A) -> R` | `F: ConsumingCallable[(A), R]` |
-| `where F: (A) -> R` | `where F: Callable[(A), R]` |
-| `any mutating (A) -> R` | `any MutatingCallable[(A), R]` in `ClosureBox` |
-| `any consuming (A) -> R` | `any ConsumingCallable[(A), R]` in `ConsumingClosureBox` |
+| `f: some (A) -> R` | `f: F` with `F: Callable`, `F.Args = (A,)`, `F.Result = R` |
+| `f: some mutating (A) -> R` | the same over `MutatingCallable` |
+| `f: some consuming (A) -> R` | the same over `ConsumingCallable` |
+| `where F: (A) -> R` | `where F: Callable, F.Args = (A,), F.Result = R` |
+| `any (A) -> R` | `any Callable[Args = (A,), Result = R]` in `ClosureBox` (PR 4) |
+| `any consuming (A) -> R` | `any ConsumingCallable[...]` in `ConsumingClosureBox` (PR 4) |
+
+The desugared generic also relaxes the implicit `Static` and `Copyable`
+bounds (`F: not Static, F: not Copyable`): a view closure is frame-bound and a
+`mutating` view or `any consuming` closure is move-only, and all of them must
+pass. The body only calls `f`; it never stores or copies it.
+
+Call syntax `f(x)` on a value whose type conforms to one of the protocols
+dispatches to the strongest call its type offers (`call`, then
+`callMutating`, then `callOnce`), packing the arguments into the `Args` tuple
+(`TypedBody::callable_calls`). Calling through `callOnce` consumes `f`.
+
+Function types conform through ordinary std extensions on synthetic `lang`
+function entities, one per kind and arity (0 to 6), like tuples
+(`lang/std/core/callable_functions.ks`):
+
+```kestrel
+extend (P0) -> R: Callable {
+    type Args = (P0,);
+    type Result = R;
+    public func call(args: (P0,)) -> R { self(args.0) }
+}
+```
+
+A function type with a `mutating` parameter has no extension target yet, so
+it does not conform; a closure literal for such a bound will get its own
+conformance with per-literal types (PR 3).
 
 The spelled-out protocol form stays legal, so code that needs the protocol by
 name (an explicit conformance, a `where` clause with other bounds) can use it.
@@ -283,7 +320,10 @@ release.
 - **Erased closures are spelled `any`, not `escaping`.** `escaping` is removed,
   with no deprecation period.
 - **Bounds are protocols under the hood, function types on the surface**
-  (option B with A's sugar).
+  (option B with A's sugar). The protocols use associated types (`Args`,
+  `Result`) rather than generic parameters: generic-parameter protocol
+  refinement did not propagate parameters through protocol-extension
+  defaults, while associated types reuse the `Iterator.Item` machinery as is.
 - **Capture rule.** By reference unless the destination needs ownership,
   which is today's rule. An earlier proposal to capture by value everywhere
   except straight-to-parameter was dropped, because it made `let f = { n += 1 }`

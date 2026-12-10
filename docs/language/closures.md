@@ -721,6 +721,54 @@ func onDone(consuming f: any consuming () -> ()) { f(); }
 //          access mode  closure kind
 ```
 
+## Generic Closures: `some` and the Callable Protocols
+
+Every function type, and any type you write yourself, can be called through three protocols in `std.core`. Each one is weaker than the one below it:
+
+| Protocol | Requirement | Callee may |
+|---|---|---|
+| `ConsumingCallable` | `consuming func callOnce(args: Args) -> Result` | call once |
+| `MutatingCallable: ConsumingCallable` | `mutating func callMutating(args: Args) -> Result` | call repeatedly, mutating state |
+| `Callable: MutatingCallable` | `func call(args: Args) -> Result` | call repeatedly, shared |
+
+`Args` is the argument tuple (`(Int64,)`, `(Int64, Int64)`, `()`), and `Result` is the return type. The stronger protocols supply the weaker requirements by default, so a type only writes the strongest call it supports.
+
+`some (A) -> R` in a parameter is sugar for a generic bounded by those protocols:
+
+| You write | Means |
+|---|---|
+| `f: some (A) -> R` | `F: Callable` where `F.Args == (A,)`, `F.Result == R` |
+| `mutating f: some mutating (A) -> R` | `F: MutatingCallable`, same `Args`/`Result` |
+| `consuming f: some consuming (A) -> R` | `F: ConsumingCallable`, same `Args`/`Result` |
+
+The same bound can be written in a where clause: `where F: (Int64) -> Int64`.
+
+A `some` parameter accepts a named function, a closure literal, an `any` closure, or a user type that conforms by hand, and `f(x)` calls it through the protocol:
+
+```kestrel
+func apply(f: some (Int64) -> Int64, x: Int64) -> Int64 { f(x) }
+
+func inc(x: Int64) -> Int64 { x + 1 }
+let k = 10;
+apply(inc, 1);                          // 2
+apply({ it * k }, 1);                   // 10
+let g: any (Int64) -> Int64 = { it * k };
+apply(g, 3);                            // 30
+
+struct Adder { let base: Int64 }
+extend Adder: Callable {
+    type Args = (Int64,);
+    type Result = Int64;
+    public func call(args: (Int64,)) -> Int64 { self.base + args.0 }
+}
+apply(Adder(base: 5), 1);               // 6
+Adder(base: 5)(1);                      // call syntax works on any conformer
+```
+
+A `some consuming` parameter is consumed by its first call. Calling it twice is **E500**, the same as for an `any consuming` value.
+
+Unlike an ordinary generic parameter, a `some` closure bound does not require the argument to be `Static` or `Copyable`. That is what lets a closure that views the caller's frame, or an `any consuming` closure, be passed to it.
+
 ## Parameter Conventions
 
 A closure's *parameters* carry access modes just like a function's, and this axis is **independent of the closure's kind**. `(mutating T) -> R` says the callback mutates its argument; it says nothing about how the closure captures.

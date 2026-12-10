@@ -30,7 +30,78 @@ impl OssaBodyCtx<'_, '_> {
             return val;
         }
 
+        if let Some(method) = self
+            .typed
+            .as_ref()
+            .and_then(|t| t.callable_calls.get(&expr_id).copied())
+        {
+            return self.lower_callable_call(expr_id, callee_expr, method, args);
+        }
+
         self.emit_resolved_call(expr_id, callee_expr, args)
+    }
+
+    /// `f(a, b)` through a calling protocol (inference recorded the tagged
+    /// requirement in `callable_calls`): the arguments are packed into the
+    /// `Args` tuple and the requirement is called as a witness on `f`, with
+    /// the receiver convention it declares (`call` borrows, `callMutating`
+    /// borrows mutably, `callOnce` consumes).
+    fn lower_callable_call(
+        &mut self,
+        expr_id: HirExprId,
+        callee_expr: HirExprId,
+        method: Entity,
+        args: &[HirCallArg],
+    ) -> ValueId {
+        let Some(protocol) = self.ctx.world.parent_of(method) else {
+            return self.emit_resolved_call(expr_id, callee_expr, args);
+        };
+        self.ctx.register_name(protocol);
+        let receiver_ty = self.resolve_expr_type(callee_expr);
+        let result_ty = self.resolve_expr_type(expr_id);
+        let method_key = self.ctx.witness_method_key(method);
+        let conventions = self.collect_witness_conventions(protocol, &method_key);
+        let recv_conv = conventions
+            .first()
+            .copied()
+            .unwrap_or(ParamConvention::Borrow);
+
+        let wb_mark = self.pending_writebacks.len();
+        let receiver_arg = self.prepare_call_arg_for_expr(callee_expr, recv_conv);
+        // The `Args` tuple owns its elements, like a tuple literal.
+        let elem_tys: Vec<TyId> = args
+            .iter()
+            .map(|a| self.resolve_expr_type(a.value))
+            .collect();
+        let elems: Vec<ValueId> = args
+            .iter()
+            .map(|a| {
+                let v = self.lower_expr(a.value);
+                self.decay_if_ref(v)
+            })
+            .collect();
+        let tuple_ty = self.ctx.module.ty_arena.tuple(elem_tys);
+        let tuple = self.emit_tuple(tuple_ty, elems);
+        let args_conv = conventions
+            .get(1)
+            .copied()
+            .unwrap_or(ParamConvention::Consuming);
+        let call_args = vec![
+            receiver_arg,
+            CallArg {
+                value: tuple,
+                convention: args_conv,
+            },
+        ];
+        let callee = Callee::Witness {
+            protocol,
+            method: method_key,
+            self_type: receiver_ty,
+            method_type_args: Vec::new(),
+        };
+        let result = self.emit_call_for_expr(expr_id, callee, call_args, result_ty);
+        self.drain_writebacks(wb_mark);
+        result
     }
 
     pub fn lower_method_call_expr(

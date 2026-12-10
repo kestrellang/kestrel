@@ -298,6 +298,11 @@ leaks and its captures are never deinitialized.
   `consuming` param, else **E625**. The kind is independent of a *param's own* convention
   inside the type — `(mutating T) -> R` is still a normal closure.
 - Named/capture-free functions satisfy every kind.
+- **Generic closures:** `f: some (A) -> R` (also `some mutating` / `some consuming`, or
+  `where F: (A) -> R`) is a generic over `Callable` / `MutatingCallable` / `ConsumingCallable`
+  with `Args == (A,)`, `Result == R`. It takes named functions, literals, `any` closures and
+  user types that conform by hand (`type Args = (Int64,); type Result = Int64;
+  public func call(args: (Int64,)) -> Int64`). `f(x)` on any conformer calls through the protocol.
 
 ### The Freeze Rule (view kinds)
 

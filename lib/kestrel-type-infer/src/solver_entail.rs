@@ -47,6 +47,17 @@ impl<'a, 'i> SolverLayer<'a, 'i> {
 
     /// Kernel view of a resolved solver type.
     pub(crate) fn kind_ety(&self, kind: &TyKind) -> ETy {
+        // A function type with an extension target is that synthetic `lang`
+        // entity (args: params, then result), so `extend (A) -> R: Callable`
+        // supplies its conformances and associated types.
+        if let Some((entity, args)) =
+            crate::resolve::function_structural_view(self.ctx.query_ctx, self.ctx.root, kind)
+        {
+            return ETy::Nominal {
+                entity,
+                args: args.iter().map(|&a| self.ety(a)).collect(),
+            };
+        }
         match kind {
             TyKind::Struct { entity, args }
             | TyKind::Enum { entity, args }

@@ -939,7 +939,7 @@ fn analyze_expr(
             // the second call into a clean E500 instead of an OSSA
             // "consumed twice" ICE in MIR — the lockstep twin of
             // `lower_indirect_call`'s consuming-callee take.
-            if callee_kind_is_consuming(mcx, *callee) {
+            if callee_kind_is_consuming(mcx, *callee) || callable_call_consumes(mcx, id) {
                 // MIR consumes the whole holder to call a projected
                 // `consuming` closure (`(h.f)()`), so the move stays rooted.
                 record_operand_move_at(
@@ -2295,6 +2295,19 @@ fn callee_kind_is_consuming(mcx: &MoveCtx<'_>, callee: HirExprId) -> bool {
             ..
         })
     )
+}
+
+/// True when a call `f(x)` dispatches through `ConsumingCallable.callOnce`
+/// (inference's `callable_calls`): the strongest call `f`'s type offers
+/// consumes it, so a second call is a use after move.
+fn callable_call_consumes(mcx: &MoveCtx<'_>, call: HirExprId) -> bool {
+    let Some(&method) = mcx.cx.typed.callable_calls.get(&call) else {
+        return false;
+    };
+    mcx.cx.query.query(kestrel_name_res::ResolveBuiltin {
+        builtin: kestrel_ast::Builtin::ConsumingCallableCallMethod,
+        root: mcx.cx.root,
+    }) == Some(method)
 }
 
 /// The closure tier of a `HirExpr::Closure`, read from the type inference

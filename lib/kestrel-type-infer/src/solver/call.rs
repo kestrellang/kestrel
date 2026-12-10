@@ -67,6 +67,31 @@ pub(super) fn solve_call(
         });
     }
 
+    // `f(x)` on a value whose type conforms to a calling protocol
+    // (`F: Callable`, a user type with `extend T: Callable`): the strongest
+    // call method its type offers. A function value calls directly below;
+    // `T(...)` on a type callee is an init.
+    if !matches!(kind, TyKind::Function { .. } | TyKind::Protocol { .. })
+        && !ctx.type_callee_calls.contains(&expr)
+    {
+        match callable_method(ctx, &kind) {
+            CallableDispatch::Call(method) => {
+                solve_callable_call(ctx, callee, &args, result, expr, method, &span);
+                return SolveResult::Solved;
+            },
+            CallableDispatch::Unknown => {
+                return SolveResult::Deferred(Constraint::Call {
+                    callee,
+                    args,
+                    result,
+                    expr,
+                    span,
+                });
+            },
+            CallableDispatch::NotCallable => {},
+        }
+    }
+
     match kind {
         TyKind::Function { params, ret, .. } => {
             // Reject excess arguments (too few is OK — defaults may fill in)
@@ -978,4 +1003,79 @@ fn peels_to(ctx: &InferCtx<'_>, ty: &kestrel_hir::ty::HirTy, param: Entity, dept
         },
         _ => true,
     }
+}
+
+/// How a call on a non-function value dispatches through the calling
+/// protocols (docs/plans/closure-types/closure-types-design.md).
+enum CallableDispatch {
+    /// Call through this tagged requirement (`call` / `callMutating` /
+    /// `callOnce`).
+    Call(Entity),
+    /// Conformance isn't decided yet.
+    Unknown,
+    /// No calling protocol holds: an instance subscript call, or an error.
+    NotCallable,
+}
+
+/// The strongest calling protocol `kind` conforms to, strongest first
+/// (Rule 1 of the coercion rules: calling only gets weaker), and its call
+/// requirement. Protocols and methods are found by their `@builtin` tags.
+fn callable_method(ctx: &InferCtx<'_>, kind: &TyKind) -> CallableDispatch {
+    let tiers = [
+        (Builtin::CallableProtocol, Builtin::CallableCallMethod),
+        (
+            Builtin::MutatingCallableProtocol,
+            Builtin::MutatingCallableCallMethod,
+        ),
+        (
+            Builtin::ConsumingCallableProtocol,
+            Builtin::ConsumingCallableCallMethod,
+        ),
+    ];
+    for (protocol, method) in tiers {
+        let (Some(protocol), Some(method)) =
+            (ctx.resolver.builtin(protocol), ctx.resolver.builtin(method))
+        else {
+            continue;
+        };
+        if !ctx.resolver.conforms_to(kind, protocol) {
+            continue;
+        }
+        match crate::solver_entail::kind_conformance(ctx, kind, protocol) {
+            kestrel_entail::Tri::Holds => return CallableDispatch::Call(method),
+            kestrel_entail::Tri::Unknown => return CallableDispatch::Unknown,
+            kestrel_entail::Tri::Fails => {},
+        }
+    }
+    CallableDispatch::NotCallable
+}
+
+/// `f(a, b)` through a calling protocol: the arguments form the `Args`
+/// tuple and the call's value is `Result`. MIR lowering packs the tuple and
+/// calls `method` as a witness (`TypedBody::callable_calls`).
+fn solve_callable_call(
+    ctx: &mut InferCtx<'_>,
+    callee: TyVar,
+    args: &[CallArg],
+    result: TyVar,
+    expr: kestrel_hir::body::HirExprId,
+    method: Entity,
+    span: &Span,
+) {
+    kestrel_debug::ktrace!("infer", "callable call {expr:?} via {method:?}");
+    let elems: Vec<TyVar> = args.iter().map(|_| ctx.fresh()).collect();
+    for (index, (arg, &elem)) in args.iter().zip(&elems).enumerate() {
+        let reason = Reason::Param { index, decl: None };
+        ctx.coerce_because(arg.ty, elem, arg.value, span.clone(), reason);
+    }
+    let tuple = ctx.tuple(elems);
+    if let Some(args_assoc) = ctx.resolver.builtin(Builtin::CallableArgs) {
+        let projected = ctx.project_associated(callee, args_assoc, span.clone());
+        ctx.equal(projected, tuple, span.clone());
+    }
+    if let Some(result_assoc) = ctx.resolver.builtin(Builtin::CallableResult) {
+        let projected = ctx.project_associated(callee, result_assoc, span.clone());
+        ctx.equal(result, projected, span.clone());
+    }
+    ctx.callable_calls.insert(expr, method);
 }

@@ -26,85 +26,88 @@ Today's `escaping` is exactly `any` (shared box), and today's `consuming` is
 exactly `any consuming` (owned box). This PR changes spelling and nothing else.
 
 ### Phase 0: tests
-- [ ] `syntax/any_closure_types_parse.ks`: `any (A) -> R`,
+- [x] `syntax/any_closure_types_parse.ks`: `any (A) -> R`,
       `any mutating (A) -> R` and `any consuming (A) -> R` in parameter, field,
       return and `let` annotation positions.
-- [ ] `syntax/escaping_is_removed.ks`: E812 with its full message.
-- [ ] `syntax/bare_consuming_fn_type_is_error.ks`: E813 with its full message.
+- [x] `syntax/escaping_is_removed.ks`: E812 with its full message.
+- [x] `syntax/bare_consuming_fn_type_is_error.ks`: E813 with its full message.
 
 ### Phase 1: parser and CST
 Files: `kestrel-parser/src/grammar/types.rs`, `kestrel-syntax-tree/kestrel.ungram`
-- [ ] `at_any_type` accepts `any` followed by `(`, `mutating` or `consuming`.
-- [ ] `any_type` parses a function-type bound: an optional kind token, then
+- [x] `at_any_type` accepts `any` followed by `(`, `mutating` or `consuming`.
+- [x] `any_type` parses a function-type bound: an optional kind token, then
       `TyList -> Ty`. This needs a new `AnyBound` alternative in the ungram.
-- [ ] `kinded_fn` stops treating `escaping` as a kind. It still parses
+- [x] `kinded_fn` stops treating `escaping` as a kind. It still parses
       `escaping (…)` into an error node, so that E812 can point at it.
-- [ ] A bare `consuming (A) -> R` still parses, so that E813 can point at it.
+- [x] A bare `consuming (A) -> R` still parses, so that E813 can point at it.
 
 ### Phase 2: AST
 Files: `kestrel-ast/src/ast_type.rs`, `kestrel-ast-builder/src/ast_type.rs`
-- [ ] `FnTypeKind` keeps `Escaping` and `Consuming` *internally* for this PR.
+- [x] `FnTypeKind` keeps `Escaping` and `Consuming` *internally* for this PR.
       `any (A) -> R` builds `Function { kind: Escaping }`, and
       `any consuming (A) -> R` builds `Function { kind: Consuming }`.
-- [ ] `any mutating (A) -> R` is new semantics, so it is deferred to PR 4,
+- [x] `any mutating (A) -> R` is new semantics, so it is deferred to PR 4,
       where the existential path provides it without a new kind. In this PR
       it is a parse-level "not yet supported" error.
-- [ ] Rename `keyword()` and `prefix()` (used by error text and docs) to print
+- [x] Rename `keyword()` and `prefix()` (used by error text and docs) to print
       the new spellings.
 
 ### Phase 3: type inference
 Files: `type-infer/src/solver/equality.rs`, `error.rs`
-- [ ] Update the `describe_fn_kind` and `kind_mismatch_note` wording.
+- [x] Update the `describe_fn_kind` and `kind_mismatch_note` wording.
 
-### Phase 4: analyzers
-Files: `kestrel-analyze/src/decl/` (new `fn_type_syntax.rs`), `AGENTS.md`
-- [ ] Add E812 and E813 as DeclChecks over every `AstType::Function` in a
-      signature, plus a BodyCheck for annotations inside bodies.
-- [ ] Allocate E812 and E813 in `lib/kestrel-analyze/AGENTS.md`, and bump the
-      "next free" note.
-- [ ] Change the E494 fix-it text from `escaping` to `any`.
+### Phase 4: analyzers (done differently)
+E812 and E813 ended up as parser syntax errors (`kestrel-parser/src/syntax_error.rs`),
+raised by `kinded_fn` where the old spelling is parsed. No analyzer was needed, because
+the spelling is visible to the parser and nowhere else. E494 and the other closure
+diagnostics print the new spellings through `FnTypeKind::keyword()` / `prefix()`.
 
 ### Phase 5: migration
-- [ ] Rewrite `lang/std`: the 34 `escaping (` uses (mostly
+- [x] Rewrite `lang/std`: the 34 `escaping (` uses (mostly
       `iter/adapters.ks` and `iter/iterator.ks`) and the `consuming (` closure
       types.
-- [ ] Rewrite the testdata spellings mechanically with a script, then review
+- [x] Rewrite the testdata spellings mechanically with a script, then review
       the diff by hand.
-- [ ] Update the docs: `docs/language/closures.md`, `docs/design/closures.md`
+- [x] Update the docs: `docs/language/closures.md`, `docs/design/closures.md`
       (mark it superseded where the syntax differs), and the `write-kestrel`
       skill.
-- [ ] Regenerate `docs/stdlib`.
+- [x] Regenerate `docs/stdlib`.
 
 ## PR 2: calling protocols and `some` function types
 
-### Phase 0: tests
-- [ ] `callable/user_type_conforms_to_callable.ks`: execution test. A struct
-      with `func call(_ args: (Int,)) -> Int` is called as `f(1)`.
-- [ ] `callable/some_fn_param_accepts_named_function.ks` and
-      `…_accepts_any_closure.ks`: the any → some cell of the grid.
-- [ ] `callable/where_clause_fn_bound.ks`: `where F: (Int) -> Int`.
-- [ ] `callable/args_conventions_are_refs.ks`:
-      `some (mutating Int) -> ()` mutates through `&mutating`.
-- [ ] Diagnostics: a non-conforming argument gives E4xx "does not conform to
-      'Callable[(Int,), Int]'", and the note renders it as `(Int) -> Int`.
+### Phase 0: tests (in `callable/`)
+- [x] `user_type_conforms_to_callable.ks`: user types conforming to `Callable`
+      and `MutatingCallable` are called as `f(x)` and passed to `some`.
+- [x] `some_fn_param_accepts_every_callable.ks`: named function, capturing
+      literal, `it` literal and `any` closure all pass to `some (A) -> R`.
+- [x] `some_consuming_param_takes_any_callable.ks` and
+      `some_consuming_called_twice_is_use_after_move.ks` (E500).
+- [x] `where_clause_fn_bound.ks` and `callable_protocols_in_where_clause.ks`.
+- [x] `non_callable_argument_is_rejected.ks` (E107).
+- [ ] `args_conventions_are_refs.ks`: `some (mutating Int) -> ()` mutates
+      through `&mutating`. Deferred to PR 3, which builds the per-literal
+      witnesses that take `Args` by reference.
 
-### Phases
-- [ ] std: add `lang/std/core/callable.ks` with the three protocols, tagged
-      `@builtin(.Callable)`, `.MutatingCallable` and `.ConsumingCallable`. Add
-      the tags in `kestrel-ast/src/builtin.rs`.
-- [ ] Parser: `some_bound` and `any_bound` (and the `where` bound) accept a
-      function type, reusing the Phase 1 helper from PR 1.
-- [ ] ast-builder: desugar a function-type bound to
-      `Callable*[(conventions → &T / &mutating T / T), R]`, through
-      `AstType::Builtin`. This is the single desugaring site.
-- [ ] type-infer: call syntax on a value whose type conforms to `Callable*`
-      resolves to `call` and builds the `Args` tuple, taking explicit borrows
-      per slot. Named functions and view/`any` function values conform through
-      compiler-provided witnesses, which are thunks over the existing call
-      paths.
-- [ ] mir-lower: the witnesses for function values are synthesized thunks.
-      User conformances are plain methods.
-- [ ] `kestrel-doc` prints the bound back as `some (A) -> R`.
+### Phases (as built)
+- [x] std: `lang/std/core/callable.ks` declares the three protocols with
+      associated types `Args` and `Result` (tagged `.CallableArgs` /
+      `.CallableResult`), plus the default `callMutating` / `callOnce`.
+      Generic parameters were tried first and failed (see the design doc).
+- [x] std: `lang/std/core/callable_functions.ks` extends every function type
+      of arity 0–6 (`()`, `mutating`, `any`, `any consuming`) with its
+      conformance. Function types became extendable through synthetic
+      `LangType::Function` entities, like tuples.
+- [x] Parser: `some` bounds and `where` bounds accept a function type.
+- [x] ast-builder: `split_fn_bounds` is the single desugaring site. It emits
+      the `AstType::Builtin` protocol bound, `not Static` / `not Copyable`
+      relaxations, and a `CallableSignature` where-constraint that
+      type-infer turns into `Args` / `Result` equalities.
+- [x] type-infer: call syntax on a non-function conformer resolves to the
+      strongest of `call` / `callMutating` / `callOnce` and records it in
+      `TypedBody::callable_calls`.
+- [x] mir-lower: those calls lower as witness calls on the tuple of args.
+- [x] Move tracking: a `callOnce` call consumes its receiver (E500 on reuse).
+- [x] `kestrel-doc` prints the bound back as `some (A) -> R`.
 
 ## PR 3: per-literal closure types (unboxed `some`)
 

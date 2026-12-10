@@ -476,6 +476,20 @@ fn try_lang_primitive(ctx: &mut LowerCtx, entity: Entity, type_args: &[TyId]) ->
         // are the type args.
         LangType::Tuple(arity) if type_args.len() == arity => arena.tuple(type_args.to_vec()),
         LangType::Tuple(_) => return None,
+        // Synthetic function-type extension targets: the params (owned, the
+        // default convention) then the result.
+        LangType::Function { kind, arity } if type_args.len() == arity + 1 => {
+            let params = type_args[..arity]
+                .iter()
+                .map(|&t| (t, ParamConvention::Consuming))
+                .collect();
+            arena.intern(MirTy::FuncThick {
+                kind: to_mir_fn_kind(kind),
+                params,
+                ret: type_args[arity],
+            })
+        },
+        LangType::Function { .. } => return None,
     })
 }
 

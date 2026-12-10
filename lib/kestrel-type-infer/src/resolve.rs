@@ -1145,6 +1145,40 @@ fn extract_protocol_type_args(
     }
 }
 
+/// A function type's synthetic `lang` entity and its args (the params, then
+/// the result): `kind (P…) -> R` with every parameter at the default owned
+/// convention. `None` for any other function type (a `mutating` parameter,
+/// a C function), which has no extension target.
+pub(crate) fn function_structural_view(
+    ctx: &QueryContext<'_>,
+    root: Entity,
+    ty: &TyKind,
+) -> Option<(Entity, Vec<TyVar>)> {
+    let TyKind::Function {
+        kind,
+        params,
+        conventions,
+        ret,
+    } = ty
+    else {
+        return None;
+    };
+    if conventions
+        .iter()
+        .any(|c| *c != kestrel_ast::ParamConvention::Consuming)
+    {
+        return None;
+    }
+    let lang_ty = kestrel_ast_builder::LangType::Function {
+        kind: *kind,
+        arity: params.len(),
+    };
+    let entity = kestrel_name_res::extensions::resolve_lang_type(ctx, root, lang_ty)?;
+    let mut args = params.clone();
+    args.push(*ret);
+    Some((entity, args))
+}
+
 /// Reverse of [`WorldResolver::structural_view`]: the structural type a
 /// synthetic `lang` entity stands for, at `args`. A body inside
 /// `extend (X, Y)` / `extend &T` sees `self` as the tuple / ref itself —
@@ -1163,6 +1197,17 @@ pub(crate) fn structural_ty_kind(
     }
     if let Some(arity) = lang_tuple_arity(ctx, entity) {
         return (args.len() == arity).then(|| TyKind::Tuple(args.to_vec()));
+    }
+    if let Some((kind, arity)) = kestrel_name_res::extensions::lang_function_type(ctx, entity) {
+        if args.len() != arity + 1 {
+            return None;
+        }
+        return Some(TyKind::Function {
+            kind,
+            params: args[..arity].to_vec(),
+            conventions: vec![kestrel_ast::ParamConvention::Consuming; arity],
+            ret: args[arity],
+        });
     }
     match ctx.get::<kestrel_ast_builder::LangType>(entity)? {
         kestrel_ast_builder::LangType::Unit => Some(TyKind::Tuple(Vec::new())),
@@ -1189,6 +1234,7 @@ impl WorldResolver<'_> {
             TyKind::Tuple(elems) if elems.is_empty() => (LangType::Unit, Vec::new()),
             TyKind::Tuple(elems) => (LangType::Tuple(elems.len()), elems.clone()),
             TyKind::Never => (LangType::Never, Vec::new()),
+            TyKind::Function { .. } => return function_structural_view(self.ctx, self.root, ty),
             _ => return None,
         };
         let entity = kestrel_name_res::extensions::resolve_lang_type(self.ctx, self.root, lang_ty)?;

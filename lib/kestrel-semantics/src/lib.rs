@@ -554,7 +554,8 @@ impl QueryFn for TypeParamCopyRequirement {
                             requires_copyable |= refines(copyable);
                         }
                     },
-                    WhereConstraint::Equality { .. } => {},
+                    WhereConstraint::Equality { .. }
+                    | WhereConstraint::CallableSignature { .. } => {},
                 }
             }
         }
