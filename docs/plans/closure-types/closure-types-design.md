@@ -177,11 +177,13 @@ Every coercion is allowed exactly when both of these rules allow it.
 The product of the two rules has one hole: the consuming view does not exist.
 A view passed to a `some consuming` parameter is fine, because calling a
 read-only or mutating body once never needs to move its captures out. The one
-cell whose cost is still open is `any` → `any consuming` (see Open questions,
-item 1).
+exception to Rule 2's costs is `any` → `any consuming`. The shared handle is
+rewrapped in an owned `ConsumingClosureBox`, which costs one allocation, so
+`any consuming` stays an ordinary `any[ConsumingClosureBox] ConsumingCallable`.
 
-Only Rule 2 costs anything, and the only allocating coercion is boxing a
-concrete closure that captures by value into an `any` form.
+Only Rule 2 costs anything. The allocating coercions are boxing a concrete
+closure that captures by value into an `any` form, and the `any` →
+`any consuming` rewrap.
 
 ### Calling-convention pairing
 
@@ -246,34 +248,22 @@ They are migration diagnostics, so they can be retired after a release.
 - **Optional closures.** `Optional[any () -> ()]` works as it does today.
   `Optional[some () -> ()]` is only legal where `some` is (parameters and
   returns).
-- **Labels and parameter conventions.** Function types have no labels. A
-  per-parameter `mutating`/`consuming` convention is carried in the `Args`
-  tuple's element conventions (see Open questions, item 2).
+- **Labels and parameter conventions.** Function types have no labels.
+  Per-parameter conventions are carried by reference types in `Args`: a
+  borrowed parameter is `&T`, a `mutating` one is `&mutating T`, and an owned
+  one is `T`. So `(mutating Int, String) -> ()` is
+  `Callable[(&mutating Int, String), ()]`. References are already legal as
+  tuple elements and generic arguments, and their root tracking keeps the
+  call's borrows from escaping. Call syntax `f(x)` builds the tuple, taking
+  `&x` / `&mutating x` per slot, because an owned value does not auto-borrow
+  into a ref-typed tuple slot.
 - **`@extern(.C)` function types.** `FnTypeKind::C` is untouched.
 - **Debug and docs output.** `kestrel-doc` prints `some (A) -> R` back from the
   synthetic generic, as it does for `some P`.
 
 ## Open questions
 
-1. **`any` → `any consuming`.** The two box types differ: a shared
-   `ClosureBox` handle versus an owned `ConsumingClosureBox`. There are two
-   options:
-   - (a) Wrap the shared handle in an owned box. This allocates once, but keeps
-     `any consuming` an ordinary `any[ConsumingClosureBox] ConsumingCallable`.
-   - (b) Make the vtable's consuming-call slot box-agnostic (call, then
-     release). This is free, but `any consuming` would no longer fit the
-     `any[Box] P` model.
-
-   I recommend (a). It is rare, and it keeps one existential model. The
-   matrix page currently shows this cell as free, and should change if we go
-   with (a).
-2. **Parameter conventions in `Args`.** The protocols take a tuple. A function
-   type whose parameters have mixed conventions (`(mutating Int, String) -> ()`)
-   needs those conventions in the protocol's `call` signature. One option is a
-   compiler-known tuple of conventions. The other is to restrict `some`/`any`
-   function bounds to default-convention parameters at first, with a
-   diagnostic. This needs a decision before Phase 3 of the plan.
-3. **Migration order.** I propose four PRs:
+1. **Migration order.** I propose four PRs:
    - (1) Rename only: `escaping` → `any`, and today's boxed `consuming` →
      `any consuming`. The semantics are identical to today, so this is safe.
    - (2) Add the calling protocols and the `some` function-type sugar, for
@@ -296,6 +286,11 @@ They are migration diagnostics, so they can be retired after a release.
   which is today's rule. An earlier proposal to capture by value everywhere
   except straight-to-parameter was dropped, because it made `let f = { n += 1 }`
   silently mutate a copy.
+- **`any` → `any consuming` rewraps** in an owned box (one allocation)
+  rather than using a box-agnostic vtable slot, which keeps a single
+  existential model.
+- **Parameter conventions are reference types in `Args`** (`&T`,
+  `&mutating T`, `T`).
 - **`any consuming` exists.** It is move-only, in the owned box, and is
   today's `consuming` representation under a new name.
 - **There is no consuming view** (see The eight forms).
