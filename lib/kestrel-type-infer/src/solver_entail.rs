@@ -51,7 +51,7 @@ impl<'a, 'i> SolverLayer<'a, 'i> {
         // is called as: its calling tier picks the calling protocol, and
         // `Args` / `Result` come from the signature.
         if let TyKind::Closure { sig, .. } = kind {
-            return self.kind_ety(sig);
+            return self.kind_ety(&crate::resolve::closure_conformance_sig(sig));
         }
         // A function type with an extension target is that synthetic `lang`
         // entity (args: params, then result), so `extend (A) -> R: Callable`

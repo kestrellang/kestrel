@@ -108,18 +108,31 @@ impl OssaBodyCtx<'_, '_> {
         let result_ty = self.resolve_expr_type(expr_id);
         let method_key = self.ctx.witness_method_key(method);
         let conventions = self.collect_witness_conventions(protocol, &method_key);
-        // The `Args` tuple owns its elements, like a tuple literal.
-        let elem_tys: Vec<TyId> = args
-            .iter()
-            .map(|a| self.resolve_expr_type(a.value))
-            .collect();
-        let elems: Vec<ValueId> = args
-            .iter()
-            .map(|a| {
-                let v = self.lower_expr(a.value);
-                self.decay_if_ref(v)
-            })
-            .collect();
+        // The `Args` tuple owns its elements, like a tuple literal. An
+        // argument inference marked for a `&T` / `&mutating T` slot (a
+        // borrowed or `mutating` parameter) is the borrow of its place, so the
+        // body's writes land in the caller's variable.
+        let ref_args = self
+            .typed
+            .as_ref()
+            .map(|t| t.callable_ref_args.clone())
+            .unwrap_or_default();
+        let mut elem_tys = Vec::with_capacity(args.len());
+        let mut elems = Vec::with_capacity(args.len());
+        let mut lent = Vec::new();
+        for a in args {
+            let ty = self.resolve_expr_type(a.value);
+            if let Some(&mutating) = ref_args.get(&a.value) {
+                elem_tys.push(self.ctx.module.ty_arena.ref_ty(ty, mutating));
+                let borrow = self.lower_borrow_init(a.value, mutating);
+                lent.push(borrow);
+                elems.push(borrow);
+                continue;
+            }
+            elem_tys.push(ty);
+            let v = self.lower_expr(a.value);
+            elems.push(self.decay_if_ref(v));
+        }
         let tuple_ty = self.ctx.module.ty_arena.tuple(elem_tys);
         let tuple = self.emit_tuple(tuple_ty, elems);
         let args_conv = conventions
@@ -143,6 +156,7 @@ impl OssaBodyCtx<'_, '_> {
             if let Some((box_val, borrow)) = consumed_box {
                 self.emit_release_consumed_box(box_val, borrow);
             }
+            self.end_lent_args(&lent);
             self.drain_writebacks(wb_mark);
             return result;
         }
@@ -153,8 +167,17 @@ impl OssaBodyCtx<'_, '_> {
             method_type_args: Vec::new(),
         };
         let result = self.emit_call_for_expr(expr_id, callee, call_args, result_ty);
+        self.end_lent_args(&lent);
         self.drain_writebacks(wb_mark);
         result
+    }
+
+    /// End the borrows a calling-protocol call lent through its `Args`
+    /// tuple: they live exactly as long as the call.
+    fn end_lent_args(&mut self, lent: &[ValueId]) {
+        for &borrow in lent {
+            self.emit_end_borrow(borrow);
+        }
     }
 
     /// The receiver of call `expr_id` reached through the `Indirection`

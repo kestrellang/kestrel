@@ -284,6 +284,48 @@ pub(super) fn solve_equal_decayed(
 /// resolved non-ref (or literal-kinded) target is a plain Coerce; an
 /// unresolved target WAITS for whatever owns its type (a deferred
 /// ImplicitPat's payload, an annotation).
+/// One argument of `f(x)` called through a calling protocol, into its
+/// `Args` slot (see `Constraint::CallableArg`). A value argument for a
+/// `&T` / `&mutating T` slot is the place the call borrows, so it coerces
+/// to the pointee and MIR is told to borrow it.
+pub(super) fn solve_callable_arg(
+    ctx: &mut InferCtx<'_>,
+    arg: TyVar,
+    elem: TyVar,
+    expr: kestrel_hir::body::HirExprId,
+    span: Span,
+    reason: &crate::constraint::Reason,
+) -> SolveResult {
+    let deferred = || {
+        SolveResult::Deferred(Constraint::CallableArg {
+            arg,
+            elem,
+            expr,
+            span: span.clone(),
+            reason: reason.clone(),
+        })
+    };
+    let TySlot::Resolved(elem_kind) = ctx.slot(ctx.resolve(elem)) else {
+        return deferred();
+    };
+    let TyKind::Ref { pointee, mutating } = *elem_kind else {
+        return solve_coerce(ctx, arg, elem, expr, span);
+    };
+    match ctx.slot(ctx.resolve(arg)) {
+        // Already a reference (`let r = &p; f(r)`): it fills the slot as is.
+        TySlot::Resolved(TyKind::Ref { .. }) => solve_coerce(ctx, arg, elem, expr, span),
+        TySlot::Resolved(_) | TySlot::Unresolved { literal: Some(_) } => {
+            kestrel_debug::ktrace!(
+                "infer",
+                "callable arg {expr:?} borrows its place (mutating: {mutating})"
+            );
+            ctx.callable_ref_args.insert(expr, mutating);
+            solve_coerce(ctx, arg, pointee, expr, span)
+        },
+        TySlot::Unresolved { .. } | TySlot::Redirect(_) => deferred(),
+    }
+}
+
 pub(super) fn solve_assign_target(
     ctx: &mut InferCtx<'_>,
     value: TyVar,

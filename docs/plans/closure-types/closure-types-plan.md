@@ -170,9 +170,12 @@ before changes shape.
       and `copy-fold` lost their escaping special cases.
 - [x] Std's `extend any consuming (…) -> R` blocks are type-level only:
       `is_one_shot_signature` skips lowering their members and witnesses.
-- [ ] Known gap: a `mutating` param in an `any` / `some` closure type is
-      not mapped to a place argument at the call (`solve_callable_call`).
-      No std code uses it.
+- [x] A `mutating` (or borrowed) param of an `any` / `some` closure type:
+      `Constraint::CallableArg` takes the argument as the place a `&mutating`
+      / `&` `Args` slot borrows (`TypedBody::callable_ref_args`), and MIR packs
+      the borrow into the tuple for the length of the call. A closure literal's
+      own type conforms as its all-by-value signature
+      (`closure_conformance_sig`).
 - [x] Rerun every closure and existential test directory, and run valgrind
       on the owning-closure execution tests (there is no `erased/` directory;
       the `closure_kinds/` execution tests cover it).

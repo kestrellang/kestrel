@@ -1084,7 +1084,7 @@ fn solve_callable_call(
     let elems: Vec<TyVar> = args.iter().map(|_| ctx.fresh()).collect();
     for (index, (arg, &elem)) in args.iter().zip(&elems).enumerate() {
         let reason = Reason::Param { index, decl: None };
-        ctx.coerce_because(arg.ty, elem, arg.value, span.clone(), reason);
+        ctx.callable_arg(arg.ty, elem, arg.value, span.clone(), reason);
     }
     let tuple = ctx.tuple(elems);
     if let Some(args_assoc) = ctx.resolver.builtin(Builtin::CallableArgs) {

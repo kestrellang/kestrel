@@ -583,6 +583,30 @@ pub(crate) fn report_unsolved(ctx: &mut InferCtx<'_>) {
                 report_and_poison(ctx, err, from, to);
                 continue;
             },
+            // The `Args` slot never resolved: report like the Coerce it
+            // stands for (poison-propagation included).
+            Constraint::CallableArg {
+                arg: from,
+                elem: to,
+                expr,
+                span,
+                reason,
+            } => {
+                if ctx.is_error(ctx.resolve(from)) || ctx.is_error(ctx.resolve(to)) {
+                    for tv in [from, to] {
+                        if matches!(ctx.slot(ctx.resolve(tv)), TySlot::Unresolved { .. }) {
+                            ctx.poison(tv);
+                        }
+                    }
+                    continue;
+                }
+                if !ctx.errored_coerce_exprs.insert(expr) {
+                    continue;
+                }
+                let err = mismatch_error(ctx, to, from, span).with_reason(&reason);
+                report_and_poison(ctx, err, from, to);
+                continue;
+            },
             Constraint::BorrowPointee { pointee, .. } => {
                 // Unsolved = `inner` never resolved; its own diagnosis (or
                 // the generic could-not-infer) covers it. Poison the pointee
@@ -998,6 +1022,16 @@ pub(super) fn try_solve_inner(ctx: &mut InferCtx<'_>, c: Constraint) -> SolveRes
             expr,
             span,
         } => solve_assign_target(ctx, value, target, expr, span),
+        Constraint::CallableArg {
+            arg,
+            elem,
+            expr,
+            span,
+            reason,
+        } => carry_reason(
+            solve_callable_arg(ctx, arg, elem, expr, span, &reason),
+            &reason,
+        ),
         Constraint::Conforms {
             ty,
             protocol,

@@ -1179,6 +1179,20 @@ pub(crate) fn function_structural_view(
     Some((entity, args))
 }
 
+/// The function type a closure literal's own type conforms as: its
+/// signature read all by value. Parameter conventions don't change which
+/// calling protocol it conforms to (its synthesized witnesses take `&` /
+/// `&mutating` `Args` elements, and `solve_associated` answers `Args` from
+/// the real signature), but a function type with a borrowed or `mutating`
+/// parameter has no std extension to conform through.
+pub(crate) fn closure_conformance_sig(sig: &TyKind) -> TyKind {
+    let mut sig = sig.clone();
+    if let TyKind::Function { conventions, .. } = &mut sig {
+        conventions.fill(kestrel_ast::ParamConvention::Consuming);
+    }
+    sig
+}
+
 /// Reverse of [`WorldResolver::structural_view`]: the structural type a
 /// synthetic `lang` entity stands for, at `args`. A body inside
 /// `extend (X, Y)` / `extend &T` sees `self` as the tuple / ref itself —
@@ -1237,7 +1251,9 @@ impl WorldResolver<'_> {
             TyKind::Function { .. } => return function_structural_view(self.ctx, self.root, ty),
             // A closure literal's type extends like the function type it is
             // called as (its calling-protocol conformance and `Args`).
-            TyKind::Closure { sig, .. } => return self.structural_view(sig),
+            TyKind::Closure { sig, .. } => {
+                return self.structural_view(&closure_conformance_sig(sig));
+            },
             _ => return None,
         };
         let entity = kestrel_name_res::extensions::resolve_lang_type(self.ctx, self.root, lang_ty)?;

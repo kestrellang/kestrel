@@ -276,6 +276,11 @@ pub struct InferCtx<'a> {
     /// requirement called. Surfaced on `TypedBody.callable_calls`.
     pub(crate) callable_calls: HashMap<HirExprId, Entity>,
 
+    /// Arguments of a calling-protocol call that fill a `&T` / `&mutating T`
+    /// `Args` slot by borrowing their place (`true` = mutably). Surfaced on
+    /// `TypedBody.callable_ref_args`.
+    pub(crate) callable_ref_args: HashMap<HirExprId, bool>,
+
     /// Place reads typed `&mutating T` (see `mutating_place_reads`).
     /// Surfaced on `TypedBody.mutating_lends`.
     pub(crate) mutating_lends: HashSet<HirExprId>,
@@ -644,6 +649,7 @@ impl<'a> InferCtx<'a> {
             for_loop_iter_calls: HashSet::default(),
             direct_iterators: HashSet::default(),
             callable_calls: HashMap::default(),
+            callable_ref_args: HashMap::default(),
             mutating_lends: HashSet::default(),
             optional_ref_decays: HashSet::default(),
             call_return_tvs: HashMap::default(),
@@ -1496,6 +1502,25 @@ impl<'a> InferCtx<'a> {
             target,
             expr,
             span,
+        });
+    }
+
+    /// One argument of a calling-protocol call into its `Args` slot — see
+    /// `Constraint::CallableArg`.
+    pub(crate) fn callable_arg(
+        &mut self,
+        arg: TyVar,
+        elem: TyVar,
+        expr: HirExprId,
+        span: Span,
+        reason: crate::constraint::Reason,
+    ) {
+        self.emit(Constraint::CallableArg {
+            arg,
+            elem,
+            expr,
+            span,
+            reason,
         });
     }
 
