@@ -1,128 +1,41 @@
-// Platform detection for jessup
-//
-// Detects the current OS and architecture using uname, then maps
-// to the release asset naming convention used by GitHub releases.
+// The release target for this machine, from std's `Platform.current`.
 
 module jessup.platform
 
-import clutch.shell.(shellOutput)
-
 import jessup.error.(JessupError)
 
-// ============================================================================
-// PLATFORM INFO
-// ============================================================================
-
-/// Represents the current platform (OS + architecture).
-public struct Platform: Cloneable {
+/// The OS and architecture halves of a release asset name.
+public struct Target: Cloneable {
+    /// `apple-darwin` or `unknown-linux`.
     public var os: String
+    /// `aarch64` or `x86_64`.
     public var arch: String
 
-    public init(os os: String, arch arch: String) {
-        self.os = os;
-        self.arch = arch;
-    }
+    public func clone() -> Target { Target(os: self.os.clone(), arch: self.arch.clone()) }
 
-    public func clone() -> Platform {
-        Platform(os: self.os.clone(), arch: self.arch.clone())
-    }
+    /// The asset suffix: `aarch64-apple-darwin`, `x86_64-unknown-linux`.
+    public func assetTarget() -> String { "\(self.arch)-\(self.os)" }
 
-    /// Returns the asset suffix for this platform.
-    /// e.g., "aarch64-apple-darwin" or "x86_64-unknown-linux"
-    public func assetTarget() -> String {
-        var s = String();
-        s.append(self.arch);
-        s.append("-");
-        s.append(self.os);
-        s
-    }
-
-    /// Returns the VS Code extension target name for this platform.
-    /// e.g., "darwin-arm64" or "linux-x64"
+    /// The VS Code extension target: `darwin-arm64`, `linux-x64`.
     public func vsceTarget() -> String {
-        var vsOs = "";
-        if self.os == "apple-darwin" {
-            vsOs = "darwin"
-        } else if self.os == "unknown-linux" {
-            vsOs = "linux"
-        } else {
-            vsOs = self.os
-        };
-
-        var vsArch = "";
-        if self.arch == "aarch64" {
-            vsArch = "arm64"
-        } else if self.arch == "x86_64" {
-            vsArch = "x64"
-        } else {
-            vsArch = self.arch
-        };
-
-        var s = String();
-        s.append(vsOs);
-        s.append("-");
-        s.append(vsArch);
-        s
+        let os = if self.os == "apple-darwin" { "darwin" } else { "linux" };
+        let arch = if self.arch == "aarch64" { "arm64" } else { "x64" };
+        "\(os)-\(arch)"
     }
 }
 
-// ============================================================================
-// DETECTION
-// ============================================================================
-
-/// Detects the current platform from uname.
-public func detectPlatform() -> Platform throws JessupError {
-    let rawOs = shellOutput("uname -s");
-    let rawArch = shellOutput("uname -m");
-
-    let os = trimWhitespace(rawOs);
-    let arch = trimWhitespace(rawArch);
-
-    // Map OS
-    var mappedOs = "";
-    if os == "Darwin" {
-        mappedOs = "apple-darwin"
-    } else if os == "Linux" {
-        mappedOs = "unknown-linux"
-    } else {
-        var errMsg = String();
-        errMsg.append("unsupported operating system: ");
-        errMsg.append(os);
-        throw JessupError.InstallError(errMsg)
+/// The target this jessup runs on.
+public func detectTarget() -> Target throws JessupError {
+    let platform = Platform.current;
+    let os = match platform.operatingSystem {
+        .Darwin => "apple-darwin",
+        .Linux => "unknown-linux",
+        _ => throw JessupError.InstallError("unsupported operating system: \(platform.operatingSystem)")
     };
-
-    // Map architecture
-    var mappedArch = "";
-    if arch == "arm64" or arch == "aarch64" {
-        mappedArch = "aarch64"
-    } else if arch == "x86_64" {
-        mappedArch = "x86_64"
-    } else {
-        var errMsg = String();
-        errMsg.append("unsupported architecture: ");
-        errMsg.append(arch);
-        throw JessupError.InstallError(errMsg)
+    let arch = match platform.architecture {
+        .Arm64 => "aarch64",
+        .X86_64 => "x86_64",
+        _ => throw JessupError.InstallError("unsupported architecture: \(platform.architecture)")
     };
-
-    return .Ok(Platform(os: mappedOs, arch: mappedArch))
-}
-
-// ============================================================================
-// HELPERS
-// ============================================================================
-
-/// Trims trailing whitespace (newlines, spaces) from a string.
-func trimWhitespace(s: String) -> String {
-    let len = s.bytes.count;
-    var end = len;
-    while end > 0 {
-        let b = unsafe s.bytes(unchecked: end - 1);
-        // space=32, tab=9, newline=10, carriage return=13
-        if b == 32 or b == 9 or b == 10 or b == 13 {
-            end = end - 1
-        } else {
-            return s.asSlice().subslice(from: 0, to: end).toOwned()
-        }
-    }
-    ""
+    .Ok(Target(os: os, arch: arch))
 }

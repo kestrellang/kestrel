@@ -5,9 +5,9 @@ module flock.cmd_registry
 import flock.error.(FlockError)
 import flock.source.(joinPath)
 import flock.store.(Store, StoreSet, StoreLocation, PackageDetails, addStore, removeStore, configPath)
-import flock.cmd_deps.(searchAll, printTable)
+import flock.cmd_deps.(searchAll)
 import flock.cache.(cacheRoot, cacheSize, cleanCache)
-import clutch.output.(status, statusQuiet, detail, warning, formatBytes)
+import clutch.output.(status, statusQuiet, detail, warning, formatBytes, printTable)
 
 // ============================================================================
 // SEARCH AND INFO

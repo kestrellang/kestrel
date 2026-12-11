@@ -5,7 +5,7 @@ module flock.cmd_deps
 import tui.(Confirm, Select, Line)
 import flock.error.(FlockError)
 import flock.source.(joinPath)
-import flock.context.(Project, isInteractive, projectAt)
+import flock.context.(Project, projectAt)
 import flock.cmd_build.(singleProject)
 import flock.graph.(DepNode, Resolution, ResolveOptions, resolve, newestMatching)
 import flock.build.(plan)
@@ -16,7 +16,7 @@ import flock.store.(Store, StoreSet, PackageSummary)
 import flock.edit.(setEntry, removeEntry, tomlString)
 import flock.registry.(isRegistryName)
 import semver.(Version, VersionReq)
-import clutch.output.(status, statusQuiet, detail, warning, help)
+import clutch.output.(status, statusQuiet, detail, warning, help, printTable, isInteractive)
 
 /// Options for `flock add`.
 public struct AddOptions: Cloneable {
@@ -360,28 +360,6 @@ func requirementFor(resolution: Resolution, key: String) -> VersionReq? {
         }
     }
     null
-}
-
-/// Prints rows as left-aligned columns, the first row as a header.
-public func printTable(rows: Array[Array[String]]) {
-    var widths = Array[Int64]();
-    for row in rows {
-        for (i, cell) in row.iter().enumerate() {
-            let w = cell.chars.count;
-            if i >= widths.count { widths.append(w); } else if w > widths(i) { widths(i) = w; }
-        }
-    }
-    for row in rows {
-        var line = String();
-        for (i, cell) in row.iter().enumerate() {
-            line.append(cell);
-            if i + 1 < row.count {
-                var pad = widths(i) - cell.chars.count + 2;
-                while pad > 0 { line.append(" "); pad = pad - 1; }
-            }
-        }
-        println(line.trimmedEnd().toOwned());
-    }
 }
 
 // ============================================================================

@@ -1,588 +1,206 @@
-// Toolchain management
-//
-// Install, remove, list, and link kestrel toolchains.
-// Each toolchain lives in ~/.jessup/toolchains/<name>/ with bin/ and lib/std/.
+// Installed toolchains: listing them, finding one by name, channel or
+// version, and installing a downloaded release into place.
 
 module jessup.toolchain
 
-import clutch.shell.(runShell, shellOutput, entryNames)
-
+import semver.(Version)
+import tar.(TarReader)
+import deflate.(GzipDecoder)
+import datetime.(Instant)
+import clutch.output.(status, detail, warning, formatBytes)
 import jessup.error.(JessupError)
-import jessup.files.(createDirectory, removeTree, removeFile, makeExecutable, replaceLink, moveFile, toolchainBinaries)
-import jessup.config.(jessupHome, binDir, toolchainsDir, ensureDirectories, readConfig, writeConfig, JessupConfig)
-import jessup.platform.(Platform, detectPlatform)
-import jessup.github.(Release, fetchRelease, fetchJessupRelease)
+import jessup.config.(toolchainsDir, toolchainDir, readRecord, writeRecord, ToolchainRecord)
+import jessup.files.(createDirectory, removeTree, makeExecutable, toolchainBinaries)
+import jessup.github.(Release, downloadAsset, namedChannels)
 
 // ============================================================================
-// INSTALL
+// INSTALLED TOOLCHAINS
 // ============================================================================
 
-/// Installs a toolchain for the given channel.
-/// channel can be "stable", "nightly", or a specific version like "1.0.0".
-public func installToolchain(channel channel: String) -> String throws JessupError {
-    // Ensure directories exist
-    match ensureDirectories() {
-        .Err(e) => throw e,
-        .Ok(_) => {}
+/// A toolchain under ~/.jessup/toolchains.
+public struct Toolchain: Cloneable {
+    /// The directory name: `nightly-2026-12-10`, `preview-0.16.2`, `0.15.0`.
+    public var name: String
+    public var dir: String
+    public var record: ToolchainRecord
+
+    public func clone() -> Toolchain {
+        Toolchain(name: self.name.clone(), dir: self.dir.clone(), record: self.record.clone())
     }
 
-    // Detect platform
-    var platform = Platform(os: "", arch: "");
-    match detectPlatform() {
-        .Err(e) => throw e,
-        .Ok(p) => platform = p
-    }
-
-    var fetchMsg = String();
-    fetchMsg.append("Fetching release info for ");
-    fetchMsg.append(channel);
-    fetchMsg.append("...");
-     println(fetchMsg);
-
-    // Fetch release info from GitHub
-    var release = Release(tagName: "", assetUrl: "");
-    match fetchRelease(channel: channel, platform: platform) {
-        .Err(e) => throw e,
-        .Ok(r) => release = r
-    }
-
-    // Determine toolchain name
-    let toolchainName = toolchainDirName(channel: channel, tag: release.tagName);
-
-    // Check if already installed
-    var tcDir = "";
-    match toolchainsDir() {
-        .Err(e) => throw e,
-        .Ok(dir) => {
-            var s = String();
-            s.append(dir);
-            s.append("/");
-            s.append(toolchainName);
-            tcDir = s
+    /// The channel it tracks: from its record, else the name's prefix
+    /// (`nightly-…`), else the name itself (a version install).
+    public var channel: String {
+        if not self.record.channel.isEmpty { return self.record.channel.clone() }
+        for channel in namedChannels {
+            if self.name.starts(with: "\(channel)-") { return channel.clone() }
         }
+        self.name.clone()
     }
 
-    if Path(tcDir).isDirectory() {
-        var alreadyMsg = String();
-        alreadyMsg.append("Toolchain ");
-        alreadyMsg.append(toolchainName);
-        alreadyMsg.append(" is already installed");
-         println(alreadyMsg);
-        return .Ok(toolchainName)
-    }
-
-    var dlMsg = String();
-    dlMsg.append("Downloading ");
-    dlMsg.append(toolchainName);
-    dlMsg.append("...");
-     println(dlMsg);
-
-    // Create temp directory for download
-    var tmpDir = String();
-    tmpDir.append("/tmp/jessup-download-");
-    tmpDir.append(toolchainName);
-    try createDirectory(tmpDir);
-    var archivePath = String();
-    archivePath.append(tmpDir);
-    archivePath.append("/toolchain.tar.gz");
-
-    // Download using curl (handles GitHub redirects)
-    var curlCmd = String();
-    curlCmd.append("curl -sL ");
-    match Environment.variable("GITHUB_TOKEN") {
-        .Some(token) => {
-            if token.bytes.count > 0 {
-                curlCmd.append("-H 'Authorization: Bearer ");
-                curlCmd.append(token);
-                curlCmd.append("' -H 'Accept: application/octet-stream' ");
-            }
-        },
-        .None => {}
-    }
-    curlCmd.append("-o ");
-    curlCmd.append(archivePath);
-    curlCmd.append(" ");
-    curlCmd.append(release.assetUrl);
-    let exitCode = runShell(curlCmd);
-    if exitCode != 0 {
-        removeTree(tmpDir);
-        throw JessupError.NetworkError("failed to download toolchain")
-    }
-
-    // Create toolchain directory
-    try createDirectory(tcDir);
-
-    // Extract archive (strip the top-level directory from the tarball)
-    var tarCmd = String();
-    tarCmd.append("tar xzf ");
-    tarCmd.append(archivePath);
-    tarCmd.append(" -C ");
-    tarCmd.append(tcDir);
-    tarCmd.append(" --strip-components=1");
-    let tarExit = runShell(tarCmd);
-    if tarExit != 0 {
-        removeTree(tmpDir);
-        removeTree(tcDir);
-        throw JessupError.InstallError("failed to extract toolchain archive")
-    }
-
-    // Clean up temp files
-    removeTree(tmpDir);
-
-    // Make binaries executable (the optional ones only if shipped)
-    for name in toolchainBinaries {
-        let bin = "\(tcDir)/bin/\(name)";
-        if name == "kestrel" or name == "flock" or Path(bin).exists() {
-            try makeExecutable(bin)
+    /// What follows the channel in the name: a version or a date.
+    public var release: String {
+        let channel = self.channel;
+        if self.name.starts(with: "\(channel)-") {
+            return self.name.asSlice().subslice(from: channel.bytes.count + 1, to: self.name.bytes.count).toOwned()
         }
+        self.name.clone()
     }
 
-    var installedMsg = String();
-    installedMsg.append("Installed ");
-    installedMsg.append(toolchainName);
-     println(installedMsg);
-
-    // Editor and agent integrations are opt-in. Rather than silently mutating
-    // the user's editor or agent config, print the install commands so they
-    // can run whichever they want.
-    printIntegrationHints();
-
-    .Ok(toolchainName)
+    /// The path of binary `tool` in this toolchain.
+    public func binary(tool: String) -> String { "\(self.dir)/bin/\(tool)" }
 }
 
-// ============================================================================
-// DEFAULT (SYMLINK MANAGEMENT)
-// ============================================================================
-
-/// Sets the default toolchain by updating symlinks in ~/.jessup/bin/.
-public func setDefault(toolchainName toolchainName: String) -> () throws JessupError {
-    var tcDir = "";
-    match toolchainsDir() {
-        .Err(e) => throw e,
-        .Ok(dir) => {
-            var s = String();
-            s.append(dir);
-            s.append("/");
-            s.append(toolchainName);
-            tcDir = s
-        }
+/// Every installed toolchain, by channel (stable, preview, beta, nightly,
+/// then versions), newest first within a channel.
+public func installedToolchains() -> Array[Toolchain] throws JessupError {
+    let root = try toolchainsDir();
+    var found = Array[Toolchain]();
+    guard let .Ok(entries) = Directory.entries(Path(root)) else { return .Ok(found) }
+    for entry in entries {
+        guard let .Ok(e) = entry else { continue }
+        if e.name.starts(with: ".") or e.kind != .Directory { continue }
+        let dir = "\(root)/\(e.name)";
+        found.append(Toolchain(name: e.name.clone(), dir: dir, record: readRecord(dir)));
     }
-
-    if not Path(tcDir).isDirectory() {
-        var errMsg = String();
-        errMsg.append("toolchain not installed: ");
-        errMsg.append(toolchainName);
-        throw JessupError.NotFound(errMsg)
-    }
-
-    var binPath = "";
-    match binDir() {
-        .Err(e) => throw e,
-        .Ok(dir) => binPath = dir
-    }
-
-    try createDirectory(binPath);
-
-    // Point ~/.jessup/bin at this toolchain's binaries. A stale link for an
-    // optional binary this toolchain doesn't ship is removed.
-    for name in toolchainBinaries {
-        let bin = "\(tcDir)/bin/\(name)";
-        let link = "\(binPath)/\(name)";
-        if name == "kestrel" or name == "flock" or Path(bin).exists() {
-            try replaceLink(at: link, to: bin)
-        } else {
-            removeFile(link)
-        }
-    }
-
-    // Update config with the channel name
-    var config = readConfig();
-    config.defaultChannel = toolchainName;
-    match writeConfig(config: config) {
-        .Err(e) => throw e,
-        .Ok(_) => {}
-    }
-
-    var defaultMsg = String();
-    defaultMsg.append("Default toolchain set to ");
-    defaultMsg.append(toolchainName);
-     println(defaultMsg);
-
-    .Ok(())
+    .Ok(found.sorted(by: { a, b in comesBefore(a, b) }))
 }
 
-// ============================================================================
-// LIST
-// ============================================================================
-
-/// Lists all installed toolchains. Marks the active one.
-public func listToolchains() -> () throws JessupError {
-    var tcDirPath = "";
-    match toolchainsDir() {
-        .Err(e) => throw e,
-        .Ok(dir) => tcDirPath = dir
+/// Sort order for `installedToolchains`.
+func comesBefore(a: Toolchain, b: Toolchain) -> Bool {
+    let ra = channelRank(a.channel);
+    let rb = channelRank(b.channel);
+    if ra != rb { return ra < rb }
+    // Versions compare as semver; dates (and anything else) as text.
+    if let .Ok(va) = Version.parse(a.release) {
+        if let .Ok(vb) = Version.parse(b.release) { return va > vb }
     }
-
-    if not Path(tcDirPath).isDirectory() {
-         println("No toolchains installed");
-        return .Ok(())
-    }
-
-    let entries = entryNames(tcDirPath);
-    if entries.count == 0 {
-         println("No toolchains installed");
-        return .Ok(())
-    }
-
-    // Determine the active toolchain from config
-    let config = readConfig();
-    let activeChannel = config.defaultChannel;
-
-     println("Installed toolchains:");
-     println("");
-
-    for name in entries {
-        // Skip hidden files
-        if name.bytes.count > 0 and unsafe name.bytes(unchecked: 0) != 46 {
-            if name == activeChannel {
-                var activeMsg = String();
-                activeMsg.append("  ");
-                activeMsg.append(name);
-                activeMsg.append(" (active)");
-                 println(activeMsg);
-            } else {
-                var nameMsg = String();
-                nameMsg.append("  ");
-                nameMsg.append(name);
-                 println(nameMsg);
-            }
-        }
-    }
-
-    .Ok(())
+    a.release > b.release
 }
 
-// ============================================================================
-// REMOVE
-// ============================================================================
-
-/// Removes an installed toolchain.
-public func removeToolchain(toolchainName toolchainName: String) -> () throws JessupError {
-    var tcDir = "";
-    match toolchainsDir() {
-        .Err(e) => throw e,
-        .Ok(dir) => {
-            var s = String();
-            s.append(dir);
-            s.append("/");
-            s.append(toolchainName);
-            tcDir = s
-        }
+func channelRank(channel: String) -> Int64 {
+    for (i, c) in namedChannels.iter().enumerate() {
+        if c == channel { return i }
     }
-
-    if not Path(tcDir).isDirectory() {
-        var errMsg = String();
-        errMsg.append("toolchain not installed: ");
-        errMsg.append(toolchainName);
-        throw JessupError.NotFound(errMsg)
-    }
-
-    // Check if this is the active toolchain
-    let config = readConfig();
-    if config.defaultChannel == toolchainName {
-         println("Warning: removing the active toolchain. Run 'jessup default <version>' to set a new default.");
-        // Remove symlinks
-        match binDir() {
-            .Ok(bp) => {
-                for name in toolchainBinaries {
-                    removeFile("\(bp)/\(name)")
-                }
-            },
-            .Err(_) => {}
-        }
-    }
-
-    removeTree(tcDir);
-    var removedMsg = String();
-    removedMsg.append("Removed toolchain ");
-    removedMsg.append(toolchainName);
-     println(removedMsg);
-
-    .Ok(())
+    namedChannels.count
 }
 
-// ============================================================================
-// SHOW
-// ============================================================================
-
-/// Shows the active toolchain and its path.
-public func showActive() -> () throws JessupError {
-    let config = readConfig();
-    let activeChannel = config.defaultChannel;
-
-    var tcDir = "";
-    match toolchainsDir() {
-        .Err(e) => throw e,
-        .Ok(dir) => {
-            var s = String();
-            s.append(dir);
-            s.append("/");
-            s.append(activeChannel);
-            tcDir = s
-        }
-    }
-
-    if Path(tcDir).isDirectory() {
-        var activeMsg = String();
-        activeMsg.append("Active toolchain: ");
-        activeMsg.append(activeChannel);
-         println(activeMsg);
-        var locMsg = String();
-        locMsg.append("Location: ");
-        locMsg.append(tcDir);
-         println(locMsg);
-
-        // Show kestrel version if available
-        var kestrelBin = String();
-        kestrelBin.append(tcDir);
-        kestrelBin.append("/bin/kestrel");
-        if Path(kestrelBin).exists() {
-            var versionCmd = String();
-            versionCmd.append(kestrelBin);
-            versionCmd.append(" --version");
-            let version = shellOutput(versionCmd);
-            var verMsg = String();
-            verMsg.append("Version: ");
-            verMsg.append(version);
-             println(verMsg);
-        }
-    } else {
-         println("No active toolchain. Run 'jessup install stable' to get started.");
-    };
-
-    .Ok(())
+/// The installed toolchain `spec` names: an exact directory name, a
+/// channel (its newest install), or a version (`0.16.2` matches
+/// `preview-0.16.2`).
+public func findInstalled(spec: String) -> Toolchain? throws JessupError {
+    let all = try installedToolchains();
+    for tc in all { if tc.name == spec { return .Ok(.Some(tc.clone())) } }
+    for tc in all { if tc.channel == spec { return .Ok(.Some(tc.clone())) } }
+    for tc in all { if tc.release == spec or tc.release == "v\(spec)" { return .Ok(.Some(tc.clone())) } }
+    .Ok(null)
 }
 
-// ============================================================================
-// UPDATE
-// ============================================================================
-
-/// Updates all installed channel toolchains (stable, nightly) to their latest versions.
-public func updateToolchains() -> () throws JessupError {
-    var tcDirPath = "";
-    match toolchainsDir() {
-        .Err(e) => throw e,
-        .Ok(dir) => tcDirPath = dir
-    }
-
-    if not Path(tcDirPath).isDirectory() {
-         println("No toolchains installed");
-        return .Ok(())
-    }
-
-    let entries = entryNames(tcDirPath);
-    var updated = false;
-
-    for name in entries {
-        // Update channels (stable-*, preview-*, beta-*, nightly-*)
-        if name.starts(with: "stable") or name.starts(with: "preview") or name.starts(with: "beta") or name.starts(with: "nightly") {
-            let channel = if name.starts(with: "stable") { "stable" }
-                else if name.starts(with: "preview") { "preview" }
-                else if name.starts(with: "beta") { "beta" }
-                else { "nightly" };
-            var updMsg = String();
-            updMsg.append("Updating ");
-            updMsg.append(channel);
-            updMsg.append("...");
-             println(updMsg);
-
-            // Remove old version
-            removeTree("\(tcDirPath)/\(name)");
-
-            // Install latest
-            match installToolchain(channel: channel) {
-                .Ok(newName) => {
-                    updated = true;
-                    // Re-link if this was the active toolchain
-                    let config = readConfig();
-                    if config.defaultChannel == name {
-                        match setDefault(toolchainName: newName) {
-                            .Ok(_) => {},
-                            .Err(e) => {
-                                 eprintln(e.description());
-                            }
-                        }
-                    }
-                },
-                .Err(e) => {
-                    var failMsg = String();
-                    failMsg.append("Failed to update ");
-                    failMsg.append(channel);
-                    failMsg.append(": ");
-                    failMsg.append(e.description());
-                     eprintln(failMsg);
-                }
-            }
-        }
-    }
-
-    if not updated {
-         println("No updatable channels found (install stable or nightly first)");
-    }
-
-    .Ok(())
-}
-
-// ============================================================================
-// SELF UPDATE
-// ============================================================================
-
-/// Updates jessup itself to the latest version.
-public func selfUpdate() -> () throws JessupError {
-    var platform = Platform(os: "", arch: "");
-    match detectPlatform() {
-        .Err(e) => throw e,
-        .Ok(p) => platform = p
-    }
-
-     println("Checking for jessup updates...");
-
-    var downloadUrl = "";
-    match fetchJessupRelease(platform: platform) {
-        .Err(e) => throw e,
-        .Ok(url) => downloadUrl = url
-    }
-
-    var bp = "";
-    match binDir() {
-        .Err(e) => throw e,
-        .Ok(dir) => bp = dir
-    }
-
-    let tmpDir = "/tmp/jessup-self-update";
-    try createDirectory(tmpDir);
-    var archivePath = String();
-    archivePath.append(tmpDir);
-    archivePath.append("/jessup.tar.gz");
-
-    var curlCmd = String();
-    curlCmd.append("curl -sL ");
-    match Environment.variable("GITHUB_TOKEN") {
-        .Some(selfToken) => {
-            if selfToken.bytes.count > 0 {
-                curlCmd.append("-H 'Authorization: Bearer ");
-                curlCmd.append(selfToken);
-                curlCmd.append("' -H 'Accept: application/octet-stream' ");
-            }
-        },
-        .None => {}
-    }
-    curlCmd.append("-o ");
-    curlCmd.append(archivePath);
-    curlCmd.append(" ");
-    curlCmd.append(downloadUrl);
-    let exitCode = runShell(curlCmd);
-    if exitCode != 0 {
-        removeTree(tmpDir);
-        throw JessupError.NetworkError("failed to download jessup update")
-    }
-
-    // Extract and strip top-level directory
-    var tarSelfCmd = String();
-    tarSelfCmd.append("tar xzf ");
-    tarSelfCmd.append(archivePath);
-    tarSelfCmd.append(" -C ");
-    tarSelfCmd.append(tmpDir);
-    tarSelfCmd.append(" --strip-components=1");
-     runShell(tarSelfCmd);
-    let downloaded = "\(tmpDir)/jessup";
-    try makeExecutable(downloaded);
-    try moveFile(downloaded, to: "\(bp)/jessup");
-    removeTree(tmpDir);
-
-     println("jessup has been updated");
-
-    .Ok(())
-}
-
-// ============================================================================
-// INTEGRATION HINTS
-// ============================================================================
-
-/// Prints the commands for the optional editor extension and AI-agent plugins.
-/// We deliberately do NOT install these automatically: a toolchain install
-/// shouldn't silently mutate the user's editor or agent config. The user runs
-/// whichever lines they want.
-func printIntegrationHints() {
-     println("");
-     println("Optional integrations (run the ones you want):");
-     println("");
-     println("  Editor extension (VS Code / Cursor): download the .vsix for your");
-     println("  platform from https://github.com/kestrellang/kestrel-vscode/releases/latest");
-     println("  then run: code --install-extension <file>.vsix");
-     println("");
-     println("  Claude Code plugin (Kestrel guidance + kestrel-lsp):");
-     println("    claude plugin marketplace add kestrellang/kestrel-plugin");
-     println("    claude plugin install kestrel-plugin@kestrel");
-     println("");
-     println("  Codex plugin:");
-     println("    codex plugin marketplace add kestrellang/kestrel-plugin");
-     println("    codex plugin add kestrel-plugin@kestrel");
-}
-
-// ============================================================================
-// HELPERS
-// ============================================================================
-
-/// Generates a toolchain directory name from channel and release tag.
-/// e.g., "stable" + "v1.0.0"  -> "stable-1.0.0"
-/// e.g., "preview" + "v0.16.0" -> "preview-0.16.0"
-/// e.g., "beta" + "beta" -> "beta-2026-03-02"
-/// e.g., "nightly" + "nightly" -> "nightly-2026-03-02"
-func toolchainDirName(channel channel: String, tag tag: String) -> String {
+/// The directory name a release of `channel` installs as.
+///   stable, preview: `<channel>-<version>` (`preview-0.16.2`)
+///   beta, nightly:   `<channel>-<publication date>`; the tag never changes
+///   a version:       the version itself
+public func toolchainName(channel: String, release: Release) -> String {
     if channel == "nightly" or channel == "beta" {
-        // Rolling channels — the tag is fixed (`nightly`/`beta`), so
-        // disambiguate installs by date instead.
-        let date = shellOutput("date +%Y-%m-%d");
-        let trimmed = trimTrailingNewline(date);
-        var s = String();
-        s.append(channel);
-        s.append("-");
-        s.append(trimmed);
-        s
-    } else if channel == "stable" or channel == "preview" {
-        // Named version channels resolve to a concrete tag; name the dir
-        // "<channel>-<version>" with any leading 'v' stripped.
-        var s = String();
-        s.append(channel);
-        s.append("-");
-        s.append(stripLeadingV(tag: tag));
-        s
-    } else {
-        // Specific version — use as-is
-        channel
+        let day = if release.publishedOn.isEmpty { "\(Instant.now())".asSlice().subslice(from: 0, to: 10).toOwned() } else { release.publishedOn.clone() };
+        return "\(channel)-\(day)"
     }
+    if channel == "stable" or channel == "preview" {
+        return "\(channel)-\(stripV(release.tagName))"
+    }
+    channel.clone()
 }
 
-/// Strips a single leading 'v' (byte 118) from a tag, if present.
-func stripLeadingV(tag tag: String) -> String {
-    if tag.bytes.count > 0 and unsafe tag.bytes(unchecked: 0) == 118 {
-        tag.asSlice().subslice(from: 1, to: tag.bytes.count).toOwned()
-    } else {
-        tag
-    }
+func stripV(tag: String) -> String {
+    if tag.starts(with: "v") { tag.asSlice().subslice(from: 1, to: tag.bytes.count).toOwned() } else { tag.clone() }
 }
 
-func trimTrailingNewline(s: String) -> String {
-    let len = s.bytes.count;
-    var end = len;
-    while end > 0 {
-        let b = unsafe s.bytes(unchecked: end - 1);
-        if b == 10 or b == 13 {
-            end = end - 1
-        } else {
-            return s.asSlice().subslice(from: 0, to: end).toOwned()
+// ============================================================================
+// INSTALLING
+// ============================================================================
+
+/// Downloads `release`, checks its digest, and unpacks it as toolchain
+/// `name`. The archive is unpacked beside the toolchains first, and a
+/// toolchain already called `name` is only replaced once the new one is
+/// complete, so a failed download or unpack leaves it untouched.
+public func installRelease(release: Release, name: String, channel: String) -> Toolchain throws JessupError {
+    status("Downloading", "\(name) (\(release.tagName))");
+    let bytes = try downloadAsset(release);
+    if release.digest.isEmpty {
+        warning("GitHub published no digest for this download, so it could not be verified");
+    } else {
+        detail("\(formatBytes(bytes.count)), \(release.digest) verified");
+    }
+
+    status("Unpacking", name);
+    let root = try toolchainsDir();
+    try createDirectory(root);
+    let staging = "\(root)/.staging-\(name)";
+    removeTree(staging);
+    var reader = TarReader(Cursor(bytes: bytes).transformed(by: GzipDecoder()));
+    if let .Err(e) = reader.extractAll(to: Path(staging)) {
+        removeTree(staging);
+        throw JessupError.InstallError("cannot unpack \(name): \(e)")
+    }
+    // Release archives hold one top-level directory (kestrel-<target>/).
+    let unpacked = singleChild(staging) ?? staging.clone();
+    if not Path("\(unpacked)/bin/kestrel").exists() {
+        removeTree(staging);
+        throw JessupError.InstallError("the \(name) archive has no bin/kestrel")
+    }
+    for tool in toolchainBinaries {
+        let bin = "\(unpacked)/bin/\(tool)";
+        if Path(bin).exists() { try makeExecutable(bin); }
+    }
+    let record = ToolchainRecord(channel: channel.clone(), tag: release.tagName.clone(), digest: release.digest.clone(), installedAt: Instant.now().secondsSinceEpoch);
+    try writeRecord(unpacked, record);
+
+    let destination = try toolchainDir(name);
+    let placed = replaceDirectory(unpacked, with: destination, aside: "\(root)/.old-\(name)");
+    removeTree(staging);
+    try placed;
+    .Ok(Toolchain(name: name.clone(), dir: destination, record: record))
+}
+
+/// The only entry of `dir`, when it is a single directory.
+func singleChild(dir: String) -> String? {
+    guard let .Ok(entries) = Directory.entries(Path(dir)) else { return null }
+    var names = Array[String]();
+    for entry in entries {
+        guard let .Ok(e) = entry else { continue }
+        if e.kind != .Directory { return null }
+        names.append(e.name.clone());
+    }
+    if names.count != 1 { return null }
+    "\(dir)/\(names(0))"
+}
+
+/// Moves directory `source` to `destination`. Anything already at
+/// `destination` is moved to `aside` first and removed only after `source`
+/// is in place; if that move fails, it is put back.
+func replaceDirectory(source: String, with destination: String, aside aside: String) -> () throws JessupError {
+    let hadOld = Path(destination).exists();
+    if hadOld {
+        removeTree(aside);
+        if let .Err(e) = File.rename(Path(destination), to: Path(aside)) {
+            throw JessupError.IoError("cannot move \(destination) aside: \(e)")
         }
     }
-    ""
+    if let .Err(e) = File.rename(Path(source), to: Path(destination)) {
+        if hadOld { let _ = File.rename(Path(aside), to: Path(destination)); }
+        throw JessupError.IoError("cannot move the new toolchain into \(destination): \(e)")
+    }
+    if hadOld { removeTree(aside); }
+    .Ok(())
+}
+
+/// The total size of the files under `dir`.
+public func directorySize(dir: String) -> Int64 {
+    var bytes: Int64 = 0;
+    for entry in Directory.walk(Path(dir)) {
+        guard let .Ok(e) = entry else { continue }
+        if not e.isFile { continue }
+        if let .Ok(meta) = e.path.metadata() { bytes = bytes + meta.size; }
+    }
+    bytes
 }

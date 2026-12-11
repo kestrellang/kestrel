@@ -119,3 +119,33 @@ public func formatElapsed(duration: Duration) -> String {
     if secs < 60 { return "\(secs)s" }
     "\(secs / 60)m \(secs % 60)s"
 }
+
+/// Prints `rows` to standard output as left-aligned columns two spaces
+/// apart, the first row usually being the headings. Widths count
+/// characters, so non-ASCII cells line up.
+public func printTable(rows: Array[Array[String]]) {
+    var widths = Array[Int64]();
+    for row in rows {
+        for (i, cell) in row.iter().enumerate() {
+            let w = cell.chars.count;
+            if i >= widths.count { widths.append(w); } else if w > widths(i) { widths(i) = w; }
+        }
+    }
+    for row in rows {
+        var line = String();
+        for (i, cell) in row.iter().enumerate() {
+            line.append(cell);
+            if i + 1 < row.count {
+                var pad = widths(i) - cell.chars.count + 2;
+                while pad > 0 { line.append(" "); pad = pad - 1; }
+            }
+        }
+        println(line.trimmedEnd().toOwned());
+    }
+}
+
+/// True when both standard input and standard output are terminals, so a
+/// prompt can be asked and answered.
+public func isInteractive() -> Bool {
+    StandardInput().isTerminal and StandardOutput().isTerminal
+}

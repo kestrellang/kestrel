@@ -8,7 +8,7 @@ set -u
 here="$(cd "$(dirname "$0")" && pwd)"
 repo="$here/../../.."
 flock="$(cd "$(dirname "${1:-$here/../flock}")" && pwd)/$(basename "${1:-$here/../flock}")"
-out="$(mktemp -d "${TMPDIR:-/tmp}/kestrel-flock-cli.XXXXXX")"
+out="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/kestrel-flock-cli.XXXXXX")" && pwd -P)"  # -P: macOS /var is a link
 server=""
 cleanup() {
     [ -n "$server" ] && kill "$server" 2>/dev/null

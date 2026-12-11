@@ -1,4 +1,6 @@
 /target
+# flock's build output inside any package (C objects, run/test binaries, docs)
+**/target/flock/
 .DS_Store
 **/node_modules/
 .vscode

@@ -18,13 +18,75 @@ cd lang/flock && ./bootstrap.sh
 
 ## Commands
 
-- `flock build` - build the current package (`--bin <name>` to pick a target)
-- `flock run` - build and run the current package (`--bin <name>` to pick a target)
-- `flock check` - type-check without building
-- `flock install` - build and install a package's binaries into `~/.flock/bin`
-- `flock init` - scaffold a new package (binary by default; `--lib` for a library)
-- `flock publish` - publish a package to the registry
-- `flock update` - update dependency lock file
+Run `flock` with no arguments inside a package, in a terminal, to open the
+package browser (below). Every command takes `--help`.
+
+| Command | What it does |
+|---|---|
+| `flock new <name>` / `flock init` | Make a package; asks for the details unless `-y` (`--lib` for a library) |
+| `flock build` | Build the package's binaries (`--release`, `--bin <name>`, `--workspace`) |
+| `flock run [-- args]` | Build and run a binary; its exit code becomes flock's |
+| `flock check` | Type-check without building |
+| `flock test [filter]` | Build and run each `tests/*.ks` with an `@main`; `[dev-dependencies]` are available |
+| `flock add <pkg>…` | Add dependencies: `org/pkg`, `org/pkg@^1.2`, a bare `pkg` (looked up in the stores), or a directory. `--dev`, `--store <name>` |
+| `flock remove <pkg>…` | Remove dependencies |
+| `flock update [pkg…]` | Move locked versions to the newest the requirements allow |
+| `flock tree` / `flock outdated` | Show the dependency tree / dependencies with newer versions |
+| `flock search <query>` / `flock info <pkg>` | Search the stores / show a package's versions and details |
+| `flock browse` | The package browser |
+| `flock store list\|add\|remove` | Manage package stores |
+| `flock publish` | Publish to a store; shows what is packed and asks first (`--dry-run`, `-y`, `--store`) |
+| `flock install [pkg]` | Build binaries and install them into `~/.flock/bin` |
+| `flock doc [--open]` | Generate documentation with kestrel-doc into `target/flock/doc` |
+| `flock cache [clean]` | Show or empty the package cache in `~/.flock/packages` |
+| `flock completions <shell>` | Print a bash, zsh or fish completion script |
+
+flock exits 0 on success, 1 on failure and 2 on a usage error. Progress
+goes to standard error as `   Compiling …` lines, so standard output holds
+only a program's own output.
+
+## Package browser
+
+`flock` (or `flock browse`) opens a fullscreen browser with three tabs:
+
+- **Search**: type to search every store. Enter adds the highlighted package
+  (or every package marked with Ctrl+S); Ctrl+V picks a version first.
+- **Dependencies**: what flock.toml asks for; `d` removes one.
+- **Stores**: the configured stores; `x` removes one.
+
+Edits go into flock.toml as they are made, keeping its comments and layout,
+and flock.lock is brought up to date when the browser closes.
+
+## Stores
+
+A store is somewhere packages come from: the registry, another registry, or
+a directory (for a team share or offline use). `default` is the registry in
+`[registry] url` of `~/.flock/config.toml` (https://registry.kestrel-lang.com
+when unset). Others are added with:
+
+```
+flock store add work https://packages.example.com --token-env WORK_TOKEN
+flock store add local ~/kestrel-packages
+```
+
+Stores are searched in order. A dependency can name one:
+`swoop = { version = "^1.2", store = "work" }`.
+
+## Lock file and checksums
+
+flock.lock records the exact version, store and sha256 checksum of every
+registry package. A build uses the locked versions while they still satisfy
+flock.toml, and only writes the file when something changed. A downloaded
+archive whose checksum doesn't match the lock is refused. Packages are
+cached under `~/.flock/packages/<org>/<pkg>/<version>`; `--offline` uses
+only the cache.
+
+## Workspaces
+
+A flock.toml with `[workspace] members = ["a", "b"]` (with or without its
+own `[package]`) shares one flock.lock and `target/` between its members.
+`--workspace` builds, checks or tests every member; otherwise the member
+containing the current directory is used.
 
 ## Targets: libraries and binaries
 
@@ -75,10 +137,14 @@ version = "0.1.0"
 description = "A Kestrel package"
 author = "you"
 license = "MIT"
+toolchain = "nightly"     # optional: jessup runs this toolchain here
 
 [dependencies]
-kestrel/quill = "0.1.0"
-kestrel/quill-json = "0.1.0"
+"kestrel/quill" = "^0.1"
+local-helper = { path = "../helper" }
+
+[dev-dependencies]        # only for `flock test`
+"kestrel/assert" = "^1"
 ```
 
 A registry dependency's version is a requirement, parsed by the
@@ -93,19 +159,21 @@ names that release with a pre-release, such as `">=2.0.0-rc.1"`.
 FLOCK_ORG=myorg flock publish
 ```
 
-Requires an auth token saved to `~/.flock/credentials` or set via `FLOCK_TOKEN`.
+Requires an auth token saved to `~/.flock/credentials` or set via
+`FLOCK_TOKEN` (or the variable a store's `--token-env` names).
+
+What is published follows `.gitignore` and `.flockignore`; `target/`,
+object files and built binaries are always left out. `flock publish
+--dry-run` lists the files without uploading.
 
 Package archives are `.tar.gz`. flock packs and unpacks them itself, using
-the `tar` and `deflate` packages, so no `tar` binary is needed. Unpacking
-refuses entries that would land outside the package's cache directory.
-Uploads and downloads still go through `curl`.
+the `tar` and `deflate` packages, so no `tar` binary is needed, and talks to
+stores with `swoop`, so no `curl` either. Unpacking refuses entries that
+would land outside the package's cache directory.
 
-`tests/publish_install.sh` publishes a package to a local fake registry
-and builds a project against it, with no `tar` or `gzip` on `PATH`.
+## Tests
 
-## Features
-
-- Dependency resolution with lock files
-- Registry and path-based dependencies
-- Automatic source file discovery
-- Compiler invocation and linking
+- `tests/cli.sh` runs every command end to end against a local fake
+  registry (`tests/fake_registry.py`) and a directory store.
+- `tests/publish_install.sh` publishes a package and builds a project
+  against it, with no `tar` or `gzip` on `PATH`.

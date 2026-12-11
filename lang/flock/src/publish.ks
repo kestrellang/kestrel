@@ -11,13 +11,13 @@ import ignore.(Finder)
 import tui.(Confirm)
 import flock.error.(FlockError)
 import flock.source.(joinPath)
-import flock.context.(Project, isInteractive)
+import flock.context.(Project)
 import flock.dependency.(DependencySpec)
 import flock.discover.(discoverBins)
 import flock.store.(Store, StoreSet, VersionEntry, entryNames)
 import flock.cache.(packArchive, checksumOf)
 import flock.process.(runProgram, programExists)
-import clutch.output.(status, statusQuiet, detail, warning, formatBytes)
+import clutch.output.(status, statusQuiet, detail, warning, formatBytes, isInteractive)
 
 /// Options for one publish.
 public struct PublishOptions: Cloneable {

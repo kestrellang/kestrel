@@ -5,11 +5,11 @@ module flock.cmd_project
 import tui.(Input, Select, Line)
 import flock.error.(FlockError)
 import flock.source.(joinPath)
-import flock.context.(isInteractive, currentDir)
+import flock.context.(currentDir)
 import flock.cmd_build.(singleProject)
 import flock.edit.(tomlString)
 import flock.process.(runProgram, programExists, openInBrowser)
-import clutch.output.(status, detail, warning)
+import clutch.output.(status, detail, warning, isInteractive)
 
 /// What `flock init` asks for.
 public struct InitOptions: Cloneable {

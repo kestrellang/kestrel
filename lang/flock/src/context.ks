@@ -144,7 +144,3 @@ func workspaceRootOf(dir: String) -> String? {
     null
 }
 
-/// True when prompts can be shown: standard input and output are terminals.
-public func isInteractive() -> Bool {
-    StandardInput().isTerminal and StandardOutput().isTerminal
-}

@@ -1,12 +1,18 @@
-// Jessup configuration
+// The ~/.jessup layout, config.toml, and the record jessup keeps beside
+// each installed toolchain.
 //
-// Manages the ~/.jessup/ directory layout and config.toml reading/writing.
+//   ~/.jessup/
+//     config.toml            [config] default_channel = "<toolchain>"
+//     bin/                   jessup, and proxies (kestrel, flock, …) that
+//                            link to it
+//     toolchains/<name>/     bin/, lib/std/, and .jessup.toml (below)
 
 module jessup.config
 
-
 import quill.value.(Value)
+import quill.object.(Object)
 import quill.toml.parser.(parseToml)
+import quill.toml.emitter.(emitToml)
 import jessup.error.(JessupError)
 import jessup.files.(createDirectory)
 
@@ -14,62 +20,31 @@ import jessup.files.(createDirectory)
 // PATHS
 // ============================================================================
 
-/// Returns the jessup home directory.
-/// Uses JESSUP_HOME env var if set, otherwise defaults to ~/.jessup.
+/// `JESSUP_HOME`, or ~/.jessup.
 public func jessupHome() -> String throws JessupError {
-    match Environment.variable("JESSUP_HOME") {
-        .Some(home) => .Ok(home),
-        .None => {
-            match Environment.variable("HOME") {
-                .Some(home) => {
-                    var s = String();
-                    s.append(home);
-                    s.append("/.jessup");
-                    .Ok(s)
-                },
-                .None => throw JessupError.ConfigError("HOME environment variable not set")
-            }
-        }
+    if let some home = Environment.variable("JESSUP_HOME") { return .Ok(home) }
+    guard let some home = Environment.variable("HOME") else {
+        throw JessupError.ConfigError("HOME environment variable not set")
     }
+    .Ok("\(home)/.jessup")
 }
 
-/// Returns the path to the bin directory (~/.jessup/bin/).
-public func binDir() -> String throws JessupError {
-    match jessupHome() {
-        .Ok(home) => {
-            var s = String();
-            s.append(home);
-            s.append("/bin");
-            .Ok(s)
-        },
-        .Err(e) => throw e
-    }
-}
+/// ~/.jessup/bin
+public func binDir() -> String throws JessupError { .Ok("\(try jessupHome())/bin") }
 
-/// Returns the path to the toolchains directory (~/.jessup/toolchains/).
-public func toolchainsDir() -> String throws JessupError {
-    match jessupHome() {
-        .Ok(home) => {
-            var s = String();
-            s.append(home);
-            s.append("/toolchains");
-            .Ok(s)
-        },
-        .Err(e) => throw e
-    }
-}
+/// ~/.jessup/toolchains
+public func toolchainsDir() -> String throws JessupError { .Ok("\(try jessupHome())/toolchains") }
 
-/// Returns the path to config.toml (~/.jessup/config.toml).
-public func configPath() -> String throws JessupError {
-    match jessupHome() {
-        .Ok(home) => {
-            var s = String();
-            s.append(home);
-            s.append("/config.toml");
-            .Ok(s)
-        },
-        .Err(e) => throw e
-    }
+/// ~/.jessup/toolchains/<name>
+public func toolchainDir(name: String) -> String throws JessupError { .Ok("\(try toolchainsDir())/\(name)") }
+
+/// ~/.jessup/config.toml
+public func configPath() -> String throws JessupError { .Ok("\(try jessupHome())/config.toml") }
+
+/// Ensures all jessup directories exist.
+public func ensureDirectories() -> () throws JessupError {
+    try createDirectory(try binDir());
+    createDirectory(try toolchainsDir())
 }
 
 // ============================================================================
@@ -78,102 +53,92 @@ public func configPath() -> String throws JessupError {
 
 /// Configuration stored in ~/.jessup/config.toml.
 public struct JessupConfig: Cloneable {
-    /// The default toolchain channel (e.g., "stable", "nightly").
+    /// The default toolchain's directory name, or "" when none is set.
     public var defaultChannel: String
 
-    public init(defaultChannel defaultChannel: String) {
-        self.defaultChannel = defaultChannel;
-    }
-
-    public func clone() -> JessupConfig {
-        JessupConfig(defaultChannel: self.defaultChannel.clone())
-    }
+    public func clone() -> JessupConfig { JessupConfig(defaultChannel: self.defaultChannel.clone()) }
 }
 
-/// Reads the jessup config from disk. Returns a default config if the file
-/// doesn't exist or can't be parsed.
+/// Reads the config, or an empty one if the file is missing or unreadable.
 public func readConfig() -> JessupConfig {
-    match configPath() {
-        .Err(_) => JessupConfig(defaultChannel: "stable"),
-        .Ok(path) => {
-            if not Path(path).exists() {
-                return JessupConfig(defaultChannel: "stable")
-            }
-            match File.readText(Path(path)) {
-                .Err(_) => JessupConfig(defaultChannel: "stable"),
-                .Ok(source) => {
-                    match parseToml(source) {
-                        .Err(_) => JessupConfig(defaultChannel: "stable"),
-                        .Ok(root) => parseConfig(root: root)
-                    }
-                }
-            }
-        }
-    }
+    let root = readToml(configPath() ?? "");
+    let channel = root.value(for: "config").andThen({ it.value(for: "default_channel") }).andThen({ it.asString() });
+    JessupConfig(defaultChannel: channel ?? "")
 }
 
-/// Writes the config to disk.
-public func writeConfig(config config: JessupConfig) -> () throws JessupError {
-    match configPath() {
-        .Err(e) => throw e,
-        .Ok(path) => {
-            // Ensure jessup home exists
-            match jessupHome() {
-                .Err(e) => throw e,
-                .Ok(home) => try createDirectory(home)
-            }
-
-            var content = String();
-            content.append("[config]\ndefault_channel = \"");
-            content.append(config.defaultChannel);
-            content.append("\"\n");
-            match File.writeText(Path(path), content) {
-                .Ok(_) => .Ok(()),
-                .Err(_) => {
-                    var ioMsg = String();
-                    ioMsg.append("failed to write config: ");
-                    ioMsg.append(path);
-                    .Err(JessupError.IoError(ioMsg))
-                }
-            }
-        }
-    }
+/// Writes the config.
+public func writeConfig(config: JessupConfig) -> () throws JessupError {
+    var section = Object();
+    let _ = section.insert("default_channel", Value.Str(config.defaultChannel.clone()));
+    var root = Object();
+    let _ = root.insert("config", Value.Obj(section));
+    try createDirectory(try jessupHome());
+    writeToml(try configPath(), Value.Obj(root))
 }
 
 // ============================================================================
-// DIRECTORY SETUP
+// TOOLCHAIN RECORDS
 // ============================================================================
 
-/// Ensures all jessup directories exist.
-public func ensureDirectories() -> () throws JessupError {
-    match jessupHome() {
-        .Err(e) => throw e,
-        .Ok(home) => {
-            try createDirectory("\(home)/bin");
-            createDirectory("\(home)/toolchains")
-        }
+/// What jessup recorded when it installed a toolchain, in
+/// `<toolchain>/.jessup.toml`. Toolchains installed by older versions have
+/// none; every field is then empty.
+public struct ToolchainRecord: Cloneable {
+    /// The channel it came from (`nightly`), or a version for a pinned install.
+    public var channel: String
+    /// The release tag (`v0.16.2`, `nightly`).
+    public var tag: String
+    /// `sha256:<hex>` of the archive, as GitHub published it.
+    public var digest: String
+    /// When it was installed, in seconds since the Unix epoch.
+    public var installedAt: Int64
+
+    public func clone() -> ToolchainRecord {
+        ToolchainRecord(channel: self.channel.clone(), tag: self.tag.clone(), digest: self.digest.clone(), installedAt: self.installedAt)
     }
 }
 
+let recordFile: String = ".jessup.toml"
+
+/// The record in toolchain directory `dir`.
+public func readRecord(dir: String) -> ToolchainRecord {
+    let root = readToml("\(dir)/\(recordFile)");
+    let installed = root.value(for: "installed_at").andThen({ it.asInt() }) ?? 0;
+    ToolchainRecord(channel: stringAt(root, "channel"), tag: stringAt(root, "tag"), digest: stringAt(root, "digest"), installedAt: installed)
+}
+
+/// Writes `record` into toolchain directory `dir`.
+public func writeRecord(dir: String, record: ToolchainRecord) -> () throws JessupError {
+    var root = Object();
+    let _ = root.insert("channel", Value.Str(record.channel.clone()));
+    let _ = root.insert("tag", Value.Str(record.tag.clone()));
+    let _ = root.insert("digest", Value.Str(record.digest.clone()));
+    let _ = root.insert("installed_at", Value.Int(record.installedAt));
+    writeToml("\(dir)/\(recordFile)", Value.Obj(root))
+}
+
 // ============================================================================
-// PARSING
+// TOML FILES
 // ============================================================================
 
-func parseConfig(root root: Value) -> JessupConfig {
-    var channel = "stable";
-    match root.value(for: "config") {
-        .Some(configVal) => {
-            match configVal.value(for: "default_channel") {
-                .Some(channelVal) => {
-                    match channelVal.asString() {
-                        .Some(s) => channel = s,
-                        .None => {}
-                    }
-                },
-                .None => {}
-            }
-        },
-        .None => {}
+/// Parses the TOML file at `path`; an empty table if it is missing or bad.
+public func readToml(path: String) -> Value {
+    guard let .Ok(text) = File.readText(Path(path)) else { return Value.Obj(Object()) }
+    parseToml(text) ?? Value.Obj(Object())
+}
+
+/// The string at `key` in table `root`, or "".
+public func stringAt(root: Value, key: String) -> String {
+    root.value(for: key).andThen({ it.asString() }) ?? ""
+}
+
+func writeToml(path: String, value: Value) -> () throws JessupError {
+    let text = match emitToml(value) {
+        .Ok(t) => t,
+        .Err(e) => throw JessupError.IoError("cannot write \(path): \(e)")
+    };
+    match File.writeText(Path(path), text) {
+        .Ok(_) => .Ok(()),
+        .Err(e) => throw JessupError.IoError("cannot write \(path): \(e)")
     }
-    JessupConfig(defaultChannel: channel)
 }
