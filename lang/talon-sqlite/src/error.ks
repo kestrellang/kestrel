@@ -17,3 +17,11 @@ public enum SqliteError: Cloneable {
         }
     }
 }
+
+/// Conforms to `Error`, so it can be a `cause()` and print uniformly.
+extend SqliteError: Error {
+    /// Writes `description()`.
+    public func format(mutating into writer: some Formatter, options: FormatOptions = FormatOptions.default()) {
+        writer.pad(self.description(), options)
+    }
+}

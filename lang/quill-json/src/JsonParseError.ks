@@ -48,3 +48,11 @@ public struct JsonParseError: Cloneable {
         JsonParseError(self.message.clone(), self.offset)
     }
 }
+
+/// Conforms to `Error`, so it can be a `cause()` and print uniformly.
+extend JsonParseError: Error {
+    /// Writes `description()`.
+    public func format(mutating into writer: some Formatter, options: FormatOptions = FormatOptions.default()) {
+        writer.pad(self.description(), options)
+    }
+}

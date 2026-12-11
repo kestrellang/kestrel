@@ -2,11 +2,14 @@
 
 module flock.error
 
+import semver.(SemverError)
+
 /// All error conditions that can occur in flock operations.
 public enum FlockError: Cloneable {
     case ManifestNotFound(String)
     case ManifestParse(String)
-    case InvalidVersion(String)
+    /// A version or requirement string that semver rejected.
+    case InvalidVersion(SemverError)
     case DependencyCycle(Array[String])
     case DependencyNotFound(String)
     case CompilerFailed(Int32)
@@ -55,8 +58,8 @@ public enum FlockError: Cloneable {
         match self {
             .ManifestNotFound(path) => "flock.toml not found: \(path)",
             .ManifestParse(msg) => "failed to parse manifest: \(msg)",
-            .InvalidVersion(msg) => "invalid version: \(msg)",
-            .DependencyCycle(names) => "dependency cycle detected: \(names.joined(" -> "))",
+            .InvalidVersion(e) => "\(e)",
+            .DependencyCycle(names) => "dependency cycle detected: \(names.joined(by: " -> "))",
             .DependencyNotFound(name) => "dependency not found: \(name)",
             .CompilerFailed(code) => "compiler exited with code \(Int64(from: code))",
             .IoError(msg) => "I/O error: \(msg)",
@@ -70,5 +73,21 @@ public enum FlockError: Cloneable {
             .AmbiguousBinary(names) => "multiple binary targets (\(names)); pass --bin <name> to choose one",
             .DuplicateBinary(name) => "duplicate binary target name '\(name)' (each binary must have a unique name)"
         }
+    }
+}
+
+/// Conforms to `Error`, so it can be a `cause()` and print uniformly.
+extend FlockError: Error {
+    /// Writes `description()`.
+    public func format(mutating into writer: some Formatter, options: FormatOptions = FormatOptions.default()) {
+        writer.pad(self.description(), options)
+    }
+}
+
+/// Lets `try Version.parse(…)` and `try VersionReq.parse(…)` propagate
+/// straight out of functions that throw FlockError.
+extend[T] Result[T, FlockError]: FromResidual[SemverError] {
+    public static func fromResidual(consuming residual: SemverError) -> Result[T, FlockError] {
+        .Err(FlockError.InvalidVersion(residual))
     }
 }

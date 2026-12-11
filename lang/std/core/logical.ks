@@ -22,8 +22,9 @@ public protocol And[Other = Self] {
     type Output
 
     /// Returns `self and other()`. The closure runs only if needed.
+    @sugarOnly
     @builtin(.LogicalAndOperatorMethod)
-    func logicalAnd(other: () -> Other) -> Output
+    func logicalAnd(mutating other: mutating () -> Other) -> Output
 }
 
 /// Raw protocol backing the `or` keyword operator.
@@ -35,8 +36,9 @@ public protocol Or[Other = Self] {
     type Output
 
     /// Returns `self or other()`. The closure runs only if needed.
+    @sugarOnly
     @builtin(.LogicalOrOperatorMethod)
-    func logicalOr(other: () -> Other) -> Output
+    func logicalOr(mutating other: mutating () -> Other) -> Output
 }
 
 /// Raw protocol backing the `not` keyword operator.
@@ -45,6 +47,7 @@ public protocol Not {
     type Output
 
     /// Returns `not self`.
+    @sugarOnly
     @builtin(.LogicalNotOperatorMethod)
     func logicalNot() -> Output
 }
@@ -58,5 +61,7 @@ public protocol Not {
 @builtin(.BooleanConditional)
 public protocol BooleanConditional {
     /// Returns the underlying truth value as a primitive `i1`.
+    @sugarOnly
+    @builtin(.BooleanConditionalBoolValue)
     func boolValue() -> lang.i1
 }

@@ -29,3 +29,11 @@ public enum ParseError: Formattable {
         };
     }
 }
+
+/// Conforms to `Error`, so it can be a `cause()` and print uniformly.
+extend DateTimeError: Error {
+}
+
+/// Conforms to `Error`, so it can be a `cause()` and print uniformly.
+extend ParseError: Error {
+}

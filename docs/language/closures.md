@@ -15,6 +15,35 @@ Plain `(T) -> U` is right for the vast majority of closures. The keywords appear
 
 For the full semantics (drop order, provenance, the exact freeze algorithm), see [the memory model's closure chapter](../memory-model/closures.md).
 
+## On this page
+
+- [Basic Syntax](#basic-syntax)
+- [Implicit `it` Parameter](#implicit-it-parameter)
+- [Trailing Closure Syntax](#trailing-closure-syntax)
+- [Closures Over References](#closures-over-references)
+- [Placeholders](#placeholders)
+- [Multi-Statement Closures](#multi-statement-closures)
+- [The Four Kinds](#the-four-kinds)
+- [Capture Semantics](#capture-semantics)
+- [`mutating`: Writing Back](#mutating-writing-back)
+- [`escaping`: Closures That Outlive the Frame](#escaping-closures-that-outlive-the-frame)
+- [`consuming`: One-Shot Hand-Off](#consuming-one-shot-hand-off)
+- [Capture-Free Closures Satisfy Every Kind](#capture-free-closures-satisfy-every-kind)
+- [Passing Closures Around](#passing-closures-around)
+- [Parameter Conventions](#parameter-conventions)
+- [`return` Inside a Closure](#return-inside-a-closure)
+- [Type Inference](#type-inference)
+- [Closures as Values](#closures-as-values)
+- [Nested Closures](#nested-closures)
+- [Immediate Invocation](#immediate-invocation)
+- [Type Checking](#type-checking)
+- [Higher-Order Functions](#higher-order-functions)
+- [Common Patterns](#common-patterns)
+- [Grammar](#grammar)
+- [Diagnostics You May Hit](#diagnostics-you-may-hit)
+- [Limitations](#limitations)
+- [See Also](#see-also)
+
 ## Basic Syntax
 
 ### No Parameters
@@ -53,6 +82,19 @@ let add: (Int64, Int64) -> Int64 = { (x: Int64, y: Int64) in x + y };
 let add: (Int64, Int64) -> Int64 = { (x, y) in x + y };          // inferred
 let f:   (Int64, String) -> Int64 = { (x: Int64, y) in x };      // mixed
 ```
+
+### Shorthand Parameters
+
+Untyped parameters can drop the parentheses. `_` ignores a parameter:
+
+```kestrel
+xs.map { c in c * 10 }
+xs.iter().fold(from: 0) { acc, x in acc + x }
+apply { _ in 7 }                       // the argument is unused
+```
+
+To give a parameter a type, or to destructure it, use the parenthesized
+form: `{ (x: Int64) in … }`, `{ ((a, b)) in … }`.
 
 ## Implicit `it` Parameter
 
@@ -148,14 +190,26 @@ var total: Int64 = 0;
 [1, 2, 3, 4].iter().forEach { total = total + it };   // total == 10
 ```
 
+In the head of an `if`, `while`, `for` or `match`, a `{` usually starts the
+body. It is a trailing closure only when the body's own `{` still follows
+on the same line:
+
+```kestrel
+match xs.find { it > 1 } {                 // `{ it > 1 }` is the closure
+    .Some(v) => println("\(v)"),
+    .None => {},
+}
+if xs.any { it == 3 } and ready { go() }
+```
+
 ## Closures Over References
 
-A closure can take a reference. Adapters over `refs()` and `mutableRefs()`
+A closure can take a reference. Adapters over `refs()` and `mutatingRefs()`
 hand each `&T` / `&mutating T` item straight to the closure, with no copy:
 
 ```kestrel
 let total = people.refs().fold(from: 0, by: { (acc, p) in acc + p.age });
-people.mutableRefs().forEach { (p) in p.age += 1; };
+people.mutatingRefs().forEach { (p) in p.age += 1; };
 ```
 
 The parameter's reference type is inferred from the iterator; an explicit
@@ -301,7 +355,7 @@ g()              // 8 — same views as f
 
 A view over an immutable `let` is indistinguishable from a snapshot, so most existing code is unaffected. The difference only shows when the captured place is written afterwards.
 
-Normal captures are **read-only**. Assigning to one — including a projection like `c.n = 5` — is E603:
+Normal captures are **read-only**. Writing one is E603, whether it is an assignment (including a projection like `c.n = 5`), `+=`, a `mutating` method such as `append`, or passing it to a `mutating` parameter:
 
 ```kestrel
 var total: Int64 = 0;
@@ -1023,7 +1077,7 @@ func applyTwice(f: (Int64) -> Int64, x: Int64) -> Int64 {
 applyTwice({ (x) in x + 10 }, 22)  // 42
 ```
 
-That split is the stdlib's rule of thumb too: eager operations (`fold`, `sorted(by:)`, `any(where:)`, `first(where:)`) take normal closures; lazy builders that store the callback (`Iterator.map`, `filter`, `filterMap`, `scan`, `Str.split(where:)`) take `escaping` ones.
+That split is the stdlib's rule of thumb too: eager operations (`fold`, `sorted(by:)`, `any(where:)`, `find(where:)`) take normal closures; lazy builders that store the callback (`Iterator.map`, `filter`, `filterMap`, `scan`, `StringSlice.split(where:)`, `Slice.split(where:)`) take `escaping` ones.
 
 ## Common Patterns
 

@@ -25,33 +25,62 @@ impl QueryFn for IsVisibleFrom {
 
     fn execute(&self, ctx: &QueryContext<'_>) -> bool {
         let context = derived_context(ctx, self.context);
-        match ctx.get::<Vis>(self.target) {
-            // No visibility modifier → always visible (default)
-            None => true,
-            Some(Vis::Public) => true,
-            Some(Vis::Private) => {
-                // Visible within the parent scope and all its descendants
+        let visible = self.visible(ctx, context);
+        kestrel_debug::ktrace!(
+            "visibility",
+            "{:?} ({:?} {:?} in {:?}) from {:?} (in {:?}): {}",
+            self.target,
+            ctx.get::<NodeKind>(self.target),
+            ctx.get::<Name>(self.target).map(|n| n.0.as_str()),
+            internal_boundary(ctx, self.target)
+                .and_then(|m| ctx.get::<Name>(m))
+                .map(|n| n.0.as_str()),
+            context,
+            internal_boundary(ctx, context)
+                .and_then(|m| ctx.get::<Name>(m))
+                .map(|n| n.0.as_str()),
+            visible
+        );
+        visible
+    }
+}
+
+impl IsVisibleFrom {
+    /// Whether `context` is in the target's file; a derived member counts as
+    /// written in its type's file.
+    fn same_file(&self, ctx: &QueryContext<'_>, context: Entity) -> bool {
+        let target_file = find_file_id(ctx, derived_context(ctx, self.target));
+        let context_file = find_file_id(ctx, context);
+        match (target_file, context_file) {
+            (Some(t), Some(c)) => t == c,
+            // If no file info, fall back to parent scope check
+            _ => {
                 let Some(scope) = ctx.parent_of(self.target) else {
                     return true;
                 };
                 is_ancestor_of(ctx, scope, context)
             },
-            Some(Vis::Fileprivate) => {
-                // Visible within the same file
-                let target_file = find_file_id(ctx, self.target);
-                let context_file = find_file_id(ctx, context);
-                match (target_file, context_file) {
-                    (Some(t), Some(c)) => t == c,
-                    // If no file info, fall back to parent scope check
-                    _ => {
-                        let Some(scope) = ctx.parent_of(self.target) else {
-                            return true;
-                        };
-                        is_ancestor_of(ctx, scope, context)
-                    },
+        }
+    }
+
+    fn visible(&self, ctx: &QueryContext<'_>, context: Entity) -> bool {
+        match effective_vis(ctx, self.target) {
+            Vis::Public => true,
+            Vis::Private => {
+                let Some(scope) = ctx.parent_of(self.target) else {
+                    return true;
+                };
+                // A top-level `private` declaration is file-scoped: its
+                // parent is a module, and a module spans files.
+                if ctx.get::<NodeKind>(scope) == Some(&NodeKind::Module) {
+                    return self.same_file(ctx, context);
                 }
+                // Visible within the parent scope and all its descendants.
+                // A derived member's scope is the type, like its context.
+                is_ancestor_of(ctx, derived_context(ctx, scope), context)
             },
-            Some(Vis::Internal) => {
+            Vis::Fileprivate => self.same_file(ctx, context),
+            Vis::Internal => {
                 // Visible within the same top-level module subtree
                 match (
                     internal_boundary(ctx, self.target),
@@ -65,9 +94,44 @@ impl QueryFn for IsVisibleFrom {
     }
 }
 
+/// The visibility `target` was declared with. No keyword means `internal`
+/// (docs/language/structs.md), except where the declaration has no
+/// visibility of its own: modules are open, and protocol requirements and enum cases are as
+/// visible as their protocol or enum, which name resolution already checked
+/// to reach them.
+pub fn effective_vis(ctx: &QueryContext<'_>, target: Entity) -> Vis {
+    if let Some(vis) = ctx.get::<Vis>(target) {
+        return vis.clone();
+    }
+    // Modules and `extend` blocks have no visibility of their own; their
+    // contents carry it.
+    if matches!(
+        ctx.get::<NodeKind>(target),
+        Some(NodeKind::EnumCase | NodeKind::Module | NodeKind::Extension)
+    ) {
+        return Vis::Public;
+    }
+    // `@builtin` declarations are named by the compiler on the user's behalf
+    // (`FromValue` for `?`, `decayOptionalRef`, ...), from any module.
+    if ctx
+        .query(kestrel_ast_builder::attrs::AttrsOf { entity: target })
+        .builtin()
+        .is_some()
+    {
+        return Vis::Public;
+    }
+    let parent_kind = ctx.parent_of(target).and_then(|p| ctx.get::<NodeKind>(p));
+    if parent_kind == Some(&NodeKind::Protocol) {
+        return Vis::Public;
+    }
+    Vis::Internal
+}
+
 /// Code `@derive` generated reads the type's private fields, so it sees
 /// what code written inside the type would: the context inside a
-/// `DerivedFrom` extension is the type itself.
+/// `DerivedFrom` extension is the type itself. The same mapping places a
+/// derived member's own scope, so a `private` helper the deriver writes
+/// (`Cloneable`'s init) is visible to the rest of that derived code.
 fn derived_context(ctx: &QueryContext<'_>, context: Entity) -> Entity {
     let mut current = context;
     loop {
@@ -275,4 +339,14 @@ mod tests {
         });
         assert_eq!(visible.len(), 1);
     }
+}
+
+/// Whether `target` is a `private` or `fileprivate` declaration hidden from
+/// `context`. The cheap `Vis` read keeps the query off the hot path: every
+/// other declaration a scope lists is visible inside it.
+pub fn is_file_scoped_hidden(ctx: &QueryContext<'_>, target: Entity, context: Entity) -> bool {
+    matches!(
+        ctx.get::<Vis>(target),
+        Some(Vis::Private | Vis::Fileprivate)
+    ) && !ctx.query(IsVisibleFrom { target, context })
 }

@@ -2,6 +2,16 @@
 
 Computed properties provide a way to define properties whose values are calculated rather than stored. They use getter and setter blocks to compute values on access and optionally respond to value changes.
 
+## On this page
+
+- [Syntax](#syntax)
+- [Rules](#rules)
+- [Where Allowed](#where-allowed)
+- [Not Supported](#not-supported)
+- [Examples](#examples)
+- [Grammar](#grammar)
+- [Implementation Notes](#implementation-notes)
+
 ## Syntax
 
 ### Getter-Only (Shorthand)
@@ -99,7 +109,9 @@ Rules:
 - One read provider per member: `get`, `modifying get`, `ref` or
   `modifying ref` (E619).
 - `modifying` accessors need `self`, so static and global members can't use
-  them (E636), and protocols can't declare them (E621).
+  them (E636), and protocols can't declare them (E621). A protocol can
+  require a plain `ref` / `mutating ref` place, though (see
+  [references](references.md)).
 - A `modifying` read can't witness a protocol's `{ get }` requirement, since
   the requirement promises reads don't mutate (E477).
 
@@ -126,8 +138,8 @@ if let .Some(t) = stack.top { ... }
 Reads produce `Optional[T]`: a `get` body returns `T?`, and a `ref` body
 lends `Optional[&T]`. Subscripts use the same marker after their parameter
 list: `subscript(checked index: Int64)? -> T`. Assigning to a failable
-place is E214, since it may not exist. A failable member needs a read
-accessor and can't declare `set` (E637).
+place is E214, since it may not exist, unless the member declares `set`
+(below). A failable member needs a read accessor (E637).
 
 To write through a failable place, declare a `mutating ref` that lends
 `Optional[&mutating T]`, and unwrap it with a `&mutating` payload binder:
@@ -143,6 +155,26 @@ var first?: T {
 }
 
 if let .Some(&mutating v) = stack.first { v += 1; }
+```
+
+A failable member may also declare `set`. Its `newValue` is `Optional[T]`,
+so the setter decides what assigning `null` means, and plain `=` calls it
+even when a `mutating ref` is declared too. `Dictionary` uses this:
+`dict(key) = v` inserts or replaces, and `dict(key) = null` removes.
+Compound assignment (`dict(key) += 1`) is still E214, since it needs the
+current value, which may be missing:
+
+```kestrel
+subscript(key: K)? -> V {
+    ref { ... }
+    mutating ref { ... }      // for `if let .Some(&mutating v) = dict(k)`
+    set {                     // for `dict(k) = …`; newValue: Optional[V]
+        match newValue {
+            .Some(v) => { let _ = self.insert(key, v); },
+            .None => { let _ = self.remove(key); },
+        }
+    }
+}
 ```
 
 A match whose arms have a `&mutating` binder reads the failable member

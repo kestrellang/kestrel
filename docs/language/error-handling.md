@@ -18,7 +18,7 @@ The case names are `.Ok` and `.Err`. Handle one with `match`, or use the API sur
 ```kestrel
 let r: Result[Int64, String] = .Ok(42);
 
-r.isOk();             // true
+r.isOk;             // true
 r.unwrap();           // 42 — panics if Err
 r.unwrap(or: 0);      // 42, or the default on Err
 r.map({ it * 2 });    // Result[Int64, String] = .Ok(84)
@@ -42,7 +42,7 @@ func checked(n: Int64) -> Int64 throws ParseError {
 }
 ```
 
-Because the return type really is `Result[Int64, ParseError]`, **success values must be wrapped**: the tail expression (or a `return`) produces `.Ok(value)`. A bare `n * 2` in tail position is a type mismatch. (One exception: an annotated binding promotes a bare success value — `let r: Int64 throws MyError = 42;` produces `.Ok(42)`.)
+Because the return type really is `Result[Int64, ParseError]`, success values become `.Ok(value)`. You can write `.Ok(n * 2)`, or let the compiler promote a bare value: a tail expression or `return` of type `Int64` is wrapped in `.Ok` automatically, and so is the initializer of an annotated binding (`let r: Int64 throws MyError = 42;` produces `.Ok(42)`).
 
 Callers see a plain `Result` and may `match` it, query it, or `try` it:
 
@@ -81,6 +81,8 @@ func chain(n: Int64) -> Int64 throws ParseError {
 ```
 
 `try` binds tightly: `try foo() + bar()` parses as `(try foo()) + bar()`. Inside a closure, `try` returns from the closure, not the outer function.
+
+`try` covers the whole postfix chain after it and unwraps only the chain's final value: `try load().port` is `try (load().port)`, so it fails when `load()` returns a `Result`, because a `Result` has no `port`. To unwrap a step in the middle of a chain, parenthesize it: `(try load()).port`. The same rule keeps `try parse(s).mapErr(f)` meaning "map the error, then try the result".
 
 `try` also works on `Optional` — `.None` propagates:
 

@@ -187,6 +187,34 @@ to their structural `MirTy` (`I64` / `Tuple([])` / `Never`) via
 witness never matches the `I64` self → `Callee::Witness not resolved`. See the
 type-infer AGENTS.md note for the parallel conformance/member-lookup mapping.
 
+**Binding a requirement to its witness is by SIGNATURE, never declaration
+order.** `requirement_subst` maps the protocol's params to the conformance's
+args (unwritten ones take their declared default ONCE, in
+`with_default_protocol_args` — the same list is stored as
+`witness.proto_type_args`), each declaring protocol's `Self` to the
+implementing type, and `Self.Assoc` to the bindings recorded first by
+`bind_associated_types`. `find_impl_among` matches candidates against that.
+Several same-label overloads with none matching is `None` (fall through to a
+protocol default, else unbound → loud mono error) — never "the first one".
+
+## Phase order — bodies lower BEFORE witness tables exist
+
+`lower_module` lowers every body (phase 1) before `lower_witnesses` builds the
+witness tables (phase 2). Body lowering must **never read `module.witnesses`**
+to decide anything (e.g. "does `T` conform?"): the table is empty, the answer
+is silently "no". Ask the front-end query (`ConformingProtocols`, the tagged
+requirement via `ResolveBuiltin`) and emit a `Callee::Witness`; mono resolves it.
+
+## Literals call their protocol requirement through the witness table
+
+Every literal kind resolves its `@builtin(.XLiteralInit)` requirement
+(`body/literal.rs::literal_init`) and emits a `Callee::Witness` with
+`self_type` = the literal's type — for concrete, `TypeParam` and projection
+types alike. The buffer/element types come from the requirement's own param
+types with `Self` substituted, never from the type's first generic arg or an
+init found by shape/labels (that picked a String init for an array literal).
+Only a type with no conformance falls back to the primitive.
+
 ## Body params: the first `param_count` ValueIds ARE the params
 
 `lower_body`'s param loop must allocate exactly one ValueId per parameter,
@@ -206,3 +234,20 @@ pointer bits as values with NO crash). One fused `BeginBorrow` at entry
 converts to the let-ref VIEW representation, registered via
 `register_ref_binding` so every existing use path (receiver View, arg decay,
 aggregate packaging) applies unchanged.
+
+## Scope exits
+
+- **Normal exits and trap exits both destroy scopes.** Fallthrough, `return`,
+  `break` and `continue` go through `destroy_scope_except` /
+  `destroy_scopes_to_depth`; `emit_panic` and a call to a `-> !` function also
+  call `destroy_scopes_to_depth(0, …)` before the `Panic` terminator. Anything
+  that hooks scope exit has to decide which of the two it runs on.
+- **A value's position in a scope frame is not its declaration order.**
+  `lower_loop` pops every threaded value and re-tracks it at the end of the
+  frame, so after a loop header, values declared before the loop can sit
+  after ones declared later. Record what you need (a live set, a position) at
+  the point you need it instead of reading it back from frame order.
+- **`set_terminator` never overwrites.** A block ends once; a second
+  terminator on an ended block is skipped (`KESTREL_DEBUG=mir-terminated`
+  traces it). Lowering that may run user code at an exit should check
+  `is_terminated` before emitting more instructions.
