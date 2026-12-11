@@ -149,24 +149,33 @@ before changes shape.
 ## PR 4: `any` closures through the existential path
 
 ### Phases
-- [ ] hir-lower: `any (A) -> R` lowers to
-      `Struct { ClosureBox, [RawExistential { Callable[...] }] }`, and
-      `any consuming` to `ConsumingClosureBox`.
-- [ ] `existential.rs` vtables cover the `call` requirement. The consuming
-      call goes through the `Optional[E]` once-slot (reusing
-      `emit_consuming_take`).
-- [ ] `any mutating (A) -> R` becomes `any MutatingCallable[...]` in
-      `ClosureBox`, with tests for exclusive calls and the retain/borrow
-      cells of the grid.
-- [ ] The `any` → `any consuming` rewrap allocates an owned box holding the
-      shared handle.
-- [ ] Delete the 4-word `FuncThick` boxed layout, `CoerceFnKind`,
-      `FnKind::{Escaping, Consuming}`, and the `e` / `c`
-      mangle tags.
-- [ ] Verify: `clone_shim.rs`, `mono/audit.rs`, `verify.rs` and
-      `copy-fold` lose their escaping special cases.
-- [ ] Rerun every closure and existential test directory. Run valgrind on
-      `memory_model/closure_types/erased/`.
+- [x] hir-lower: `any (A) -> R` lowers to
+      `ClosureBox[RawExistential{Callable, Args, Result}]`, and
+      `any consuming` to `ConsumingClosureBox` over `ConsumingCallable`.
+      A `mutating` param is a `&mutating A` element of `Args`.
+- [x] A closure literal converted to `any` gets its own `Closure` type
+      (`retype_literal_as_closure`), so the existential Box conversion and
+      vtables cover it like any payload. `Args` / `Result` of a `Closure`
+      type are answered in `solve_associated` via `function_bound`.
+- [x] `any mutating (A) -> R` is `MutatingCallable` in `ClosureBox`. A plain
+      `any` body is read-only (E603), as the design says; three tests and
+      std were moved to `any mutating`.
+- [x] The `any` → `any consuming` rewrap boxes the shared handle into the
+      owned box (`ConversionKind::Box`).
+- [x] Delete the 4-word `FuncThick` boxed layout, `Op::ClosureWord`,
+      `FnKind::{Escaping, Consuming}`, the retain/release shims and
+      `closure_box.rs`. `CoerceFnKind` stays for the Normal → Mutating view
+      relabel only; `FUNC_THICK_WORDS` is 2.
+- [x] `clone_shim.rs`, `mono/audit.rs`, `mono/verify.rs`, `mono/expand.rs`
+      and `copy-fold` lost their escaping special cases.
+- [x] Std's `extend any consuming (…) -> R` blocks are type-level only:
+      `is_one_shot_signature` skips lowering their members and witnesses.
+- [ ] Known gap: a `mutating` param in an `any` / `some` closure type is
+      not mapped to a place argument at the call (`solve_callable_call`).
+      No std code uses it.
+- [x] Rerun every closure and existential test directory, and run valgrind
+      on the owning-closure execution tests (there is no `erased/` directory;
+      the `closure_kinds/` execution tests cover it).
 
 ## Verification (each PR)
 

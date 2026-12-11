@@ -225,7 +225,8 @@ type asks for.
 (Int64) -> Int64             // normal (default) — read-only VIEWS of the frame
 mutating (Int64) -> ()       // &mutating views — assignments write back to the caller
 any consuming () -> File         // owns its captures; called exactly once; may move them out
-any () -> Int64         // owns snapshots in a shared heap env; may outlive the frame
+any () -> Int64              // owns snapshots in a shared heap env; may outlive the frame; body READS only
+any mutating () -> Int64     // like `any`, but the body may write its own captures; calls need `var`
 ```
 
 | kind | captures | callable | copy class | can leave frame |
@@ -233,11 +234,14 @@ any () -> Int64         // owns snapshots in a shared heap env; may outlive the 
 | normal | views (see later writes) | many times, from `let` | Copyable | no (E494) |
 | `mutating` | `&mutating` views | many times, needs `var` | `not Copyable` | no |
 | `consuming` | owned; body may move them **out** | exactly once | `not Copyable` | yes |
-| `any` | owned snapshots, **shared** | many times, from `let` | Cloneable (clone = retain) | yes |
+| `any` | owned snapshots, **shared**, read-only | many times, from `let` | Cloneable (clone = retain) | yes |
+| `any mutating` | owned snapshots, **shared**, writable | many times, needs `var` | Cloneable (clone = retain) | yes |
 
 Which to reach for: **normal** for predicates/transforms/visitors — the default and ~86% of
 the stdlib; **`mutating`** when the callback writes back into caller variables (`forEach`);
-**`any`** when the callee stores or returns the callback (lazy adapters, struct fields);
+**`any`** when the callee stores or returns the callback (lazy adapters, struct fields),
+**`any mutating`** if that stored callback updates its own state (writing a capture in a
+plain `any` body is **E603**);
 **`consuming`** for a one-shot hand-off that transfers a resource.
 
 A kind goes anywhere a function type goes — params, return types, `let` annotations, struct
@@ -247,12 +251,12 @@ as an identifier); `mutating`/`consuming` are reserved.
 ```kestrel
 func each(mutating action: mutating (Int64) -> ()) { }        // kind + matching access mode
 func store(consuming f: any () -> Int64) -> Holder { }
-func makeCounter(start: Int64) -> any () -> Int64 {
+func makeCounter(start: Int64) -> any mutating () -> Int64 {
     var count = start;
-    { count = count + 1; count }                               // literal built as `any`
+    { count = count + 1; count }                               // writes a capture: `any mutating`
 }
-struct Button { let onClick: any () -> Int64 }            // storable long-term
-let b2 = b; (b2.onClick)();                                    // shares one environment
+struct Button { let onClick: any mutating () -> Int64 }        // storable long-term
+var b2 = b; (b2.onClick)();                                    // shares one environment
 ```
 
 ### Capture Semantics per Kind
@@ -274,18 +278,19 @@ g()                                        // 10
 ```
 
 `any` closures have **reference semantics**: `clone`/copy retains one shared heap
-environment, so aliases see each other's mutations, and the captures drop once at last
+environment, so aliases of an `any mutating` closure see each other's mutations, and the captures drop once at last
 release. Refcounting does not collect **strong cycles** — a cycle of `any` closure environments
 leaks and its captures are never deinitialized.
 
 ### Passing Rules (the ones that bite)
 
-| have ↓ \ expected → | normal | `mutating` | `consuming` | `any` |
-|---|---|---|---|---|
-| normal | ✓ | ✓ (adapter) | ✗ E624 | ✗ E624 |
-| `mutating` | ✗ | ✓ | ✗ | ✗ |
-| `consuming` | ✗ | ✗ | ✓ | ✗ |
-| `any` | ✓ (view) | ✗ E624 | ✓ | ✓ |
+| have ↓ \ expected → | normal | `mutating` | `any consuming` | `any` | `any mutating` |
+|---|---|---|---|---|---|
+| normal | ✓ | ✓ (adapter) | ✗ E624 | ✗ E624 | ✗ E624 |
+| `mutating` | ✗ | ✓ | ✗ | ✗ | ✗ |
+| `any consuming` | ✗ | ✗ | ✓ | ✗ | ✗ |
+| `any` | ✓ | ✓ | ✓ | ✓ | ✓ |
+| `any mutating` | ✗ E624 | ✓ | ✓ | ✗ E624 | ✓ |
 
 - A closure **literal** adapts automatically — the expected type retrofits the kind, trailing
   closures included. An already-bound closure **value** does not: `let scale = { x * f };

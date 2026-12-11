@@ -2,8 +2,13 @@
 
 > **Spelling superseded (2026-12).** `escaping (T) -> U` is now written
 > `any (T) -> U` and `consuming (T) -> U` is `any consuming (T) -> U`; the
-> semantics below are unchanged. The ongoing redesign is
-> [closure-types-design.md](../plans/closure-types/closure-types-design.md).
+> capture and copy rules below still hold. Two things changed with the
+> closure-types redesign
+> ([closure-types-design.md](../plans/closure-types/closure-types-design.md)):
+> a plain `any` body is read-only (writing a capture needs `any mutating`),
+> and the owning kinds no longer have their own 4-word boxed layout. An
+> `any` closure is an ordinary existential over the calling protocols, so
+> the "Lowering" notes below about retain/release words are historical.
 
 **Status: implemented (2026-08-08).** Shipped in full — all four kinds, the
 passing table, the freeze rule, and the owning-tier lowering. The

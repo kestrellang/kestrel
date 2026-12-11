@@ -52,57 +52,42 @@ The crate's only HECS query. Everything else is non-memoized functions.
 | `items/` | Declaration lowering: struct/enum/protocol/function-sig/static/witness |
 | `body/` | Body lowering: expr, stmt, control flow, patterns (via `kestrel-pattern-matching` decision trees), closures, literals |
 | `body/closure.rs` | Env struct, synthetic call function, `ApplyPartial` — both capture tiers (see below) |
-| `body/closure_box.rs` | The owning tiers' heap box: `@builtin` binding resolution, boxing/unboxing, per-environment retain/release shims |
+| `body/closure_type.rs` | Literals with their own `Closure` type: the env-struct value, its `Callable`-family witnesses, capture binding per tier |
+| `body/box_member.rs` | Box-entity helpers shared with `indirect.rs`: find a box member through its protocols, peel a handle to its raw pointer |
 | `body/call/` | Call emission: arg binding, intrinsics, failable-init unwrapping |
 
 ## Closure Lowering Tiers
 
-The closure's `FnKind` selects one of two lowering strategies. Captures
-themselves always come from `ClosureCaptures` — the tier only decides how
-each captured place is *represented*.
+Captures always come from `ClosureCaptures`; the tier only decides how each
+captured place is *represented*. There are two tiers, and they are told
+apart by the literal's type, not by a `FnKind`.
 
-**View tier (`normal` / `mutating`).** Every captured place is captured by
-ADDRESS: the env field is `Pointer[T]` holding a pointer into the enclosing
-frame, and the body binds each capture the way a `MutBorrow` param is bound.
-Reads therefore load through the pointer AT EACH USE (never in a per-call
-prologue), so a write between calls is observed, and a `mutating` body's
-writes store back into the original. The env owns nothing: nothing is
-copied, cloned, moved or dropped, and the value stays frame-bound (E494).
+**View tier (`(A) -> R` / `mutating (A) -> R`).** The value is a 2-word
+`FuncThick` (`FUNC_THICK_WORDS`): a code pointer and an env pointer. Every
+captured place is captured by ADDRESS: the env field is `Pointer[T]` into
+the enclosing frame, and the body binds each capture the way a `MutBorrow`
+param is bound. Reads load through the pointer at each use, so a write
+between calls is observed, and a `mutating` body's writes store back into
+the original. The env owns nothing, and the value stays frame-bound (E494).
+`CoerceFnKind` survives only as the Normal → Mutating relabel of this one
+layout.
 
-**Owning tier (`consuming` / `escaping`).** The env struct is by value
-(bit-copy a Copyable capture, `clone()` a Cloneable one, move a
-non-Copyable one) and lives on the heap, so the value may leave the frame.
-`closure_box.rs` resolves the box entity through `ResolveBuiltin`
-(`Builtin::ClosureBox` for `escaping`, `Builtin::ConsumingClosureBox` for
-`consuming`), then reaches every member it needs **through its protocols**
-(`init`, `sharedMutRef`, `valueMutRef`) — never by a hard-coded
-`RcBox` reference — and peels the handle type through its single-field
-wrappers to the raw machine pointer that becomes word 1 of the closure
-value. Swapping the lang binding retargets every boxing site.
+**Owning tier (a literal headed for `any` or an owning `some`).** Type
+inference gives the literal its own `TyKind::Closure { owned: true }`
+(`closure_type.rs`). The env struct *is* the value and holds captures by
+value (bit-copy a Copyable capture, `clone()` a Cloneable one, move a
+non-Copyable one). The literal conforms to `Callable` / `MutatingCallable`
+/ `ConsumingCallable` through synthesized witnesses whose prologue unpacks
+the `Args` tuple and binds captures per tier (`bind_concrete_captures`).
+An `any (A) -> R` slot is an ordinary existential,
+`ClosureBox[RawExistential{Callable, Args, Result}]`, so boxing, dropping,
+cloning and calling all go through the existential path below. There is no
+separate closure box layout and no retain/release shims.
 
-The two owning kinds differ in how the body reaches the environment:
-
-| Kind | Box | Body prologue | Capture binding |
-|------|-----|---------------|-----------------|
-| `escaping` | shared | `sharedMutRef()` borrows the payload in place | field ADDRESS inside the shared storage — state persists across calls and aliases observe it |
-| `consuming` | single owner, holding `Optional[E]` | `valueMutRef()` swaps the env out for `.None` and moves it into the frame | per-capture `@owned` locals, so the one-shot body may move a capture out while the rest drop normally |
-
-**Prologue invariant: leave NO tracked ref behind.** `sharedMutRef()` is a
-ret-borrow call, so its result is a scope-tracked single-use reference. The
-prologue must convert it to a raw pointer (`RefToPtr`) and end the ref
-immediately — a still-tracked ref is live at the body's first terminator, so
-any `if`/`match` reading a capture reports a false E497 ("a reference cannot
-stay live across a control-flow merge"). The pointer it yields is not a
-reference and crosses merges freely.
-
-`synthesize_env_shims` emits the per-environment retain/release pair packed
-into words 2/3. Both take the raw handle word and are ordinary MIR calling
-the box API — retain conjures a handle, `CopyValue`s it and forgets both;
-release conjures a handle and destroys it. Only the *dispatch* is
-compiler-emitted, post-mono in `kestrel-mir`'s `expand`. Capture-free
-`escaping` values share one no-op pair and a null handle, so they never
-allocate. A module with no box binding (a `stdlib: false` fixture) falls
-back to the historical stack-env snapshot path.
+Std's `extend any consuming (…) -> R: ConsumingCallable` blocks are
+type-level only: `items::is_one_shot_signature` skips lowering their
+members and witnesses, because no MIR value ever has a bare one-shot
+function type.
 
 ## Existentials
 
@@ -129,12 +114,9 @@ back to the historical stack-env snapshot path.
   `kestrel-type-infer`; this crate consumes the plan, never recomputes it.
 - **Closure kinds** are decided in `kestrel-type-infer` and read back off the
   resolved type (`ty::to_mir_fn_kind`). `TypedBody.kind_coercions` records
-  accepted CROSS-kind cells for replay here; today no replay is needed,
-  because the three accepted cells need no representation change —
-  `normal → mutating` keeps the 2-word view layout, `escaping → consuming`
-  is one retained shared handle released by the call itself, and
-  `escaping → normal` passes the wider value to a callee that only ever
-  reads words 0–1.
+  accepted CROSS-kind cells for replay here. The only view cell,
+  `normal → mutating`, keeps the 2-word layout and lowers to a
+  `CoerceFnKind` relabel; owning conversions are existential conversions.
 - Ownership rules and lowering invariants (live-value threading,
   `value_forwarding` resolution, var_locals) are catalogued in this crate's
   `AGENTS.md`.
