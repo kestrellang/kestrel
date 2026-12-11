@@ -232,6 +232,17 @@ func handlePositional(
         }
         positionalCount = positionalCount + 1;
     }
+    // Past the declared slots: a trailing `multiple()` positional takes it.
+    var last: Argument? = null;
+    for arg in arguments {
+        if arg.isPositional { last = .Some(arg.clone()); }
+    }
+    if let some tail = last {
+        if tail.isMultiple {
+            matches.setPositional(name: tail.name, value: value);
+            return .Ok(matches)
+        }
+    }
     .Err(ParseError.UnexpectedPositional(value))
 }
 
