@@ -83,7 +83,7 @@ struct FolderFilter: Deserialize {
     var folderId: Int64
 
     static func fromValue(value: Value) -> FolderFilter throws DeserializeError {
-        guard let some .Str(raw) = value.value(for: "folderId") else { return FolderFilter(folderId: 0) }
+        guard let some raw = value.value(for: "folderId")?.asString() else { return FolderFilter(folderId: 0) }
         FolderFilter(folderId: Int64(parsing: raw) ?? 0)
     }
 }

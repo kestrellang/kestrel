@@ -24,7 +24,7 @@ import quill.object.(Object)
 /// A format-agnostic data value used as an intermediate representation
 /// between user types and serialization formats (JSON, TOML, etc.).
 ///
-/// Every node in a serialized document maps to one of these nine
+/// Every node in a serialized document maps to one of these ten
 /// cases. `Arr` and `Obj` nest recursively, so an entire document is
 /// a single `Value` tree.
 ///
@@ -40,7 +40,7 @@ import quill.object.(Object)
 /// # Representation
 ///
 /// Tagged enum. Scalar cases (`.Null`, `.Boolean`, `.Int`, `.UInt`,
-/// `.Float`) are inline; `.Str`, `.Bytes`, `.Arr`, and `.Obj` hold
+/// `.Float`) are inline; `.Str`, `.Text`, `.Bytes`, `.Arr`, and `.Obj` hold
 /// heap-backed collections.
 ///
 /// # Guarantees
@@ -66,6 +66,14 @@ public enum Value: Cloneable {
 
     /// A UTF-8 string.
     case Str(String)
+
+    /// Untyped text from a format that has no other scalar types (CSV,
+    /// `.env`, form bodies, query strings). It deserializes as whatever
+    /// the target asks for: `String` takes it as is, numbers and `Bool`
+    /// parse it, and an empty one is `null` for an `Optional`. Formats
+    /// write it like `.Str`. Typed formats (JSON, YAML, TOML) never
+    /// produce it, so their strings stay strings.
+    case Text(String)
 
     /// Raw binary data. Binary formats store it natively; text formats
     /// write it as an array of integers, so it decodes back as an
@@ -94,6 +102,7 @@ extend Value {
             .UInt(n) => .UInt(n),
             .Float(f) => .Float(f),
             .Str(s) => .Str(s.clone()),
+            .Text(s) => .Text(s.clone()),
             .Bytes(b) => .Bytes(b.clone()),
             .Arr(arr) => .Arr(arr.clone()),
             .Obj(obj) => .Obj(obj.clone())
@@ -204,17 +213,18 @@ extend Value {
         }
     }
 
-    /// Extracts the string payload, or `None` if not a `.Str`.
+    /// Extracts the string payload of a `.Str` or `.Text`, or `None`.
     ///
     /// # Examples
     ///
     /// ```
     /// Value.Str("hi").asString();    // Some("hi")
+    /// Value.Text("2").asString();    // Some("2")
     /// Value.Null.asString();         // None
     /// ```
     public func asString() -> String? {
         match self {
-            .Str(s) => .Some(s),
+            .Str(s) or .Text(s) => .Some(s),
             _ => .None
         }
     }
@@ -288,6 +298,7 @@ extend Value {
             .UInt(_) => "int",
             .Float(_) => "float",
             .Str(_) => "string",
+            .Text(_) => "string",
             .Bytes(_) => "bytes",
             .Arr(_) => "array",
             .Obj(_) => "object"

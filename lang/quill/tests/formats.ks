@@ -6,10 +6,10 @@ module quill.tests.formats
 
 import quill.value.(Value)
 import quill.error.(DeserializeError)
-import quill.deserialize.(Deserialize, extract)
+import quill.deserialize.(Deserialize, extract, extractOptional)
 import quill.json.emitter.(emitJson)
 import quill.form.(Form, parseForm, emitForm, fromForm)
-import quill.env.(Env, parseEnv, emitEnv)
+import quill.env.(Env, parseEnv, emitEnv, fromEnv)
 import quill.cbor.(Cbor, parseCbor, emitCbor)
 import quill.serialize.(Serialize)
 import quill.error.(SerializeError)
@@ -259,8 +259,62 @@ func msgpackChecks() {
     };
 }
 
+struct Listing: Deserialize {
+    var zip: String
+    var price: Float64
+    var beds: UInt8
+    var sold: Bool
+    var note: String?
+    static func fromValue(value: Value) -> Listing throws DeserializeError {
+        Listing(
+            zip: try extract[String](from: value, "zip"),
+            price: try extract[Float64](from: value, "price"),
+            beds: try extract[UInt8](from: value, "beds"),
+            sold: try extract[Bool](from: value, "sold"),
+            note: try extractOptional[String](from: value, "note")
+        )
+    }
+}
+
+struct Settings: Deserialize {
+    var port: UInt16
+    var debug: Bool
+    static func fromValue(value: Value) -> Settings throws DeserializeError {
+        Settings(port: try extract[UInt16](from: value, "PORT"), debug: try extract[Bool](from: value, "DEBUG"))
+    }
+}
+
+struct Page: Deserialize {
+    var page: Int64
+    var size: Int64?
+    static func fromValue(value: Value) -> Page throws DeserializeError {
+        Page(page: try extract[Int64](from: value, "page"), size: try extractOptional[Int64](from: value, "size"))
+    }
+}
+
+/// Typeless formats decode to `.Text`, which typed fields parse.
+func typedFieldChecks() {
+    match fromCsv[Listing]("zip,price,beds,sold,note\n02134,450000.5,3,false,\n") {
+        .Ok(rows) => checkEqual("csv typed fields", "\(rows(0).zip) \(rows(0).price) \(rows(0).beds) \(rows(0).sold) \(rows(0).note == null)", "02134 450000.5 3 false true"),
+        .Err(e) => checkEqual("csv typed fields", e.description(), "ok")
+    };
+    match fromCsv[Listing]("zip,price,beds,sold,note\n1,2,many,true,x\n") {
+        .Ok(_) => checkEqual("csv bad number names row and column", "ok", "error"),
+        .Err(e) => checkEqual("csv bad number names row and column", e.description(), "deserialize error at 0.beds: invalid value: expected int, got 'many'")
+    };
+    match fromEnv[Settings]("PORT=8080\nDEBUG=true\n") {
+        .Ok(s) => checkEqual("env typed fields", "\(s.port) \(s.debug)", "8080 true"),
+        .Err(e) => checkEqual("env typed fields", e.description(), "ok")
+    };
+    match fromForm[Page]("page=2&size=") {
+        .Ok(p) => checkEqual("form typed fields", "\(p.page) \(p.size == null)", "2 true"),
+        .Err(e) => checkEqual("form typed fields", e.description(), "ok")
+    };
+}
+
 @main
 func main() -> Int64 {
+    typedFieldChecks();
     formChecks();
     envChecks();
     cborChecks();

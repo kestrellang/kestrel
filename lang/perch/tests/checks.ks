@@ -87,7 +87,7 @@ struct NewNote: Deserialize {
 struct Page: Deserialize {
     var page: Int64
     static func fromValue(value: Value) -> Page throws DeserializeError {
-        guard let .Some(.Str(raw)) = value.value(for: "page") else { return Page(page: 1) }
+        guard let some raw = value.value(for: "page")?.asString() else { return Page(page: 1) }
         Page(page: Int64(parsing: raw) ?? 1)
     }
 }

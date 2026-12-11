@@ -2,16 +2,17 @@
 /// bodies and URL query strings.
 ///
 /// A form is a flat list of `key=value` pairs, so it maps onto a
-/// one-level `Value.Obj` of strings. A key that appears more than once
-/// becomes an `.Arr` of its values, in order. Values stay strings on
-/// decode: a form carries no types, and guessing would turn the string
-/// field `zip=02139` into a number.
+/// one-level `Value.Obj` of untyped `.Text`. A key that appears more
+/// than once becomes an `.Arr` of its values, in order. A form carries
+/// no types, so nothing is guessed: `.Text` becomes whatever the target
+/// field asks for, so `page=2` fills an `Int64` and `zip=02139` a
+/// `String` with its leading zero.
 ///
 /// # Examples
 ///
 /// ```
 /// let v = try Form.decode("q=kestrel+lang&tag=a&tag=b");
-/// // v == .Obj(["q": .Str("kestrel lang"), "tag": .Arr([.Str("a"), .Str("b")])])
+/// // v == .Obj(["q": .Text("kestrel lang"), "tag": .Arr([.Text("a"), .Text("b")])])
 ///
 /// try Form.encode(v);   // "q=kestrel+lang&tag=a&tag=b"
 /// ```
@@ -54,8 +55,9 @@ public func toForm[T](value: T) -> String throws SerializeError where T: Seriali
     emitForm(try value.toValue())
 }
 
-/// Parses a form body or query string and deserializes it as `T`. Every
-/// field arrives as a `String` (or `[String]` if repeated).
+/// Parses a form body or query string and deserializes it as `T`.
+/// Numeric and `Bool` fields parse their text; an empty value is `null`
+/// for an optional field.
 public func fromForm[T](source: String) -> T throws DeserializeError where T: Deserialize {
     T.fromValue(try Form.decode(source))
 }
@@ -64,7 +66,7 @@ public func fromForm[T](source: String) -> T throws DeserializeError where T: De
 // PARSE
 // ============================================================================
 
-/// Parses `a=1&b=two+words&a=3` into an `.Obj` of strings.
+/// Parses `a=1&b=two+words&a=3` into an `.Obj` of `.Text`.
 ///
 /// `+` decodes to a space and `%XX` to a byte. A pair without `=` has an
 /// empty value; empty pairs (`a=1&&b=2`) are skipped. A leading `?` is
@@ -93,13 +95,13 @@ public func parseForm(source: String) -> Value throws SyntaxError {
 /// Adds a pair, turning a repeated key's value into an array.
 func addPair(mutating obj: Object, key: String, value: String) {
     let merged = match obj(key) {
-        null => Value.Str(value),
+        null => Value.Text(value),
         some .Arr(items) => {
             var more = items;
-            more.append(Value.Str(value));
+            more.append(Value.Text(value));
             Value.Arr(more)
         },
-        some first => Value.Arr([first, Value.Str(value)])
+        some first => Value.Arr([first, Value.Text(value)])
     };
     let _ = obj.insert(key, merged);
 }
@@ -169,7 +171,7 @@ public func emitForm(value: Value) -> String throws SerializeError {
 
 func appendPair(mutating buf: String, key: String, value: Value) -> () throws SerializeError {
     let text = match value {
-        .Str(s) => s.clone(),
+        .Str(s) or .Text(s) => s.clone(),
         .Int(n) => "\(n)",
         .UInt(n) => "\(n)",
         .Float(f) => "\(f)",

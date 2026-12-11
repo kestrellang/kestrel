@@ -186,8 +186,31 @@ func tomlChecks() {
     check("fromToml decodes a struct", server.ok().map { it.port } == .Some(8080));
 }
 
+// `.Text` parses into whatever the target asks for; `.Str` stays strict.
+func textChecks() {
+    check("Text into Int64", Int64.fromValue(Value.Text("-42")).ok() == .Some(-42));
+    check("Text into UInt16", UInt16.fromValue(Value.Text("8080")).ok() == .Some(8080));
+    check("Text into Float64", Float64.fromValue(Value.Text("2.5")).ok() == .Some(2.5));
+    check("Text into Bool", Bool.fromValue(Value.Text("true")).ok() == .Some(true));
+    check("Text into String keeps leading zeros", String.fromValue(Value.Text("02134")).ok() == .Some("02134"));
+    let blank: Int64? throws DeserializeError = Optional[Int64].fromValue(Value.Text(""));
+    check("empty Text is null for an Optional", blank.ok() == .Some(null));
+    let blankString: String? throws DeserializeError = Optional[String].fromValue(Value.Text(""));
+    check("empty Text is null for an Optional String", blankString.ok() == .Some(null));
+    checkEqual("bad Text names the text", errorText(Int64.fromValue(Value.Text("12a"))), "deserialize error: invalid value: expected int, got '12a'");
+    checkEqual("Text out of range", errorText(Int8.fromValue(Value.Text("300"))), "deserialize error: invalid value: 300 is out of range for Int8");
+    checkEqual("negative Text into unsigned", errorText(UInt64.fromValue(Value.Text("-1"))), "deserialize error: invalid value: -1 is out of range for UInt64");
+    checkEqual("huge Text into Int64", errorText(Int64.fromValue(Value.Text("18446744073709551615"))), "deserialize error: invalid value: 18446744073709551615 is out of range for Int64");
+    checkEqual("Bool Text is exact", errorText(Bool.fromValue(Value.Text("yes"))), "deserialize error: invalid value: expected bool, got 'yes'");
+    checkEqual("Str stays strict", errorText(Int64.fromValue(Value.Str("42"))), "deserialize error: type mismatch: expected int, got string");
+    let fromObject: Int64? throws DeserializeError = extractOptional[Int64](from: Value.Obj(["n": Value.Text("")]), "n");
+    check("extractOptional treats empty Text as null", fromObject.ok() == .Some(null));
+    checkEqual("Text encodes as a string", toJson(Value.Text("7")).unwrap(or: "error"), "\"7\"");
+}
+
 @main
 func main() -> Int64 {
+    textChecks();
     objectChecks();
     jsonChecks();
     conformanceChecks();

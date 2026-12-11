@@ -79,7 +79,7 @@ func emitScalar(value: Value, mutating buf: String) {
         .Int(n) => buf.append("\(n)"),
         .UInt(n) => buf.append("\(n)"),
         .Float(f) => buf.append(floatText(f)),
-        .Str(s) => emitString(s, buf),
+        .Str(s) or .Text(s) => emitString(s, buf),
         .Bytes(bytes) => {
             buf.append("[");
             for (index, byte) in bytes.iter().enumerate() {

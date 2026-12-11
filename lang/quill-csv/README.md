@@ -14,8 +14,9 @@ let rows = try parseCsv(source, CsvOptions(delimiter: '\t', headers: false));
 
 - With headers (the default) a document is an `.Arr` of `.Obj` rows keyed by
   the header line; without headers each row is an `.Arr`.
-- Every field decodes as a `.Str`, so numeric struct fields need to parse their
-  text.
+- Every field decodes as untyped `.Text`: a `String` field takes it as is, a
+  number or `Bool` field parses it, and an empty field is `null` for an
+  optional. Nothing is guessed, so `02134` stays `"02134"` in a `String`.
 - Quoted fields may hold delimiters, line breaks and `""`. `\r\n`, `\n` and
   `\r` all end a record; blank lines and a leading byte-order mark are skipped.
 - Every row must have as many fields as the header, and header names must be

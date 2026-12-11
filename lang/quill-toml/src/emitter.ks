@@ -141,7 +141,7 @@ func emitInline(value: Value, mutating buf: String) -> () throws SerializeError 
         .Int(n) => buf.append("\(n)"),
         .UInt(n) => throw SerializeError.unsupportedValue("\(n) is out of range for a TOML integer"),
         .Float(f) => emitFloat(f, buf),
-        .Str(s) => emitString(s, buf),
+        .Str(s) or .Text(s) => emitString(s, buf),
         .Bytes(bytes) => {
             buf.append("[");
             for (index, byte) in bytes.iter().enumerate() {

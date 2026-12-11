@@ -140,7 +140,7 @@ func emitItem(value: Value, mutating out: [UInt8]) {
         },
         .UInt(n) => emitHead(.Unsigned, n, out),
         .Float(f) => emitFloat(f, out),
-        .Str(s) => {
+        .Str(s) or .Text(s) => {
             emitHead(.TextString, UInt64(bitPattern: s.bytes.count), out);
             for b in s.bytes { out.append(b) }
         },

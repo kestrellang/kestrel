@@ -8,7 +8,7 @@
 import quill.env.(Env, fromEnv)
 
 let v = try Env.decode("PORT=8080\nexport NAME=\"my app\" # comment\n");
-// .Obj(["PORT": .Str("8080"), "NAME": .Str("my app")])
+// .Obj(["PORT": .Text("8080"), "NAME": .Text("my app")])
 ```
 
 - `#` comments, `export ` prefixes, unquoted (trimmed), `'single'` (literal) and

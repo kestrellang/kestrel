@@ -108,7 +108,7 @@ func emitItem(value: Value, mutating out: [UInt8]) -> () throws SerializeError {
         .Int(n) => emitInt(n, out),
         .UInt(n) => emitUInt(n, out),
         .Float(f) => emitFloat(f, out),
-        .Str(s) => {
+        .Str(s) or .Text(s) => {
             try emitLength(s.bytes.count, 0xA0, 32, 0xD9, 1, "string", out);
             for b in s.bytes { out.append(b) }
         },

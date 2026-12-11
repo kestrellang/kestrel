@@ -1,7 +1,7 @@
 /// `.env` (dotenv) files for the quill framework.
 ///
 /// A `.env` file is a list of `KEY=value` lines, decoded into a one-level
-/// `Value.Obj` of strings in file order. It follows the common dotenv
+/// `Value.Obj` of untyped `.Text` in file order. It follows the common dotenv
 /// conventions:
 ///
 /// - `#` starts a comment line; after an unquoted value, ` #` starts an
@@ -19,7 +19,7 @@
 ///
 /// ```
 /// let v = try Env.decode("PORT=8080\nexport NAME=\"my app\" # the name\n");
-/// // v == .Obj(["PORT": .Str("8080"), "NAME": .Str("my app")])
+/// // v == .Obj(["PORT": .Text("8080"), "NAME": .Text("my app")])
 /// ```
 
 module quill.env
@@ -60,8 +60,8 @@ public func toEnv[T](value: T) -> String throws SerializeError where T: Serializ
     emitEnv(try value.toValue())
 }
 
-/// Parses a `.env` file and deserializes it as `T`. Every value arrives
-/// as a `String`.
+/// Parses a `.env` file and deserializes it as `T`. Numeric and `Bool`
+/// fields parse their text, so `PORT=8080` fills a `UInt16`.
 public func fromEnv[T](source: String) -> T throws DeserializeError where T: Deserialize {
     T.fromValue(try Env.decode(source))
 }
@@ -70,7 +70,7 @@ public func fromEnv[T](source: String) -> T throws DeserializeError where T: Des
 // PARSE
 // ============================================================================
 
-/// Parses a `.env` file into an `.Obj` of strings.
+/// Parses a `.env` file into an `.Obj` of `.Text`.
 ///
 /// # Errors
 ///
@@ -95,7 +95,7 @@ public func parseEnv(source: String) -> Value throws SyntaxError {
         try cursor.expect('=', "'=' after '\(key)'");
         skipSpaces(cursor);
         let value = try parseValue(cursor);
-        let _ = obj.insert(key, Value.Str(value));
+        let _ = obj.insert(key, Value.Text(value));
     }
     Value.Obj(obj)
 }
@@ -238,7 +238,7 @@ public func emitEnv(value: Value) -> String throws SerializeError {
     for (key, item) in obj.iter() {
         if item.isNull() { continue }
         let text = match item {
-            .Str(s) => s.clone(),
+            .Str(s) or .Text(s) => s.clone(),
             .Int(n) => "\(n)",
             .UInt(n) => "\(n)",
             .Float(f) => "\(f)",

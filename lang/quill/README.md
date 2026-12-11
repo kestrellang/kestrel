@@ -25,8 +25,16 @@ The core intermediate representation:
 ```kestrel
 // Value is an enum with these cases:
 // .Null, .Boolean(Bool), .Int(Int64), .UInt(UInt64), .Float(Float64),
-// .Str(String), .Bytes([UInt8]), .Arr([Value]), .Obj(Object)
+// .Str(String), .Text(String), .Bytes([UInt8]), .Arr([Value]), .Obj(Object)
 ```
+
+- `.Text` is untyped text from formats that have no other scalar types (CSV,
+  `.env`, forms and query strings). It deserializes as whatever the target asks
+  for: a `String` as is, a number or `Bool` by parsing, and `null` for an
+  `Optional` when empty. Typed formats (JSON, YAML, TOML) produce `.Str`, which
+  stays strict. Encoders write `.Text` like `.Str`. This mirrors how serde's
+  csv, envy and serde_urlencoded parse fields on demand while serde_json
+  doesn't.
 
 - `Object` is an insertion-ordered map, so a decode/encode round trip keeps
   keys in the order they were written. Build one with a dictionary literal:

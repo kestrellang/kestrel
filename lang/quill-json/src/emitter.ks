@@ -60,7 +60,7 @@ func emitValue(value: Value, mutating buf: String, pretty: Bool, depth: Int64) {
         .Int(n) => buf.append("\(n)"),
         .UInt(n) => buf.append("\(n)"),
         .Float(f) => emitFloat(f, buf),
-        .Str(s) => emitString(s, buf),
+        .Str(s) or .Text(s) => emitString(s, buf),
         .Bytes(bytes) => {
             buf.append("[");
             for (index, byte) in bytes.iter().enumerate() {

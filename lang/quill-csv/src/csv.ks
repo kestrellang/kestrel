@@ -2,7 +2,10 @@
 ///
 /// With headers (the default), a document is an `.Arr` of rows and each
 /// row is an `.Obj` keyed by the header line, in column order. Without
-/// headers, each row is an `.Arr`. Every field decodes as a `.Str`.
+/// headers, each row is an `.Arr`. Every field decodes as untyped
+/// `.Text`, which becomes whatever the target field asks for: a
+/// `String` as is, a number or `Bool` by parsing, and `null` for an
+/// optional field when empty.
 ///
 /// Reading follows RFC 4180 and the common extensions:
 ///
@@ -17,7 +20,7 @@
 ///
 /// ```
 /// let v = try Csv.decode("name,age\nAna,31\n");
-/// // .Arr([.Obj(["name": .Str("Ana"), "age": .Str("31")])])
+/// // .Arr([.Obj(["name": .Text("Ana"), "age": .Text("31")])])
 /// let rows = try fromCsv[Person]("name,age\nAna,31\n");
 /// ```
 
@@ -103,9 +106,9 @@ public func toCsv[T](rows: &Slice[T], options: CsvOptions = CsvOptions()) -> Str
     emitCsv(Value.Arr(values), options)
 }
 
-/// Parses CSV and deserializes each row as `T`. Every field arrives as a
-/// `String`. A type error's path starts with the row's 0-based index
-/// among the data rows.
+/// Parses CSV and deserializes each row as `T`. Numeric and `Bool`
+/// fields parse their text. A type error's path starts with the row's
+/// 0-based index among the data rows.
 public func fromCsv[T](source: String, options: CsvOptions = CsvOptions()) -> [T] throws DeserializeError where T: Deserialize {
     let value = try parseCsv(source, options).mapErr { DeserializeError.syntax(it) };
     Array[T].fromValue(value)
@@ -136,7 +139,7 @@ public func parseCsv(source: String, options: CsvOptions = CsvOptions()) -> Valu
         for record in records {
             var fields: [Value] = [];
             for field in record.fields {
-                fields.append(Value.Str(field.clone()))
+                fields.append(Value.Text(field.clone()))
             }
             rows.append(Value.Arr(fields))
         }
@@ -152,7 +155,7 @@ public func parseCsv(source: String, options: CsvOptions = CsvOptions()) -> Valu
         }
         var obj = Object();
         for (index, name) in header.iter().enumerate() {
-            let _ = obj.insert(name.clone(), Value.Str(record.fields(index).clone()));
+            let _ = obj.insert(name.clone(), Value.Text(record.fields(index).clone()));
         }
         rows.append(Value.Obj(obj))
     }
@@ -309,7 +312,7 @@ func writeRecord(cells: &Slice[Value], columns: &Slice[String], delimiter: UInt8
 func fieldText(item: Value, column: String) -> String throws SerializeError {
     match item {
         .Null => "",
-        .Str(s) => s.clone(),
+        .Str(s) or .Text(s) => s.clone(),
         .Int(n) => "\(n)",
         .UInt(n) => "\(n)",
         .Float(f) => "\(f)",
