@@ -40,7 +40,7 @@ struct DateQuery: Deserialize {
     var date: String
 
     static func fromValue(value: Value) -> DateQuery throws DeserializeError {
-        guard let some .Str(raw) = value.value(for: "date") else { return DateQuery(date: "") }
+        guard let some raw = value.value(for: "date")?.asString() else { return DateQuery(date: "") }
         DateQuery(date: if isIsoDate(raw) { raw } else { "" })
     }
 }

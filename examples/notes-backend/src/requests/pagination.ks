@@ -25,7 +25,7 @@ public struct Pagination: Deserialize, Cloneable {
 
 // Query params arrive as strings; anything unparsable or out of range is the default.
 fileprivate func intParam(value: Value, key: String, default fallback: Int64, max limit: Int64) -> Int64 {
-    guard let some .Str(raw) = value.value(for: key) else { return fallback }
+    guard let some raw = value.value(for: key)?.asString() else { return fallback }
     guard let some n = Int64(parsing: raw) else { return fallback }
     if n > 0 and n <= limit { n } else { fallback }
 }

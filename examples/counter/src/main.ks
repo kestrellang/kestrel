@@ -59,7 +59,7 @@ struct Count: Deserialize {
     var n: Int64
 
     static func fromValue(value: Value) -> Count throws DeserializeError {
-        guard let some .Str(raw) = value.value(for: "n") else { return Count(n: 0) }
+        guard let some raw = value.value(for: "n")?.asString() else { return Count(n: 0) }
         Count(n: Int64(parsing: raw) ?? 0)
     }
 }

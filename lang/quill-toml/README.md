@@ -28,8 +28,8 @@ let back = try fromToml[MyType](output);
 ## Key Types
 
 - **Toml** - implements the quill `Format` protocol for TOML
-- **TomlParseError** - parsing failure with line number
 - Content type: `application/toml`
+- Parse errors are quill `SyntaxError`s with line and column
 
 ## Functions
 
@@ -38,9 +38,14 @@ let back = try fromToml[MyType](output);
 
 ## Features
 
-- Standard `[section]` tables
-- Bare and quoted keys
-- Integers, floats (with `inf`/`nan`), booleans
-- Inline arrays and inline tables
-- Comment stripping
-- Underscore separators in numbers
+TOML 1.0:
+
+- Bare, quoted, literal and dotted keys; key order is kept
+- `[tables]` and `[[arrays of tables]]`, with TOML's redefinition rules
+- Basic, literal and multiline strings, with `\u`/`\U` escapes
+- Decimal, hex, octal and binary integers; floats with `inf`/`nan`
+- Multiline arrays with comments and trailing commas; inline tables
+- Dates and times, decoded as RFC 3339 strings (quill has no datetime value)
+
+The emitter writes plain keys first, then `[section]` and `[[section]]`
+blocks. TOML has no null, so `.Null` under a key is omitted.

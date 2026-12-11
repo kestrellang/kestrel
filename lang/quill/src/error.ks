@@ -2,9 +2,10 @@
 ///
 /// Two parallel hierarchies — `SerializeError` / `SerializeErrorKind`
 /// for encoding, and `DeserializeError` / `DeserializeErrorKind` for
-/// decoding. Deserialization errors carry an optional `path` that
-/// records the key trail from the document root to the failing node,
-/// making nested-object errors easy to diagnose.
+/// decoding — plus `SyntaxError`, which every text format's parser
+/// throws. Deserialization errors carry a `path` that records the key
+/// trail from the document root to the failing node, making
+/// nested-object errors easy to diagnose.
 ///
 /// # Examples
 ///
@@ -12,12 +13,41 @@
 /// let e = DeserializeError.typeMismatch(expected: "int", got: "string");
 /// e.description();  // "deserialize error: type mismatch: expected int, got string"
 ///
-/// let e2 = SerializeError.custom(message: "overflow");
+/// let e2 = SerializeError.custom("overflow");
 /// e2.description();  // "serialize error: overflow"
 /// ```
 
 module quill.error
 
+// ============================================================================
+// SYNTAX ERROR
+// ============================================================================
+
+/// Malformed input found by a format's parser, with its 1-based line and
+/// column (in characters, not bytes).
+///
+/// # Examples
+///
+/// ```
+/// let e = SyntaxError(message: "expected ':'", line: 3, column: 9);
+/// e.description();  // "line 3, column 9: expected ':'"
+/// ```
+@derive(Cloneable)
+public struct SyntaxError {
+    /// What the parser expected or rejected.
+    public var message: String
+
+    /// 1-based line of the problem.
+    public var line: Int64
+
+    /// 1-based column of the problem, counted in characters.
+    public var column: Int64
+
+    /// Returns `line L, column C: message`.
+    public func description() -> String {
+        "line \(self.line), column \(self.column): \(self.message)"
+    }
+}
 
 // ============================================================================
 // SERIALIZE ERROR
@@ -29,22 +59,17 @@ module quill.error
 ///
 /// Tagged enum. Each case carries a single `String` payload with a
 /// human-readable message.
-public enum SerializeErrorKind: Cloneable {
-    /// The value type is not supported for serialization.
+@derive(Cloneable)
+public enum SerializeErrorKind {
+    /// The value has no representation in the target format.
     case UnsupportedValue(String)
 
     /// A free-form error message.
     case Custom(String)
-
-    public func clone() -> SerializeErrorKind {
-        match self {
-            .UnsupportedValue(msg) => .UnsupportedValue(msg.clone()),
-            .Custom(msg) => .Custom(msg.clone())
-        }
-    }
 }
 
-/// An error that occurred while converting a user type to a `Value`.
+/// An error that occurred while converting a user type to a `Value`, or
+/// a `Value` to a format.
 ///
 /// Wraps a `SerializeErrorKind` discriminant. Use the static
 /// convenience constructors (`unsupportedValue`, `custom`) rather than
@@ -53,72 +78,34 @@ public enum SerializeErrorKind: Cloneable {
 /// # Examples
 ///
 /// ```
-/// let e = SerializeError.unsupportedValue(message: "functions");
+/// let e = SerializeError.unsupportedValue("functions");
 /// e.description();  // "serialize error: unsupported value: functions"
 /// ```
 ///
 /// # Representation
 ///
 /// A single `kind` field holding the `SerializeErrorKind`.
-public struct SerializeError: Cloneable {
+@derive(Cloneable)
+public struct SerializeError {
     /// The discriminated error kind.
     public var kind: SerializeErrorKind
 
-    /// @name From Kind
-    /// Wraps a `SerializeErrorKind` in a `SerializeError`.
-    public init(kind: SerializeErrorKind) {
-        self.kind = kind;
-    }
-
-    public func clone() -> SerializeError {
-        SerializeError(self.kind.clone())
-    }
-
     /// Returns a human-readable description of the error.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// SerializeError.custom(message: "oops").description();
-    /// // "serialize error: oops"
-    /// ```
     public func description() -> String {
         match self.kind {
-            .UnsupportedValue(msg) => {
-                var s = String();
-                s.append("serialize error: unsupported value: ");
-                s.append(msg);
-                s
-            },
-            .Custom(msg) => {
-                var s = String();
-                s.append("serialize error: ");
-                s.append(msg);
-                s
-            }
+            .UnsupportedValue(msg) => "serialize error: unsupported value: \(msg)",
+            .Custom(msg) => "serialize error: \(msg)"
         }
     }
 
-    /// Creates an error for an unsupported value type.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// SerializeError.unsupportedValue(message: "closure");
-    /// ```
+    /// Creates an `.UnsupportedValue` error.
     public static func unsupportedValue(message: String) -> SerializeError {
-        SerializeError(SerializeErrorKind.UnsupportedValue(message))
+        SerializeError(kind: .UnsupportedValue(message))
     }
 
-    /// Creates a free-form serialization error.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// SerializeError.custom(message: "depth limit exceeded");
-    /// ```
+    /// Creates a `.Custom` error.
     public static func custom(message: String) -> SerializeError {
-        SerializeError(SerializeErrorKind.Custom(message))
+        SerializeError(kind: .Custom(message))
     }
 }
 
@@ -131,8 +118,13 @@ public struct SerializeError: Cloneable {
 /// # Representation
 ///
 /// Tagged enum. `.TypeMismatch` carries two strings (expected, got);
-/// the others carry one.
-public enum DeserializeErrorKind: Cloneable {
+/// `.Syntax` carries the parser's `SyntaxError`; the others carry one
+/// string.
+@derive(Cloneable)
+public enum DeserializeErrorKind {
+    /// The input is not well-formed for its format.
+    case Syntax(SyntaxError)
+
     /// Expected one type but got another. The two payloads are the
     /// expected type name and the actual type name.
     case TypeMismatch(String, String)
@@ -146,37 +138,29 @@ public enum DeserializeErrorKind: Cloneable {
 
     /// A free-form error message.
     case Custom(String)
-
-    public func clone() -> DeserializeErrorKind {
-        match self {
-            .TypeMismatch(a, b) => .TypeMismatch(a.clone(), b.clone()),
-            .MissingKey(k) => .MissingKey(k.clone()),
-            .InvalidValue(v) => .InvalidValue(v.clone()),
-            .Custom(msg) => .Custom(msg.clone())
-        }
-    }
 }
 
-/// An error that occurred while constructing a user type from a
-/// `Value`.
+/// An error that occurred while decoding a document or constructing a
+/// user type from a `Value`.
 ///
-/// Carries a `kind` discriminant and an optional `path` — an array of
-/// key names from the document root to the node where the error was
-/// detected. The path starts empty and can be extended by callers as
-/// errors propagate upward through nested objects.
+/// Carries a `kind` discriminant and a `path` — the key names and array
+/// indices from the document root to the node where the error was
+/// detected. Container conformances extend the path with `prefixed(with:)`
+/// as the error propagates up.
 ///
 /// # Examples
 ///
 /// ```
-/// let e = DeserializeError.missingKey("name");
+/// let e = DeserializeError.missingKey("name").prefixed(with: "user");
 /// e.description();
-/// // "deserialize error: missing key: name"
+/// // "deserialize error at user: missing key: name"
 /// ```
 ///
 /// # Representation
 ///
 /// Two fields: a `DeserializeErrorKind` and an `Array[String]` path.
-public struct DeserializeError: Cloneable {
+@derive(Cloneable)
+public struct DeserializeError {
     /// The discriminated error kind.
     public var kind: DeserializeErrorKind
 
@@ -184,133 +168,71 @@ public struct DeserializeError: Cloneable {
     /// the error is at the top level.
     public var path: Array[String]
 
-    /// @name From Kind and Path
-    /// Wraps a kind and an explicit path in a `DeserializeError`.
-    public init(kind: DeserializeErrorKind, path: Array[String]) {
-        self.kind = kind;
-        self.path = path;
-    }
-
-    public func clone() -> DeserializeError {
-        DeserializeError(self.kind.clone(), self.path.clone())
-    }
-
     /// Returns a human-readable description including the dotted path
     /// (if any) and the error message.
     ///
     /// # Examples
     ///
     /// ```
-    /// let e = DeserializeError.typeMismatch(expected: "int", got: "string");
-    /// e.description();
-    /// // "deserialize error: type mismatch: expected int, got string"
+    /// DeserializeError.missingKey("port").prefixed(with: "server").description();
+    /// // "deserialize error at server: missing key: port"
     /// ```
     public func description() -> String {
-        let msg = match self.kind {
-            .TypeMismatch(expected, got) => {
-                var s = String();
-                s.append("type mismatch: expected ");
-                s.append(expected);
-                s.append(", got ");
-                s.append(got);
-                s
-            },
-            .MissingKey(key) => {
-                var s = String();
-                s.append("missing key: ");
-                s.append(key);
-                s
-            },
-            .InvalidValue(msg) => {
-                var s = String();
-                s.append("invalid value: ");
-                s.append(msg);
-                s
-            },
-            .Custom(msg) => msg
+        let message = match self.kind {
+            .Syntax(e) => "syntax error at \(e.description())",
+            .TypeMismatch(expected, got) => "type mismatch: expected \(expected), got \(got)",
+            .MissingKey(key) => "missing key: \(key)",
+            .InvalidValue(msg) => "invalid value: \(msg)",
+            .Custom(msg) => msg.clone()
         };
         if self.path.isEmpty {
-            var s = String();
-            s.append("deserialize error: ");
-            s.append(msg);
-            s
-        } else {
-            var pathStr = String();
-            for (index, segment) in self.path.iter().enumerate() {
-                if index > 0 {
-                    pathStr.append(".")
-                }
-                pathStr.append(segment)
-            }
-            var s = String();
-            s.append("deserialize error at ");
-            s.append(pathStr);
-            s.append(": ");
-            s.append(msg);
-            s
+            return "deserialize error: \(message)"
         }
+        "deserialize error at \(self.path.joined(by: ".")): \(message)"
     }
 
-    /// Creates a type-mismatch error with an empty path.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// DeserializeError.typeMismatch(expected: "bool", got: "int");
-    /// ```
     /// Returns this error with `segment` (an object key, or an array
     /// index written as decimal) prepended to its path.
     ///
     /// Container conformances call this as an error unwinds through them,
     /// so the outermost container ends up first.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// let e = DeserializeError.missingKey("port").prefixed(with: "server");
-    /// e.description();   // "deserialize error at server: missing key: port"
-    /// ```
     public consuming func prefixed(with segment: String) -> DeserializeError {
         var error = self;
         error.path.insert(segment, at: 0);
         error
     }
 
+    /// Wraps a parser's `SyntaxError`.
+    public static func syntax(error: SyntaxError) -> DeserializeError {
+        DeserializeError(kind: .Syntax(error), path: [])
+    }
+
+    /// Creates a `.TypeMismatch` error with an empty path.
     public static func typeMismatch(expected expected: String, got got: String) -> DeserializeError {
-        DeserializeError(DeserializeErrorKind.TypeMismatch(expected, got), [])
+        DeserializeError(kind: .TypeMismatch(expected, got), path: [])
     }
 
-    /// Creates a missing-key error with an empty path.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// DeserializeError.missingKey("id");
-    /// ```
+    /// Creates a `.MissingKey` error with an empty path.
     public static func missingKey(key: String) -> DeserializeError {
-        DeserializeError(DeserializeErrorKind.MissingKey(key), [])
+        DeserializeError(kind: .MissingKey(key), path: [])
     }
 
-    /// Creates an invalid-value error with an empty path.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// DeserializeError.invalidValue(message: "negative count");
-    /// ```
+    /// Creates an `.InvalidValue` error with an empty path.
     public static func invalidValue(message: String) -> DeserializeError {
-        DeserializeError(DeserializeErrorKind.InvalidValue(message), [])
+        DeserializeError(kind: .InvalidValue(message), path: [])
     }
 
-    /// Creates a free-form deserialization error with an empty path.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// DeserializeError.custom(message: "unexpected EOF");
-    /// ```
+    /// Creates a `.Custom` error with an empty path.
     public static func custom(message: String) -> DeserializeError {
-        DeserializeError(DeserializeErrorKind.Custom(message), [])
+        DeserializeError(kind: .Custom(message), path: [])
+    }
+}
+
+/// Conforms to `Error`, so it can be a `cause()` and print uniformly.
+extend SyntaxError: Error {
+    /// Writes `description()`.
+    public func format(mutating into writer: some Formatter, options: FormatOptions = FormatOptions.default()) {
+        writer.pad(self.description(), options)
     }
 }
 
