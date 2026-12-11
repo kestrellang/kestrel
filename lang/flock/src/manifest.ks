@@ -27,6 +27,9 @@ public struct PackageInfo: Cloneable {
     public var org: String?
     /// Source directory relative to the package root. Defaults to "src".
     public var source: String
+    /// The toolchain this package builds with (`"nightly"`, `"0.17.0"`);
+    /// jessup's proxies read it.
+    public var toolchain: String?
 
     public init(name name: String, version version: Version, description description: String?, source source: String) {
         self.name = name;
@@ -39,6 +42,7 @@ public struct PackageInfo: Cloneable {
         self.documentation = .None;
         self.org = .None;
         self.source = source;
+        self.toolchain = null;
     }
 
     public func clone() -> PackageInfo {
@@ -49,6 +53,7 @@ public struct PackageInfo: Cloneable {
         info.website = self.website.clone();
         info.documentation = self.documentation.clone();
         info.org = self.org.clone();
+        info.toolchain = self.toolchain.clone();
         info
     }
 }
@@ -132,6 +137,12 @@ public struct Manifest: Cloneable {
     /// `[[bin]]` declarations — binary targets that override or add to the
     /// convention-discovered ones. Empty for typical lib/single-bin packages.
     public var bins: Array[BinDecl]
+    /// `[dev-dependencies]`: used by `flock test` only, never by dependents.
+    public var devDependencies: Array[Dependency]
+    /// `[workspace] members`: package directories, relative to this manifest.
+    public var workspaceMembers: Array[String]
+    /// True for a workspace root with no `[package]` of its own.
+    public var isVirtual: Bool
 
     public init(package package: PackageInfo, dependencies dependencies: Array[Dependency]) {
         self.package = package;
@@ -139,6 +150,9 @@ public struct Manifest: Cloneable {
         self.build = BuildConfig();
         self.registryUrl = .None;
         self.bins = [];
+        self.devDependencies = [];
+        self.workspaceMembers = [];
+        self.isVirtual = false;
     }
 
     public init(package package: PackageInfo, dependencies dependencies: Array[Dependency], build build: BuildConfig, registryUrl registryUrl: String?) {
@@ -147,11 +161,17 @@ public struct Manifest: Cloneable {
         self.build = build;
         self.registryUrl = registryUrl;
         self.bins = [];
+        self.devDependencies = [];
+        self.workspaceMembers = [];
+        self.isVirtual = false;
     }
 
     public func clone() -> Manifest {
         var m = Manifest(package: self.package.clone(), dependencies: self.dependencies.clone(), build: self.build.clone(), registryUrl: self.registryUrl.clone());
         m.bins = self.bins.clone();
+        m.devDependencies = self.devDependencies.clone();
+        m.workspaceMembers = self.workspaceMembers.clone();
+        m.isVirtual = self.isVirtual;
         m
     }
 }
@@ -162,12 +182,36 @@ public struct Manifest: Cloneable {
 
 /// Parses a flock.toml source string into a Manifest.
 public func parseManifest(source source: String) -> Manifest throws FlockError {
+    try parseManifestText(source)
+}
+
+/// Reads and parses `<dir>/flock.toml`.
+public func readManifest(dir: String) -> Manifest throws FlockError {
+    let path = if dir.ends(with: "/") { "\(dir)flock.toml" } else { "\(dir)/flock.toml" };
+    if not Path(path).exists() { throw FlockError.ManifestNotFound(path) }
+    match File.readText(Path(path)) {
+        .Ok(text) => parseManifestText(text),
+        .Err(e) => .Err(FlockError.IoError("cannot read \(path): \(e)"))
+    }
+}
+
+func parseManifestText(source: String) -> Manifest throws FlockError {
     let root = match parseToml(source) {
         .Ok(v) => v,
         .Err(e) => throw FlockError.ManifestParse(e.description())
     };
 
+    // [workspace] members = ["a", "b"]
+    let members = root.value(for: "workspace").map { parseStringArray(it, "members") } ?? [];
+
     guard let some pkg = root.value(for: "package") else {
+        if root.value(for: "workspace").isSome {
+            // A virtual workspace root: members, but no package of its own.
+            var virtual = Manifest(package: PackageInfo(name: "workspace", version: Version(major: 0, minor: 0, patch: 0), description: null, source: "src"), dependencies: []);
+            virtual.workspaceMembers = members;
+            virtual.isVirtual = true;
+            return .Ok(virtual)
+        }
         throw FlockError.ManifestParse("missing [package] section")
     }
 
@@ -187,6 +231,7 @@ public func parseManifest(source source: String) -> Manifest throws FlockError {
     packageInfo.website = parseOptionalString(pkg, "website");
     packageInfo.documentation = parseOptionalString(pkg, "documentation");
     packageInfo.org = parseOptionalString(pkg, "org");
+    packageInfo.toolchain = parseOptionalString(pkg, "toolchain");
 
     // [dependencies] — a manifest with none is still valid
     var deps: [Dependency] = [];
@@ -214,6 +259,10 @@ public func parseManifest(source source: String) -> Manifest throws FlockError {
 
     var manifest = Manifest(package: packageInfo, dependencies: deps, build: buildCfg, registryUrl: registryUrl);
     manifest.bins = parseBinDecls(root);
+    manifest.workspaceMembers = members;
+    if let some devVal = root.value(for: "dev-dependencies") {
+        manifest.devDependencies = try parseDependencies(depsValue: devVal)
+    }
     .Ok(manifest)
 }
 

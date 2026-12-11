@@ -1,125 +1,170 @@
-// Local package cache management
+// The package cache and package archives.
 //
-// Packages are cached at ~/.flock/packages/{org}/{pkg}/{version}/
-// Each version directory is a self-contained package root with flock.toml + src/.
+// Registry packages are unpacked into ~/.flock/packages/<org>/<pkg>/<version>/
+// once, next to a `.flock-checksum` file naming the archive they came from.
+// Every archive is checked against its SHA-256 before it is unpacked, and a
+// cached copy whose checksum doesn't match the lock is fetched again.
+//
+// Archives are .tar.gz, packed and unpacked in process with the tar and
+// deflate packages; unpacking refuses entries that would land outside the
+// package's directory.
 
 module flock.cache
-
-import clutch.shell.(runShell)
 
 import flock.error.(FlockError)
 import semver.(Version)
 import flock.source.(joinPath, flockHome)
+import flock.store.(Store)
 import tar.(TarReader, TarWriter)
 import deflate.(GzipDecoder, GzipEncoder)
+import crypto.digest.(SHA256)
+import std.streams.(Buffer)
 
-// ============================================================================
-// CACHE PATHS
-// ============================================================================
+/// The name of the file beside a cached package holding its archive checksum.
+let checksumFile: String = ".flock-checksum"
 
-/// Returns the cache root directory: ~/.kestrel/packages/
-public func cacheRoot() -> String throws FlockError {
-    match Environment.variable("HOME") {
-        .Some(home) => .Ok(joinPath(base: home, rel: ".kestrel/packages")),
-        .None => throw FlockError.CacheError("HOME environment variable not set")
+/// ~/.flock/packages
+public func cacheRoot() -> String {
+    joinPath(base: flockHome(), rel: "packages")
+}
+
+/// Where `name` (`org/pkg`) at `version` is unpacked.
+public func cachePath(name: String, version: Version) -> String {
+    joinPath(base: cacheRoot(), rel: "\(name)/\(version)")
+}
+
+/// `sha256:<hex>` of `bytes`, the form stores and flock.lock use.
+public func checksumOf(bytes: &Slice[UInt8]) -> String {
+    "sha256:\(SHA256.hash(bytes).hexString)"
+}
+
+/// A package ready to build: where it is, and its archive's checksum.
+public struct FetchedPackage: Cloneable {
+    public var dir: String
+    public var checksum: String
+    /// True when it was downloaded now rather than found in the cache.
+    public var downloaded: Bool
+
+    public init(dir dir: String, checksum checksum: String, downloaded downloaded: Bool) {
+        self.dir = dir;
+        self.checksum = checksum;
+        self.downloaded = downloaded;
+    }
+
+    public func clone() -> FetchedPackage {
+        FetchedPackage(dir: self.dir.clone(), checksum: self.checksum.clone(), downloaded: self.downloaded)
     }
 }
 
-/// Returns the cache path for a specific package version.
-/// e.g., ~/.kestrel/packages/kestrel/swoop/1.0.0/
-public func cachePath(org org: String, pkg pkg: String, version version: Version) -> String throws FlockError {
-    match cacheRoot() {
-        .Err(e) => throw e,
-        .Ok(root) => {
-            let orgDir = joinPath(base: root, rel: org);
-            let pkgDir = joinPath(base: orgDir, rel: pkg);
-
-            let versionDir = joinPath(base: pkgDir, rel: "\(version)");
-            .Ok(versionDir)
-        }
+/// Makes `name@version` available in the cache and returns it.
+///
+/// `expected` is the checksum the lock (or the store's version list)
+/// promises. A cached copy is used when its recorded checksum matches, or
+/// when nothing is expected; otherwise the archive is downloaded, checked
+/// against `expected` (or the checksum the store reports), and unpacked.
+///
+/// # Errors
+///
+/// `ChecksumMismatch` when the downloaded archive isn't the one expected.
+/// That means the store's copy changed after it was locked, or something
+/// between here and the store altered it.
+public func fetchPackage(store: Store, name: String, version version: Version, expected expected: String?, offline offline: Bool) -> FetchedPackage throws FlockError {
+    let dir = cachePath(name, version);
+    let cached = cachedChecksum(dir);
+    if let some have = cached {
+        match expected {
+            some want => if have == want { return .Ok(FetchedPackage(dir: dir, checksum: have, downloaded: false)) },
+            null => return .Ok(FetchedPackage(dir: dir, checksum: have, downloaded: false))
+        };
     }
+    if offline {
+        throw FlockError.RegistryError("\(name)@\(version) isn't in the cache and --offline is set")
+    }
+
+    let want = match expected {
+        some w => w,
+        null => try store.checksum(of: name, version: version)
+    };
+    let archive = try store.download(name, version: version);
+    let got = checksumOf(archive.asSlice());
+    if got != want {
+        throw FlockError.ChecksumMismatch("\(name)@\(version) from store \(store.name): expected \(want), got \(got)")
+    }
+    try unpackInto(archive, dir: dir);
+    if let .Err(e) = File.writeText(Path(joinPath(base: dir, rel: checksumFile)), "\(got)\n") {
+        throw FlockError.CacheError("cannot record the checksum in \(dir): \(e)")
+    }
+    .Ok(FetchedPackage(dir: dir, checksum: got, downloaded: true))
 }
 
-// ============================================================================
-// CACHE OPERATIONS
-// ============================================================================
-
-/// Checks if a package version is already cached (flock.toml exists in cache dir).
-public func isCached(org org: String, pkg pkg: String, version version: Version) -> Bool {
-    match cachePath(org: org, pkg: pkg, version: version) {
-        .Ok(path) => {
-            let manifest = joinPath(base: path, rel: "flock.toml");
-            Path(manifest).exists()
-        },
-        .Err(_) => false
-    }
+/// The checksum recorded beside a cached package, if it is fully unpacked.
+func cachedChecksum(dir: String) -> String? {
+    if not Path(joinPath(base: dir, rel: "flock.toml")).exists() { return null }
+    guard let .Ok(text) = File.readText(Path(joinPath(base: dir, rel: checksumFile))) else { return null }
+    let sum = text.trimmed().toOwned();
+    if sum.isEmpty { null } else { .Some(sum) }
 }
 
-/// Ensures the cache directory exists for a given org/pkg/version.
-/// Creates all intermediate directories if needed.
-/// Returns the full cache path on success.
-public func ensureCacheDir(org org: String, pkg pkg: String, version version: Version) -> String throws FlockError {
-    match cachePath(org: org, pkg: pkg, version: version) {
-        .Err(e) => throw e,
-        .Ok(path) => {
-            match Directory.createAll(Path(path)) {
-                .Ok(_) => .Ok(path),
-                .Err(_) => {
-                    var msg = String(); msg.append("cannot create cache directory: "); msg.append(path);
-                    .Err(FlockError.CacheError(msg))
-                }
-            }
-        }
+/// Unpacks `archive` into `dir`, replacing anything there. It is unpacked
+/// beside `dir` first and renamed into place, so an interrupted unpack never
+/// leaves a half-written package that looks complete.
+func unpackInto(archive: Array[UInt8], dir dir: String) -> () throws FlockError {
+    let staging = "\(dir).partial";
+    let _ = Directory.removeAll(Path(staging));
+    if let .Err(e) = Directory.createAll(Path(staging)) {
+        throw FlockError.CacheError("cannot create \(staging): \(e)")
     }
-}
-
-// ============================================================================
-// ARCHIVE OPERATIONS
-// ============================================================================
-
-/// Downloads a file from a URL to a local path using curl.
-public func downloadFile(url url: String, outputPath outputPath: String) -> () throws FlockError {
-    var cmd = String(); cmd.append("curl -sL -o "); cmd.append(outputPath); cmd.append(" "); cmd.append(url);
-    let exitCode = runShell(cmd);
-    if exitCode != 0 {
-        var msg = String(); msg.append("download failed: "); msg.append(url);
-        throw FlockError.RegistryError(msg)
+    var reader = TarReader(Cursor(bytes: archive).transformed(by: GzipDecoder()));
+    if let .Err(e) = reader.extractAll(to: Path(staging)) {
+        let _ = Directory.removeAll(Path(staging));
+        throw FlockError.CacheError("cannot unpack the archive: \(e)")
     }
-    .Ok(())
-}
-
-/// Extracts a .tar.gz archive into the target directory, in process: no
-/// `tar` binary is needed. Entries that would land outside `targetDir`
-/// are refused.
-public func extractArchive(archivePath archivePath: String, targetDir targetDir: String) -> () throws FlockError {
-    match unpackTarGz(Path(archivePath), Path(targetDir)) {
+    let _ = Directory.removeAll(Path(dir));
+    match File.rename(Path(staging), to: Path(dir)) {
         .Ok(_) => .Ok(()),
-        .Err(e) => throw FlockError.CacheError("failed to extract archive \(archivePath): \(e)")
+        .Err(e) => .Err(FlockError.CacheError("cannot move the package into \(dir): \(e)"))
     }
 }
 
-/// Packs everything under `sourceDir` into a .tar.gz at `archivePath`, as
-/// `tar czf <archive> -C <sourceDir> .` would: entries are `./` and
-/// `./<name>...`, in name order.
-public func createArchive(sourceDir sourceDir: String, archivePath archivePath: String) -> () throws FlockError {
-    match packTarGz(Path(sourceDir), Path(archivePath)) {
-        .Ok(_) => .Ok(()),
-        .Err(e) => throw FlockError.CacheError("failed to create archive \(archivePath): \(e)")
+/// Packs `files` (each a path relative to `root`) into a .tar.gz in memory,
+/// as `./<path>` entries in the order given.
+public func packArchive(root: String, files: Array[String]) -> Array[UInt8] throws FlockError {
+    match packTarGz(root, files) {
+        .Ok(bytes) => .Ok(bytes),
+        .Err(e) => .Err(FlockError.CacheError("cannot pack the archive: \(e)"))
     }
 }
 
-func unpackTarGz(archive: Path, target: Path) -> Result[(), IoError] {
-    let file = try File.open(archive);
-    var reader = TarReader(file.buffered().transformed(by: GzipDecoder()));
-    try reader.extractAll(to: target);
-    .Ok(())
-}
-
-func packTarGz(source: Path, archive: Path) -> Result[(), IoError] {
-    let file = try File.create(archive);
-    var writer = TarWriter(TransformWriter(BufferedWriter(file), transform: GzipEncoder()));
-    try writer.appendTree(from: source, as: ".");
+func packTarGz(root: String, files: Array[String]) -> Result[Array[UInt8], IoError] {
+    var writer = TarWriter(TransformWriter(Buffer(), transform: GzipEncoder()));
+    for rel in files {
+        try writer.appendPath(from: Path(joinPath(base: root, rel: rel)), as: "./\(rel)");
+    }
     var gzip = try writer.finish();
-    var buffered = try gzip.finish();
-    buffered.flush()
+    let buffer = try gzip.finish();
+    .Ok(buffer.toArray())
+}
+
+/// Total size and package count of the cache, for `flock cache`.
+public func cacheSize() -> (Int64, Int64) {
+    var bytes: Int64 = 0;
+    var packages: Int64 = 0;
+    for entry in Directory.walk(Path(cacheRoot())) {
+        guard let .Ok(e) = entry else { continue }
+        if e.name == checksumFile { packages = packages + 1; }
+        if let .Ok(meta) = e.path.metadata() {
+            if meta.isFile { bytes = bytes + meta.size; }
+        }
+    }
+    (bytes, packages)
+}
+
+/// Deletes the whole package cache.
+public func cleanCache() -> () throws FlockError {
+    let root = cacheRoot();
+    if not Path(root).exists() { return .Ok(()) }
+    match Directory.removeAll(Path(root)) {
+        .Ok(_) => .Ok(()),
+        .Err(e) => .Err(FlockError.CacheError("cannot remove \(root): \(e)"))
+    }
 }
