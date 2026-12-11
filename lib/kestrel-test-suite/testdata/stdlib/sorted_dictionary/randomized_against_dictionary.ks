@@ -55,7 +55,7 @@ func main() -> Int64 {
         previous = entry.0;
     }
     if not d.isEmpty { return 41; }
-    if d.first.isSome() { return 42; }
+    if d.first.isSome { return 42; }
 
     // The tree is reusable after being emptied.
     d.insert(7, 7);

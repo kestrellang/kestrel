@@ -21,7 +21,7 @@ func main() -> Int64 {
     if s.first != .Some("b") or s.last != .Some("c") { return 7; }
 
     if s.remove("a") != .Some("a") { return 8; }
-    if s.remove("a").isSome() { return 9; }
+    if s.remove("a").isSome { return 9; }
     if s.index(of: "c") != .Some(1) { return 10; }
     s.insert("d");
     println("\(s)");

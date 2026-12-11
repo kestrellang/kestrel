@@ -132,7 +132,7 @@ public struct SortedDictionaryIterator[K, V]: Iterator {
     /// every entry has been yielded.
     public mutating func next() -> (K, V)? {
         loop {
-            guard let .Some(top) = self.stack.pop() else { return .None; }
+            guard let .Some(top) = self.stack.popLast() else { return .None; }
             let node = self.nodes(top.0);
             let i = top.1;
             if i >= node.keys.count { continue; }
@@ -396,7 +396,7 @@ public struct SortedDictionary[K, V]: Iterable, Cloneable where K: Comparable {
     /// d.contains("a");  // true
     /// ```
     public func contains(key: K) -> Bool {
-        self.find(key).isSome()
+        self.find(key).isSome
     }
 
     /// Returns the entry with the smallest key `>= key`, or `null` when
@@ -676,7 +676,7 @@ public struct SortedDictionary[K, V]: Iterable, Cloneable where K: Comparable {
 
     /// Stores `node` in a free slot (or a new one) and returns its index.
     mutating func allocate(node: SortedNode[K, V]) -> Int64 {
-        if let .Some(slot) = self.freeSlots.pop() {
+        if let .Some(slot) = self.freeSlots.popLast() {
             self.nodes(slot) = node;
             return slot
         }
@@ -717,11 +717,11 @@ public struct SortedDictionary[K, V]: Iterable, Cloneable where K: Comparable {
 
         // The child keeps the lower half.
         while child.keys.count > t - 1 {
-            child.keys.pop();
-            child.values.pop();
+            child.keys.popLast();
+            child.values.popLast();
         }
         while child.children.count > t {
-            child.children.pop();
+            child.children.popLast();
         }
         self.put(childIndex, child);
 
@@ -858,10 +858,10 @@ public struct SortedDictionary[K, V]: Iterable, Cloneable where K: Comparable {
 
         right.keys.insert(node.keys(i), at: 0);
         right.values.insert(node.values(i), at: 0);
-        node.keys(i) = left.keys.pop().unwrap();
-        node.values(i) = left.values.pop().unwrap();
+        node.keys(i) = left.keys.popLast().unwrap();
+        node.values(i) = left.values.popLast().unwrap();
         if not left.isLeaf {
-            right.children.insert(left.children.pop().unwrap(), at: 0);
+            right.children.insert(left.children.popLast().unwrap(), at: 0);
         }
 
         self.put(parent, node);

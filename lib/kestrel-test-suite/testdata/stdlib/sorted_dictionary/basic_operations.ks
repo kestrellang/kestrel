@@ -15,7 +15,7 @@ func main() -> Int64 {
 
     if d.count != 3 { return 1; }
     if d("kiwi") != .Some(2) { return 2; }
-    if d("pear").isSome() { return 3; }
+    if d("pear").isSome { return 3; }
     if d("pear", default: 9) != 9 { return 4; }
     if d.insert("kiwi", 20) != .Some(2) { return 5; }
     if d.count != 3 { return 6; }
@@ -26,7 +26,7 @@ func main() -> Int64 {
     if values(1) != 20 { return 8; }
 
     if d.remove("kiwi") != .Some(20) { return 9; }
-    if d.remove("kiwi").isSome() { return 10; }
+    if d.remove("kiwi").isSome { return 10; }
     println("\(d)");
 
     d("apple") = .None;

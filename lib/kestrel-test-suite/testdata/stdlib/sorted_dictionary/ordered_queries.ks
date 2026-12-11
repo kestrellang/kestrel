@@ -7,9 +7,9 @@ module Test
 @main
 func main() -> Int64 {
     var d = SortedDictionary[Int64, String]();
-    if d.first.isSome() or d.last.isSome() { return 1; }
-    if d.entry(atOrAfter: 0).isSome() { return 2; }
-    if d.entry(atOrBefore: 0).isSome() { return 3; }
+    if d.first.isSome or d.last.isSome { return 1; }
+    if d.entry(atOrAfter: 0).isSome { return 2; }
+    if d.entry(atOrBefore: 0).isSome { return 3; }
 
     // Enough keys to build a multi-level tree.
     for i in 0..<100 { d.insert(i * 10, "v\(i)"); }
@@ -19,10 +19,10 @@ func main() -> Int64 {
 
     if d.entry(atOrAfter: 15).unwrap().0 != 20 { return 6; }
     if d.entry(atOrAfter: 20).unwrap().0 != 20 { return 7; }
-    if d.entry(atOrAfter: 991).isSome() { return 8; }
+    if d.entry(atOrAfter: 991).isSome { return 8; }
     if d.entry(atOrBefore: 15).unwrap().0 != 10 { return 9; }
     if d.entry(atOrBefore: 990).unwrap().0 != 990 { return 10; }
-    if d.entry(atOrBefore: -1).isSome() { return 11; }
+    if d.entry(atOrBefore: -1).isSome { return 11; }
 
     let range = d.entries(from: 245, upTo: 300);
     if range.count != 5 { return 12; }

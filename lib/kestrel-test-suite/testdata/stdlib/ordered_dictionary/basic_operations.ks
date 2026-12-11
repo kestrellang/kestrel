@@ -8,16 +8,16 @@ module Test
 func main() -> Int64 {
     var d = OrderedDictionary[String, Int64]();
     if not d.isEmpty { return 1; }
-    if d.first.isSome() { return 2; }
+    if d.first.isSome { return 2; }
 
-    if d.insert("a", 1).isSome() { return 3; }
-    if d.insert("b", 2).isSome() { return 4; }
-    if d.insert("c", 3).isSome() { return 5; }
+    if d.insert("a", 1).isSome { return 3; }
+    if d.insert("b", 2).isSome { return 4; }
+    if d.insert("c", 3).isSome { return 5; }
     if d.insert("b", 20) != .Some(2) { return 6; }
     if d.count != 3 { return 7; }
 
     if d("b") != .Some(20) { return 8; }
-    if d("z").isSome() { return 9; }
+    if d("z").isSome { return 9; }
     if d("z", default: 7) != 7 { return 10; }
     if not d.contains("c") { return 11; }
 
@@ -28,7 +28,7 @@ func main() -> Int64 {
 
     // Removing from the front shifts the rest and keeps positions right.
     if d.remove("a") != .Some(1) { return 16; }
-    if d.remove("a").isSome() { return 17; }
+    if d.remove("a").isSome { return 17; }
     if d.index(of: "b") != .Some(0) { return 18; }
     if d.index(of: "c") != .Some(1) { return 19; }
 

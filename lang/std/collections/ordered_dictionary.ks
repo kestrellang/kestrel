@@ -378,7 +378,7 @@ public struct OrderedDictionary[K, V, H = DefaultHasher]: Iterable, Cloneable wh
     /// d.popLast();  // Some(("b", 2))
     /// ```
     public mutating func popLast() -> (K, V)? {
-        guard let .Some(entry) = self.entries.pop() else { return .None; }
+        guard let .Some(entry) = self.entries.popLast() else { return .None; }
         self.positions.remove(entry.0);
         .Some(entry)
     }

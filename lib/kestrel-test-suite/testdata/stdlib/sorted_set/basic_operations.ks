@@ -19,7 +19,7 @@ func main() -> Int64 {
     if s.first != .Some(10) or s.last != .Some(30) { return 5; }
     if s.element(atOrAfter: 16) != .Some(20) { return 6; }
     if s.element(atOrBefore: 16) != .Some(15) { return 7; }
-    if s.element(atOrAfter: 31).isSome() { return 8; }
+    if s.element(atOrAfter: 31).isSome { return 8; }
 
     let range = s.elements(from: 12, upTo: 30);
     if range.count != 2 or range(0) != 15 or range(1) != 20 { return 9; }
@@ -28,7 +28,7 @@ func main() -> Int64 {
     if all.count != 4 or all(0) != 10 or all(3) != 30 { return 10; }
 
     if s.remove(10) != .Some(10) { return 11; }
-    if s.remove(10).isSome() { return 12; }
+    if s.remove(10).isSome { return 12; }
     if s.popFirst() != .Some(15) { return 13; }
     if s.popLast() != .Some(30) { return 14; }
     if s.count != 1 { return 15; }

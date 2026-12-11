@@ -234,7 +234,7 @@ public struct SortedSet[T]: Iterable, Cloneable where T: Comparable {
     /// s.insert(1);  // false
     /// ```
     public mutating func insert(element: T) -> Bool {
-        self.storage.insert(element, Unit()).isNone()
+        self.storage.insert(element, Unit()).isNone
     }
 
     /// Removes `element`, returning it if it was present. O(log n).
