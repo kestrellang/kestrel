@@ -11,7 +11,7 @@ module Test
 
 @main
 func main() -> lang.i64 {
-    let id: lang.i64 = 7;
+    let id: Int64 = 7;
     let isNew = false;
     let a = if isNew { "/notes" } else { "/notes/\(id)" };
     if a != "/notes/7" { return 1 }

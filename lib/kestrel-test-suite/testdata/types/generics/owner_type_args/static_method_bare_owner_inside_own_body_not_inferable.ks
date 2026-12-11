@@ -11,6 +11,6 @@ protocol Named { static func name() -> Int64 }
 
 struct Wrap[H] where H: Named {
     var v: Int64
-    init() { self.v = Wrap.helper(1); } // ERROR: does not satisfy constraint
+    init() { self.v = Wrap.helper(1); } // ERROR: cannot infer type parameter 'H'
     static func helper(x: Int64) -> Int64 { H.name() + x }
 }
