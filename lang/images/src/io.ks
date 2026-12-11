@@ -117,6 +117,77 @@ extend Image[P] {
     }
 }
 
+extend ImageInfo {
+    /// Describes every image in `data` (size, layout, color, orientation
+    /// and metadata) without keeping pixels. Formats whose pixels can't be
+    /// decoded yet (AVIF, HEIC, JPEG XL) still describe their images here.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// let infos = try ImageInfo.probe(data: bytes, formats: formats);
+    /// print("\(infos(0).width) x \(infos(0).height)");
+    /// ```
+    public static func probe(data data: Array[UInt8], options options: DecodeOptions = DecodeOptions(), formats formats: Formats = Formats.standard) -> Result[Array[ImageInfo], ImageError] {
+        guard let .Some(format) = formats.detect(data) else {
+            return .Err(ImageError(kind: .unknownFormat, format: "", message: "no format recognizes this data"));
+        }
+        var decoder = format.makeDecoder(options);
+        var sink: any ImageSink = InfoSink();
+        let _ = try decoder.write(data, into: sink);
+        try decoder.finish(into: sink);
+        guard let .Some(collected) = sink as? InfoSink else {
+            return .Err(corrupt(format.name, "lost the image descriptions"));
+        }
+        if collected.infos.count == 0 { return .Err(corrupt(format.name, "the file holds no images")); }
+        .Ok(collected.infos)
+    }
+
+    /// Describes every image in a file; see `probe(data:)`.
+    public static func probe(path path: String, options options: DecodeOptions = DecodeOptions(), formats formats: Formats = Formats.standard) -> Result[Array[ImageInfo], ImageError] {
+        let data = try readImageFile(path);
+        ImageInfo.probe(data: data, options: options, formats: formats)
+    }
+}
+
+/// Records each image's `ImageInfo` and asks the decoder to skip its
+/// pixels. Metadata found after the pixels is merged in at `endImage`.
+///
+/// # Examples
+///
+/// ```
+/// var sink: any ImageSink = InfoSink();
+/// var decoder = PngFormat().makeDecoder(DecodeOptions());
+/// let _ = try decoder.write(bytes, into: sink);
+/// try decoder.finish(into: sink);
+/// ```
+public struct InfoSink: ImageSink {
+    /// One description per image, in file order.
+    public var infos: Array[ImageInfo];
+
+    public init() { self.infos = []; }
+
+    public mutating func beginImage(index: Int64, info: ImageInfo) -> SinkChoice {
+        self.infos.append(info);
+        .skip
+    }
+
+    public mutating func receive(plane: Int64, region: Rect, data: Array[UInt8], strideBytes: Int64) {}
+
+    public mutating func endImage(index: Int64, metadata: ImageMetadata) {
+        if index < 0 or index >= self.infos.count { return; }
+        let info = self.infos(index);
+        // EXIF that arrives after the pixels (PNG eXIf after IDAT) can
+        // orient the image; EXIF known up front was already weighed by the
+        // decoder (HEIF, for one, ignores its orientation).
+        var orientation = info.orientation;
+        if let .Some(exif) = metadata.exif {
+            if orientation == .normal and info.metadata.exif.isNone { orientation = exifOrientation(exif); }
+        }
+        self.infos(index) = ImageInfo(width: info.width, height: info.height, planes: info.planes, color: info.color, alpha: info.alpha, orientation: orientation, frame: info.frame, metadata: metadata);
+    }
+}
+
 /// Runs a whole file through the decoder its magic bytes select.
 func decodeImages(data: Array[UInt8], options: DecodeOptions, formats: Formats, firstOnly: Bool) -> Result[Array[RawImage], ImageError] {
     guard let .Some(format) = formats.detect(data) else {

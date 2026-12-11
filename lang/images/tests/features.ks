@@ -8,7 +8,7 @@ import deflate.(CompressionLevel)
 import images.(Image, RawImage, Plane, PixelLayout, ColorInfo, AlphaMode, Orientation, Rect, ImageMetadata, ImageError, ImageErrorKind)
 import images.(Pixel, Gray8, GrayAlpha8, Rgb8, Rgba8, Rgba16, RgbaF16, RgbaF32, halfToFloat, floatToHalf)
 import images.(ImageFormat, PngFormat, QoiFormat, BmpFormat, Formats, DecodeOptions, EncodeOptions, ConversionOptions, ResizeFilter, exifOrientation)
-import images.(ImageDecoder, ImageSink, ImageInfo, SinkChoice, DecodeStatus, CollectingSink)
+import images.(ImageDecoder, ImageSink, ImageInfo, InfoSink, SinkChoice, DecodeStatus, CollectingSink)
 import images.(Animation, FrameCompositor, FrameInfo, FrameDispose, FrameBlend)
 
 /// A deterministic test image: every byte of every pixel varies with x, y
@@ -322,6 +322,39 @@ func testMetadata() {
     check("junk EXIF is normal", exifOrientation(junk) == .normal);
 }
 
+/// ImageInfo.probe describes images without keeping pixels, including
+/// EXIF that only arrives after the pixels.
+func testProbe() {
+    var image = Image[Rgba8](width: 5, height: 4);
+    image.metadata.exif = .Some(exifWithOrientation(8));
+    guard let .Ok(bytes) = image.encoded(format: "png") else {
+        check("probe png encodes", false);
+        return;
+    }
+    match ImageInfo.probe(data: bytes) {
+        .Ok(infos) => {
+            check("probe finds one image", infos.count == 1);
+            let info = infos(0);
+            check("probe size", info.width == 5 and info.height == 4);
+            check("probe layout", info.planes(0).layout == .rgba8);
+            check("probe EXIF orientation", info.orientation.exifValue == 8);
+            check("probe EXIF", info.metadata.exif == .Some(exifWithOrientation(8)));
+        },
+        .Err(_) => check("probe png", false)
+    }
+    let junk: [UInt8] = [1, 2, 3, 4];
+    match ImageInfo.probe(data: junk) {
+        .Ok(_) => check("probe rejects junk", false),
+        .Err(e) => check("probe rejects junk", e.kind == .unknownFormat)
+    }
+    // InfoSink skips pixels: nothing is collected past the description.
+    var sink: any ImageSink = InfoSink();
+    var decoder = PngFormat().makeDecoder(DecodeOptions());
+    let _ = decoder.write(bytes, into: sink);
+    let _ = decoder.finish(into: sink);
+    if let .Some(info) = sink as? InfoSink { check("InfoSink records the image", info.infos.count == 1); } else { check("InfoSink", false); }
+}
+
 func testOps() {
     var image = Image[Rgba8](width: 3, height: 2, filling: Rgba8(r: 0, g: 0, b: 0, a: 255));
     image(0, 0) = Rgba8(r: 1, g: 0, b: 0, a: 255);
@@ -469,6 +502,7 @@ func main() {
     testConversion();
     testHdr();
     testMetadata();
+    testProbe();
     testOps();
     testErrorsAndRegistry();
 }
