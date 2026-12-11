@@ -92,8 +92,12 @@ func divideRounded(num: BigInt, den: BigInt, mode: RoundingMode) -> BigInt {
 /// `1.50` is `(150, 2)` and `1.5` is `(15, 1)`.
 @derive(Cloneable)
 public struct Decimal {
-    var coefficient: BigInt
-    var scale: Int64
+    /// The unscaled integer value: 1999 for 19.99.
+    public let coefficient: BigInt
+
+    /// The number of digits after the decimal point: 2 for 19.99. Never
+    /// negative.
+    public let scale: Int64
 
     /// Builds `coefficient · 10^-scale`; a negative scale is folded into the
     /// coefficient so `scale` is never negative.
@@ -123,12 +127,6 @@ public struct Decimal {
     public static var divisionPrecision: Int64 { 28 }
 
     // MARK: Properties
-
-    /// The unscaled integer value: 1999 for 19.99.
-    public var significand: BigInt { self.coefficient }
-
-    /// The number of digits after the decimal point: 2 for 19.99.
-    public var fractionDigits: Int64 { self.scale }
 
     /// Whether the value is zero.
     public var isZero: Bool { self.coefficient.isZero }

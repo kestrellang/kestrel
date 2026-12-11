@@ -12,7 +12,7 @@ module bignum
 ///
 /// ```
 /// var n: BigInt = 1;
-/// for i in 1..=30 { n *= BigInt(from: i); }
+/// for i in 1..=30 { n *= i; }
 /// "\(n)";                                   // "265252859812191058636308480000000"
 /// let p: BigInt = "0xffffffffffffffffffffffff";
 /// "\(p + 1:#x)";                            // "0x1000000000000000000000000"

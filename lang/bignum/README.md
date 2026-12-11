@@ -15,7 +15,7 @@ bignum = { path = "../../lang/bignum" }
 import bignum.(BigInt, Decimal, RoundingMode)
 
 var n: BigInt = 1;
-for i in 1..=30 { n *= BigInt(from: i); }
+for i in 1..=30 { n *= i; }
 println("\(n)");                          // 265252859812191058636308480000000
 
 let p: BigInt = "0xffffffffffffffffffffffff";   // past Int64? use a string literal
@@ -36,7 +36,7 @@ println("\(total / 7:.2)");               // 9.27
 | **Decimal** | `coefficient · 10^-scale`, with any number of digits. Literals: `= 3`, `= 19.99`, `= "19.99"` |
 | **RoundingMode** | `.HalfEven` (default), `.HalfUp`, `.HalfDown`, `.Down`, `.Up`, `.Floor`, `.Ceiling` |
 
-Both types are `SignedNumeric`, `Comparable`, `Hashable`, `Formattable` and `Defaultable`, and support `+ - * / %`, unary `-`, and the compound assignments.
+Both types are `SignedNumeric`, `Comparable`, `Hashable`, `Formattable` and `Defaultable`, and support `+ - * / %`, unary `-`, and the compound assignments. An `Int64` works as the right-hand operand of the arithmetic operators (`n *= i`, `price * qty`). On the left it needs `BigInt(from:)` or `Decimal(from:)`, because conforming `Int64` itself would make std's own `x.add(1)` calls ambiguous. Integer literals work on either side.
 
 ### BigInt
 
@@ -58,6 +58,7 @@ Both types are `SignedNumeric`, `Comparable`, `Hashable`, `Formattable` and `Def
 - `+`, `-` and `*` are exact. The result's scale is the larger of the two scales for addition and subtraction, and their sum for multiplication.
 - `divided(by:scale:rounding:)` rounds to a scale you choose.
 - `/` keeps 28 significant digits with half-even rounding, and drops trailing zeros from a quotient that fits. This matches Python's `decimal` at its default precision.
+- `coefficient` and `scale` read the representation: `19.99` is `1999` and `2`.
 - `rounded(scale:rounding:)`, `normalized()` and `toBigInt(rounding:)` round or reshape a value.
 - Equality, ordering and hashing go by value, so `1.0 == 1.00`, but the scale is kept for printing (`19.90` prints as `19.90`).
 - `\(x:.2)` rounds half to even, or pads, to 2 places. Width, fill, alignment and sign work as they do for integers.

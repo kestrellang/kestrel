@@ -20,7 +20,7 @@ struct Checker {
 
 func factorial(n: Int64) -> BigInt {
     var result: BigInt = 1;
-    for i in 1..=n { result *= BigInt(from: i); }
+    for i in 1..=n { result *= i; }
     result
 }
 
@@ -49,6 +49,9 @@ func main() -> Int64 {
     x %= 7;
     c.expect("compound", "\(x)", "4");
     c.expect("parse bad", "\(BigInt(parsing: "12a"))", "None");
+    let i: Int64 = 7;
+    c.expect("mixed int64", "\(p + i) \(p - i) \(p * i) \(p / i) \(p % i)", "79228162514264337593543950342 79228162514264337593543950328 554597137599850363154807652345 11318308930609191084791992905 0");
+    c.expect("literal left", "\(2 * p) \(1 - p)", "158456325028528675187087900670 -79228162514264337593543950334");
     c.expect("parse prefix", "\(BigInt(parsing: "-0b1010"))", "Some(-10)");
 
     // Conversions.
@@ -75,6 +78,9 @@ func main() -> Int64 {
     let tax: Decimal = 0.0825;
     c.expect("float literal", "\(tax)", "0.0825");
     c.expect("tax", "\((price * tax).rounded(scale: 2, rounding: .HalfUp))", "1.65");
+    let qty: Int64 = 3;
+    c.expect("mixed qty", "\(price * qty) \(price + qty) \(price / qty:.2)", "59.97 22.99 6.66");
+    c.expect("accessors", "\(price.coefficient) \(price.scale)", "1999 2");
     let int: Decimal = 3;
     c.expect("int literal", "\(int / 4)", "0.75");
     var total: Decimal = 0;
