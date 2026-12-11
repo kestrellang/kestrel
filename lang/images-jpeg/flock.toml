@@ -1,0 +1,10 @@
+[package]
+name = "images-jpeg"
+version = "0.1.0"
+description = "JPEG decoding and encoding for the images package: baseline and progressive"
+author = "jkpdino"
+license = "MIT"
+repository = "https://github.com/kestrellang/kestrel"
+
+[dependencies]
+images = { path = "../images" }
