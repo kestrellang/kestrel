@@ -27,7 +27,7 @@ func main() -> lang.i32 {
     if "\(parse("0.30000000000000004"))" != "0.30000000000000004" { return 4 };
     if "\(parse("3.14159"))" != "3.14159" { return 5 };
     if "\(parse("-2.5"))" != "-2.5" { return 6 };
-    if "\(parse("100"))" != "100" { return 7 };
+    if "\(parse("100"))" != "100.0" { return 7 };  // a whole float keeps its ".0"
 
     // smallest positive subnormal round-trips through parse.
     if "\(parse("5e-324"))" != "5e-324" { return 8 };

@@ -8,7 +8,7 @@ module Main
 
 struct Point {
     public init() {}
-    public func make(x: lang.i64 = 0, y: lang.i64 = 0, z: lang.i64 = 0) -> lang.i64 { x }
+    public func make(x x: lang.i64 = 0, y y: lang.i64 = 0, z z: lang.i64 = 0) -> lang.i64 { x }
 }
 
 func test() -> lang.i64 {

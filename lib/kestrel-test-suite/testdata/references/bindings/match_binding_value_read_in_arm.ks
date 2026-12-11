@@ -19,7 +19,7 @@ enum Member {
 
 struct W { var m: Member }
 
-struct Err: Error { var code: Int64 }
+struct Err { var code: Int64 }
 
 func count(ms: [Member]) -> Int64 throws Err {
     if ms.count == 0 { throw Err(code: 1); }
