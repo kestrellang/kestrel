@@ -1,6 +1,15 @@
 # Crypto
 
-Cryptographic primitives for Kestrel, implemented in pure Kestrel: hash functions, HMAC, key derivation (HKDF, PBKDF2), password hashing, authenticated encryption (ChaCha20-Poly1305), and a secure random source.
+Cryptographic primitives for Kestrel, implemented in pure Kestrel: hash functions, HMAC, key derivation (HKDF, PBKDF2), password hashing, authenticated encryption (ChaCha20-Poly1305, XChaCha20-Poly1305, AES-GCM), signatures (Ed25519; RSA and ECDSA P-256 verification), key agreement (X25519), PEM/DER key formats, and a secure random source.
+
+## Security status
+
+This code has not been audited. What it does to earn trust:
+
+- **Test vectors.** Every algorithm is checked against its RFC's or standard's own vectors, and against OpenSSL output where no official vector covers a case.
+- **Constant-time secrets.** Code that touches secret keys (Ed25519 signing, X25519, the AEAD ciphers, tag and MAC comparison) selects by mask and never branches or indexes memory on secret values. AES is bitsliced, so it has no lookup tables. This is constant-time *as written*: nothing verifies what the optimizer makes of it.
+- **Variable-time only on public data.** RSA and ECDSA use `bignum`, which is variable-time. That is safe for verifying signatures and unsafe for making them, so those two only verify.
+- **Strict parsing.** DER must be canonical, PEM must be exactly one block, signatures have one accepted encoding.
 
 ## Installation
 
@@ -19,7 +28,7 @@ crypto = { path = "../../lang/crypto" }
 
 ### `crypto.bytes` — typed byte values
 
-Every byte-valued type here (`DigestOutput`, `AuthenticationCode`, `SymmetricKey`, `Nonce`, `Salt`, `Token`) conforms to **ByteValue**. A conforming type declares `.bytes` and `init(bytes:)?` (a type that accepts any bytes declares a plain `init(bytes:)`), and gets:
+Every byte-valued type here (`DigestOutput`, `AuthenticationCode`, `Signature`, `SymmetricKey`, `Nonce`, `XNonce`, `Salt`, `Token`, and the Ed25519 and X25519 keys) conforms to **ByteValue**. A conforming type declares `.bytes` and `init(bytes:)?` (a type that accepts any bytes declares a plain `init(bytes:)`), and gets:
 
 - `.hexString` — lowercase hex
 - `init(hex:)?` — accepts either case; null on bad hex or bytes invalid for the type
@@ -29,7 +38,7 @@ Every byte-valued type here (`DigestOutput`, `AuthenticationCode`, `SymmetricKey
 
 Compare the typed values, not `.bytes` or `.hexString` — those comparisons are not timing-safe. `constantTimeEquals(a, b)` is there for raw arrays.
 
-**RandomByteValue** (in `crypto.random`) adds generation to `SymmetricKey` (32 bytes), `Nonce` (12), `Salt` (16) and `Token` (32): `T.random()` makes the type's default length, `T.random(count:)` returns null for a length the type rejects (anything but 12 for a `Nonce`, under 8 for a `Salt`). A conforming type only declares `static var randomCount`.
+**RandomByteValue** (in `crypto.random`) adds generation to `SymmetricKey` (32 bytes), `Nonce` (12), `XNonce` (24), `Salt` (16), `Token` (32), `Ed25519PrivateKey` (32) and `X25519PrivateKey` (32): `T.random()` makes the type's default length, `T.random(count:)` returns null for a length the type rejects (anything but 12 for a `Nonce`, under 8 for a `Salt`). A conforming type only declares `static var randomCount`.
 
 ### `crypto.digest` — hash functions
 
@@ -79,7 +88,7 @@ if tag == expected { /* verified, constant-time */ }
 
 ### `crypto.kdf` — key derivation
 
-- **HKDF[H]** (RFC 5869) - `static func extract(ikm, salt: = []) -> SymmetricKey`, `static func expand(prk, length:, info: = []) -> SymmetricKey throws CryptoError`, combined `static func deriveKey(ikm, length:, salt: = [], info: = []) -> SymmetricKey throws CryptoError`. `salt` and `info` default to empty (an empty salt means a digest-length run of zeros, per the RFC). Throws `.InvalidLength` for a negative length or one over 255 × digest size
+- **HKDF[H]** (RFC 5869) - `deriveKey(from: sharedSecret, length:, salt: = [], info: = [])` turns a key-agreement result into a key. Also `static func extract(ikm, salt: = []) -> SymmetricKey`, `static func expand(prk, length:, info: = []) -> SymmetricKey throws CryptoError`, combined `static func deriveKey(ikm, length:, salt: = [], info: = []) -> SymmetricKey throws CryptoError`. `salt` and `info` default to empty (an empty salt means a digest-length run of zeros, per the RFC). Throws `.InvalidLength` for a negative length or one over 255 × digest size
 - **Salt** - at least 8 bytes; `init(bytes:)?`, plus `ByteValue`; `Hashable`
 - **Argon2id** (RFC 9106) - `static func deriveKey(password, salt:memory:iterations:parallelism:length:) -> SymmetricKey throws CryptoError`; memory in KiB
 - **Scrypt** (RFC 7914) - `static func deriveKey(password, salt:logN:blockSize:parallelism:length:) -> SymmetricKey throws CryptoError`
@@ -96,14 +105,89 @@ let key = try PBKDF2[SHA256].deriveKey(
 
 ### `crypto.aead` — authenticated encryption
 
-- **ChaCha20Poly1305** (RFC 8439) - `seal(message, using: key, authenticating: aad = [], nonce: = Nonce.random()) throws CryptoError` and `open(box, using: key, authenticating: aad = []) throws CryptoError`. `aad` is authenticated but not encrypted, and `open` must be given the same bytes. Both throw `.InvalidKeySize` unless the key is 32 bytes (`ChaCha20Poly1305.keySize`)
-- **Nonce** - 12 bytes; `init(bytes:)?` validates length, plus `ByteValue`
-- **SealedBox** - read-only `nonce`/`ciphertext`/`tag`; `init(nonce:ciphertext:tag:)?` (null unless the tag is 16 bytes), `.combined` serialization and `init(combined:)?`
+- **AEAD** - protocol every cipher conforms to: `type Nonce`, `static var keySize`, and the primitives `encrypt`/`decrypt`. On top of them, defined once:
+  - `A.seal(message, using: key, authenticating: aad = []) -> SealedBox[A] throws CryptoError` draws a fresh random nonce
+  - `A.seal(message, using: key, nonce:, authenticating: aad = [])` takes the nonce, for protocols that dictate it
+  - `A.open(box, using: key, authenticating: aad = []) -> Array[UInt8] throws CryptoError`
+  - `aad` is authenticated but not encrypted, and `open` must be given the same bytes. Both throw `.InvalidKeySize` unless the key is `A.keySize` bytes; `open` throws `.AuthenticationFailure` on any mismatch
+- Ciphers, all with a 16-byte tag:
+
+  | Cipher | Key | Nonce | Use it when |
+  |---|---|---|---|
+  | **XChaCha20Poly1305** | 32 | `XNonce` (24) | nothing dictates a cipher: random nonces never run out |
+  | **ChaCha20Poly1305** (RFC 8439) | 32 | `Nonce` (12) | a protocol specifies it (TLS, WireGuard, SSH) |
+  | **AES128GCM**, **AES192GCM**, **AES256GCM** (SP 800-38D) | 16 / 24 / 32 | `Nonce` (12) | a format requires AES-GCM (JWE, Web Crypto, KMS) |
+
+  AES-GCM here is constant-time software, about 3 MB/s against about 45 MB/s for the ChaCha ciphers (`-O 2`), and a repeated nonce under GCM gives away its authentication key.
+- **Nonce** (12 bytes), **XNonce** (24 bytes) - `init(bytes:)?` validates length, plus `ByteValue`. Random 12-byte nonces are safe for about 2^32 messages per key
+- **SealedBox[A]** - read-only `nonce`/`ciphertext`/`tag`; `init(nonce:ciphertext:tag:)?` (null unless the tag is 16 bytes), `.combined` serialization (nonce ‖ ciphertext ‖ tag) and `init(combined:)?`. The cipher is part of the type, so a box can't be opened with the wrong one
 
 ```kestrel
-let sealed = try ChaCha20Poly1305.seal(plaintext, using: key);
-let plaintext = try ChaCha20Poly1305.open(sealed, using: key);
+let sealed = try XChaCha20Poly1305.seal(plaintext, using: key);
+let plaintext = try XChaCha20Poly1305.open(sealed, using: key);
+
+// Store or send, then rebuild
+let wire = sealed.combined;
+guard let some box = SealedBox[XChaCha20Poly1305](combined: wire) else { return; }
 ```
+
+### `crypto.signature` — digital signatures
+
+- **VerifyingKey** - protocol: `func isValidSignature(signature, for: message) -> Bool`. No associated types, so `any VerifyingKey` works and a key set can mix algorithms. A malformed signature is just invalid
+- **SigningKey** - protocol: `type PublicKey: VerifyingKey`, `var publicKey`, `func signature(for: message) -> Signature`
+- **Signature** - the bytes of any signature, plus `ByteValue`; `Hashable`. Fixed-size forms: 64 bytes for Ed25519 and ECDSA P-256 (`r ‖ s`, as JWT uses), the modulus length for RSA. `init(ecdsaDERRepresentation:)?` and `.ecdsaDERRepresentation` convert ECDSA signatures from and to the DER form X.509 and OpenSSL use
+- Every verifying key is bound to one algorithm, hash and padding included, so a key loaded for one scheme can't be made to verify another:
+
+  | JWT `alg` | Key |
+  |---|---|
+  | EdDSA | **Ed25519PublicKey** (sign with **Ed25519PrivateKey**) |
+  | RS256 / RS384 / RS512 | **RSAPKCS1VerifyingKey[SHA256]** / `[SHA384]` / `[SHA512]` |
+  | PS256 / PS384 / PS512 | **RSAPSSVerifyingKey[SHA256]** / `[SHA384]` / `[SHA512]` |
+  | ES256 | **ECDSAVerifyingKey[SHA256]** |
+
+- **Ed25519PrivateKey** (RFC 8032) - a 32-byte seed: `random()`, `init(bytes:)?`, `.publicKey`, `signature(for:)` (deterministic). `ByteValue`, but not `Hashable` or formattable
+- **Ed25519PublicKey** - 32 bytes; `init(bytes:)?` is null unless they are a canonical point on the curve. Verification requires a canonical `S` and compares `R` encoded, so each signature has one accepted form
+- **RSAPublicKey** - `init(modulus:, exponent:) throws` from big-endian bytes (JWK `n`, `e`), `.modulus`, `.exponent`, `.bitCount`. At least 2048 bits. Wrap it to verify: `RSAPKCS1VerifyingKey[H](key:)` (H is SHA-224/256/384/512) or `RSAPSSVerifyingKey[H](key:, saltLength: = H.digestSize)`. **Verification only**
+- **P256PublicKey** - `init(x:, y:) throws` from 32-byte coordinates (JWK `x`, `y`), `init(x963Representation:) throws` from `04 ‖ x ‖ y`; throws `.InvalidKey` for a point off the curve. Wrap it to verify: `ECDSAVerifyingKey[H](key:)`. **Verification only**; about 3 ms per signature
+- **PKCS1Digest** (in `crypto.digest`) - the hashes PKCS #1 v1.5 can name; only SHA-2 conforms
+
+```kestrel
+import crypto.signature.(Ed25519PrivateKey, Signature, VerifyingKey, RSAPublicKey, RSAPKCS1VerifyingKey)
+import crypto.digest.(SHA256)
+
+let key = Ed25519PrivateKey.random();
+let signature = key.signature(for: message);
+if key.publicKey.isValidSignature(signature, for: message) { /* verified */ }
+
+// Verifying a token signed elsewhere with RS256
+let rsa = try RSAPublicKey(pemRepresentation: pem);
+let verifier: any VerifyingKey = RSAPKCS1VerifyingKey[SHA256](key: rsa);
+let ok = verifier.isValidSignature(Signature(bytes: signatureBytes), for: signingInput);
+```
+
+### `crypto.agreement` — key agreement
+
+- **KeyAgreementKey** - protocol: `type PublicKey`, `var publicKey`, `func sharedSecret(with: peer) -> SharedSecret throws CryptoError`
+- **X25519PrivateKey**, **X25519PublicKey** (RFC 7748) - 32 bytes each; `random()`, `init(bytes:)?`, `ByteValue`. `sharedSecret(with:)` throws `.InvalidKey` for the all-zero result a low-order peer key forces
+- **SharedSecret** - what both sides computed. It is not a key: derive one with `HKDF[H].deriveKey(from: secret, length:, salt:, info:)`. It has no `bytes` or formatting; `unsafeRawBytes` is there for standards that prescribe another KDF. Constant-time `==`
+
+```kestrel
+import crypto.agreement.(X25519PrivateKey)
+import crypto.kdf.(HKDF)
+import crypto.digest.(SHA256)
+
+let mine = X25519PrivateKey.random();
+send(mine.publicKey.bytes);
+let secret = try mine.sharedSecret(with: theirPublicKey);
+let key = try HKDF[SHA256].deriveKey(from: secret, length: 32, info: "chat v1".asByteSlice());
+```
+
+### `crypto.der`, `crypto.pem` — key formats
+
+- **DERRepresentable** - protocol on every asymmetric key: `init(derRepresentation:) throws`, `.derRepresentation`, `init(pemRepresentation:) throws`, `.pemRepresentation`. Public keys are X.509 SubjectPublicKeyInfo (`PUBLIC KEY`), private keys PKCS #8 (`PRIVATE KEY`), which is what `openssl genpkey` and `openssl pkey -pubout` write. `RSAPublicKey` also reads the older `RSA PUBLIC KEY`. A key of another algorithm throws `.UnsupportedAlgorithm`
+- **PEMDocument** - one PEM block (RFC 7468): `init(parsing:) throws`, `init(label:bytes:)`, `.label`, `.bytes`, `.text`. Strict: one block, matching labels, standard base64, no encrypted-PEM headers
+- **DERReader**, **DER** - a strict DER reader (`readSequence`, `readUnsignedInteger`, `readObjectIdentifier`, `readBitString`, `readOctetString`, `finish`, …) and element builders, for formats this package doesn't model. Non-canonical DER throws `.InvalidEncoding`
+- JWK is JSON, so it lives with the JSON packages; the `modulus:exponent:` and `x:y:` initializers above take JWK's fields directly
 
 ### `crypto.password` — password hashing
 
@@ -133,7 +217,7 @@ if stored.needsRehash() { save(PasswordHash.hash(attempt).encoded); }
 
 ### `crypto.error` — errors
 
-- **CryptoError** - `.AuthenticationFailure`, `.InvalidKeySize`, `.InvalidLength`, `.InvalidIterationCount`, `.InvalidParameter`
+- **CryptoError** - `.AuthenticationFailure`, `.InvalidKeySize`, `.InvalidLength`, `.InvalidIterationCount`, `.InvalidParameter`, `.InvalidEncoding` (malformed DER, PEM or key bytes), `.UnsupportedAlgorithm` (a key for another algorithm or curve), `.InvalidKey` (well-formed but unusable: off the curve, too small, low-order)
 
 ### `crypto.random` — secure randomness
 
@@ -143,10 +227,12 @@ if stored.needsRehash() { save(PasswordHash.hash(attempt).encoded); }
 
 ## Testing
 
-`lang/crypto/tests/run.sh [path/to/kestrel] [opt-level]` builds and runs three check programs against the in-repo compiler (`-O 1` by default) and fails if any check fails:
+`lang/crypto/tests/run.sh [path/to/kestrel] [opt-level]` builds and runs five check programs against the in-repo compiler (`-O 1` by default) and fails if any check fails:
 
 - `core.ks`: the core API (SHA-2, MD5, BLAKE2b, HMAC, HKDF, PBKDF2, ChaCha20-Poly1305, hex/base64, defaults)
 - `digests.ks`: every digest across lengths that straddle block boundaries
 - `passwords.ks`: Argon2id, scrypt, bcrypt and `PasswordHash` encoding
+- `publickey.ks`: Ed25519, X25519, RSA and ECDSA verification, DER and PEM, including forged and malformed inputs
+- `aead.ks`: AES-GCM at every key size, XChaCha20-Poly1305, and the `AEAD` protocol across all five ciphers
 
-Expected values come from the RFCs, Python `hashlib`/`hmac`, OpenSSL, `htpasswd` and the BLAKE3 C reference.
+Expected values come from the RFCs (8032, 7748, 6979, 8439), FIPS 197, the GCM specification, Python `hashlib`/`hmac`, OpenSSL, `htpasswd` and the BLAKE3 C reference.

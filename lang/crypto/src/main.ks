@@ -1,7 +1,9 @@
-/// Cryptographic hash functions.
+/// Cryptographic primitives.
 ///
 /// Pure Kestrel hashes (SHA-1, SHA-2, SHA-3, BLAKE2b, BLAKE3, MD5), HMAC,
-/// HKDF, PBKDF2, password hashing and ChaCha20-Poly1305.
+/// HKDF, PBKDF2, password hashing, AEAD ciphers (ChaCha20-Poly1305,
+/// XChaCha20-Poly1305, AES-GCM), signatures (Ed25519; RSA and ECDSA P-256
+/// verification), X25519 key agreement, and PEM/DER key formats.
 ///
 /// # Examples
 ///
