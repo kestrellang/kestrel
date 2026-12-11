@@ -7,9 +7,6 @@
 // kinds would merely freeze `r`; only owning kinds move it.
 module Test
 
-@builtin(.Copyable)
-protocol Copyable {}
-
 struct Res: not Copyable {
     var id: lang.i64
     func value() -> lang.i64 { self.id }

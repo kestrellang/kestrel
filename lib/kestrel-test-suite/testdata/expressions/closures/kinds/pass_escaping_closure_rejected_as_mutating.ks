@@ -1,15 +1,14 @@
 // test: diagnostics
 // stdlib: true
 
-// Passing table, `escaping` row — the single rejected cell. An `escaping`
-// closure passes as normal, `consuming`, or `escaping`, but NOT as `mutating`:
-// its calls are shared (aliases exist), not exclusive.
-// See docs/design/closures.md — "Passing: What Fits Where".
+// Passing table, `any consuming` row: a one-shot closure passes only as
+// `any consuming`, NOT as `mutating`, whose callee may call it many times.
+// See docs/plans/closure-types/closure-types-design.md — "Coercions".
 module Test
 
 func takesMutating(mutating f: mutating () -> lang.i64) -> lang.i64 { f() }
 
 func escapingToMutating(x: lang.i64) -> lang.i64 {
-    var e: any () -> lang.i64 = { x };
+    var e: any consuming () -> lang.i64 = { x };
     takesMutating(e) // ERROR(E624)
 }

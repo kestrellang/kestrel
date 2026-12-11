@@ -6,9 +6,6 @@
 // moves, so a later use of it is an ordinary E500 naming that field.
 module Test
 
-@builtin(.Copyable)
-protocol Copyable {}
-
 struct Res: not Copyable {
     var id: lang.i64
     func value() -> lang.i64 { self.id }

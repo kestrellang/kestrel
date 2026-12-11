@@ -24,8 +24,8 @@ func main() -> lang.i64 {
     base = 5;
     if mutatingView() != 5 { return 2 }
 
-    let shared: any mutating () -> Int64 = makeCounter(10);
-    let normalView: () -> Int64 = shared;
+    var shared: any mutating () -> Int64 = makeCounter(10);
+    var normalView: mutating () -> Int64 = shared;
     if normalView() != 11 { return 3 }
     if shared() != 12 { return 4 }
 

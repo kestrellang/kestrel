@@ -10,7 +10,7 @@ module Test
 
 import std.numeric.Int64
 
-func callTwice(f: () -> Int64) -> Int64 { f() + f() }
+func callTwice(mutating f: mutating () -> Int64) -> Int64 { f() + f() }
 
 func makeCounter(start: Int64) -> any mutating () -> Int64 {
     var count = start;
@@ -19,7 +19,7 @@ func makeCounter(start: Int64) -> any mutating () -> Int64 {
 
 @main
 func main() -> lang.i64 {
-    let next = makeCounter(0);
+    var next = makeCounter(0);
     if callTwice(next) != 3 { return 1 }   // 1 + 2 through the normal-kind view
     if next() != 3 { return 2 }            // the caller's handle sees the callee's calls
     0
