@@ -258,6 +258,24 @@ public struct DeserializeError: Cloneable {
     /// ```
     /// DeserializeError.typeMismatch(expected: "bool", got: "int");
     /// ```
+    /// Returns this error with `segment` (an object key, or an array
+    /// index written as decimal) prepended to its path.
+    ///
+    /// Container conformances call this as an error unwinds through them,
+    /// so the outermost container ends up first.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// let e = DeserializeError.missingKey("port").prefixed(with: "server");
+    /// e.description();   // "deserialize error at server: missing key: port"
+    /// ```
+    public consuming func prefixed(with segment: String) -> DeserializeError {
+        var error = self;
+        error.path.insert(segment, at: 0);
+        error
+    }
+
     public static func typeMismatch(expected expected: String, got got: String) -> DeserializeError {
         DeserializeError(DeserializeErrorKind.TypeMismatch(expected, got), [])
     }

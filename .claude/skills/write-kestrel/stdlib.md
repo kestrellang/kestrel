@@ -22,7 +22,7 @@ before using a method you haven't seen this session:
 | `std.result` | `Optional`, `Result` |
 | `std.memory` | `Pointer`, `RawPointer`, `Allocator`, `SystemAllocator`, `ArenaAllocator`, boxes (`RcBox`, `CowBox`, `OwnedBox`), `Layout`, `UnsafeSlice` |
 | `std.streams` | `print` / `println` / `eprintln` / `readLine`, `Readable` / `Writable`, buffered readers and writers, `IoError` |
-| `std.files` | `Path`, `File`, `Directory`, `Metadata`, `OpenOptions` |
+| `std.files` | `Path`, `File`, `Directory` (incl. `walk`), `Metadata`, `OpenOptions`, `Glob`, `GlobSet` |
 | `std.system` | `Process` (arguments, exit), `Environment`, `Command` (run programs), `ExitCode`, `Machine` / `Platform` |
 | `std.time` | `Duration`, `Stopwatch`, `sleep(for:)` |
 | `std.network` | `TcpListener`, `TcpStream`, `UdpSocket`, `UnixStream`, `IpAddress`, `SocketAddress` |

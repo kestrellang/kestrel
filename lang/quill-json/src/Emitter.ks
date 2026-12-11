@@ -14,14 +14,14 @@ import quill.value.(Value)
 
 /// Converts a `Value` to a compact JSON string with no extra whitespace.
 ///
-/// Every `Value` variant maps directly to a JSON production — there is no
-/// lossy conversion. The output contains no indentation, no trailing
+/// Every `Value` variant maps directly to a JSON production. `.Bytes` has
+/// no JSON type, so it is written as an array of integers. The output contains no indentation, no trailing
 /// newline, and no spaces around `:` or `,`.
 ///
 /// # Examples
 ///
 /// ```
-/// let v = Value.Obj([("x", Value.Int(1)), ("y", Value.Arr([Value.Null]))]);
+/// let v = Value.Obj(["x": Value.Int(1), "y": Value.Arr([Value.Null])]);
 /// emitJson(v);  // "{\"x\":1,\"y\":[null]}"
 /// ```
 public func emitJson(value: Value) -> String {
@@ -40,7 +40,7 @@ public func emitJson(value: Value) -> String {
 /// # Examples
 ///
 /// ```
-/// let v = Value.Obj([("name", Value.Str("Alice"))]);
+/// let v = Value.Obj(["name": Value.Str("Alice")]);
 /// emitJsonPretty(v);  // "{\n  \"name\": \"Alice\"\n}\n"
 /// ```
 public func emitJsonPretty(value: Value) -> String {
@@ -66,8 +66,10 @@ func emitValue(value: Value, mutating buf: String) {
             }
         },
         .Int(n) => buf.append("\(n)"),
+        .UInt(n) => buf.append("\(n)"),
         .Float(f) => emitFloat(f, buf),
         .Str(s) => emitString(s, buf),
+        .Bytes(bytes) => emitBytes(bytes, buf),
         .Arr(arr) => {
             buf.append("[");
             for (index, item) in arr.iter().enumerate() {
@@ -112,8 +114,10 @@ func emitPretty(value: Value, mutating buf: String, indent: Int64) {
             }
         },
         .Int(n) => buf.append("\(n)"),
+        .UInt(n) => buf.append("\(n)"),
         .Float(f) => emitFloat(f, buf),
         .Str(s) => emitString(s, buf),
+        .Bytes(bytes) => emitBytes(bytes, buf),
         .Arr(arr) => {
             if arr.isEmpty {
                 buf.append("[]")
@@ -160,6 +164,19 @@ func emitPretty(value: Value, mutating buf: String, indent: Int64) {
             }
         }
     }
+}
+
+/// Emits bytes as a compact array of integers (`[1,2,255]`), which
+/// decodes back into `[UInt8]`.
+func emitBytes(bytes: [UInt8], mutating buf: String) {
+    buf.append("[");
+    for (index, byte) in bytes.iter().enumerate() {
+        if index > 0 {
+            buf.append(",")
+        }
+        buf.append("\(byte)")
+    }
+    buf.append("]")
 }
 
 /// Appends `count` space characters to the buffer.

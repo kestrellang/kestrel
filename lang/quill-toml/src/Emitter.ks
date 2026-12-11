@@ -7,6 +7,7 @@
 module quill.toml.emitter
 
 import quill.value.(Value)
+import quill.object.(Object)
 import quill.error.(SerializeError, SerializeErrorKind)
 import quill.toml.parser.(containsFloatMarker)
 
@@ -23,7 +24,7 @@ import quill.toml.parser.(containsFloatMarker)
 /// # Examples
 ///
 /// ```
-/// let v = Value.Obj([("name", Value.Str("hello")), ("version", Value.Str("1.0"))]);
+/// let v = Value.Obj(["name": Value.Str("hello"), "version": Value.Str("1.0")]);
 /// let s = try emitToml(v);  // "name = \"hello\"\nversion = \"1.0\"\n"
 /// ```
 ///
@@ -49,7 +50,7 @@ public func emitToml(value: Value) -> String throws SerializeError {
 ///
 /// Two-pass approach: scalar values first (so they appear before any section
 /// break), then nested objects with their `[prefix.key]` headers.
-func emitTable(obj: [String: Value], mutating buf: String, prefix: String) {
+func emitTable(obj: Object, mutating buf: String, prefix: String) {
     // First pass: emit non-table values as key = value
     for (key, val) in obj.iter() {
         match val {
@@ -100,8 +101,23 @@ func emitTomlValue(value: Value, mutating buf: String) {
             }
         },
         .Int(n) => buf.append("\(n)"),
+        // TOML integers are 64-bit signed; most readers will reject this,
+        // but writing the exact value beats silently wrapping it.
+        .UInt(n) => buf.append("\(n)"),
         .Float(f) => emitFloat(f, buf),
         .Str(s) => emitTomlString(s, buf),
+        // TOML has no bytes type: write an integer array, which decodes
+        // back into `[UInt8]`.
+        .Bytes(bytes) => {
+            buf.append("[");
+            for (index, byte) in bytes.iter().enumerate() {
+                if index > 0 {
+                    buf.append(", ")
+                }
+                buf.append("\(byte)")
+            }
+            buf.append("]")
+        },
         .Arr(arr) => {
             buf.append("[");
             for (index, item) in arr.iter().enumerate() {

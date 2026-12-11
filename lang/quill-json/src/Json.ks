@@ -2,13 +2,13 @@
 ///
 /// This module provides `Json`, a `Format` conformer that encodes and
 /// decodes quill `Value` trees as JSON text, plus the convenience
-/// functions `toJson` and `toJsonPretty` that combine serialization and
-/// encoding in a single call.
+/// functions `toJson`, `toJsonPretty` and `fromJson` that combine
+/// (de)serialization and encoding in a single call.
 ///
 /// # Examples
 ///
 /// ```
-/// import quill.json.(Json, toJson, toJsonPretty)
+/// import quill.json.(Json, toJson, toJsonPretty, fromJson)
 /// import quill.format.(Format)
 ///
 /// // Round-trip through the Format protocol
@@ -18,6 +18,7 @@
 /// // Convenience API for Serialize types
 /// let compact = try toJson(value: myStruct);
 /// let pretty  = try toJsonPretty(value: myStruct);
+/// let back: MyStruct = try fromJson(compact);
 /// ```
 
 module quill.json
@@ -49,7 +50,7 @@ import quill.json.emitter.(emitJson, emitJsonPretty)
 /// # Examples
 ///
 /// ```
-/// let v = Value.Obj([("name", Value.Str("Alice")), ("age", Value.Int(30))]);
+/// let v = Value.Obj(["name": Value.Str("Alice"), "age": Value.Int(30)]);
 /// let json = try Json.encode(value: v);
 /// // json == "{\"name\":\"Alice\",\"age\":30}"
 ///
@@ -57,6 +58,9 @@ import quill.json.emitter.(emitJson, emitJsonPretty)
 /// // back == v
 /// ```
 public struct Json: Format {
+    /// JSON is text.
+    type Encoded = String
+
     /// Encodes a `Value` to a compact JSON string with no extra whitespace.
     ///
     /// This always succeeds — every well-formed `Value` maps to valid JSON.
@@ -122,4 +126,19 @@ public func toJson[T](value: T) -> String throws SerializeError where T: Seriali
 public func toJsonPretty[T](value: T) -> String throws SerializeError where T: Serialize {
     let v = try value.toValue();
     .Ok(emitJsonPretty(v))
+}
+
+/// Parses JSON text and deserializes it as `T`.
+///
+/// Combines `parseJson` and `T.fromValue` in a single call. Syntax errors
+/// carry the byte offset; type errors carry the path to the bad field.
+///
+/// # Examples
+///
+/// ```
+/// let ports: [UInt16] = try fromJson("[80, 443]");
+/// ```
+public func fromJson[T](source: String) -> T throws DeserializeError where T: Deserialize {
+    let v = try Json.decode(source);
+    T.fromValue(v)
 }

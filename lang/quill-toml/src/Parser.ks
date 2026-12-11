@@ -13,12 +13,13 @@
 /// import quill.toml.parser.(parseToml)
 ///
 /// let v = try parseToml("name = \"hello\"\nversion = \"1.0\"");
-/// // v == Value.Obj([("name", Value.Str("hello")), ("version", Value.Str("1.0"))])
+/// // v == Value.Obj(["name": Value.Str("hello"), "version": Value.Str("1.0")])
 /// ```
 
 module quill.toml.parser
 
 import quill.value.(Value)
+import quill.object.(Object)
 import quill.toml.error.(TomlParseError)
 
 // ============================================================================
@@ -35,7 +36,7 @@ import quill.toml.error.(TomlParseError)
 ///
 /// ```
 /// let v = try parseToml("[package]\nname = \"hello\"");
-/// // v == Value.Obj([("package", Value.Obj([("name", Value.Str("hello"))]))])
+/// // v == Value.Obj(["package": Value.Obj(["name": Value.Str("hello")])])
 /// ```
 ///
 /// # Errors
@@ -43,7 +44,7 @@ import quill.toml.error.(TomlParseError)
 /// Throws `TomlParseError` for syntax violations, with a line number
 /// pointing at the problem line.
 public func parseToml(source: String) -> Value throws TomlParseError {
-    var root: [String: Value] = [:];
+    var root = Object();
     var currentTable = "";
 
     for (index, rawLine) in source.lines.iter().enumerate() {
@@ -74,7 +75,7 @@ public func parseToml(source: String) -> Value throws TomlParseError {
         let (key, value) = try parseKeyValue(line, lineNum);
 
         if currentTable.isEmpty {
-            root.insert(key, value);
+            let _ = root.insert(key, value);
         } else {
             insertIntoTable(root, currentTable, key, value);
         }
@@ -272,13 +273,13 @@ func parseInlineTable(s: String, lineNum: Int64) -> Value throws TomlParseError 
     }
 
     let inner = s.asSlice().subslice(from: 1, to: s.bytes.count - 1).trimmed().toOwned();
-    var obj: [String: Value] = [:];
+    var obj = Object();
 
     for part in splitTomlItems(inner) {
         let entry = part.trimmed().toOwned();
         if entry.isEmpty { continue }
         let (key, value) = try parseKeyValue(entry, lineNum);
-        obj.insert(key, value);
+        let _ = obj.insert(key, value);
     }
 
     .Ok(Value.Obj(obj))
@@ -325,18 +326,18 @@ func splitTomlItems(s: String) -> [String] {
 // ============================================================================
 
 /// Creates the named table in `root` if it doesn't already exist.
-func ensureTable(mutating root: [String: Value], name: String) {
+func ensureTable(mutating root: Object, name: String) {
     if root.contains(name) { return; }
-    root.insert(name, Value.Obj([:]));
+    let _ = root.insert(name, Value.Obj(Object()));
 }
 
 /// Inserts a key-value pair into the named sub-table within `root`.
-func insertIntoTable(mutating root: [String: Value], table: String, key: String, value: Value) {
+func insertIntoTable(mutating root: Object, table: String, key: String, value: Value) {
     // A non-Obj value at `table` is overwritten — TOML forbids reusing a key as a table.
-    var obj: [String: Value] = match root(table) {
+    var obj = match root(table) {
         some .Obj(existing) => existing,
-        _ => [:]
+        _ => Object()
     };
-    obj.insert(key, value);
-    root.insert(table, Value.Obj(obj));
+    let _ = obj.insert(key, value);
+    let _ = root.insert(table, Value.Obj(obj));
 }

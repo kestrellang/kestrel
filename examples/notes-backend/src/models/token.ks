@@ -1,6 +1,7 @@
 module notes.models
 
 import quill.value.(Value)
+import quill.object.(Object)
 import quill.serialize.(Serialize)
 import quill.error.(SerializeError)
 
@@ -9,7 +10,7 @@ public struct TokenResponse: Serialize, Cloneable {
     public var token: String
 
     public func toValue() -> Result[Value, SerializeError] {
-        var obj = Dictionary[String, Value]();
+        var obj = Object();
         obj.insert("token", Value.Str(self.token.clone()));
         .Ok(Value.Obj(obj))
     }

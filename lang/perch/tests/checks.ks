@@ -8,6 +8,7 @@ import perch.(App, Get, Post, Put, Delete, Request, Response, HttpError, Json, P
 import http.method.(HttpMethod)
 import http.headers.(Headers)
 import quill.value.(Value)
+import quill.object.(Object)
 import quill.serialize.(Serialize)
 import quill.deserialize.(Deserialize, extractString, extractInt)
 import quill.error.(SerializeError, DeserializeError)
@@ -57,7 +58,7 @@ struct Note: Serialize {
     var owner: Int64
 
     func toValue() -> Value throws SerializeError {
-        var object: Dictionary[String, Value] = [:];
+        var object = Object();
         object.insert("id", .Int(self.id));
         object.insert("title", .Str(self.title.clone()));
         object.insert("owner", .Int(self.owner));
@@ -69,7 +70,7 @@ struct Token: Serialize {
     var token: String
 
     func toValue() -> Value throws SerializeError {
-        var object: Dictionary[String, Value] = [:];
+        var object = Object();
         object.insert("token", .Str(self.token.clone()));
         .Obj(object)
     }

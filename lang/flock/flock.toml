@@ -16,3 +16,4 @@ swoop = { path = "../swoop" }
 deflate = { path = "../deflate" }
 tar = { path = "../tar" }
 semver = { path = "../semver" }
+ignore = { path = "../ignore" }
