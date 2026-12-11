@@ -14,17 +14,15 @@ kestrel/quill-toml = "0.1.0"
 
 ```kestrel
 // Encode a Value to TOML
-let value = Value.Obj([
-    ("name", Value.Str("my-package")),
-    ("version", Value.Str("0.1.0"))
-])
-let tomlStr = try Toml().encode(value: value)
+let value = Value.Obj(["name": Value.Str("my-package"), "version": Value.Str("0.1.0")]);
+let tomlStr = try Toml.encode(value);
 
-// Decode TOML to a Value
-let parsed = try Toml().decode(source: "name = \"my-package\"\nversion = \"0.1.0\"")
+// Decode TOML to a Value (keys keep their order)
+let parsed = try Toml.decode("name = \"my-package\"\nversion = \"0.1.0\"");
 
-// Convenience function for Serialize types
-let output = try toToml(value: mySerializableValue)
+// Convenience functions for Serialize/Deserialize types
+let output = try toToml(mySerializableValue);
+let back = try fromToml[MyType](output);
 ```
 
 ## Key Types
@@ -36,6 +34,7 @@ let output = try toToml(value: mySerializableValue)
 ## Functions
 
 - `toToml(value:)` - serialize any `Serialize` type to TOML
+- `fromToml[T](source:)` - parse TOML and deserialize it as `T`
 
 ## Features
 

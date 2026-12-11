@@ -11,12 +11,13 @@
 /// import quill.json.parser.(parseJson)
 ///
 /// let v = try parseJson("{\"a\": [1, true, null]}");
-/// // v == Value.Obj([("a", Value.Arr([Value.Int(1), Value.Boolean(true), Value.Null]))])
+/// // v == Value.Obj(["a": Value.Arr([Value.Int(1), Value.Boolean(true), Value.Null])])
 /// ```
 
 module quill.json.parser
 
 import quill.value.(Value)
+import quill.object.(Object)
 import quill.json.error.(JsonParseError)
 import std.text.(decodeUtf8)
 
@@ -291,10 +292,14 @@ func parseNumber(mutating cursor: JsonCursor) -> Value throws JsonParseError {
         return .Ok(Value.Float(f))
     }
 
-    guard let some n = Int64(parsing: numStr) else {
-        throw JsonParseError("invalid integer: " + numStr, start)
+    if let some n = Int64(parsing: numStr) {
+        return .Ok(Value.Int(n))
     }
-    .Ok(Value.Int(n))
+    // Above `Int64.maxValue` but still a whole number: keep it exact as `.UInt`.
+    guard let some n = UInt64(parsing: numStr) else {
+        throw JsonParseError("integer out of range: " + numStr, start)
+    }
+    .Ok(Value.UInt(n))
 }
 
 /// Consumes a run of ASCII digits; reports whether at least one was consumed.
@@ -459,7 +464,7 @@ func parseObject(mutating cursor: JsonCursor) -> Value throws JsonParseError {
     try cursor.expect('{');
     cursor.skipWhitespace();
 
-    var obj: [String: Value] = [:];
+    var obj = Object();
 
     guard let some (first, firstWidth) = cursor.peekChar() else {
         throw JsonParseError("unexpected end of input in object", cursor.pos)
@@ -496,12 +501,12 @@ func parseObject(mutating cursor: JsonCursor) -> Value throws JsonParseError {
 }
 
 /// Parses one `"key": value` pair at the cursor and inserts it into `obj`.
-func parseMember(mutating cursor: JsonCursor, mutating obj: [String: Value]) -> () throws JsonParseError {
+func parseMember(mutating cursor: JsonCursor, mutating obj: Object) -> () throws JsonParseError {
     let key = try parseRawString(cursor);
     cursor.skipWhitespace();
     try cursor.expect(':');
     cursor.skipWhitespace();
     let value = try parseValue(cursor);
-    obj.insert(key, value);
+    let _ = obj.insert(key, value);
     .Ok(())
 }

@@ -14,19 +14,17 @@ kestrel/quill-json = "0.1.0"
 
 ```kestrel
 // Encode a Value to JSON
-let value = Value.Obj([
-    ("name", Value.Str("Alice")),
-    ("age", Value.Int(30))
-])
-let json = try Json().encode(value: value)
-// {"name":"Alice","age":30}
+let value = Value.Obj(["name": Value.Str("Alice"), "age": Value.Int(30)]);
+let json = try Json.encode(value);
+// {"name":"Alice","age":30}  (keys keep their order)
 
 // Decode JSON to a Value
-let parsed = try Json().decode(source: "{\"x\": 1}")
+let parsed = try Json.decode("{\"x\": 1}");
 
-// Convenience functions for Serialize types
-let jsonStr = try toJson(value: mySerializableValue)
-let pretty = try toJsonPretty(value: mySerializableValue)
+// Convenience functions for Serialize/Deserialize types
+let jsonStr = try toJson(mySerializableValue);
+let pretty = try toJsonPretty(mySerializableValue);
+let back = try fromJson[MyType](jsonStr);
 ```
 
 ## Key Types
@@ -38,3 +36,7 @@ let pretty = try toJsonPretty(value: mySerializableValue)
 
 - `toJson(value:)` - serialize any `Serialize` type to compact JSON
 - `toJsonPretty(value:)` - serialize to pretty-printed JSON
+- `fromJson[T](source:)` - parse JSON and deserialize it as `T`
+
+Integers above `Int64.maxValue` decode as `.UInt`. `.Bytes` is written as an
+array of integers.

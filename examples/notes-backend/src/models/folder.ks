@@ -3,6 +3,7 @@ module notes.models
 import talon.sqlite.row.(Row, FromRow)
 import talon.sqlite.error.(SqliteError)
 import quill.value.(Value)
+import quill.object.(Object)
 import quill.serialize.(Serialize)
 import quill.error.(SerializeError)
 
@@ -24,7 +25,7 @@ public struct Folder: FromRow, Serialize, Cloneable {
     }
 
     public func toValue() -> Result[Value, SerializeError] {
-        var obj = Dictionary[String, Value]();
+        var obj = Object();
         obj.insert("id", Value.Int(self.id));
         obj.insert("name", Value.Str(self.name));
         obj.insert("userId", Value.Int(self.userId));

@@ -16,7 +16,7 @@
 /// import quill.toml.(Toml, toToml)
 /// import quill.format.(Format)
 ///
-/// let v = Value.Obj([("name", Value.Str("my-pkg")), ("version", Value.Str("0.1.0"))]);
+/// let v = Value.Obj(["name": Value.Str("my-pkg"), "version": Value.Str("0.1.0")]);
 /// let encoded = try Toml.encode(value: v);
 /// // encoded == "name = \"my-pkg\"\nversion = \"0.1.0\"\n"
 ///
@@ -51,11 +51,14 @@ import quill.toml.emitter.(emitToml)
 /// # Examples
 ///
 /// ```
-/// let v = Value.Obj([("debug", Value.Boolean(true))]);
+/// let v = Value.Obj(["debug": Value.Boolean(true)]);
 /// let toml = try Toml.encode(value: v);  // "debug = true\n"
 /// let back = try Toml.decode(source: toml);  // v
 /// ```
 public struct Toml: Format {
+    /// TOML is text.
+    type Encoded = String
+
     /// Encodes a `Value` to a TOML string.
     ///
     /// The value must be `.Obj` at the top level (TOML requires a root table).
@@ -97,4 +100,19 @@ public struct Toml: Format {
 public func toToml[T](value: T) -> String throws SerializeError where T: Serialize {
     let v = try value.toValue();
     emitToml(v)
+}
+
+/// Parses TOML text and deserializes it as `T`.
+///
+/// Combines `parseToml` and `T.fromValue` in a single call. Type errors
+/// carry the path to the bad field.
+///
+/// # Examples
+///
+/// ```
+/// let manifest: Manifest = try fromToml(File.readText("flock.toml").unwrap());
+/// ```
+public func fromToml[T](source: String) -> T throws DeserializeError where T: Deserialize {
+    let v = try Toml.decode(source);
+    T.fromValue(v)
 }

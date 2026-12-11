@@ -24,25 +24,49 @@ The core intermediate representation:
 
 ```kestrel
 // Value is an enum with these cases:
-// .Null, .Boolean(Bool), .Int(Int64), .Float(Float64),
-// .Str(String), .Arr(Array[Value]), .Obj(Array[(String, Value)])
+// .Null, .Boolean(Bool), .Int(Int64), .UInt(UInt64), .Float(Float64),
+// .Str(String), .Bytes([UInt8]), .Arr([Value]), .Obj(Object)
 ```
+
+- `Object` is an insertion-ordered map, so a decode/encode round trip keeps
+  keys in the order they were written. Build one with a dictionary literal:
+  `let obj: Object = ["name": Value.Str("quill")]`.
+- An integer is `.Int` whenever it fits in `Int64`; `.UInt` only holds values
+  above `Int64.maxValue`. `Value.integer(n)` picks the right case for a `UInt64`.
+- `.Bytes` is native in binary formats. Text formats write it as an array of
+  integers, which decodes back into `[UInt8]`.
 
 ## Serialize Protocol
 
 ```kestrel
 protocol Serialize {
-    func toValue() -> Result[Value, SerializeError]
+    func toValue() -> Value throws SerializeError
 }
 ```
 
-Built-in conformances: Bool, Int64, Float64, String, Optional, Array, Value.
+Built-in conformances: Bool, every signed and unsigned integer width, Float32,
+Float64, String, Optional, Array, Dictionary with String keys, Value.
 
 ## Deserialize Protocol
 
 ```kestrel
 protocol Deserialize {
-    static func fromValue(value: Value) -> Result[Self, DeserializeError]
+    static func fromValue(value: Value) -> Self throws DeserializeError
+}
+```
+
+Built-in conformances match `Serialize`. Narrow integers are range-checked.
+Errors carry the path to the bad field (`servers.1.port: ...`); the
+`extract[T](from:_:)` and `extractOptional[T](from:_:)` helpers add the key
+for you:
+
+```kestrel
+extend Server: Deserialize {
+    static func fromValue(value: Value) -> Server throws DeserializeError {
+        let host = try extract[String](from: value, "host");
+        let port = try extract[UInt16](from: value, "port");
+        Server(host: host, port: port)
+    }
 }
 ```
 
@@ -50,9 +74,10 @@ protocol Deserialize {
 
 ```kestrel
 protocol Format {
-    func encode(value: Value) -> Result[String, SerializeError]
-    func decode(source: String) -> Result[Value, DeserializeError]
-    func contentType() -> String
+    type Encoded            // String for text formats, [UInt8] for binary ones
+    static func encode(value: Value) -> Encoded throws SerializeError
+    static func decode(source: Encoded) -> Value throws DeserializeError
+    static func contentType() -> String
 }
 ```
 

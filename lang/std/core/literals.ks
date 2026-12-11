@@ -158,6 +158,14 @@ public protocol ExpressibleByDictionaryLiteral: _ExpressibleByDictionaryLiteral 
     init(dictionaryLiteral elements: LiteralSlice[(Key, Value)])
 }
 
+// Bridge: default implementation satisfies _ExpressibleByDictionaryLiteral,
+// so a type can adopt ExpressibleByDictionaryLiteral on its own.
+extend ExpressibleByDictionaryLiteral {
+    public init(consuming _dictionaryLiteralPointer: lang.ptr[(Key, Value)], consuming _dictionaryLiteralCount: lang.i64) {
+        self.init(dictionaryLiteral: LiteralSlice(pointer: _dictionaryLiteralPointer, count: _dictionaryLiteralCount))
+    }
+}
+
 // ============================================================================
 // Default literal types
 // ============================================================================
