@@ -79,11 +79,6 @@ public struct Style: ExpressibleByArrayLiteral, _ExpressibleByArrayLiteral, Clon
         self.options = Array[StyleOption]();
     }
 
-    // _ExpressibleByArrayLiteral (compiler calls this)
-    public init(consuming _arrayLiteralPointer _arrayLiteralPointer: lang.ptr[StyleOption], consuming _arrayLiteralCount _arrayLiteralCount: lang.i64) {
-        self.init(arrayLiteral: LiteralSlice(pointer: _arrayLiteralPointer, count: _arrayLiteralCount));
-    }
-
     // ExpressibleByArrayLiteral
     public init(arrayLiteral elements: LiteralSlice[StyleOption]) {
         self.options = Array[StyleOption]();

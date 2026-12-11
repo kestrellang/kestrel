@@ -467,18 +467,6 @@ extend OrderedSet[T, H]: ExpressibleByArrayLiteral where T: Hashable, H: Hasher,
     /// `ExpressibleByArrayLiteral` element type — equals `T`.
     type Element = T
 
-    /// @name Literal Bridge
-    /// Compiler-emitted bridge for `[a, b, c]` literals. Not called by
-    /// user code.
-    ///
-    /// # Safety
-    ///
-    /// The compiler guarantees `_arrayLiteralPointer` covers exactly
-    /// `_arrayLiteralCount` initialized elements of `T`.
-    public init(consuming _arrayLiteralPointer _arrayLiteralPointer: lang.ptr[T], consuming _arrayLiteralCount _arrayLiteralCount: lang.i64) {
-        self.init(arrayLiteral: LiteralSlice(pointer: _arrayLiteralPointer, count: _arrayLiteralCount))
-    }
-
     /// @name Array Literal
     /// Creates an ordered set from a literal, keeping the first
     /// occurrence of each element.
