@@ -21,7 +21,6 @@ import flock.source.(ResolvedPackage, PathSource, joinPath, flockHome)
 import flock.graph.(DepNode, buildGraph, topologicalSort)
 import flock.discover.(discoverSources, discoverBins, BinTarget)
 import flock.compiler.(invokeCompiler)
-import flock.version.(parseVersion)
 import semver.(Version, VersionReq)
 import flock.dependency.(DependencySpec)
 import flock.registry.(RegistryConfig, resolveRegistryUrl, isRegistryName)
@@ -504,12 +503,7 @@ func resolveInstallRoot(target target: String?) -> ResolvedPackage throws FlockE
             // Bare name => latest stable (.Any); `@x.y.z` => exact pin.
             var constraint = VersionReq.any;
             match verOpt {
-                .Some(v) => {
-                    match parseVersion(s: v) {
-                        .Ok(ver) => constraint = VersionReq.exactly(ver),
-                        .Err(e) => throw e
-                    }
-                },
+                .Some(v) => constraint = VersionReq.exactly(try Version.parse(v)),
                 .None => {}
             }
             let regUrl = resolveRegistryUrl(projectUrl: .None);

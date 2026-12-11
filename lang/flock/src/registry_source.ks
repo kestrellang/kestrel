@@ -8,7 +8,6 @@ module flock.registry_source
 import swoop.swoop.(Swoop)
 import quill.value.(Value)
 import flock.error.(FlockError)
-import flock.version.(parseVersion)
 import semver.(Version, VersionReq)
 import flock.dependency.(DependencySpec)
 import flock.source.(ResolvedPackage, PackageSource, joinPath)
@@ -230,7 +229,8 @@ func parseVersionList(json json: Value) -> Array[Version] throws FlockError {
                     for element in arr {
                         match element.asString() {
                             .Some(vStr) => {
-                                match parseVersion(s: vStr) {
+                                // Skip entries that aren't valid SemVer.
+                                match Version.parse(vStr) {
                                     .Ok(v) => result.append(v),
                                     .Err(_) => {}
                                 }

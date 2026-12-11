@@ -4,7 +4,6 @@ module flock.dependency
 
 import quill.value.(Value)
 import flock.error.(FlockError)
-import flock.version.(parseConstraint)
 import semver.(VersionReq)
 
 // ============================================================================
@@ -74,13 +73,8 @@ func parseSingleDep(name name: String, value value: Value) -> Dependency throws 
     // String value: version constraint (e.g. "^1.0.0")
     match value.asString() {
         .Some(versionStr) => {
-            match parseConstraint(s: versionStr) {
-                .Ok(constraint) => return .Ok(Dependency(
-                    name: name,
-                    spec: DependencySpec.Registry(constraint)
-                )),
-                .Err(e) => throw e
-            }
+            let constraint = try VersionReq.parse(versionStr);
+            return .Ok(Dependency(name: name, spec: DependencySpec.Registry(constraint)))
         },
         .None => {}
     }
@@ -106,13 +100,8 @@ func parseSingleDep(name name: String, value value: Value) -> Dependency throws 
         .Some(versionVal) => {
             match versionVal.asString() {
                 .Some(versionStr) => {
-                    match parseConstraint(s: versionStr) {
-                        .Ok(constraint) => return .Ok(Dependency(
-                            name: name,
-                            spec: DependencySpec.Registry(constraint)
-                        )),
-                        .Err(e) => throw e
-                    }
+                    let constraint = try VersionReq.parse(versionStr);
+                    return .Ok(Dependency(name: name, spec: DependencySpec.Registry(constraint)))
                 },
                 .None => throw FlockError.ManifestParse(
                     "dependency '" + name + "' version must be a string"

@@ -21,7 +21,6 @@ module flock.lock
 import quill.value.(Value)
 import quill.toml.parser.(parseToml)
 import flock.error.(FlockError)
-import flock.version.(parseVersion)
 import semver.(Version)
 import flock.source.(joinPath)
 
@@ -143,12 +142,7 @@ func parseLockEntry(val val: Value) -> LockEntry throws FlockError {
     match val.value(for: "version") {
         .Some(v) => {
             match v.asString() {
-                .Some(s) => {
-                    match parseVersion(s: s) {
-                        .Ok(ver) => version = ver,
-                        .Err(e) => throw e
-                    }
-                },
+                .Some(s) => version = try Version.parse(s),
                 .None => throw FlockError.ManifestParse("lock entry: version is not a string")
             }
         },
