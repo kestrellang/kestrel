@@ -4,11 +4,11 @@
 
 module jessup.config
 
-import clutch.shell.(runShell)
 
 import quill.value.(Value)
 import quill.toml.parser.(parseToml)
 import jessup.error.(JessupError)
+import jessup.files.(createDirectory)
 
 // ============================================================================
 // PATHS
@@ -120,12 +120,7 @@ public func writeConfig(config config: JessupConfig) -> () throws JessupError {
             // Ensure jessup home exists
             match jessupHome() {
                 .Err(e) => throw e,
-                .Ok(home) => {
-                    var mkdirCmd = String();
-                    mkdirCmd.append("mkdir -p ");
-                    mkdirCmd.append(home);
-                     runShell(mkdirCmd);
-                }
+                .Ok(home) => try createDirectory(home)
             }
 
             var content = String();
@@ -154,17 +149,8 @@ public func ensureDirectories() -> () throws JessupError {
     match jessupHome() {
         .Err(e) => throw e,
         .Ok(home) => {
-            var mkBinCmd = String();
-            mkBinCmd.append("mkdir -p ");
-            mkBinCmd.append(home);
-            mkBinCmd.append("/bin");
-             runShell(mkBinCmd);
-            var mkTcCmd = String();
-            mkTcCmd.append("mkdir -p ");
-            mkTcCmd.append(home);
-            mkTcCmd.append("/toolchains");
-             runShell(mkTcCmd);
-            .Ok(())
+            try createDirectory("\(home)/bin");
+            createDirectory("\(home)/toolchains")
         }
     }
 }

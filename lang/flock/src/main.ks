@@ -219,8 +219,10 @@ func handleInit(lib lib: Bool) -> lang.i32 {
     // Create src/ directory
     let srcDir = joinPath(base: cwd, rel: "src");
     if not Path(srcDir).isDirectory() {
-        var mkdirCmd = String(); mkdirCmd.append("mkdir -p "); mkdirCmd.append(srcDir.clone());
-         runShell(mkdirCmd);
+        if let .Err(e) = Directory.createAll(Path(srcDir)) {
+             eprintln("cannot create src/: \(e)");
+            return 1
+        }
          println("Created src/");
     }
 
@@ -394,10 +396,8 @@ func handlePublish() -> lang.i32 {
     }
 
     // Clean up
-    var rmCmd = String(); rmCmd.append("rm -f "); rmCmd.append(archivePath);
-     runShell(rmCmd);
-    var rmDocsCmd = String(); rmDocsCmd.append("rm -rf "); rmDocsCmd.append(docsDir);
-     runShell(rmDocsCmd);
+    let _ = File.remove(Path(archivePath));
+    let _ = Directory.removeAll(Path(docsDir));
     0
 }
 
@@ -407,8 +407,10 @@ func handleUpdate() -> lang.i32 {
 
     // Delete existing lock file to force re-resolution
     if Path(lockPath).exists() {
-        var rmCmd = String(); rmCmd.append("rm "); rmCmd.append(lockPath);
-         runShell(rmCmd);
+        if let .Err(e) = File.remove(Path(lockPath)) {
+             eprintln("cannot remove flock.lock: \(e)");
+            return 1
+        }
          println("Removed flock.lock");
     }
 
