@@ -14,6 +14,8 @@ use kestrel_hir::res::LocalId;
 use crate::ctx::InferCtx;
 use crate::error::InferError;
 use crate::ty::{LiteralKind, TyKind, TySlot, TyVar};
+use kestrel_ast_builder::TypeParams;
+use kestrel_hir::ty::HirTy;
 
 /// Result of type inference for a single body.
 #[derive(Clone, Debug)]
@@ -665,10 +667,11 @@ fn describe_tykind(ctx: &InferCtx<'_>, kind: &TyKind) -> String {
                         .unwrap_or_else(|| "?".into());
                     format!("{}({:?})", kind, entity)
                 });
-            if args.is_empty() {
+            let shown = &args[..written_arg_count(ctx, *entity, args)];
+            if shown.is_empty() {
                 name
             } else {
-                let arg_strs: Vec<_> = args.iter().map(|&tv| describe_tyvar(ctx, tv)).collect();
+                let arg_strs: Vec<_> = shown.iter().map(|&tv| describe_tyvar(ctx, tv)).collect();
                 format!("{}[{}]", name, arg_strs.join(", "))
             }
         },
@@ -750,6 +753,65 @@ fn describe_tykind(ctx: &InferCtx<'_>, kind: &TyKind) -> String {
         // an error mentioning it may be the only one (bidi design §10, P0c).
         TyKind::Error => "_".into(),
     }
+}
+
+/// How many of `entity`'s `args` a diagnostic shows: trailing args equal to
+/// their param's declared default are left off, the way the user writes the
+/// type (`String`, not `String[SystemAllocator]`). Defaults are trailing, so
+/// trimming stops at the first arg that differs from its default.
+fn written_arg_count(ctx: &InferCtx<'_>, entity: Entity, args: &[TyVar]) -> usize {
+    let Some(params) = ctx.query_ctx.get::<TypeParams>(entity) else {
+        return args.len();
+    };
+    let mut count = args.len();
+    while count > 0 {
+        let Some(&param) = params.0.get(count - 1) else {
+            break;
+        };
+        let default = ctx.query_ctx.query(kestrel_hir_lower::LowerTypeAnnotation {
+            entity: param,
+            root: ctx.root,
+        });
+        if !default.is_some_and(|d| tyvar_is_hir_ty(ctx, args[count - 1], &d)) {
+            break;
+        }
+        count -= 1;
+    }
+    count
+}
+
+/// Whether `tv` resolved to exactly the nominal type `hir` names. Only
+/// concrete struct/enum defaults compare; anything else (a default naming an
+/// earlier param, a function type) is conservatively "not equal".
+fn tyvar_is_hir_ty(ctx: &InferCtx<'_>, tv: TyVar, hir: &HirTy) -> bool {
+    let TySlot::Resolved(kind) = ctx.slot(ctx.resolve(tv)) else {
+        return false;
+    };
+    let ((
+        TyKind::Struct { entity, args },
+        HirTy::Struct {
+            entity: he,
+            args: hargs,
+            ..
+        },
+    )
+    | (
+        TyKind::Enum { entity, args },
+        HirTy::Enum {
+            entity: he,
+            args: hargs,
+            ..
+        },
+    )) = (kind, hir)
+    else {
+        return false;
+    };
+    entity == he
+        && args.len() == hargs.len()
+        && args
+            .iter()
+            .zip(hargs)
+            .all(|(&a, h)| tyvar_is_hir_ty(ctx, a, h))
 }
 
 /// A box over a raw existential prints the way it is written: `any P` for
