@@ -26,6 +26,7 @@ import flock.dependency.(DependencySpec)
 import flock.registry.(RegistryConfig, resolveRegistryUrl, isRegistryName)
 import flock.registry_source.(RegistrySource)
 import flock.lock.(LockFile, LockEntry, parseLockFile, generateLockFile)
+import flock.cache.(createArchive)
 
 // ============================================================================
 // ENTRY POINT
@@ -354,11 +355,12 @@ func handlePublish() -> lang.i32 {
 
     // Create archive
     var archivePath = String(); archivePath.append("/tmp/flock-publish-"); archivePath.append(name); archivePath.append("-"); archivePath.append(version); archivePath.append(".tar.gz");
-    var tarCmd = String(); tarCmd.append("tar czf "); tarCmd.append(archivePath); tarCmd.append(" -C "); tarCmd.append(quoteArg(cwd)); tarCmd.append(" .");
-    let tarExit = runShell(tarCmd);
-    if tarExit != 0 {
-         eprintln("failed to create archive");
-        return 1
+    match createArchive(sourceDir: cwd, archivePath: archivePath) {
+        .Ok(_) => {},
+        .Err(e) => {
+            eprintln("failed to create archive: \(e.description())");
+            return 1
+        }
     }
 
     // Generate docs (best-effort — publish continues without docs)

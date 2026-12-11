@@ -65,6 +65,26 @@ struct AuthMiddleware: Middleware[AppCtx] {
 `AuthCtx` can only be registered behind the middleware that produces one.
 Middleware is stored once and borrowed; it need not be `Cloneable`.
 
+## Compression
+
+Request bodies sent with `Content-Encoding: gzip` or `deflate` are decoded
+before routing, up to 64 MiB decoded. An encoding perch can't decode gets
+415.
+
+Response compression is opt-in:
+
+```kestrel
+let app = App(ctx).compressingResponses();                          // gzip or deflate, 1 KB and up
+let app = App(ctx).compressingResponses(ResponseCompression(minimumSize: 512));
+```
+
+It compresses text responses (`text/*`, JSON, JavaScript, XML, SVG) for
+clients whose `Accept-Encoding` allows it. It skips responses that already
+have a `Content-Encoding` or say `Cache-Control: no-transform`, and it adds
+`Vary: Accept-Encoding`. It's off by default because it costs CPU on every
+response. Also, compressing a page that mixes a secret with text an
+attacker controls can leak the secret through the response size (BREACH).
+
 ## Sharing
 
 `App` and `Group` are handles onto one route table: registering through a
@@ -75,7 +95,9 @@ handles; they never change the one they're called on.
 
 `app.respond(to: Request(.Get, url: "/notes/1", headers: h, body: ""))`
 runs a request through routing, middleware, and the handler without a
-socket. `tests/run.sh` builds and runs `tests/checks.ks`.
+socket. `tests/run.sh` builds and runs `tests/checks.ks` and
+`tests/compression.ks`. When `curl` is available, it also serves the
+compressed app and fetches it with `curl --compressed`.
 
 ## Notes
 

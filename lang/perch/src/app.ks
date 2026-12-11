@@ -208,6 +208,8 @@ public struct Group[Ctx]: Cloneable {
 /// ```
 public struct App[Ctx]: Cloneable {
     var root: Group[Ctx]
+    /// Set by `compressingResponses`; off by default.
+    var compression: Optional[ResponseCompression]
 
     /// Creates an app with no routes whose handlers start from `context`.
     public init(context: Ctx) where Ctx: Cloneable {
@@ -217,19 +219,31 @@ public struct App[Ctx]: Cloneable {
             table: RcBox(RouteTable(routes: [])),
             prefix: String(),
             resolve: resolve
-        )
+        );
+        self.compression = .None
     }
 
-    init(wrapping root: Group[Ctx]) {
-        self.root = root
+    init(wrapping root: Group[Ctx], compression compression: Optional[ResponseCompression]) {
+        self.root = root;
+        self.compression = compression
     }
 
-    public func clone() -> App[Ctx] = App[Ctx](wrapping: self.root.clone())
+    public func clone() -> App[Ctx] = App[Ctx](wrapping: self.root.clone(), compression: self.compression.clone())
 
     /// The app with `middleware` in front of every route registered on the
     /// result afterwards.
     public func using[M](middleware: M) -> App[M.Output] where M: Middleware[Ctx] =
-        App[M.Output](wrapping: self.root.using(middleware))
+        App[M.Output](wrapping: self.root.using(middleware), compression: self.compression.clone())
+
+    /// The app with gzip or deflate compression for text responses, on
+    /// every route. Off unless called; see `ResponseCompression` for which
+    /// responses qualify and why it's opt-in.
+    ///
+    /// ```
+    /// let app = App(ctx).compressingResponses();
+    /// ```
+    public func compressingResponses(options: ResponseCompression = ResponseCompression()) -> App[Ctx] =
+        App[Ctx](wrapping: self.root.clone(), compression: .Some(options))
 
     /// A route group at `prefix` with the app's context.
     public func group(prefix: String) -> Group[Ctx] = self.root.group(prefix)
@@ -264,6 +278,9 @@ public struct App[Ctx]: Cloneable {
                         .Ok(request) => self.respond(to: request),
                         // The client went quiet: drop it without a response.
                         .Err(e) if e.kind == .WouldBlock => continue,
+                        // A Content-Encoding perch can't decode.
+                        .Err(e) if e.kind == .Unsupported =>
+                            Response(StatusCode(415), Text("Unsupported Media Type")),
                         .Err(_) => Response(StatusCode.badRequest(), Text("Bad Request"))
                     };
                     // A client that hung up mid-response is its problem, not the server's.
@@ -275,8 +292,18 @@ public struct App[Ctx]: Cloneable {
     }
 
     /// The response to one request: what `listen` sends, without a socket.
-    /// 404 when no route matches.
+    /// 404 when no route matches. Compressed when `compressingResponses`
+    /// is on.
     public func respond(to request: Request) -> Response {
+        let response = self.route(request);
+        match self.compression {
+            .Some(options) => options.apply(to: response, for: request),
+            .None => response
+        }
+    }
+
+    /// The handler's response, before compression.
+    func route(request: Request) -> Response {
         guard let .Some((route, values, named)) =
             self.root.table.value.find(request.method, request.segments) else {
             return Response.notFound()

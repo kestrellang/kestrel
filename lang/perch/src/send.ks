@@ -22,20 +22,20 @@ import std.streams.(IoError, Writable)
 ///  sendResponse(response, to: stream);
 /// ```
 func sendResponse[S](response: Response, mutating to stream: S) -> () throws IoError where S: Writable, S: not Copyable, S: not Static {
-    var resp = String(capacity: 256 + response.bodyContent.bytes.count);
+    let body = response.wireBody;
+    var resp = String(capacity: 256);
 
     resp.append("HTTP/1.1 \(response.status.code) \(response.status.text())\r\n");
 
     resp.append(response.headers.toWireFormat());
 
-    resp.append("Content-Length: \(response.bodyContent.bytes.count)\r\n");
+    resp.append("Content-Length: \(body.count)\r\n");
 
     resp.append("Connection: close");
     resp.append("\r\n");
 
     resp.append("\r\n");
 
-    resp.append(response.bodyContent);
-
-    stream.write(text: resp)
+    try stream.write(text: resp);
+    stream.writeAll(from: body.asSlice())
 }

@@ -7,6 +7,11 @@ import http.method.(HttpMethod, parseMethod)
 import http.headers.(Headers)
 import http.wire.(findHeaderEnd, parseDecimal)
 import std.streams.(IoError, Readable)
+import http.encoding.(ContentDecoders)
+
+/// The largest request body perch decodes from a Content-Encoding, so a
+/// small compressed body can't expand without bound.
+let maxDecodedRequestBody: Int64 = 1 << 26
 
 /// Reads and parses an HTTP request from a connection.
 ///
@@ -19,6 +24,11 @@ import std.streams.(IoError, Readable)
 /// - The stream returns zero bytes (client disconnected)
 /// - The header block exceeds 65536 bytes
 /// - The request line is malformed (missing method, path, or unrecognized method)
+/// - The body's Content-Encoding is corrupt or decodes past 64 MiB; an
+///   encoding perch can't decode is `Unsupported`
+///
+/// A gzip or deflate body is decoded, and the `Content-Encoding` and
+/// `Content-Length` headers that described the encoded body are removed.
 ///
 /// # Examples
 ///
@@ -66,7 +76,7 @@ public func parseHttpRequest[S](mutating stream: S) -> Request throws IoError wh
     guard let .Some(method) = parseMethod(methodSlice.toOwned()) else { throw IoError.invalidInput; }
 
     let headerLines = headerSlice.subslice(from: firstLineEnd.value + 2, to: headerSlice.bytes.count).toOwned();
-    let headers = Headers.parse(from: headerLines);
+    var headers = Headers.parse(from: headerLines);
 
     var body = String();
     if let .Some(lengthStr) = headers.value(forName: "Content-Length") {
@@ -94,6 +104,11 @@ public func parseHttpRequest[S](mutating stream: S) -> Request throws IoError wh
                 bodyBytes.append(contentsOf: bodyChunk(0..<bytesRead));
             }
 
+            if let .Some(encoding) = headers.value(forName: "Content-Encoding") {
+                bodyBytes = try ContentDecoders.standard().decode(bodyBytes.asSlice(), contentEncoding: encoding, limit: maxDecodedRequestBody);
+                headers.remove("Content-Encoding");
+                headers.remove("Content-Length");
+            }
             body = String(fromUtf8: bodyBytes.asSlice()) ?? String()
         }
     }
