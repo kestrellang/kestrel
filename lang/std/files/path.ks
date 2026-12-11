@@ -140,6 +140,32 @@ public struct Path: Equatable, Hashable, Cloneable, Formattable, ExpressibleBySt
         Path(bytes: joined)
     }
 
+    /// The rest of this path below `base`, lexically: `src/a/b.ks`
+    /// relative to `src` is `a/b.ks`. `None` unless `base` is a whole
+    /// leading run of components; an empty `base` gives the path itself, and
+    /// the path relative to itself is the empty path. The inverse of
+    /// `joined(with:)`.
+    public func relative(to base: Path) -> Optional[Path] {
+        let n = base.trimmedCount();
+        if n == 0 {
+            return .Some(self.clone())
+        }
+        if self.data.count < n or self.data(0..<n) != base.data(0..<n) {
+            return .None
+        }
+        // The prefix must end at a component boundary (`src` isn't a base
+        // of `srcx`), unless it is the root `/` itself.
+        let rootOnly = n == 1 and unsafe base.data(unchecked: 0) == slash();
+        if self.data.count > n and not rootOnly and unsafe self.data(unchecked: n) != slash() {
+            return .None
+        }
+        var start = n;
+        while start < self.data.count and unsafe self.data(unchecked: start) == slash() {
+            start = start + 1
+        }
+        .Some(Path(bytes: self.data(start..<self.data.count).toOwned()))
+    }
+
     /// `self / other` is `self.joined(with: other)`.
     public consuming func divide(consuming other: Path) -> Path {
         self.joined(with: other)

@@ -638,7 +638,7 @@ func collectBuild(root root: ResolvedPackage) -> ResolvedBuild throws FlockError
         // Discover .ks sources, then exclude this package's own bin entries so
         // a dependency's @main never leaks into the shared compile.
         let srcDir = joinPath(base: node.rootDir, rel: node.sourceDir);
-        let sources = discoverSources(rootDir: srcDir);
+        let sources = try discoverSources(rootDir: srcDir);
         var nodeEntries = [];
         match discoverBins(rootDir: node.rootDir, sourceDir: node.sourceDir, packageName: node.name, bins: node.bins) {
             .Err(e) => throw e,
