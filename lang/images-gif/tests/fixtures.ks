@@ -107,8 +107,11 @@ func main() {
                     .None => check("\(name) in \(chunk)-byte chunks decodes", false)
                 }
             }
-            // The first image alone, as the load helpers return it.
-            match Image[Rgba8].decode(data: data, formats: formats()) {
+            // The first image alone, as the load helpers return it (not
+            // turned upright, since Pillow doesn't).
+            var upright = DecodeOptions();
+            upright.applyOrientation = false;
+            match Image[Rgba8].decode(data: data, options: upright, formats: formats()) {
                 .Ok(image) => check("\(name) first frame alone", Int64(from: Crc32.checksum(image.bytes)) == expected.crcs(0)),
                 .Err(_) => check("\(name) first frame alone decodes", false)
             }

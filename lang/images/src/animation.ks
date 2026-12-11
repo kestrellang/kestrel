@@ -30,7 +30,8 @@ public struct Animation {
     public init(frames frames: Array[RawImage]) {
         var width: Int64 = 0;
         var height: Int64 = 0;
-        var loopCount: Int64 = 0;
+        // A still image plays once.
+        var loopCount: Int64 = 1;
         if frames.count > 0 {
             let first = frames(0);
             width = first.width;
