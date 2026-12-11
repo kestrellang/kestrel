@@ -237,7 +237,7 @@ public func removeCommand(names: Array[String], dev dev: Bool, offline offline: 
 }
 
 /// Re-reads the edited manifest and resolves, so flock.lock follows it.
-func relock(manifestPath: String, offline: Bool) -> () throws FlockError {
+public func relock(manifestPath: String, offline: Bool) -> () throws FlockError {
     let project = try singleProject();
     var options = ResolveOptions();
     options.offline = offline;
