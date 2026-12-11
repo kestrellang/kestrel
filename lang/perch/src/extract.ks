@@ -4,6 +4,7 @@
 module perch
 
 import quill.value.(Value)
+import quill.object.(Object)
 import quill.serialize.(Serialize)
 import quill.deserialize.(Deserialize)
 import quill.json.parser.(parseJson)
@@ -177,7 +178,7 @@ public struct Query[T] {
 
 extend Query[T]: FromRequest where T: Deserialize {
     public static func fromRequest(request: Request) -> Query[T] throws HttpError {
-        var object: Dictionary[String, Value] = [:];
+        var object = Object();
         for (key, value) in request.queryParams {
             object.insert(key.clone(), .Str(value.clone()));
         }
