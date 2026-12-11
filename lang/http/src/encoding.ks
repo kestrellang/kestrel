@@ -1,7 +1,7 @@
 /// Content-Encoding: decoding compressed bodies, and choosing an encoding
 /// from a client's Accept-Encoding.
 ///
-/// A `ContentDecoders` registry maps header tokens (`gzip`, `deflate`) to
+/// A `ContentDecoders` registry maps header tokens (`gzip`, `deflate`, `br`) to
 /// decoders. swoop uses it to decode responses and to build its
 /// Accept-Encoding header; perch uses it to decode request bodies. A codec
 /// package plugs in by conforming a type to `ContentDecoding` and adding it
@@ -11,13 +11,14 @@
 ///
 /// ```
 /// let decoders = ContentDecoders.standard();
-/// decoders.acceptEncoding();                    // "gzip, deflate"
+/// decoders.acceptEncoding();                    // "gzip, deflate, br"
 /// let body = try decoders.decode(raw, contentEncoding: "gzip", limit: 1 << 26);
 /// ```
 
 module http.encoding
 
 import std.streams.(Cursor, IoError, IoErrorKind, Readable, Transform)
+import brotli.(BrotliDecoder)
 import deflate.(GzipDecoder, ZlibDecoder, Inflater, Gzip as GzipFormat, Zlib as ZlibFormat, CompressionLevel)
 
 // ============================================================================
@@ -29,10 +30,10 @@ import deflate.(GzipDecoder, ZlibDecoder, Inflater, Gzip as GzipFormat, Zlib as 
 /// # Examples
 ///
 /// ```
-/// struct BrotliDecoding: ContentDecoding {
-///     public var token: String { "br" }
+/// struct ZstdDecoding: ContentDecoding {
+///     public var token: String { "zstd" }
 ///     public func decode(body: &Slice[UInt8], limit limit: Int64) -> Result[Array[UInt8], IoError] {
-///         decodeBody(body, with: BrotliDecoder(), limit: limit)
+///         decodeBody(body, with: ZstdDecoder(), limit: limit)
 ///     }
 /// }
 /// ```
@@ -85,6 +86,15 @@ public struct DeflateDecoding: ContentDecoding {
     }
 }
 
+/// `br`: Brotli (RFC 7932).
+public struct BrotliDecoding: ContentDecoding {
+    public init() {}
+    public var token: String { "br" }
+    public func decode(body: &Slice[UInt8], limit limit: Int64) -> Result[Array[UInt8], IoError] {
+        decodeBody(body, with: BrotliDecoder(), limit: limit)
+    }
+}
+
 /// True when `body` starts with a valid zlib header (RFC 1950 section 2.2).
 func hasZlibHeader(body: &Slice[UInt8]) -> Bool {
     if body.count < 2 { return false; }
@@ -115,15 +125,15 @@ public enum ContentEncodingError: Error {
 
 /// The Content-Encodings a client or server can decode, keyed by token.
 ///
-/// `standard()` has gzip (also as `x-gzip`) and deflate. `identity` is
+/// `standard()` has gzip (also as `x-gzip`), deflate and br. `identity` is
 /// always accepted and needs no decoder.
 public struct ContentDecoders: Cloneable {
     var decoders: Array[any ContentDecoding]
 
     /// @name Standard
-    /// gzip and deflate.
+    /// gzip, deflate and br.
     public static func standard() -> ContentDecoders {
-        ContentDecoders(decoders: [GzipDecoding(), DeflateDecoding()])
+        ContentDecoders(decoders: [GzipDecoding(), DeflateDecoding(), BrotliDecoding()])
     }
 
     /// @name None
@@ -150,7 +160,7 @@ public struct ContentDecoders: Cloneable {
     public var isEmpty: Bool { self.decoders.count == 0 }
 
     /// The Accept-Encoding header value: every token, in registration order
-    /// (`"gzip, deflate"`).
+    /// (`"gzip, deflate, br"`).
     public func acceptEncoding() -> String {
         var value = String();
         for d in self.decoders {

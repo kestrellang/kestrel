@@ -18,14 +18,17 @@ cleanup() {
 }
 trap cleanup EXIT
 
-sources=$(find "$pkg/src" "$pkg/../http/src" "$pkg/../deflate/src" "$pkg/../quill/src" "$pkg/../quill-json/src" -name '*.ks')
+sources=$(find "$pkg/src" "$pkg/../http/src" "$pkg/../deflate/src" "$pkg/../brotli/src" "$pkg/../quill/src" "$pkg/../quill-json/src" -name '*.ks')
 "$kestrel" build "$here/encoding.ks" $sources -l ssl -l crypto -o "$out/encoding"
 
 python3 "$here/gzip_server.py" > "$out/port" &
 server=$!
 while [ ! -s "$out/port" ]; do sleep 0.1; done
 
-"$out/encoding" "$(cat "$out/port")" > "$out/encoding.log"
+# The Brotli pages need python's brotli module.
+br=""
+if python3 -c 'import brotli' 2> /dev/null; then br=br; else echo "brotli pages skipped (no python3 brotli module)"; fi
+"$out/encoding" "$(cat "$out/port")" $br > "$out/encoding.log"
 pass=$(grep -c '^PASS' "$out/encoding.log" || true)
 fail=$(grep -c 'FAIL' "$out/encoding.log" || true)
 echo "encoding: $pass passed, $fail failed"

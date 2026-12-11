@@ -12,7 +12,7 @@ kestrel="${1:-$repo/target/release/kestrel}"
 out="$(mktemp -d "${TMPDIR:-/tmp}/kestrel-http-tests.XXXXXX")"
 trap 'rm -rf "$out"' EXIT
 
-sources=$(find "$pkg/src" "$pkg/../deflate/src" -name '*.ks')
+sources=$(find "$pkg/src" "$pkg/../deflate/src" "$pkg/../brotli/src" -name '*.ks')
 failed=0
 for test in encoding; do
     "$kestrel" build "$here/$test.ks" $sources -o "$out/$test"

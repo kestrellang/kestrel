@@ -52,7 +52,7 @@ fi
 # is compiled — globbing instead of listing individual files means renamed or
 # added sources are picked up automatically (the old hand-maintained list drifted
 # out of sync, e.g. swoop's body.ks -> content.ks).
-DEP_PACKAGES="semver quill quill-toml quill-json clutch deflate tar http swoop"
+DEP_PACKAGES="semver quill quill-toml quill-json clutch deflate brotli tar http swoop"
 
 SOURCES=()
 for pkg in $DEP_PACKAGES; do

@@ -1,13 +1,20 @@
 """Serves one page in several Content-Encodings for swoop's tests.
 
-GET /plain, /gzip, /deflate, /raw-deflate, /stacked, /corrupt and /br send
-the same page (text.txt contents) encoded that way. /echo-accept returns the
-request's Accept-Encoding header. Prints the port, then serves until killed.
+GET /plain, /gzip, /deflate, /raw-deflate, /stacked, /corrupt, /br and
+/corrupt-br send the same page encoded that way; /unknown claims an
+encoding nobody decodes. /echo-accept returns the request's Accept-Encoding
+header. The /br pages need python's `brotli` module. Prints the port, then
+serves until killed.
 """
 import gzip
 import http.server
 import sys
 import zlib
+
+try:
+    import brotli
+except ImportError:
+    brotli = None
 
 PAGE = "".join("line %d of a gzip-served page\n" % i for i in range(2000)).encode()
 
@@ -32,8 +39,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             packed = bytearray(gzip.compress(PAGE))
             packed[-6] ^= 0xFF
             body, encoding = bytes(packed), "gzip"
-        elif self.path == "/br":
+        elif self.path == "/br" and brotli:
+            body, encoding = brotli.compress(PAGE), "br"
+        elif self.path == "/corrupt-br" and brotli:
             body, encoding = b"not really brotli", "br"
+        elif self.path == "/unknown":
+            body, encoding = PAGE, "compress"
         elif self.path == "/echo-accept":
             body = (self.headers.get("Accept-Encoding") or "<none>").encode()
         self.send_response(200)

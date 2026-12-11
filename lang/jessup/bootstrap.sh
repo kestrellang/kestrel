@@ -46,7 +46,7 @@ fi
 # Every `.ks` under each package's `src/` is compiled, so renamed or added
 # sources are picked up (the old hand-written list drifted: swoop's body.ks
 # was renamed content.ks and this script stopped building).
-DEP_PACKAGES="quill quill-toml quill-json clutch deflate http swoop"
+DEP_PACKAGES="quill quill-toml quill-json clutch deflate brotli http swoop"
 
 SOURCES=()
 for pkg in $DEP_PACKAGES; do

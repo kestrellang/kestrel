@@ -18,7 +18,7 @@
 /// let user  = try api.post("/users", JsonBody(payload));
 /// ```
 ///
-/// Responses are decompressed: Swoop sends `Accept-Encoding: gzip, deflate`
+/// Responses are decompressed: Swoop sends `Accept-Encoding: gzip, deflate, br`
 /// and decodes the body, removing `Content-Encoding` and `Content-Length`
 /// from the response headers. `.contentDecoders(ContentDecoders.none())`
 /// turns that off.

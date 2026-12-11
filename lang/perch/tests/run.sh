@@ -14,7 +14,7 @@ tests="${*:-checks compression}"
 out="$(mktemp -d "${TMPDIR:-/tmp}/kestrel-perch-tests.XXXXXX")"
 trap 'rm -rf "$out"' EXIT
 
-sources=$(find "$pkg/src" "$pkg/../http/src" "$pkg/../deflate/src" "$pkg/../quill/src" "$pkg/../quill-json/src" -name '*.ks')
+sources=$(find "$pkg/src" "$pkg/../http/src" "$pkg/../deflate/src" "$pkg/../brotli/src" "$pkg/../quill/src" "$pkg/../quill-json/src" -name '*.ks')
 failed=0
 for test in $tests; do
     "$kestrel" build "$here/$test.ks" $sources -o "$out/$test"

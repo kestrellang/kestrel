@@ -1,5 +1,6 @@
 // swoop Content-Encoding checks against tests/gzip_server.py, whose port
-// is the first argument. Prints one PASS/FAIL line per check.
+// is the first argument. A second argument `br` adds the Brotli pages.
+// Prints one PASS/FAIL line per check.
 
 module swoop.tests
 
@@ -23,7 +24,10 @@ func main() {
     let client = Swoop(baseUrl: base);
     let expected = page();
 
-    for path in ["/plain", "/gzip", "/deflate", "/raw-deflate", "/stacked"] {
+    let withBrotli = args.count > 2 and args(2) == "br";
+    var paths = ["/plain", "/gzip", "/deflate", "/raw-deflate", "/stacked"];
+    if withBrotli { paths.append("/br"); }
+    for path in paths {
         match client.fetch(path) {
             .Ok(res) => {
                 check("\(path) body", res.body == expected);
@@ -34,7 +38,7 @@ func main() {
     }
 
     match client.fetch("/echo-accept") {
-        .Ok(res) => check("sends Accept-Encoding", res.body == "gzip, deflate"),
+        .Ok(res) => check("sends Accept-Encoding", res.body == "gzip, deflate, br"),
         .Err(e) => check("sends Accept-Encoding (\(e))", false)
     }
     match client.header("Accept-Encoding", "identity").fetch("/echo-accept") {
@@ -56,7 +60,13 @@ func main() {
         .Ok(_) => check("corrupt body fails", false),
         .Err(e) => check("corrupt body fails", e.description().contains("checksum mismatch"))
     }
-    match client.fetch("/br") {
+    if withBrotli {
+        match client.fetch("/corrupt-br") {
+            .Ok(_) => check("corrupt br fails", false),
+            .Err(e) => check("corrupt br fails", e.description().contains("brotli"))
+        }
+    }
+    match client.fetch("/unknown") {
         .Ok(_) => check("unknown encoding fails", false),
         .Err(e) => check("unknown encoding fails", e.description().contains("unsupported content encoding"))
     }

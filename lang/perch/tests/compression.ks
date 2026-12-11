@@ -126,7 +126,9 @@ func main() -> Int64 {
             .Err(e) => check("\(name) request body decoded (\(e))", false)
         }
     }
-    var unsupported = Cursor(bytes: rawRequest(bytes("abc"), "br"));
+    var corruptBrotli = Cursor(bytes: rawRequest(bytes("abc"), "br"));
+    check("corrupt br request", match parseHttpRequest(corruptBrotli) { .Ok(_) => false, .Err(_) => true });
+    var unsupported = Cursor(bytes: rawRequest(bytes("abc"), "compress"));
     check("unsupported request encoding", match parseHttpRequest(unsupported) { .Ok(_) => false, .Err(e) => e.kind == .Unsupported });
     var corrupt = Cursor(bytes: rawRequest(bytes("not gzip at all"), "gzip"));
     check("corrupt request body", match parseHttpRequest(corrupt) { .Ok(_) => false, .Err(e) => e.kind == .InvalidData });
