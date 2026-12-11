@@ -117,6 +117,12 @@ impl OssaBodyCtx<'_, '_> {
             .as_ref()
             .map(|t| t.callable_ref_args.clone())
             .unwrap_or_default();
+        let passthrough = self
+            .typed
+            .as_ref()
+            .map(|t| t.callable_ref_passthrough.clone())
+            .unwrap_or_default();
+        let mut lent_refs = Vec::new();
         let mut elem_tys = Vec::with_capacity(args.len());
         let mut elems = Vec::with_capacity(args.len());
         let mut lent = Vec::new();
@@ -129,8 +135,21 @@ impl OssaBodyCtx<'_, '_> {
                 elems.push(borrow);
                 continue;
             }
-            elem_tys.push(ty);
             let v = self.lower_expr(a.value);
+            // A reference argument (`elem` bound from an `Optional[&T]`)
+            // fills a `&T` slot as is: decaying it would hand the body a
+            // value where it reads through a pointer.
+            if passthrough.contains(&a.value)
+                && let Some(mutating) = self.expr_ref_mutability(a.value)
+            {
+                elem_tys.push(self.ctx.module.ty_arena.ref_ty(ty, mutating));
+                if !self.ref_binding_vals.contains_key(&v) && self.ref_results.contains(&v) {
+                    lent_refs.push(v);
+                }
+                elems.push(v);
+                continue;
+            }
+            elem_tys.push(ty);
             elems.push(self.decay_if_ref(v));
         }
         let tuple_ty = self.ctx.module.ty_arena.tuple(elem_tys);
@@ -157,6 +176,7 @@ impl OssaBodyCtx<'_, '_> {
                 self.emit_release_consumed_box(box_val, borrow);
             }
             self.end_lent_args(&lent);
+            self.end_lent_refs(&lent_refs);
             self.drain_writebacks(wb_mark);
             return result;
         }
@@ -168,6 +188,7 @@ impl OssaBodyCtx<'_, '_> {
         };
         let result = self.emit_call_for_expr(expr_id, callee, call_args, result_ty);
         self.end_lent_args(&lent);
+        self.end_lent_refs(&lent_refs);
         self.drain_writebacks(wb_mark);
         result
     }
@@ -197,6 +218,14 @@ impl OssaBodyCtx<'_, '_> {
     fn end_lent_args(&mut self, lent: &[ValueId]) {
         for &borrow in lent {
             self.emit_end_borrow(borrow);
+        }
+    }
+
+    /// End the expression refs a calling-protocol call passed through its
+    /// `Args` tuple as is: the call was their one use.
+    fn end_lent_refs(&mut self, refs: &[ValueId]) {
+        for &r in refs {
+            self.end_ref_if_single_use(r);
         }
     }
 

@@ -319,7 +319,10 @@ pub(super) fn solve_callable_arg(
     };
     match ctx.slot(ctx.resolve(arg)) {
         // Already a reference (`let r = &p; f(r)`): it fills the slot as is.
-        TySlot::Resolved(TyKind::Ref { .. }) => solve_coerce(ctx, arg, elem, expr, span),
+        TySlot::Resolved(TyKind::Ref { .. }) => {
+            ctx.callable_ref_passthrough.insert(expr);
+            solve_coerce(ctx, arg, elem, expr, span)
+        },
         TySlot::Resolved(_) | TySlot::Unresolved { literal: Some(_) } => {
             kestrel_debug::ktrace!(
                 "infer",

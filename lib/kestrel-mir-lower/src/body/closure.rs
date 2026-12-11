@@ -425,9 +425,19 @@ impl OssaBodyCtx<'_, '_> {
             let elems: Vec<ValueId> = if args_conv == ParamConvention::Consuming {
                 self.emit_destructure_tuple(args_val, &elem_tys)
             } else {
-                (0..elem_tys.len())
+                let elems: Vec<ValueId> = (0..elem_tys.len())
                     .map(|i| self.emit_tuple_extract(args_val, i as u32, elem_tys[i]))
-                    .collect()
+                    .collect();
+                // A borrowed `Args` tuple outlives the body, so a `&T`
+                // element is a parameter-scoped borrow, like a function's
+                // borrowed param: not an expression ref that must end before
+                // the next merge (E497).
+                for &e in &elems {
+                    if self.ref_results.remove(&e) {
+                        self.untrack_borrow(e);
+                    }
+                }
+                elems
             };
             // A by-value parameter is its element; a borrowed / `mutating`
             // one is the element's address, bound as a place like a view

@@ -942,6 +942,16 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
         self.ctx.module.ty_arena.error()
     }
 
+    /// `Some(mutating)` when inference typed `expr_id` as a reference
+    /// (`&T` / `&mutating T`). [`Self::resolve_expr_type`] peels the ref,
+    /// since MIR carries a borrow as a `@guaranteed` pointee value.
+    pub(crate) fn expr_ref_mutability(&self, expr_id: HirExprId) -> Option<bool> {
+        match self.typed.as_ref()?.expr_types.get(&expr_id)? {
+            kestrel_type_infer::result::ResolvedTy::Ref { mutating, .. } => Some(*mutating),
+            _ => None,
+        }
+    }
+
     /// Lower an implicit condition value to the raw `lang.i1` that a `branch`
     /// terminator (and both backends) actually read.
     ///
@@ -2066,7 +2076,7 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
         }
     }
 
-    fn untrack_borrow(&mut self, value: ValueId) {
+    pub(crate) fn untrack_borrow(&mut self, value: ValueId) {
         for scope in self.scope_stack.iter_mut().rev() {
             if let Some(pos) = scope
                 .entries
@@ -4085,6 +4095,11 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
                         self.emit_binding_across_merge_error(v, local);
                     }
                 } else if self.ref_results.contains(&v) {
+                    kestrel_debug::ktrace!(
+                        "xblock",
+                        "E497 expression ref: v={v:?} def={:?} kind={kind:?}",
+                        self.body.value(v)
+                    );
                     self.emit_ref_across_merge_error(v);
                 }
             }
