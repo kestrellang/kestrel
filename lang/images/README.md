@@ -1,6 +1,6 @@
 # Images
 
-Image decoding, encoding and processing for Kestrel, in pure Kestrel. PNG, QOI and BMP are built in; other packages add formats (JPEG, GIF, WebP) through a registry.
+Image decoding, encoding and processing for Kestrel, in pure Kestrel. PNG, QOI and BMP are built in; other packages add formats ([JPEG](../images-jpeg), GIF, WebP) through a registry.
 
 ## Installation
 
@@ -68,7 +68,7 @@ let image = try Image[Rgba8].load(path: "cat.webp", formats: formats);
 - **Orientation:** EXIF orientation is read and recorded on `RawImage`; `Image[P]` helpers apply it.
 - **Safety:** `DecodeOptions.maxPixels` (default 100 million) and `maxMetadataBytes` guard against decompression bombs.
 
-Not yet: JPEG, GIF, WebP and TIFF (separate packages), APNG frames, planar YCbCr conversion, a streaming encoder, dithering.
+JPEG decoding is in [`images-jpeg`](../images-jpeg). Not yet: GIF, WebP and TIFF (separate packages), APNG frames, planar YCbCr conversion, a streaming encoder, dithering.
 
 ## Performance
 
