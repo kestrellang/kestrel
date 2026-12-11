@@ -91,103 +91,22 @@ pub fn run_thunk_pass(module: &mut MirModule, next_entity: &mut u32) {
         let thunk_name = format!("{target_name}.thunk");
         module.register_name(thunk_entity, &thunk_name);
 
-        let unit_ty = module.ty_arena.unit();
-        let env_ty = module.ty_arena.pointer(unit_ty);
-
         // Type args for forwarding to the original
         let forward_type_args: Vec<TyId> = type_params
             .iter()
             .map(|tp| module.ty_arena.intern(MirTy::TypeParam(tp.entity)))
             .collect();
+        let callee = Callee::direct_with_args(*target, forward_type_args, None);
+        let real_params: Vec<(String, TyId, ParamConvention)> = target_params
+            .iter()
+            .map(|p| (p.name.clone(), p.ty, p.convention))
+            .collect();
 
         let mut thunk_def = FunctionDef::new(thunk_entity, &thunk_name, ret_ty);
         thunk_def.type_params = type_params;
         thunk_def.kind = FunctionKind::Thunk { original: *target };
-
-        let mut body = OssaBody::new();
-        let entry = body.alloc_block();
-        body.entry = entry;
-
-        // Env parameter — @owned (pointer)
-        let env_val = body.alloc_value(ValueDef::owned(env_ty));
-        body.block_mut(entry).params.push(BlockParam {
-            value: env_val,
-            ty: env_ty,
-            ownership: Ownership::Owned,
-        });
-        thunk_def
-            .params
-            .push(ParamDef::env("_env", env_val, env_ty));
-        body.param_count += 1;
-
-        // Build forward args
-        let mut forward_args: Vec<CallArg> = Vec::new();
-        if needs_env {
-            forward_args.push(CallArg {
-                value: env_val,
-                convention: ParamConvention::Consuming,
-            });
-        }
-
-        for param in &target_params {
-            if param.convention == ParamConvention::MutBorrow {
-                // By-reference (`mutating`) param: the thunk receives it as a
-                // @guaranteed mutable borrow (ByRef address) and forwards it
-                // unchanged, so writes in the target reach the caller's place.
-                let val = body.alloc_value(ValueDef {
-                    ty: param.ty,
-                    ownership: Ownership::Guaranteed,
-                    borrow_source: None,
-                    root: RootProvenance::derived(),
-                    span: None,
-                });
-                body.block_mut(entry).params.push(BlockParam {
-                    value: val,
-                    ty: param.ty,
-                    ownership: Ownership::Guaranteed,
-                });
-                thunk_def.params.push(ParamDef::new(
-                    &param.name,
-                    val,
-                    param.ty,
-                    ParamConvention::MutBorrow,
-                ));
-                body.param_count += 1;
-                forward_args.push(CallArg {
-                    value: val,
-                    convention: ParamConvention::MutBorrow,
-                });
-                continue;
-            }
-
-            let val = body.alloc_value(ValueDef {
-                ty: param.ty,
-                ownership: Ownership::Owned,
-                borrow_source: None,
-                root: RootProvenance::derived(),
-                span: None,
-            });
-            body.block_mut(entry).params.push(BlockParam {
-                value: val,
-                ty: param.ty,
-                ownership: Ownership::Owned,
-            });
-            thunk_def.params.push(ParamDef::new(
-                &param.name,
-                val,
-                param.ty,
-                ParamConvention::Consuming,
-            ));
-            body.param_count += 1;
-
-            // The thunk receives params as Consuming (by-value for scalars).
-            // Forward args must also be Consuming so compile_resolved_call
-            // spills scalars to stack when the target expects ByRef (Borrow).
-            forward_args.push(CallArg {
-                value: val,
-                convention: ParamConvention::Consuming,
-            });
-        }
+        let (params, body) = build_thunk_body(module, ret_ty, needs_env, &real_params, callee);
+        thunk_def.params = params;
 
         // Fail-loud backstop. The forwarded arg list is built positionally from
         // the target's own params, so it must match it exactly in count, and in
@@ -196,34 +115,34 @@ pub fn run_thunk_pass(module: &mut MirModule, next_entity: &mut u32) {
         // (the env pointer was pushed and the same param was filtered out), and
         // only the types disagreed.
         //
-        // Index 0 under `needs_env` is the one position where the two types
-        // legitimately differ, and comparing `TyId`s there was a regression that
-        // panicked on every stdlib program in a debug compiler. The thunk's env
-        // param is deliberately TYPE-ERASED — `Pointer[()]` — because the thunk
-        // is what an indirect closure call lands on and its signature must be
-        // uniform across every closure; the target closure declares the concrete
-        // env it wants (`Pointer[<synthesized env struct>]`, or the box binding's
-        // raw pointer for a boxed closure — see mir-lower `closure.rs` `env_ty`
-        // and `closure_box.rs::unwrap_handle_to_pointer`, both of which always
-        // bottom out in `MirTy::Pointer`). Two different pointees, one machine
-        // word; codegen reinterprets. So the strongest check that is still
-        // correct at index 0 is "the target's env param is pointer-shaped".
+        // The thunk's own params are `[_env, real...]`; it forwards `_env` only
+        // when the target takes one, so the forwarded list is the thunk's
+        // params minus `_env` when `!needs_env`.
         //
-        // That is still enough to catch G3: its repro was `combine(env: Int, ...)`
-        // mistaken for a closure, and `Int` is not a pointer, so this fires. What
-        // it cannot distinguish is a wrong-slot forward into a param that is
-        // itself a pointer — the arity check plus the kind-derived `needs_env`
-        // (rather than the old name sniff) covers that shape.
+        // Index 0 under `needs_env` is the one position where the two types
+        // legitimately differ: the thunk's env param is deliberately
+        // TYPE-ERASED — `Pointer[()]` — because the thunk is what an indirect
+        // closure call lands on and its signature must be uniform across every
+        // closure; the target closure declares the concrete env it wants (see
+        // mir-lower `closure.rs` `env_ty`), always a `MirTy::Pointer`. So the
+        // strongest correct check at index 0 is "the target's env param is
+        // pointer-shaped". That still catches G3 (`combine(env: Int, ...)`
+        // mistaken for a closure: `Int` is not a pointer).
         //
         // Every position after the env is an exact `TyId` cloned off
-        // `target_func.params` pre-monomorphization, so equality there is exact —
-        // no substitution or ref-decay gap to reason about.
+        // `target_func.params` pre-monomorphization, so equality there is exact.
+        let forwarded: Vec<TyId> = thunk_def
+            .params
+            .iter()
+            .skip(usize::from(!needs_env))
+            .map(|p| p.ty)
+            .collect();
         if let Some(target_params_full) = module.functions.get(target).map(|f| &f.params) {
             assert_eq!(
-                forward_args.len(),
+                forwarded.len(),
                 target_params_full.len(),
                 "{thunk_name}: forwards {} args to a {}-param target",
-                forward_args.len(),
+                forwarded.len(),
                 target_params_full.len(),
             );
             let env_positions = usize::from(needs_env);
@@ -239,17 +158,17 @@ pub fn run_thunk_pass(module: &mut MirModule, next_entity: &mut u32) {
                 );
             }
             assert!(
-                forward_args
+                forwarded
                     .iter()
                     .zip(target_params_full.iter())
                     .skip(env_positions)
-                    .all(|(a, p)| body.value(a.value).ty == p.ty),
+                    .all(|(&ty, p)| ty == p.ty),
                 "{thunk_name}: forwarded arg types do not match the target's params \
                  (forwarded {:?}, expected {:?})",
-                forward_args
+                forwarded
                     .iter()
                     .skip(env_positions)
-                    .map(|a| module.ty_arena.get(body.value(a.value).ty))
+                    .map(|&ty| module.ty_arena.get(ty))
                     .collect::<Vec<_>>(),
                 target_params_full
                     .iter()
@@ -259,52 +178,12 @@ pub fn run_thunk_pass(module: &mut MirModule, next_entity: &mut u32) {
             );
         }
 
-        let callee = Callee::direct_with_args(*target, forward_type_args, None);
-        let is_unit = module.ty_arena.get(ret_ty) == &MirTy::Tuple(vec![]);
-
-        let mut insts = Vec::new();
-
-        // Destroy unused env pointer (no captures)
-        if !needs_env {
-            insts.push(Instruction::new(InstKind::DestroyValue {
-                operand: env_val,
-            }));
-        }
-
-        if is_unit {
-            insts.push(Instruction::new(InstKind::Call {
-                result: None,
-                callee,
-                args: forward_args,
-            }));
-            let unit_val = body.alloc_value(ValueDef::owned(unit_ty));
-            insts.push(Instruction::new(InstKind::Literal {
-                result: unit_val,
-                value: Immediate::unit(),
-            }));
-            body.block_mut(entry).insts = insts;
-            body.block_mut(entry).terminator = Terminator::new(TerminatorKind::Return(unit_val));
-        } else {
-            let result_val = body.alloc_value(ValueDef {
-                ty: ret_ty,
-                ownership: Ownership::Owned,
-                borrow_source: None,
-                root: RootProvenance::derived(),
-                span: None,
-            });
-            insts.push(Instruction::new(InstKind::Call {
-                result: Some(result_val),
-                callee,
-                args: forward_args,
-            }));
-            body.block_mut(entry).insts = insts;
-            body.block_mut(entry).terminator = Terminator::new(TerminatorKind::Return(result_val));
-        }
-
         thunk_def.body = Some(body);
         module.add_function(thunk_def);
         thunk_for.insert(*target, thunk_entity);
     }
+
+    thunk_witness_apply_partials(module, next_entity);
 
     if thunk_for.is_empty() {
         return;
@@ -326,6 +205,238 @@ pub fn run_thunk_pass(module: &mut MirModule, next_entity: &mut u32) {
             }
         }
     }
+}
+
+/// A function value whose target is a protocol requirement reached through a
+/// type parameter (`let f = T.make`) is an `ApplyPartial` on a
+/// `Callee::Witness`. Mono resolves that witness to the concrete method
+/// (`A.make`), which has the method's own signature, not the thick-closure
+/// convention `(env, args...)`; storing it raw made the call pass the env
+/// pointer as the first real argument (a segfault). Wrap each such site in a
+/// generic thunk whose body is the witness call: mono specializes the thunk
+/// with the caller's type args like any other function, so every concrete
+/// type gets a correctly shaped wrapper.
+///
+/// Only capture-free sites: a bound method value captures its receiver and
+/// is lowered as a closure, not a bare witness.
+fn thunk_witness_apply_partials(module: &mut MirModule, next_entity: &mut u32) {
+    // (caller, block index, inst index) of each witness ApplyPartial.
+    let mut sites: Vec<(Entity, usize, usize)> = Vec::new();
+    for (&caller, func) in &module.functions {
+        let Some(body) = &func.body else { continue };
+        for (b, block) in body.blocks.iter().enumerate() {
+            for (i, inst) in block.insts.iter().enumerate() {
+                if let InstKind::ApplyPartial {
+                    callee: Callee::Witness { .. },
+                    captures,
+                    retain: None,
+                    release: None,
+                    ..
+                } = &inst.kind
+                    && captures.is_empty()
+                {
+                    sites.push((caller, b, i));
+                }
+            }
+        }
+    }
+
+    for (caller, b, i) in sites {
+        let func = &module.functions[&caller];
+        let body = func.body.as_ref().expect("site came from a body");
+        let InstKind::ApplyPartial { result, callee, .. } = &body.blocks[b].insts[i].kind else {
+            unreachable!("site indexes an ApplyPartial");
+        };
+        let callee = callee.clone();
+        let MirTy::FuncThick { params, ret, .. } =
+            module.ty_arena.get(body.value(*result).ty).clone()
+        else {
+            continue;
+        };
+        // The witness's self type and method args name the caller's type
+        // params; the thunk declares the same params and mono substitutes them.
+        let type_params = func.type_params.clone();
+        let caller_name = func.name.clone();
+
+        let thunk_entity = Entity::from_raw(*next_entity);
+        *next_entity += 1;
+        let thunk_name = format!("{caller_name}.witness_thunk{}", thunk_entity.index());
+        module.register_name(thunk_entity, &thunk_name);
+
+        // The thick type erases conventions to the closure ABI; the witness
+        // call needs the requirement's own (conformance makes every witness
+        // agree, E469/E477, so any one of them answers).
+        let Some(conventions) = requirement_conventions(module, &callee) else {
+            continue;
+        };
+        if conventions.len() != params.len() {
+            continue;
+        }
+        let real_params: Vec<(String, TyId, ParamConvention)> = params
+            .iter()
+            .zip(conventions)
+            .enumerate()
+            .map(|(n, (&(ty, _), conv))| (format!("_{n}"), ty, conv))
+            .collect();
+        let (thunk_params, thunk_body) = build_thunk_body(module, ret, false, &real_params, callee);
+
+        let forward_type_args: Vec<TyId> = type_params
+            .iter()
+            .map(|tp| module.ty_arena.intern(MirTy::TypeParam(tp.entity)))
+            .collect();
+        let mut thunk_def = FunctionDef::new(thunk_entity, &thunk_name, ret);
+        thunk_def.type_params = type_params;
+        // `original` is the thunk itself: there is no direct target, and this
+        // keeps a later run from thunking the thunk.
+        thunk_def.kind = FunctionKind::Thunk {
+            original: thunk_entity,
+        };
+        thunk_def.params = thunk_params;
+        thunk_def.body = Some(thunk_body);
+        module.add_function(thunk_def);
+
+        let body = module
+            .functions
+            .get_mut(&caller)
+            .and_then(|f| f.body.as_mut());
+        if let Some(InstKind::ApplyPartial { callee, .. }) =
+            body.map(|body| &mut body.blocks[b].insts[i].kind)
+        {
+            *callee = Callee::direct_with_args(thunk_entity, forward_type_args, None);
+        }
+    }
+}
+
+/// The params and body of a thunk: a type-erased `_env` pointer, then each
+/// real param, forwarded positionally to `callee` (with `_env` first when the
+/// target takes one, else `_env` is dropped).
+///
+/// Each non-`mutating` param arrives and is forwarded Consuming even when the
+/// target borrows it: the thick caller keeps ownership of a borrowed
+/// argument, and the borrowing target never drops it, so nothing is dropped
+/// twice. Mono's witness-convention check allows exactly this in a thunk.
+fn build_thunk_body(
+    module: &mut MirModule,
+    ret_ty: TyId,
+    needs_env: bool,
+    real_params: &[(String, TyId, ParamConvention)],
+    callee: Callee,
+) -> (Vec<ParamDef>, OssaBody) {
+    let unit_ty = module.ty_arena.unit();
+    let env_ty = module.ty_arena.pointer(unit_ty);
+    let mut params = Vec::new();
+    let mut body = OssaBody::new();
+    let entry = body.alloc_block();
+    body.entry = entry;
+
+    // Env parameter — @owned (pointer)
+    let env_val = body.alloc_value(ValueDef::owned(env_ty));
+    body.block_mut(entry).params.push(BlockParam {
+        value: env_val,
+        ty: env_ty,
+        ownership: Ownership::Owned,
+    });
+    params.push(ParamDef::env("_env", env_val, env_ty));
+    body.param_count += 1;
+
+    let mut forward_args: Vec<CallArg> = Vec::new();
+    if needs_env {
+        forward_args.push(CallArg {
+            value: env_val,
+            convention: ParamConvention::Consuming,
+        });
+    }
+
+    for (name, ty, convention) in real_params {
+        // A by-reference (`mutating`) param arrives as a @guaranteed mutable
+        // borrow and is forwarded unchanged, so writes reach the caller's
+        // place. Every other param arrives Consuming (by value for scalars),
+        // and is forwarded Consuming so the call spills scalars to the stack
+        // when the target expects ByRef (Borrow).
+        let (ownership, conv) = if *convention == ParamConvention::MutBorrow {
+            (Ownership::Guaranteed, ParamConvention::MutBorrow)
+        } else {
+            (Ownership::Owned, ParamConvention::Consuming)
+        };
+        let val = body.alloc_value(ValueDef {
+            ty: *ty,
+            ownership,
+            borrow_source: None,
+            root: RootProvenance::derived(),
+            span: None,
+        });
+        body.block_mut(entry).params.push(BlockParam {
+            value: val,
+            ty: *ty,
+            ownership,
+        });
+        params.push(ParamDef::new(name, val, *ty, conv));
+        body.param_count += 1;
+        forward_args.push(CallArg {
+            value: val,
+            convention: conv,
+        });
+    }
+
+    let mut insts = Vec::new();
+    // Destroy unused env pointer (no captures)
+    if !needs_env {
+        insts.push(Instruction::new(InstKind::DestroyValue {
+            operand: env_val,
+        }));
+    }
+
+    let is_unit = module.ty_arena.get(ret_ty) == &MirTy::Tuple(vec![]);
+    let ret_val = if is_unit {
+        insts.push(Instruction::new(InstKind::Call {
+            result: None,
+            callee,
+            args: forward_args,
+        }));
+        let unit_val = body.alloc_value(ValueDef::owned(unit_ty));
+        insts.push(Instruction::new(InstKind::Literal {
+            result: unit_val,
+            value: Immediate::unit(),
+        }));
+        unit_val
+    } else {
+        let result_val = body.alloc_value(ValueDef {
+            ty: ret_ty,
+            ownership: Ownership::Owned,
+            borrow_source: None,
+            root: RootProvenance::derived(),
+            span: None,
+        });
+        insts.push(Instruction::new(InstKind::Call {
+            result: Some(result_val),
+            callee,
+            args: forward_args,
+        }));
+        result_val
+    };
+    body.block_mut(entry).insts = insts;
+    body.block_mut(entry).terminator = Terminator::new(TerminatorKind::Return(ret_val));
+    (params, body)
+}
+
+/// The parameter conventions of the requirement a witness callee names, read
+/// off any witness function bound to it.
+fn requirement_conventions(module: &MirModule, callee: &Callee) -> Option<Vec<ParamConvention>> {
+    let Callee::Witness {
+        protocol, method, ..
+    } = callee
+    else {
+        return None;
+    };
+    let func = module
+        .witnesses
+        .iter()
+        .filter(|w| w.protocol == *protocol)
+        .flat_map(|w| &w.methods)
+        .find(|m| m.key == *method)?
+        .func;
+    let def = module.functions.get(&func)?;
+    Some(def.params.iter().map(|p| p.convention).collect())
 }
 
 #[cfg(test)]
