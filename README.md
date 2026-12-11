@@ -166,7 +166,7 @@ Available packages:
 | [kestrel/semver](https://kestrel-lang.com/flock/kestrel/semver) | Semantic versions and version requirements |
 | [ignore](lang/ignore) | gitignore-style ignore rules and a filtered file finder (not yet published) |
 | [wgpu](lang/wgpu) | WebGPU bindings over wgpu-native (compute; not yet published) |
-| [containers](lang/containers) | SlotMap, SecondaryMap, LruCache and BitSet (not yet published) |
+| [containers](lang/containers) | SlotMap, LruCache, BitSet, Multiset, MultiMap, BiMap, DisjointSet, Trie, Rope and IntervalMap (not yet published) |
 
 Also included: **Jessup** (toolchain version manager, like rustup).
 
