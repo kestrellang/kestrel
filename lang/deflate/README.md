@@ -27,7 +27,7 @@ import deflate.(GzipDecoder, GzipEncoder)
 var reader = try File.open("notes.txt.gz").buffered().transformed(by: GzipDecoder());
 let notes = try reader.readText();                    // a truncated file is IoError.UnexpectedEnd
 
-var writer = try File.create("log.gz").transformed(by: GzipEncoder(level: .best));
+var writer = TransformWriter(try File.create("log.gz"), transform: GzipEncoder(level: .best));
 try writer.write(line: "started");
 let file = try writer.finish();                       // writes the gzip trailer
 ```

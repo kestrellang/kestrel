@@ -220,7 +220,7 @@ public struct TransformReader[T, R]: Readable, not Copyable
 /// # Examples
 ///
 /// ```
-/// var out = try File.create("app.log.gz").transformed(by: GzipEncoder(level: .best));
+/// var out = TransformWriter(try File.create("app.log.gz"), transform: GzipEncoder(level: .best));
 /// try out.write(line: "started");
 /// let file = try out.finish();
 /// ```
@@ -341,10 +341,14 @@ extend Writable {
     /// A writer that passes what's written through `transform` into this
     /// one. Call `finish()` on it to end the output.
     ///
+    /// For a type that is both `Readable` and `Writable`, such as `File`,
+    /// `transformed(by:)` picks the reader; build the writer with
+    /// `TransformWriter(file, transform:)` instead.
+    ///
     /// # Examples
     ///
     /// ```
-    /// var out = try File.create("hello.txt.gz").transformed(by: GzipEncoder());
+    /// var out = Buffer().transformed(by: GzipEncoder());
     /// try out.write(text: "hello");
     /// let file = try out.finish();
     /// ```
