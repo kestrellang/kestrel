@@ -31,6 +31,10 @@ report() {
 PNGSUITE="$here/pngsuite" "$out/pngsuite" > "$out/pngsuite.log"
 report pngsuite "$out/pngsuite.log"
 
+"$kestrel" build -O "$opt" "$here/ico.ks" "$here/common.ks" "$here/ico_expected.ks" $sources -o "$out/ico"
+ICO_FIXTURES="$here/ico" "$out/ico" > "$out/ico.log"
+report ico "$out/ico.log"
+
 mkdir "$out/written"
 "$kestrel" build -O "$opt" "$here/features.ks" "$here/common.ks" $sources -o "$out/features"
 IMAGES_OUT="$out/written" "$out/features" > "$out/features.log"

@@ -1,6 +1,6 @@
 # Images
 
-Image decoding, encoding and processing for Kestrel, in pure Kestrel. PNG, QOI and BMP are built in; other packages add formats ([JPEG](../images-jpeg), [GIF](../images-gif), WebP) through a registry.
+Image decoding, encoding and processing for Kestrel, in pure Kestrel. PNG, QOI, BMP and ICO are built in; other packages add formats ([JPEG](../images-jpeg), [GIF](../images-gif), WebP) through a registry.
 
 ## Installation
 
@@ -61,6 +61,7 @@ let image = try Image[Rgba8].load(path: "cat.webp", formats: formats);
 | PNG | Every color type and bit depth, Adam7 interlacing, palettes and tRNS, cICP, iCCP, gAMA, pHYs, text, eXIf; unknown chunks kept. APNG files give their default image. | 8 and 16-bit gray, gray+alpha, RGB, RGBA; per-row filter choice; metadata and cICP written back |
 | QOI | RGB and RGBA | RGB and RGBA |
 | BMP | 1, 4 and 8-bit palettes; 16, 24 and 32-bit, with bit-field masks and alpha | 24-bit RGB, 32-bit RGBA |
+| ICO, CUR | Every entry, PNG or BMP (1 to 32-bit, AND-mask transparency), largest first, so `decode` gives the biggest size | |
 
 - **Pixel types:** `Gray8`, `GrayAlpha8`, `Gray16`, `Rgb8`, `Rgba8`, `Bgra8`, `Rgba16`, `RgbaF16`, `RgbaF32`. Images store plain bytes, so `Image[P]` and `RawImage` convert without copying.
 - **Color:** CICP code points (sRGB, linear, Display P3, BT.2020, PQ, HLG). Conversion handles transfer curves, primaries and premultiplied alpha. HDR loaded into an integer type is tone mapped with BT.2390 (1000-nit content to SDR white at 203 nits); float types get linear light with values above 1. ICC profiles are kept but not applied.
@@ -82,5 +83,6 @@ lang/images/tests/run.sh            # needs target/release/kestrel
 ```
 
 - `pngsuite.ks` decodes all 175 [PngSuite](http://www.schaik.com/pngsuite/) images whole and fed 1 and 7 bytes at a time, and checks pixels against Pillow (`make_fixtures.py` regenerates the expected values). The 14 corrupt files must fail.
+- `ico.ks` decodes hand-built and Pillow-written icons and a cursor (PNG and 1 to 32-bit BMP entries) whole and in chunks, and checks every entry against Pillow (`make_ico_fixtures.py` regenerates them).
 - `features.ks` covers round trips through every encoder, color and HDR conversion, metadata, orientation, operations, limits and malformed input.
 - `check_with_python.py` checks that Pillow reads every file the package writes.

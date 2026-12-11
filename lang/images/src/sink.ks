@@ -179,12 +179,13 @@ public struct Formats {
 
     public init(all all: Array[any ImageFormat]) { self.all = all; }
 
-    /// PNG, QOI and BMP.
+    /// PNG, QOI, BMP and ICO.
     public static var standard: Formats {
         let png: any ImageFormat = PngFormat();
         let qoi: any ImageFormat = QoiFormat();
         let bmp: any ImageFormat = BmpFormat();
-        Formats(all: [png, qoi, bmp])
+        let ico: any ImageFormat = IcoFormat();
+        Formats(all: [png, qoi, bmp, ico])
     }
 
     /// Adds a format. Later formats win when two match the same file.
