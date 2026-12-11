@@ -20,12 +20,16 @@ public struct Response: Cloneable {
     public var status: StatusCode
     public var headers: Headers
     public var bodyContent: String
+    /// The body as sent, when it isn't `bodyContent`'s UTF-8: set by
+    /// response compression, whose output isn't text.
+    var encodedBody: Optional[Array[UInt8]]
 
     /// Creates a response with the given status, headers, and body.
     public init(status: StatusCode, headers: Headers, bodyContent: String) {
         self.status = status;
         self.headers = headers;
-        self.bodyContent = bodyContent
+        self.bodyContent = bodyContent;
+        self.encodedBody = .None
     }
 
     /// Creates a response with `status` and `content` as the body, setting
@@ -38,11 +42,26 @@ public struct Response: Cloneable {
         let bytes = content.toBytes();
         self.status = status;
         self.headers = headers;
-        self.bodyContent = String(fromUtf8: bytes.asSlice()) ?? String()
+        self.bodyContent = String(fromUtf8: bytes.asSlice()) ?? String();
+        self.encodedBody = .None
     }
 
     public func clone() -> Response {
-        Response(self.status.clone(), self.headers.clone(), self.bodyContent.clone())
+        var copy = Response(self.status.clone(), self.headers.clone(), self.bodyContent.clone());
+        copy.encodedBody = self.encodedBody.clone();
+        copy
+    }
+
+    /// The body bytes as they go on the wire.
+    public var wireBody: Array[UInt8] {
+        match self.encodedBody {
+            .Some(bytes) => bytes.clone(),
+            .None => {
+                var bytes = Array[UInt8]();
+                bytes.append(contentsOf: self.bodyContent.bytes);
+                bytes
+            }
+        }
     }
 }
 
@@ -83,16 +102,16 @@ extend Response {
 
     /// Returns a new response with a `Set-Cookie` header appended.
     public func withCookie(cookie: Cookie) -> Response {
-        var headers = self.headers.clone();
-        headers.add("Set-Cookie", cookie.toHeaderValue());
-        Response(self.status.clone(), headers, self.bodyContent.clone())
+        var response = self.clone();
+        response.headers.add("Set-Cookie", cookie.toHeaderValue());
+        response
     }
 
     /// Returns a new response with an additional header appended.
     public func withHeader(name: String, value: String) -> Response {
-        var headers = self.headers.clone();
-        headers.add(name, value);
-        Response(self.status.clone(), headers, self.bodyContent.clone())
+        var response = self.clone();
+        response.headers.add(name, value);
+        response
     }
 }
 

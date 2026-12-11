@@ -55,3 +55,28 @@ let notFound = StatusCode.notFound()  // 404
 let _ = println(status.text())        // "OK"
 let _ = println(status.isSuccess())   // true
 ```
+
+### Content-Encoding
+
+`ContentDecoders` maps Content-Encoding tokens to decoders. `standard()` has
+gzip (and its alias `x-gzip`) and deflate, using the `deflate` package. swoop
+decodes responses with it and perch decodes request bodies with it. A codec
+package plugs in by conforming a type to `ContentDecoding` and calling
+`adding(_:)`.
+
+```kestrel
+let decoders = ContentDecoders.standard();
+decoders.acceptEncoding()                                        // "gzip, deflate"
+let body = try decoders.decode(raw, contentEncoding: "gzip", limit: 1 << 26);
+```
+
+`decode` undoes stacked codings (`"deflate, gzip"`) last to first. It fails
+with an `IoError` whose cause says what went wrong: `Unsupported` for an
+unknown token, `InvalidData` or `UnexpectedEnd` for a corrupt or truncated
+body, and `OutOfMemory` past `limit`.
+
+`ContentEncoding.negotiate(acceptEncoding, offered:)` picks a response
+encoding from a client's `Accept-Encoding`, honouring q-values and `*`.
+
+`tests/run.sh` builds and runs the encoding checks.
+

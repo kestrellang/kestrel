@@ -59,4 +59,14 @@ Instance methods on a configured client:
 - Automatic TLS for `https://` URLs
 - Base URL with path resolution
 - Custom headers and timeouts
+- Compressed responses: sends `Accept-Encoding: gzip, deflate` and decodes
+  the body, removing `Content-Encoding` and `Content-Length` from the
+  response headers. A header you set yourself wins, and
+  `.contentDecoders(ContentDecoders.none())` turns decoding off. Decoded
+  bodies are capped at 1 GiB.
 - Extensible content types via `Content` protocol
+
+## Tests
+
+`tests/run.sh` fetches gzip, deflate and stacked responses from a local
+Python server (`tests/gzip_server.py`).
