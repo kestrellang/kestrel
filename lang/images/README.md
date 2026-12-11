@@ -58,7 +58,7 @@ let image = try Image[Rgba8].load(path: "cat.webp", formats: formats);
 
 | | Decode | Encode |
 |---|---|---|
-| PNG | Every color type and bit depth, Adam7 interlacing, palettes and tRNS, cICP, iCCP, gAMA, pHYs, text, eXIf; unknown chunks kept. APNG files give their default image. | 8 and 16-bit gray, gray+alpha, RGB, RGBA; per-row filter choice; metadata and cICP written back |
+| PNG | Every color type and bit depth, Adam7 interlacing, palettes and tRNS, cICP, iCCP, gAMA, pHYs, text, eXIf; unknown chunks kept. APNG animations frame by frame (a default image that isn't a frame is skipped). | 8 and 16-bit gray, gray+alpha, RGB, RGBA; per-row filter choice; metadata and cICP written back; APNG animations (`encode(animation:options:)`) |
 | QOI | RGB and RGBA | RGB and RGBA |
 | BMP | 1, 4 and 8-bit palettes; 16, 24 and 32-bit, with bit-field masks and alpha | 24-bit RGB, 32-bit RGBA |
 | ICO, CUR | Every entry, PNG or BMP (1 to 32-bit, AND-mask transparency), largest first, so `decode` gives the biggest size | |
@@ -71,7 +71,7 @@ let image = try Image[Rgba8].load(path: "cat.webp", formats: formats);
 - **Orientation:** EXIF orientation is read and recorded on `RawImage`; `Image[P]` helpers apply it.
 - **Safety:** `DecodeOptions.maxPixels` (default 100 million) and `maxMetadataBytes` guard against decompression bombs.
 
-JPEG, GIF and WebP decoding and encoding (lossless only for WebP) are in [`images-jpeg`](../images-jpeg), [`images-gif`](../images-gif) and [`images-webp`](../images-webp). Not yet: TIFF, APNG frames, planar YCbCr conversion, and a streaming encoder.
+JPEG, GIF and WebP decoding and encoding (lossless only for WebP) are in [`images-jpeg`](../images-jpeg), [`images-gif`](../images-gif) and [`images-webp`](../images-webp). Not yet: TIFF, planar YCbCr conversion, and a streaming encoder.
 
 ## Performance
 
@@ -85,5 +85,6 @@ lang/images/tests/run.sh            # needs target/release/kestrel
 
 - `pngsuite.ks` decodes all 175 [PngSuite](http://www.schaik.com/pngsuite/) images whole and fed 1 and 7 bytes at a time, and checks pixels against Pillow (`make_fixtures.py` regenerates the expected values). The 14 corrupt files must fail.
 - `ico.ks` decodes hand-built and Pillow-written icons and a cursor (PNG and 1 to 32-bit BMP entries) whole and in chunks, and checks every entry against Pillow (`make_ico_fixtures.py` regenerates them).
+- `apng.ks` decodes Pillow-written APNGs (every disposal and blend, cropped frames, palettes, a default image that isn't a frame, a delay too long for milliseconds) whole and in chunks, checks every composited frame, then re-encodes each one and checks it plays the same (`make_apng_fixtures.py` regenerates them). Pillow restores the canvas wrongly after a blended frame with `APNG_DISPOSE_OP_PREVIOUS`, so those expectations come from a direct reading of the spec instead. `check_apng_with_python.py` checks Pillow reads every re-encoded file.
 - `features.ks` covers round trips through every encoder, color and HDR conversion, metadata, orientation, operations, limits and malformed input.
 - `check_with_python.py` checks that Pillow reads every file the package writes.
