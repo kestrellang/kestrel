@@ -782,7 +782,8 @@ A closure literal written where a `some` holder expects it gets a type of its ow
 
 | Destination | Captures |
 |---|---|
-| a `some` or `some mutating` parameter | by reference, like a view: writes reach the caller's variables |
+| a borrowed or `mutating` `some` parameter | by reference, like a view: writes reach the caller's variables |
+| a `consuming` parameter (any calling tier) | by value: the callee may keep it, as the lazy iterator adapters do |
 | a `some consuming` parameter | by value: the one call may move them out |
 | a `some (A) -> R` return type | by value: the closure outlives the frame |
 
@@ -798,6 +799,8 @@ var a = makeCounter(10);
 a();                        // 11
 a();                        // 12
 ```
+
+The lazy iterator adapters are generic over their closure the same way (`MapIterator[I, U, F]` with `F: mutating (I.Item) -> U`), so `xs.iter().map { it * k }` stores the literal unboxed and calls it statically. An adapter may also hold a function view (`map(as: view)`); it is then not `Static`, so it can be used locally but not erased into an `any` box or returned, since an `any` payload must be `Static`.
 
 A returned `some` closure is move-only for now. A literal everywhere else (a `let`, a view parameter, an `any` slot) still builds a function value of the kind its expected type names, as described above.
 

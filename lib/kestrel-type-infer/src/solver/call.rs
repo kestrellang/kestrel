@@ -1068,6 +1068,12 @@ fn callable_method(ctx: &InferCtx<'_>, kind: &TyKind) -> CallableDispatch {
     CallableDispatch::NotCallable
 }
 
+/// No calling protocol can hold for `kind`, so call syntax on it is not a
+/// call (a stored generic `F: () -> R` field is callable; an `Int64` isn't).
+pub(crate) fn surely_not_callable(ctx: &InferCtx<'_>, kind: &TyKind) -> bool {
+    matches!(callable_method(ctx, kind), CallableDispatch::NotCallable)
+}
+
 /// `f(a, b)` through a calling protocol: the arguments form the `Args`
 /// tuple and the call's value is `Result`. MIR lowering packs the tuple and
 /// calls `method` as a witness (`TypedBody::callable_calls`).

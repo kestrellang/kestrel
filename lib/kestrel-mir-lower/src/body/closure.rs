@@ -38,6 +38,7 @@ use kestrel_hir::body::{HirBlock, HirClosureParam, HirExpr, HirExprId};
 use kestrel_hir::res::LocalId as HirLocalId;
 use kestrel_mir::body::OssaBody;
 use kestrel_mir::callee::Callee;
+use kestrel_mir::item::TypeParamDef;
 use kestrel_mir::item::function::{FunctionDef, FunctionKind, ParamDef};
 use kestrel_mir::item::struct_def::{FieldDef, StructDef};
 use kestrel_mir::value::{Ownership, RootProvenance, ValueDef};
@@ -180,10 +181,21 @@ impl OssaBodyCtx<'_, '_> {
             .get(&self.func_entity)
             .map(|f| f.type_params.clone())
             .unwrap_or_default();
-        let env_tps = match &concrete {
-            Some(_) => kestrel_type_infer::origin_type_params(&self.ctx.query, self.func_entity)
+        // A concrete closure's type is generic over everything in scope at
+        // its owner (`closure_type_params`), `Self` of a protocol extension
+        // included, so its witness binds them all.
+        let env_tps: Vec<TypeParamDef> = match &concrete {
+            Some(_) => crate::ty::closure_type_params(self.ctx, self.func_entity)
                 .into_iter()
-                .filter_map(|e| parent_tps.iter().find(|tp| tp.entity == e).cloned())
+                .map(|e| {
+                    // Not a declared param of the owner (an extension's
+                    // `Self`): name it for dumps only.
+                    parent_tps
+                        .iter()
+                        .find(|tp| tp.entity == e)
+                        .cloned()
+                        .unwrap_or_else(|| TypeParamDef::new(e, "Self"))
+                })
                 .collect(),
             None => parent_tps,
         };
@@ -227,13 +239,16 @@ impl OssaBodyCtx<'_, '_> {
         self.ctx.module.register_name(closure_entity, &closure_name);
 
         let mut func_def = FunctionDef::new(closure_entity, &closure_name, ret_ty);
-        func_def.type_params = self
-            .ctx
-            .module
-            .functions
-            .get(&self.func_entity)
-            .map(|f| f.type_params.clone())
-            .unwrap_or_default();
+        func_def.type_params = match &concrete {
+            Some(_) => env_tps.clone(),
+            None => self
+                .ctx
+                .module
+                .functions
+                .get(&self.func_entity)
+                .map(|f| f.type_params.clone())
+                .unwrap_or_default(),
+        };
         func_def.kind = if let Some(env_entity) = env_struct_entity {
             FunctionKind::ClosureCall {
                 env_struct: env_entity,
@@ -572,7 +587,7 @@ impl OssaBodyCtx<'_, '_> {
             .ctx
             .module
             .functions
-            .get(&self.func_entity)
+            .get(&closure_entity)
             .map(|f| f.type_params.iter().map(|tp| tp.entity).collect())
             .unwrap_or_default();
         let type_args: Vec<TyId> = parent_tp_entities

@@ -305,6 +305,12 @@ pub(super) fn solve_callable_arg(
             reason: reason.clone(),
         })
     };
+    kestrel_debug::ktrace!(
+        "infer",
+        "callable arg {expr:?}: {:?} into slot {:?}",
+        ctx.slot(ctx.resolve(arg)),
+        ctx.slot(ctx.resolve(elem))
+    );
     let TySlot::Resolved(elem_kind) = ctx.slot(ctx.resolve(elem)) else {
         return deferred();
     };

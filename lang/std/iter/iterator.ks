@@ -194,7 +194,7 @@ extend Iterator {
     /// [1, 2, 3].iter().map { it * 2 }.collect();         // [2, 4, 6]
     /// ["hi", "yo"].iter().map { it.count }.collect();    // [2, 2]
     /// ```
-    public consuming func map[U](consuming as transform: any mutating (Item) -> U) -> MapIterator[Self, U] {
+    public consuming func map[U, F](consuming as transform: F) -> MapIterator[Self, U, F] where F: mutating (Item) -> U, F: not Copyable, F: not Static {
         MapIterator(inner: self, as: transform)
     }
 
@@ -206,7 +206,7 @@ extend Iterator {
     /// ```
     /// [1, 2, 3, 4, 5].iter().filter { it % 2 == 0 }.collect();   // [2, 4]
     /// ```
-    public consuming func filter(consuming where predicate: any mutating (Item) -> Bool) -> FilterIterator[Self] {
+    public consuming func filter[F](consuming where predicate: F) -> FilterIterator[Self, F] where F: mutating (Item) -> Bool, F: not Copyable, F: not Static {
         FilterIterator(inner: self, where: predicate)
     }
 
@@ -221,7 +221,7 @@ extend Iterator {
     ///     .filterMap { Int64.parse(it) }
     ///     .collect();   // [1, 3]
     /// ```
-    public consuming func filterMap[U](consuming as transform: any mutating (Item) -> U?) -> FilterMapIterator[Self, U] {
+    public consuming func filterMap[U, F](consuming as transform: F) -> FilterMapIterator[Self, U, F] where F: mutating (Item) -> U?, F: not Copyable, F: not Static {
         FilterMapIterator(inner: self, as: transform)
     }
 
@@ -235,8 +235,8 @@ extend Iterator {
     /// let xs: [Int64?] = [.Some(1), .None, .Some(2), .None, .Some(3)];
     /// xs.iter().compactMap().collect();   // [1, 2, 3]
     /// ```
-    public consuming func compactMap[T]() -> FilterMapIterator[Self, T] where Item = Optional[T] {
-        FilterMapIterator(inner: self, as: { it })
+    public consuming func compactMap[T]() -> FilterMapIterator[Self, T, OptionalIdentity[T]] where Item = Optional[T] {
+        FilterMapIterator(inner: self, as: OptionalIdentity())
     }
 
     /// Pairs each element with its zero-based position.
@@ -269,7 +269,7 @@ extend Iterator {
     ///     .flatMap { if it % 2 == 0 { [it, it].iter() } else { [].iter() } }
     ///     .collect();   // [2, 2]
     /// ```
-    public consuming func flatMap[U](consuming as transform: any mutating (Item) -> U) -> FlatMapIterator[Self, U] where U: Iterator, U: not Copyable {
+    public consuming func flatMap[U, F](consuming as transform: F) -> FlatMapIterator[Self, U, F] where U: Iterator, U: not Copyable, F: mutating (Item) -> U, F: not Copyable, F: not Static {
         FlatMapIterator(inner: self, as: transform)
     }
 
@@ -285,7 +285,7 @@ extend Iterator {
     ///     .scan(from: 0) { (acc, x) in acc + x }
     ///     .collect();   // [1, 3, 6, 10]
     /// ```
-    public consuming func scan[Acc](consuming from initial: Acc, consuming by combine: any mutating (Acc, Item) -> Acc) -> ScanIterator[Self, Acc] where Acc: Copyable {
+    public consuming func scan[Acc, F](consuming from initial: Acc, consuming by combine: F) -> ScanIterator[Self, Acc, F] where Acc: Copyable, F: mutating (Acc, Item) -> Acc, F: not Copyable, F: not Static {
         ScanIterator(inner: self, from: initial, by: combine)
     }
 }
@@ -320,7 +320,7 @@ extend Iterator {
     ///     .takeWhile { it < 4 }
     ///     .collect();   // [1, 2, 3]
     /// ```
-    public consuming func takeWhile(consuming where predicate: any mutating (Item) -> Bool) -> TakeWhileIterator[Self] {
+    public consuming func takeWhile[F](consuming where predicate: F) -> TakeWhileIterator[Self, F] where F: mutating (Item) -> Bool, F: not Copyable, F: not Static {
         TakeWhileIterator(inner: self, where: predicate)
     }
 
@@ -347,7 +347,7 @@ extend Iterator {
     ///     .skipWhile { it < 3 }
     ///     .collect();   // [3, 4, 1, 2]
     /// ```
-    public consuming func skipWhile(consuming where predicate: any mutating (Item) -> Bool) -> SkipWhileIterator[Self] {
+    public consuming func skipWhile[F](consuming where predicate: F) -> SkipWhileIterator[Self, F] where F: mutating (Item) -> Bool, F: not Copyable, F: not Static {
         SkipWhileIterator(inner: self, where: predicate)
     }
 }
@@ -431,7 +431,7 @@ extend Iterator {
     ///     .inspect { print("after filter: \(it)") }
     ///     .collect();
     /// ```
-    public consuming func inspect(consuming inspector: any mutating (Item) -> ()) -> InspectIterator[Self] {
+    public consuming func inspect[F](consuming inspector: F) -> InspectIterator[Self, F] where F: mutating (Item) -> (), F: not Copyable, F: not Static {
         InspectIterator(inner: self, inspector: inspector)
     }
 
@@ -484,7 +484,7 @@ extend Iterator {
     ///     .intersperseWith { counter += 1; counter * 10 }
     ///     .collect();   // [1, 10, 2, 20, 3]
     /// ```
-    public consuming func intersperseWith(consuming with separator: any mutating () -> Item) -> IntersperseWithIterator[Self] {
+    public consuming func intersperseWith[F](consuming with separator: F) -> IntersperseWithIterator[Self, F] where F: mutating () -> Item, F: not Copyable, F: not Static {
         IntersperseWithIterator(inner: self, with: separator)
     }
 }
@@ -588,7 +588,7 @@ extend Iterator {
     /// [1, 2, 3].iter().fold(from: 1) { (acc, x) in acc * x };      // 6
     /// [].iter().fold(from: 42) { (acc, x) in acc + x };            // 42
     /// ```
-    public consuming func fold[Acc](from initial: Acc, by combine: (Acc, Item) -> Acc) -> Acc {
+    public consuming func fold[Acc](from initial: Acc, by combine: some (Acc, Item) -> Acc) -> Acc {
         var acc = initial;
         while let .Some(item) = self.next() {
             acc = combine(acc, item);
@@ -607,7 +607,7 @@ extend Iterator {
     /// [5].iter().reduce { (a, b) in a + b };            // Some(5)
     /// [].iter().reduce { (a, b) in a + b };             // None
     /// ```
-    public consuming func reduce(by combine: (Item, Item) -> Item) -> Item? {
+    public consuming func reduce(by combine: some (Item, Item) -> Item) -> Item? {
         if let .Some(first) = self.next() {
             .Some(self.fold(from: first, by: combine))
         } else {
@@ -639,7 +639,7 @@ extend Iterator {
     ///         }
     ///     };   // Err("parse error")
     /// ```
-    public mutating func tryFold[Acc, E](from initial: Acc, by combine: (Acc, Item) -> Result[Acc, E]) -> Result[Acc, E] {
+    public mutating func tryFold[Acc, E](from initial: Acc, by combine: some (Acc, Item) -> Result[Acc, E]) -> Result[Acc, E] {
         var acc = initial;
         while let .Some(item) = self.next() {
             match combine(acc, item) {
@@ -660,7 +660,7 @@ extend Iterator {
     ///     File.delete(path)   // Result[(), IoError]
     /// };   // stops on first failure
     /// ```
-    public mutating func tryForEach[E](mutating action: mutating (Item) -> Result[(), E]) -> Result[(), E] {
+    public mutating func tryForEach[E](mutating action: some mutating (Item) -> Result[(), E]) -> Result[(), E] {
         // A direct loop, not a `tryFold` forward: forwarding would capture the
         // `mutating` action in a literal and force `tryFold` (a normal-closure
         // fold API) to become `mutating` as an implementation artifact.
@@ -689,7 +689,7 @@ extend Iterator {
     /// ```
     /// [1, 2, 3].iter().forEach { print(it) };
     /// ```
-    public consuming func forEach(mutating action: mutating (Item) -> ()) {
+    public consuming func forEach(mutating action: some mutating (Item) -> ()) {
         while let .Some(item) = self.next() {
             action(item);
         }
@@ -713,7 +713,7 @@ extend Iterator {
     /// [1, 2, 3].iter().any { it > 10 };      // false
     /// [].iter().any { true };                // false
     /// ```
-    public mutating func any(where predicate: (Item) -> Bool) -> Bool {
+    public mutating func any(where predicate: some (Item) -> Bool) -> Bool {
         while let .Some(item) = self.next() {
             if predicate(item) {
                 return true
@@ -732,7 +732,7 @@ extend Iterator {
     /// [2, 3, 4].iter().all { it % 2 == 0 };   // false (stops at 3)
     /// [].iter().all { false };                // true (empty)
     /// ```
-    public mutating func all(where predicate: (Item) -> Bool) -> Bool {
+    public mutating func all(where predicate: some (Item) -> Bool) -> Bool {
         while let .Some(item) = self.next() {
             if not predicate(item) {
                 return false
@@ -775,7 +775,7 @@ extend Iterator {
     /// ["a", "b", "c"].iter().firstIndex(where: { it == "b" });   // Some(1)
     /// [1, 2, 3].iter().firstIndex(where: { it > 10 });           // None
     /// ```
-    public mutating func firstIndex(where predicate: (Item) -> Bool) -> Int64? {
+    public mutating func firstIndex(where predicate: some (Item) -> Bool) -> Int64? {
         var index = 0;
         while let .Some(item) = self.next() {
             if predicate(item) {

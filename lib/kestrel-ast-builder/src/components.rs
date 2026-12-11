@@ -213,13 +213,18 @@ pub struct AstParam {
     /// the pointee and the ref kind set the access mode, so it passes like
     /// `x: T` / `mutating x: T`. Only such a param may take an unsized `T`.
     pub by_ref: bool,
+    /// Typed by a generic with a function-type bound (`f: some (T) -> U`,
+    /// or `f: F` with `where F: (T) -> U`). Set by the declaration builder
+    /// once the where clause is final.
+    pub closure_bound: bool,
 }
 
 impl AstParam {
-    /// Declared with a function type (`f: (T) -> U`), so an unlabeled
-    /// trailing closure may fill it (see `arg_binding`).
+    /// Declared with a function type (`f: (T) -> U`) or a generic bounded
+    /// by one, so an unlabeled trailing closure may fill it (see
+    /// `arg_binding`).
     pub fn takes_closure(&self) -> bool {
-        matches!(self.ty, Some(AstType::Function { .. }))
+        self.closure_bound || matches!(self.ty, Some(AstType::Function { .. }))
     }
 
     /// A borrowed param (`x: T`, `x: &T`) is `Some(false)`, a mutably
@@ -290,6 +295,7 @@ impl AstParam {
             is_mut: is_consuming || SETTER_NEW_VALUE_MODE == ReceiverKind::Mutating,
             is_consuming,
             by_ref: false,
+            closure_bound: false,
         }
     }
 }
@@ -543,6 +549,12 @@ impl FieldClass {
 /// Entity IDs of type parameter children.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct TypeParams(pub Vec<Entity>);
+
+/// Marker: a type parameter desugared from a `some P` parameter. It is not
+/// written in the declaration's `[...]`, so explicit type arguments at a
+/// call site (`r.orElse[Int64](...)`) skip it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct OpaqueTypeParam;
 
 /// Where clause constraints on generic parameters.
 #[derive(Clone, Debug)]

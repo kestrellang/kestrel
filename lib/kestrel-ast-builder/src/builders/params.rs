@@ -140,6 +140,7 @@ fn extract_single_param(
         pattern,
         is_mut,
         by_ref,
+        closure_bound: false,
     })
 }
 

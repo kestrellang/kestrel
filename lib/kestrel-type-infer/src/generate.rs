@@ -1236,7 +1236,15 @@ fn gen_expr(ctx: &mut InferCtx<'_>, hir: &HirBody, id: HirExprId) -> TyVar {
             ctx.closure_literal_exprs.insert(id);
             let expected_fn = expect.map(|(e, _)| e);
             match expected_fn.and_then(|e| closure_destination(ctx, e)) {
-                Some(dest) => gen_concrete_closure(ctx, hir, id, params, body, dest),
+                Some(mut dest) => {
+                    // Only a borrowed or `mutating` argument (a view arg)
+                    // is sure not to outlive the caller's frame. A literal
+                    // handed over to keep (a `consuming` parameter the
+                    // callee may store, like an iterator adapter) owns its
+                    // captures, as an `any` closure does.
+                    dest.owned |= !ctx.view_args.contains_key(&id);
+                    gen_concrete_closure(ctx, hir, id, params, body, dest)
+                },
                 None => {
                     let tv = gen_closure(ctx, hir, params, body, expected_fn);
                     let root = ctx.resolve(tv);

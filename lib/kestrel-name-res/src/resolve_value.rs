@@ -780,6 +780,7 @@ mod tests {
                     is_mut: false,
                     is_consuming: false,
                     by_ref: false,
+                    closure_bound: false,
                 }],
                 receiver: None,
             },

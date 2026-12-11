@@ -259,6 +259,45 @@ pub fn lower_type(ctx: &mut LowerCtx, ty: &HirTy) -> TyId {
 /// tuple elements, field types — stage 2b ref-bearing aggregates) are
 /// honest types and survive: `Optional[&T]` must never collapse to
 /// `Optional[T]` (distinct mono instances, distinct drop/clone shims).
+/// The type parameters a closure literal's own type (and its call witness)
+/// is generic over: everything in scope at its owner — the owner's and its
+/// parents' declared params (`origin_type_params`), the params an enclosing
+/// `extend Box[T]` binds, and `Self` (the protocol's entity) inside a
+/// protocol or a protocol extension. The single list both the type's
+/// lowering and the environment struct use, so the witness binds them all.
+pub(crate) fn closure_type_params(ctx: &LowerCtx, owner: Entity) -> Vec<Entity> {
+    let mut params = origin_type_params(&ctx.query, owner);
+    let push = |params: &mut Vec<Entity>, e: Entity| {
+        if !params.contains(&e) {
+            params.push(e);
+        }
+    };
+    let mut cur = ctx.query.parent_of(owner);
+    while let Some(entity) = cur {
+        match ctx.query.get::<NodeKind>(entity) {
+            Some(NodeKind::Protocol) => push(&mut params, entity),
+            Some(NodeKind::Extension) => {
+                for (_, p) in ctx.query.query(kestrel_name_res::ExtensionLhsParams {
+                    extension: entity,
+                    root: ctx.root,
+                }) {
+                    push(&mut params, p);
+                }
+                if let Some(target) = ctx.query.query(kestrel_name_res::ExtensionTargetEntity {
+                    extension: entity,
+                    root: ctx.root,
+                }) && ctx.query.get::<NodeKind>(target) == Some(&NodeKind::Protocol)
+                {
+                    push(&mut params, target);
+                }
+            },
+            _ => {},
+        }
+        cur = ctx.query.parent_of(entity);
+    }
+    params
+}
+
 pub fn lower_resolved_ty(ctx: &mut LowerCtx, ty: &ResolvedTy) -> TyId {
     let id = lower_resolved_ty_preserving(ctx, ty);
     ctx.module.ty_arena.peel_ref(id)
@@ -327,12 +366,12 @@ pub fn lower_resolved_ty_preserving(ctx: &mut LowerCtx, ty: &ResolvedTy) -> TyId
             intern_fn_ty(ctx, *kind, lowered_params, lowered_ret)
         },
         // A closure literal's own type is its environment struct, generic
-        // over its owner's params in `origin_type_params` order.
+        // over its owner's params in `closure_type_params` order.
         ResolvedTy::Closure {
             owner, expr, args, ..
         } => {
             let entity = ctx.closure_type_entity(*owner, *expr);
-            let type_args: Vec<TyId> = origin_type_params(&ctx.query, *owner)
+            let type_args: Vec<TyId> = closure_type_params(ctx, *owner)
                 .into_iter()
                 .map(|param| match args.iter().find(|(p, _)| *p == param) {
                     Some((_, arg)) => lower_resolved_ty_preserving(ctx, arg),

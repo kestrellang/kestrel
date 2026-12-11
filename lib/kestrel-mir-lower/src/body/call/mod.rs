@@ -10,7 +10,7 @@ use kestrel_mir::inst::CallArg;
 use kestrel_mir::terminator::{SwitchArm, SwitchCase};
 use kestrel_mir::{FieldIdx, Immediate, MirTy, Ownership, ParamConvention, TyId, ValueId};
 
-use super::OssaBodyCtx;
+use super::{OssaBodyCtx, place};
 use crate::ty::{lower_resolved_ty, lower_type};
 
 impl OssaBodyCtx<'_, '_> {
@@ -172,6 +172,26 @@ impl OssaBodyCtx<'_, '_> {
         result
     }
 
+    /// A mutable borrow of stored field `field_idx` of `base`, when `base`
+    /// is an addressable place (a `var`, or a `mutating` method's `self`).
+    fn mut_borrow_field(
+        &mut self,
+        base: HirExprId,
+        base_ty: TyId,
+        field_idx: FieldIdx,
+    ) -> Option<ValueId> {
+        let place = self.lower_place(base, place::FieldViews::Forbid, place::Access::Write)?;
+        let place::PlaceRepr::Addr(base_addr) = place.repr else {
+            return None;
+        };
+        let field_addr = self.emit_field_addr(base_addr, base_ty, field_idx);
+        let MirTy::Pointer(pointee) = *self.ctx.module.ty_arena.get(self.body.value(field_addr).ty)
+        else {
+            return None;
+        };
+        Some(self.emit_begin_mut_borrow_addr(field_addr, pointee))
+    }
+
     /// End the borrows a calling-protocol call lent through its `Args`
     /// tuple: they live exactly as long as the call.
     fn end_lent_args(&mut self, lent: &[ValueId]) {
@@ -283,15 +303,35 @@ impl OssaBodyCtx<'_, '_> {
                 // `self.transform(x)` on a callable field (an erased closure
                 // `any (A) -> R`, or a user type conforming to a calling
                 // protocol): borrow the field and call it.
+                let wb_mark = self.pending_writebacks.len();
+                // A generic callable field called through `callMutating`
+                // (`F: mutating (A) -> R`) is lent mutably in place, so its
+                // state updates land in the field.
+                if self.indirection_peels_of(expr_id).is_none()
+                    && self.callable_receiver_convention(method) == ParamConvention::MutBorrow
+                    && let Some(borrow) = self.mut_borrow_field(receiver_expr, base_ty, field_idx)
+                {
+                    let receiver = PeeledReceiver {
+                        arg: CallArg {
+                            value: borrow,
+                            convention: ParamConvention::MutBorrow,
+                        },
+                        ty: field_ty,
+                        consumed_box: None,
+                    };
+                    return self.finish_callable_call(expr_id, method, receiver, args, wb_mark);
+                }
                 let base_val = self.lower_expr_for_borrow(receiver_expr);
                 let field_val = self.emit_struct_extract(base_val, field_idx, field_ty);
-                let wb_mark = self.pending_writebacks.len();
+                // A ref field (`let predicate: &F`) is the callee's place:
+                // call the pointee through it.
+                let callee_ty = self.ctx.module.ty_arena.peel_ref(field_ty);
                 let mut receiver = PeeledReceiver {
                     arg: CallArg {
                         value: field_val,
                         convention: ParamConvention::Borrow,
                     },
-                    ty: field_ty,
+                    ty: callee_ty,
                     consumed_box: None,
                 };
                 if let Some(peels) = self.indirection_peels_of(expr_id) {

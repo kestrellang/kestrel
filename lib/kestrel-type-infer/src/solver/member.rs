@@ -1019,6 +1019,8 @@ pub(super) fn solve_member(
                     TySlot::Resolved(TyKind::Function { .. })
                 )
                 && crate::existential::erased_closure_destination(ctx, resolved).is_none()
+                && let TySlot::Resolved(kind) = ctx.slot(resolved)
+                && super::call::surely_not_callable(ctx, &kind.clone())
             {
                 return SolveResult::Error(InferError::NoMember {
                     receiver,
@@ -1040,12 +1042,32 @@ pub(super) fn solve_member(
     // Instantiate the member's type parameters.
     // Use explicit type args from the call site when they match the method's
     // type param count (e.g., `x.flatMap[Int](...)`). Otherwise create fresh vars.
+    // A `some` parameter's desugared type param is never written, so the
+    // explicit args may cover just the declared ones, in order.
+    let declared = resolution
+        .type_params
+        .iter()
+        .filter(|&&p| !ctx.query_ctx.has::<kestrel_ast_builder::OpaqueTypeParam>(p))
+        .count();
     let fresh_params: Vec<TyVar> = if !explicit_type_args.is_empty()
         && explicit_type_args.len() == resolution.type_params.len()
     {
         explicit_type_args
             .iter()
             .map(|t| crate::generate::lower_hir_ty(ctx, t))
+            .collect()
+    } else if !explicit_type_args.is_empty() && explicit_type_args.len() == declared {
+        let mut written = explicit_type_args.iter();
+        let params = resolution.type_params.clone();
+        params
+            .iter()
+            .map(|&p| {
+                if ctx.query_ctx.has::<kestrel_ast_builder::OpaqueTypeParam>(p) {
+                    return ctx.fresh();
+                }
+                let t = written.next().expect("one written arg per declared param");
+                crate::generate::lower_hir_ty(ctx, t)
+            })
             .collect()
     } else {
         resolution.type_params.iter().map(|_| ctx.fresh()).collect()

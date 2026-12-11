@@ -314,6 +314,16 @@ pub(crate) fn try_convert(
             if let Some(err) = payload_error(ctx, payload, from, to, &target, span) {
                 return Some(err);
             }
+            // A box outlives the frame, so its payload must not hold views
+            // of one (an adapter storing a function view,
+            // `xs.iter().map(as: view)`). Judged once the payload resolves.
+            // An erased closure judges its function value by kind (E624)
+            // instead: a named function is a view type but holds no frame.
+            if erased_closure_destination(ctx, to).is_none()
+                && let Some(static_bound) = ctx.resolver.builtin(kestrel_ast::Builtin::Static)
+            {
+                ctx.conforms_typearg(payload, static_bound, span.clone());
+            }
             kind
         },
     };

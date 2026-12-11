@@ -192,7 +192,7 @@ public enum Optional[T]: not Copyable where T: not Static {
     /// Some(42).unwrap(orElse: { expensiveDefault() });   // 42, no call
     /// None.unwrap(orElse: { expensiveDefault() });       // calls fn
     /// ```
-    public consuming func unwrap(orElse defaultFn: () -> T) -> T {
+    public consuming func unwrap(orElse defaultFn: some () -> T) -> T {
         match self {
             .Some(value) => value,
             .None => defaultFn()
@@ -213,7 +213,7 @@ public enum Optional[T]: not Copyable where T: not Static {
     /// None.map { it * 2 };              // None
     /// Some("hello").map { it.len };     // Some(5)
     /// ```
-    public consuming func map[U](transform: (T) -> U) -> Optional[U] where U: not Static {
+    public consuming func map[U](transform: some (T) -> U) -> Optional[U] where U: not Static {
         match self {
             .Some(value) => .Some(transform(value)),
             .None => .None
@@ -232,7 +232,7 @@ public enum Optional[T]: not Copyable where T: not Static {
     /// Some("abc").andThen(parse);   // None  (parse failed)
     /// None.andThen(parse);          // None
     /// ```
-    public consuming func andThen[U](transform: (T) -> Optional[U]) -> Optional[U] where U: not Static {
+    public consuming func andThen[U](transform: some (T) -> Optional[U]) -> Optional[U] where U: not Static {
         match self {
             .Some(value) => transform(value),
             .None => .None
@@ -351,7 +351,7 @@ public enum Optional[T]: not Copyable where T: not Static {
     /// // For unwrapping with a default, prefer ??:
     /// let value = optionalInt ?? 0;
     /// ```
-    public consuming func orElse(alternative: () -> Optional[T]) -> Optional[T] {
+    public consuming func orElse(alternative: some () -> Optional[T]) -> Optional[T] {
         match self {
             .Some(value) => .Some(value),
             .None => alternative()
@@ -422,7 +422,7 @@ public enum Optional[T]: not Copyable where T: not Static {
     /// Some(42).okOrElse { NotFoundError() };   // Ok(42), fn not called
     /// None.okOrElse { NotFoundError() };       // Err(NotFoundError())
     /// ```
-    public consuming func okOrElse[E](error: () -> E) -> Result[T, E] {
+    public consuming func okOrElse[E](error: some () -> E) -> Result[T, E] {
         match self {
             .Some(value) => .Ok(value),
             .None => .Err(error())

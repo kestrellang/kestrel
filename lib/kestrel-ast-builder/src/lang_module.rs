@@ -371,6 +371,7 @@ fn seed_fn(world: &mut World, lang: Entity, name: &str, params: &[(&str, AstType
                     is_mut: false,
                     is_consuming: false,
                     by_ref: false,
+                    closure_bound: false,
                 })
                 .collect(),
             receiver: None,
@@ -434,6 +435,7 @@ fn seed_generic_fn_multi(
                     is_mut: false,
                     is_consuming: false,
                     by_ref: false,
+                    closure_bound: false,
                 })
                 .collect(),
             receiver: None,
