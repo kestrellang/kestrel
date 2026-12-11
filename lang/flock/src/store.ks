@@ -358,7 +358,8 @@ extend Store {
     public func search(query: String) -> Array[PackageSummary] throws FlockError {
         match self.location {
             .Http(url) => {
-                let response = try httpGet(self, "\(url)/api/v1/search?q=\(percentEncode(query))");
+                // flock-registry: GET /api/v1/packages?q= matches package names and descriptions.
+                let response = try httpGet(self, "\(url)/api/v1/packages?q=\(percentEncode(query))");
                 if response.status.code == 404 {
                     throw FlockError.RegistryError("store \(self.name) doesn't support search")
                 }
@@ -366,8 +367,10 @@ extend Store {
                 var results = Array[PackageSummary]();
                 guard let some list = json.value(for: "packages").andThen({ it.asArray() }) else { return .Ok(results) }
                 for item in list {
-                    guard let some name = stringField(item, "name") else { continue }
-                    guard let some versionText = stringField(item, "version") else { continue }
+                    guard let some org = stringField(item, "org") else { continue }
+                    guard let some pkg = stringField(item, "name") else { continue }
+                    let name = "\(org)/\(pkg)";
+                    guard let some versionText = stringField(item, "latest_version") else { continue }
                     guard let .Ok(version) = Version.parse(versionText) else { continue }
                     results.append(PackageSummary(name: name, version: version, description: stringField(item, "description") ?? "", store: self.name.clone()));
                 }

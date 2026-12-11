@@ -6,7 +6,7 @@
   GET /api/v1/packages/<org>/<pkg>                     {"versions": [...], "description": ...}
   GET /api/v1/packages/<org>/<pkg>/<version>           checksum + archive_url
   GET /api/v1/packages/<org>/<pkg>/<version>/download  the archive
-  GET /api/v1/search?q=<text>                          {"packages": [{name, version, description}]}
+  GET /api/v1/packages?q=<text>                        {"packages": [{org, name, description, latest_version}]}
   POST /test/tamper/<org>/<pkg>/<version>              flip a byte of the stored archive
 
 Publishing needs `Authorization: Bearer test-token`. Prints its port, then
@@ -73,7 +73,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         url = urllib.parse.urlparse(self.path)
-        if url.path == "/api/v1/search":
+        if url.path == "/api/v1/packages":
             q = urllib.parse.parse_qs(url.query).get("q", [""])[0].lower()
             newest = {}
             for (o, n, v) in archives:
@@ -84,8 +84,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             for name, v in sorted(newest.items()):
                 o, n = name.split("/")
                 d = description(archives[(o, n, v)])
-                if q in name.lower() or q in d.lower():
-                    found.append({"name": name, "version": v, "description": d})
+                # Like the real registry: package name (not org) or description.
+                if q in n.lower() or q in d.lower():
+                    found.append({"org": o, "name": n, "description": d, "latest_version": v})
             return self.reply(200, json.dumps({"packages": found}).encode())
         p = self.parts()
         if len(p) == 2:
