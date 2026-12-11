@@ -34,8 +34,10 @@
 //!
 //! ### E120 — `char_literal_not_ascii` (Error, Correctness)
 //!
-//! A character literal typed as an integer (`let b: UInt8 = '#'`) is a
-//! byte, so it must be ASCII. A wider character is several UTF-8 bytes;
+//! A character literal typed as a byte-wide integer (`let b: UInt8 = '#'`)
+//! is one byte, so it must be ASCII. Wider integers (`lang.i32`, the
+//! builtin char representation) hold the scalar itself and are only
+//! range-checked (E121). A wider character is several UTF-8 bytes;
 //! truncating it to one would silently keep the wrong byte.
 //!
 //! **Message:** "character literal '{char}' is not ASCII, so it is not one `{type}` byte"
@@ -211,8 +213,10 @@ fn check_range(
     });
 }
 
-/// Emit E120 if a character literal resolved to an integer type is not
-/// ASCII. Non-integer types (`Char`, user conformers) are ignored.
+/// Emit E120 if a character literal resolved to a byte-wide integer type is
+/// not ASCII. A wider integer (the builtin `lang.i32` char representation)
+/// holds the whole scalar, so it only needs the scalar to fit (E121).
+/// Non-integer types (`Char`, user conformers) are ignored.
 fn check_byte_char(
     cx: &BodyContext<'_>,
     scalar: u32,
@@ -223,9 +227,13 @@ fn check_byte_char(
     if scalar <= 0x7F {
         return;
     }
-    let Some((_, _, type_name)) = int_type_bounds(cx, ty) else {
+    let Some((_, max, type_name)) = int_type_bounds(cx, ty) else {
         return;
     };
+    if max > 0xFF {
+        check_range(cx, i128::from(scalar), ty, span, diags);
+        return;
+    }
     let shown = char::from_u32(scalar).map_or_else(|| "?".into(), |c| c.escape_debug().to_string());
     diags.push(AnalyzeDiagnostic {
         descriptor_id: DESCRIPTORS[1].id,
