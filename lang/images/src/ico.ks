@@ -194,8 +194,9 @@ func decodeOne(format: any ImageFormat, bytes: Array[UInt8], options: DecodeOpti
     .Ok(collected.images(0))
 }
 
-/// Sends a decoded image to a sink as image `index`.
-func deliverImage(image: RawImage, index: Int64, mutating sink: any ImageSink) {
+/// Sends a whole decoded image to `sink` as image `index`: begin, every
+/// plane in one piece, end. For decoders that read the whole file first.
+public func deliverImage(image: RawImage, index: Int64, mutating sink: any ImageSink) {
     var planes: [PlaneInfo] = [];
     for p in image.planes { planes.append(PlaneInfo(width: p.width, height: p.height, layout: p.layout)); }
     let info = ImageInfo(width: image.width, height: image.height, planes: planes, color: image.color, alpha: image.alpha, orientation: image.orientation, frame: image.frame, metadata: image.metadata);
