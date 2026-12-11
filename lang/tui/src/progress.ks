@@ -105,8 +105,19 @@ public struct ProgressBar: Widget, Cloneable {
             }
         }
         guard let some label = self.label else { return; }
+        // Over the filled part the label is drawn reversed, so it reads as
+        // a cutout of the bar instead of a gap in it.
         let row = inner.y + inner.height / 2;
-        buffer.write(line: label, area: inner, row: row);
+        let start = inner.x + match label.alignment {
+            .Left => 0,
+            .Center => max((inner.width - label.width) / 2, 0),
+            .Right => max(inner.width - label.width, 0)
+        };
+        let end = buffer.write(line: label, area: inner, row: row);
+        for x in start..<end {
+            guard let some i = buffer.index(x, row) else { continue; }
+            buffer.cells(i).style = if x - inner.x < full { self.filled.adding(.Reverse) } else { self.empty };
+        }
     }
 }
 
