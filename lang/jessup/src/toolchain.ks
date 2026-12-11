@@ -129,7 +129,9 @@ public func installRelease(release: Release, name: String, channel: String) -> T
     if release.digest.isEmpty {
         warning("GitHub published no digest for this download, so it could not be verified");
     } else {
-        detail("\(formatBytes(bytes.count)), \(release.digest) verified");
+        // The first 12 hex digits identify it; the full digest is in .jessup.toml.
+        let short = release.digest.asSlice().subslice(from: 0, to: 19).toOwned();
+        detail("\(formatBytes(bytes.count)), \(short)… verified");
     }
 
     status("Unpacking", name);

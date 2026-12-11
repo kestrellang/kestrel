@@ -17,7 +17,7 @@
 module flock.browse
 
 import ansi.(Style, StyleOption)
-import tui.(Screen, Block, BorderType, List, ListState, Paragraph, Line, Span, Text, Rect, Constraint, Direction, Event, Key, TextInput, TextInputState)
+import tui.(Screen, Clear, Block, BorderType, List, ListState, Paragraph, Line, Span, Text, Rect, Constraint, Direction, Event, Key, TextInput, TextInputState)
 import flock.error.(FlockError)
 import flock.source.(joinPath)
 import flock.context.(Project)
@@ -450,7 +450,7 @@ func drawSearch(mutating frame: tui.Frame, area: Rect, state: BrowserState) {
         }
         let popup = centered(panes(1), width: 30, height: 12);
         var pickState = state.versionList;
-        frame.render(Block().styled(Style()), in: popup);
+        frame.render(Clear(), in: popup);
         frame.render(List(items: versions).highlighted(Style.cyan, symbol: "› ").inside(Block.bordered().titled(" Version of \(name) ").withBorder(.Double)), in: popup, state: pickState);
     }
 }

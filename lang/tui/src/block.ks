@@ -169,3 +169,13 @@ func renderBlock(block: &Block?, area: Rect, mutating buffer: Buffer) -> Rect {
     b.render(in: area, into: buffer);
     b.inner(area)
 }
+
+/// Blanks its area to plain spaces. Render it under a popup so the widgets
+/// drawn there earlier in the frame don't show through.
+public struct Clear: Widget {
+    public init() {}
+
+    public func render(in area: Rect, mutating into buffer: Buffer) {
+        buffer.fill(area: area, symbol: " ", style: Style());
+    }
+}
