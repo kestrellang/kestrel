@@ -1,0 +1,10 @@
+[package]
+name = "images-heif"
+version = "0.1.0"
+description = "AVIF and HEIC (HEIF) image descriptions for the images package"
+author = "jkpdino"
+license = "MIT"
+repository = "https://github.com/kestrellang/kestrel"
+
+[dependencies]
+images = { path = "../images" }
