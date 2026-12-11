@@ -1,6 +1,6 @@
 # Images
 
-Image decoding, encoding and processing for Kestrel, in pure Kestrel. PNG, QOI, BMP and ICO are built in; other packages add formats ([JPEG](../images-jpeg), [GIF](../images-gif), [WebP](../images-webp), [TIFF](../images-tiff), [PNM](../images-pnm), [TGA](../images-tga), [Radiance HDR](../images-hdr), [OpenEXR](../images-exr), [DDS](../images-dds)) through a registry.
+Image decoding, encoding and processing for Kestrel, in pure Kestrel. PNG, QOI, BMP and ICO are built in; other packages add formats ([JPEG](../images-jpeg), [GIF](../images-gif), [WebP](../images-webp), [TIFF](../images-tiff), [PNM](../images-pnm), [TGA](../images-tga), [Radiance HDR](../images-hdr), [OpenEXR](../images-exr), [DDS](../images-dds), [PSD](../images-psd)) through a registry.
 
 ## Installation
 
@@ -71,7 +71,7 @@ let image = try Image[Rgba8].load(path: "cat.webp", formats: formats);
 - **Orientation:** EXIF orientation is read and recorded on `RawImage`; `Image[P]` helpers apply it.
 - **Safety:** `DecodeOptions.maxPixels` (default 100 million) and `maxMetadataBytes` guard against decompression bombs.
 
-JPEG, GIF, WebP, TIFF, PNM, TGA, Radiance HDR, OpenEXR and DDS decoding and encoding (lossless only for WebP) are in [`images-jpeg`](../images-jpeg), [`images-gif`](../images-gif), [`images-webp`](../images-webp), [`images-tiff`](../images-tiff), [`images-pnm`](../images-pnm), [`images-tga`](../images-tga), [`images-hdr`](../images-hdr), [`images-exr`](../images-exr) and [`images-dds`](../images-dds). Not yet: planar YCbCr conversion, and a streaming encoder.
+JPEG, GIF, WebP, TIFF, PNM, TGA, Radiance HDR, OpenEXR and DDS decoding and encoding (lossless only for WebP), and PSD decoding, are in [`images-jpeg`](../images-jpeg), [`images-gif`](../images-gif), [`images-webp`](../images-webp), [`images-tiff`](../images-tiff), [`images-pnm`](../images-pnm), [`images-tga`](../images-tga), [`images-hdr`](../images-hdr), [`images-exr`](../images-exr), [`images-dds`](../images-dds) and [`images-psd`](../images-psd). Not yet: planar YCbCr conversion, and a streaming encoder.
 
 ## Performance
 
