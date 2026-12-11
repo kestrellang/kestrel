@@ -90,6 +90,14 @@ public struct MsgPackError {
     }
 }
 
+/// Conforms to `Error`, so it can be a `cause()` and print uniformly.
+extend MsgPackError: Error {
+    /// Writes `description()`.
+    public func format(mutating into writer: some Formatter, options: FormatOptions = FormatOptions.default()) {
+        writer.pad(self.description(), options)
+    }
+}
+
 // ============================================================================
 // ENCODE
 // ============================================================================

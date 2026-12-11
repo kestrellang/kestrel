@@ -163,6 +163,7 @@ Available packages:
 | [kestrel/sdl](https://kestrel-lang.com/flock/kestrel/sdl) | SDL Bindings |
 | [kestrel/crypto](https://kestrel-lang.com/flock/kestrel/crypto) | Crypto primitives |
 | [kestrel/datetime](https://kestrel-lang.com/flock/kestrel/datetime) | Datetime library |
+| [kestrel/semver](https://kestrel-lang.com/flock/kestrel/semver) | Semantic versions and version requirements |
 | [wgpu](lang/wgpu) | WebGPU bindings over wgpu-native (compute; not yet published) |
 
 Also included: **Jessup** (toolchain version manager, like rustup).

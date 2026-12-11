@@ -5,7 +5,7 @@ module flock.manifest
 import quill.value.(Value)
 import quill.toml.parser.(parseToml)
 import flock.error.(FlockError)
-import flock.version.(Version, parseVersion)
+import semver.(Version)
 import flock.dependency.(Dependency, parseDependencies)
 
 // ============================================================================
@@ -173,7 +173,7 @@ public func parseManifest(source source: String) -> Manifest throws FlockError {
 
     let name = try requireString(pkg, "name", path: "package.name");
     let versionText = try requireString(pkg, "version", path: "package.version");
-    let version = try parseVersion(s: versionText);
+    let version = try Version.parse(versionText);
 
     var packageInfo = PackageInfo(
         name: name,

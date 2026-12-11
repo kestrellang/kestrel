@@ -8,7 +8,7 @@ module flock.cache
 import clutch.shell.(runShell)
 
 import flock.error.(FlockError)
-import flock.version.(Version)
+import semver.(Version)
 import flock.source.(joinPath, flockHome)
 
 // ============================================================================
@@ -32,7 +32,7 @@ public func cachePath(org org: String, pkg pkg: String, version version: Version
             let orgDir = joinPath(base: root, rel: org);
             let pkgDir = joinPath(base: orgDir, rel: pkg);
 
-            let versionDir = joinPath(base: pkgDir, rel: version.toString());
+            let versionDir = joinPath(base: pkgDir, rel: "\(version)");
             .Ok(versionDir)
         }
     }

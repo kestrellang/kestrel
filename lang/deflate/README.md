@@ -19,7 +19,22 @@ let smaller = Zlib.compress(data, level: .best);
 let original = try Gzip.decompress(packed);          // Result[Array[UInt8], DeflateError]
 ```
 
-Streaming, for data that arrives in pieces:
+Streams, through `std.streams`: every decoder and encoder is a `Transform`, so it wraps any reader or writer.
+
+```kestrel
+import deflate.(GzipDecoder, GzipEncoder)
+
+var reader = try File.open("notes.txt.gz").buffered().transformed(by: GzipDecoder());
+let notes = try reader.readText();                    // a truncated file is IoError.UnexpectedEnd
+
+var writer = try File.create("log.gz").transformed(by: GzipEncoder(level: .best));
+try writer.write(line: "started");
+let file = try writer.finish();                       // writes the gzip trailer
+```
+
+A decode failure reaches the caller as an `IoError` of kind `InvalidData` whose `cause()` is the `DeflateError`, so it prints as `invalid data: deflate: checksum mismatch`.
+
+Push-style, for data that arrives in pieces:
 
 ```kestrel
 import deflate.(GzipDecoder, GzipEncoder)
@@ -41,11 +56,11 @@ compressed.append(contentsOf: encoder.finish());
 | Type | What it is |
 |---|---|
 | **Deflate**, **Zlib**, **Gzip** | One-shot `compress(data, level:)` and `decompress(data)` |
-| **Inflater**, **ZlibDecoder**, **GzipDecoder** | Streaming decoders, conforming to **Decompressor** |
-| **Deflater**, **ZlibEncoder**, **GzipEncoder** | Streaming encoders, conforming to **Compressor** |
+| **Inflater**, **ZlibDecoder**, **GzipDecoder** | Streaming decoders, conforming to **Decompressor** and `std.streams.Transform` |
+| **Deflater**, **ZlibEncoder**, **GzipEncoder** | Streaming encoders, conforming to **Compressor** and `std.streams.Transform` |
 | **CompressionLevel** | `0...9` like zlib, with `.none`, `.fastest`, `.standard` (6) and `.best` |
 | **Crc32**, **Adler32** | Checksums, incremental `update` plus one-shot `checksum(data)` |
-| **DeflateError** | What went wrong decoding: truncated input, bad header, bad checksum, ... |
+| **DeflateError** | What went wrong decoding: truncated input, bad header, bad checksum, ... Conforms to `Error`. |
 
 - Byte inputs are borrowed `&Slice[UInt8]`s; an `Array` peels to one, so arrays and slices (`data(0..<n)`) both work.
 - Decoders back up to the last whole symbol when a chunk ends mid-symbol, so chunks can be split anywhere.
@@ -63,4 +78,4 @@ Measured with `-O 1` on a 5 MB mix of text and random bytes: decoding runs at ro
 lang/deflate/tests/run.sh
 ```
 
-Decodes fixtures made by Python's `zlib` and `gzip` modules (`tests/make_fixtures.py` regenerates them), round-trips every input at every level in every format, checks malformed input, and, when `python3` is available, confirms the reference zlib decodes everything this package writes.
+Decodes fixtures made by Python's `zlib` and `gzip` modules (`tests/make_fixtures.py` regenerates them), round-trips every input at every level in every format, checks malformed input, runs every format through `TransformReader` and `TransformWriter` with 1-, 7- and 4096-byte reads and writes (including truncated and corrupt streams), and, when `python3` is available, confirms the reference zlib decodes everything this package writes.
