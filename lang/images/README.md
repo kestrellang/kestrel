@@ -1,6 +1,6 @@
 # Images
 
-Image decoding, encoding and processing for Kestrel, in pure Kestrel. PNG, QOI and BMP are built in; other packages add formats ([JPEG](../images-jpeg), GIF, WebP) through a registry.
+Image decoding, encoding and processing for Kestrel, in pure Kestrel. PNG, QOI and BMP are built in; other packages add formats ([JPEG](../images-jpeg), [GIF](../images-gif), WebP) through a registry.
 
 ## Installation
 
@@ -65,10 +65,11 @@ let image = try Image[Rgba8].load(path: "cat.webp", formats: formats);
 - **Pixel types:** `Gray8`, `GrayAlpha8`, `Gray16`, `Rgb8`, `Rgba8`, `Bgra8`, `Rgba16`, `RgbaF16`, `RgbaF32`. Images store plain bytes, so `Image[P]` and `RawImage` convert without copying.
 - **Color:** CICP code points (sRGB, linear, Display P3, BT.2020, PQ, HLG). Conversion handles transfer curves, primaries and premultiplied alpha. HDR loaded into an integer type is tone mapped with BT.2390 (1000-nit content to SDR white at 203 nits); float types get linear light with values above 1. ICC profiles are kept but not applied.
 - **Operations:** crop, zero-copy views, flips, 90° rotations, resize (nearest, bilinear, Lanczos3, with pixel centers at +0.5), alpha blending, fill. Resize and blend work in linear light with premultiplied alpha.
+- **Animation:** `Animation` gathers a file's frames with their timing and loop count. `FrameCompositor` draws them onto the canvas one at a time, handling disposal (none, background, previous) and blending (source, or straight-alpha over). Any format fills in `FrameInfo` and gets this for free. `RawImage.decode` returns an animation's first frame placed on its canvas.
 - **Orientation:** EXIF orientation is read and recorded on `RawImage`; `Image[P]` helpers apply it.
 - **Safety:** `DecodeOptions.maxPixels` (default 100 million) and `maxMetadataBytes` guard against decompression bombs.
 
-JPEG decoding is in [`images-jpeg`](../images-jpeg). Not yet: GIF, WebP and TIFF (separate packages), APNG frames, planar YCbCr conversion, a streaming encoder, dithering.
+JPEG and GIF decoding are in [`images-jpeg`](../images-jpeg) and [`images-gif`](../images-gif). Not yet: WebP and TIFF (separate packages), APNG frames, planar YCbCr conversion, a streaming encoder, dithering.
 
 ## Performance
 

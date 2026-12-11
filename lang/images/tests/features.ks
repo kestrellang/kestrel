@@ -9,6 +9,7 @@ import images.(Image, RawImage, Plane, PixelLayout, ColorInfo, AlphaMode, Orient
 import images.(Pixel, Gray8, GrayAlpha8, Rgb8, Rgba8, Rgba16, RgbaF16, RgbaF32, halfToFloat, floatToHalf)
 import images.(ImageFormat, PngFormat, QoiFormat, BmpFormat, Formats, DecodeOptions, EncodeOptions, ConversionOptions, ResizeFilter, exifOrientation)
 import images.(ImageDecoder, ImageSink, ImageInfo, SinkChoice, DecodeStatus, CollectingSink)
+import images.(Animation, FrameCompositor, FrameInfo, FrameDispose, FrameBlend)
 
 /// A deterministic test image: every byte of every pixel varies with x, y
 /// and channel. make_fixtures and check_with_python use the same formula.
@@ -423,8 +424,47 @@ func testErrorsAndRegistry() {
     check("skipping sink", status.isOk and finished.isOk);
 }
 
+/// A frame of `width` × `height` pixels of `color`, placed at (`x`, `y`).
+func solidFrame(color: Rgba8, x: Int64, y: Int64, width: Int64, height: Int64, dispose: FrameDispose, blend: FrameBlend) -> RawImage {
+    var raw = Image[Rgba8](width: width, height: height, filling: color).toRaw();
+    raw.frame = .Some(FrameInfo(durationMilliseconds: 10, region: Rect(x: x, y: y, width: width, height: height), dispose: dispose, blend: blend, canvasWidth: 4, canvasHeight: 4, loopCount: 0));
+    raw
+}
+
+func testAnimation() {
+    let red = Rgba8(r: 255, g: 0, b: 0, a: 255);
+    let blue = Rgba8(r: 0, g: 0, b: 255, a: 255);
+    let halfGreen = Rgba8(r: 0, g: 255, b: 0, a: 128);
+    let clear = Rgba8(r: 0, g: 0, b: 0, a: 0);
+    let frames = [
+        solidFrame(red, 0, 0, 4, 4, .none, .source),
+        solidFrame(blue, 1, 1, 2, 2, .previous, .source),
+        solidFrame(halfGreen, 0, 0, 2, 2, .background, .over),
+        solidFrame(clear, 3, 3, 1, 1, .none, .source)
+    ];
+    let animation = Animation(frames: frames);
+    check("animation canvas", animation.width == 4 and animation.height == 4 and animation.frames.count == 4);
+    guard let .Ok(shown) = animation.composited[Rgba8]() else {
+        check("animation composites", false);
+        return;
+    }
+    check("frame 1 drawn over frame 0", shown(1)(1, 1) == blue and shown(1)(0, 0) == red);
+    // Frame 1 is disposed to what was there before it.
+    check("dispose previous restores", shown(2)(1, 1).b == 0 and shown(2)(2, 2) == red);
+    // Straight-alpha over: half green on opaque red.
+    let mixed = shown(2)(0, 0);
+    check("blend over", mixed.a == 255 and mixed.g >= 127 and mixed.g <= 129 and mixed.r >= 126 and mixed.r <= 128);
+    // Frame 2's region is cleared; frame 3 replaces one pixel with transparency.
+    check("dispose background clears", shown(3)(0, 0) == clear and shown(3)(1, 1) == clear and shown(3)(2, 2) == red);
+    check("blend source keeps transparency", shown(3)(3, 3) == clear);
+    // decode's first image is placed on the canvas.
+    let placed = frames(1).placedOnCanvas();
+    check("placed on canvas", placed.width == 4 and placed.height == 4);
+}
+
 @main
 func main() {
+    testAnimation();
     testRoundTrips();
     testConversion();
     testHdr();

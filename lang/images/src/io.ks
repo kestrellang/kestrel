@@ -17,7 +17,34 @@ extend RawImage {
     /// ```
     public static func decode(data data: Array[UInt8], options options: DecodeOptions = DecodeOptions(), formats formats: Formats = Formats.standard) -> Result[RawImage, ImageError] {
         let images = try decodeImages(data, options, formats, true);
-        .Ok(images(0))
+        .Ok(images(0).placedOnCanvas())
+    }
+
+    /// An animation frame that covers only part of its canvas, drawn on a
+    /// zeroed (transparent) canvas; anything else unchanged. This is what
+    /// `decode` returns for the first frame of an animation.
+    public func placedOnCanvas() -> RawImage {
+        guard let .Some(info) = self.frame else { return self; }
+        let region = info.region;
+        if not self.isInterleaved or (region.x == 0 and region.y == 0 and self.width == info.canvasWidth and self.height == info.canvasHeight) {
+            return self;
+        }
+        var canvas = RawImage(width: info.canvasWidth, height: info.canvasHeight, layout: self.layout);
+        canvas.color = self.color;
+        canvas.alpha = self.alpha;
+        canvas.orientation = self.orientation;
+        canvas.metadata = self.metadata;
+        canvas.frame = .Some(FrameInfo(durationMilliseconds: info.durationMilliseconds, region: Rect(x: 0, y: 0, width: info.canvasWidth, height: info.canvasHeight), dispose: info.dispose, blend: info.blend, canvasWidth: info.canvasWidth, canvasHeight: info.canvasHeight, loopCount: info.loopCount));
+        let area = clampRect(Rect(x: region.x, y: region.y, width: self.width, height: self.height), info.canvasWidth, info.canvasHeight);
+        let bpp = self.layout.bytesPerPixel;
+        let source = self.planes(0);
+        var bytes = canvas.planes(0).bytes;
+        canvas.planes(0).bytes = [];
+        for y in area.y..<(area.y + area.height) {
+            copyBytes(from: source.bytes, offset: (y - region.y) * source.strideBytes + (area.x - region.x) * bpp, into: bytes, at: (y * info.canvasWidth + area.x) * bpp, count: area.width * bpp);
+        }
+        canvas.planes(0).bytes = bytes;
+        canvas
     }
 
     /// Decodes every image in `data`: pages, sizes or frames.
