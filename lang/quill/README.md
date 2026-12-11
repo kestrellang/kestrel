@@ -83,5 +83,11 @@ protocol Format {
 
 ## Format Libraries
 
-- **kestrel/quill-json** - JSON encoding/decoding
-- **kestrel/quill-toml** - TOML encoding/decoding
+- **kestrel/quill-json** - JSON and JSON Lines
+- **kestrel/quill-toml** - TOML 1.0
+- **kestrel/quill-form** - `application/x-www-form-urlencoded` (form bodies, query strings)
+- **kestrel/quill-env** - `.env` files
+- **kestrel/quill-cbor** - CBOR (RFC 8949), the first binary format
+
+Text formats share `quill.cursor.TextCursor`, and their parse errors are a
+`SyntaxError` with line and column, wrapped as `DeserializeErrorKind.Syntax`.

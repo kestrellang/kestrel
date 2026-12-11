@@ -23,7 +23,7 @@ module quill.toml.parser
 
 import quill.value.(Value)
 import quill.object.(Object)
-import quill.cursor.(TextCursor)
+import quill.cursor.(TextCursor, isDigit, hexDigitValue)
 import quill.error.(SyntaxError)
 
 // ============================================================================
@@ -555,7 +555,7 @@ struct TomlParser {
     mutating func parseUnicodeEscape(digits: Int64, start: Int64) -> Char throws SyntaxError {
         var scalar: Int64 = 0;
         for _ in 0..<digits {
-            guard let some digit = self.cursor.peek().andThen { hexValue(it) } else {
+            guard let some digit = self.cursor.peek().andThen { hexDigitValue(it) } else {
                 throw self.cursor.error("expected \(digits) hex digits in unicode escape")
             }
             self.cursor.advance();
@@ -761,21 +761,11 @@ func digitAt(cursor: TextCursor, offset: Int64) -> Bool {
 // BYTE CLASSES
 // ============================================================================
 
-func isDigit(b: UInt8) -> Bool {
-    b >= '0' and b <= '9'
-}
 
 func isHexDigit(b: UInt8) -> Bool {
-    hexValue(b).isSome
+    hexDigitValue(b).isSome
 }
 
-/// The value of an ASCII hex digit, or `null`.
-func hexValue(b: UInt8) -> Int64? {
-    if isDigit(b) { return .Some(Int64(from: b - '0')) }
-    if b >= 'a' and b <= 'f' { return .Some(Int64(from: b - 'a') + 10) }
-    if b >= 'A' and b <= 'F' { return .Some(Int64(from: b - 'A') + 10) }
-    null
-}
 
 /// `A-Z a-z 0-9 _ -`: the bytes of a bare key.
 func isBareKeyByte(b: UInt8) -> Bool {

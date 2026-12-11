@@ -8,13 +8,13 @@ pkg="$here/.."
 repo="$pkg/../.."
 kestrel="${1:-$repo/target/release/kestrel}"
 [ $# -gt 0 ] && shift
-tests="${*:-checks}"
+tests="${*:-checks json toml formats}"
 # A fresh private directory (mode 0700): the script runs the binaries it
 # builds, so it must not reuse a predictable path someone else could plant.
 out="$(mktemp -d "${TMPDIR:-/tmp}/kestrel-quill-tests.XXXXXX")"
 trap 'rm -rf "$out"' EXIT
 
-sources=$(find "$pkg/src" "$pkg/../quill-json/src" "$pkg/../quill-toml/src" -name '*.ks')
+sources=$(find "$pkg/src" "$pkg/../quill-json/src" "$pkg/../quill-toml/src" "$pkg/../quill-form/src" "$pkg/../quill-env/src" "$pkg/../quill-cbor/src" -name '*.ks')
 failed=0
 for test in $tests; do
     "$kestrel" build "$here/$test.ks" $sources -o "$out/$test"

@@ -16,7 +16,7 @@ module quill.json.parser
 
 import quill.value.(Value)
 import quill.object.(Object)
-import quill.cursor.(TextCursor)
+import quill.cursor.(TextCursor, isDigit, hexDigitValue)
 import quill.error.(SyntaxError)
 
 // ============================================================================
@@ -253,7 +253,7 @@ struct JsonParser {
     mutating func parseHex4() -> Int64 throws SyntaxError {
         var value: Int64 = 0;
         for _ in 0..<4 {
-            guard let some digit = self.cursor.peek().andThen { hexValue(it) } else {
+            guard let some digit = self.cursor.peek().andThen { hexDigitValue(it) } else {
                 throw self.cursor.error("expected 4 hex digits in unicode escape")
             }
             self.cursor.advance();
@@ -316,20 +316,4 @@ struct JsonParser {
         self.depth = self.depth - 1;
         Value.Obj(obj)
     }
-}
-
-// ============================================================================
-// BYTE CLASSES
-// ============================================================================
-
-func isDigit(b: UInt8) -> Bool {
-    b >= '0' and b <= '9'
-}
-
-/// The value of an ASCII hex digit, or `null`.
-func hexValue(b: UInt8) -> Int64? {
-    if isDigit(b) { return .Some(Int64(from: b - '0')) }
-    if b >= 'a' and b <= 'f' { return .Some(Int64(from: b - 'a') + 10) }
-    if b >= 'A' and b <= 'F' { return .Some(Int64(from: b - 'A') + 10) }
-    null
 }

@@ -38,5 +38,9 @@ let back = try fromJson[MyType](jsonStr);
 - `toJsonPretty(value:)` - serialize to pretty-printed JSON
 - `fromJson[T](source:)` - parse JSON and deserialize it as `T`
 
+- `parseJsonLines` / `emitJsonLines`, `fromJsonLines[T]` / `toJsonLines`, and the
+  `JsonLines` format - JSON Lines (NDJSON), one value per line
+
 Integers above `Int64.maxValue` decode as `.UInt`. `.Bytes` is written as an
-array of integers.
+array of integers, and NaN or infinity as `null`. Parse errors are quill
+`SyntaxError`s with line and column, and nesting is capped at 512 levels.

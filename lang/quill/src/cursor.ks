@@ -144,3 +144,20 @@ public struct TextCursor {
         SyntaxError(message: message, line: line, column: column)
     }
 }
+
+// ============================================================================
+// BYTE CLASSES
+// ============================================================================
+
+/// `true` for an ASCII decimal digit.
+public func isDigit(b: UInt8) -> Bool {
+    b >= '0' and b <= '9'
+}
+
+/// The value of an ASCII hex digit (`0-9 a-f A-F`), or `null`.
+public func hexDigitValue(b: UInt8) -> Int64? {
+    if isDigit(b) { return .Some(Int64(from: b - '0')) }
+    if b >= 'a' and b <= 'f' { return .Some(Int64(from: b - 'a') + 10) }
+    if b >= 'A' and b <= 'F' { return .Some(Int64(from: b - 'A') + 10) }
+    null
+}
