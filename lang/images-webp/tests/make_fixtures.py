@@ -1,17 +1,23 @@
 #!/usr/bin/env python3
 """Writes the WebP fixtures and expected.ks: what each should decode to.
 
-Fixtures are lossless WebP written with Pillow (libwebp): stills at every
+Lossless fixtures are written with Pillow (libwebp): stills at every
 compression method, with and without alpha, few-color images that use
-color indexing, metadata, and animations. Each frame Pillow decodes,
-composited and converted to RGBA, is summarized by CRC-32. Files starting
-with "x" are corrupt and must fail; "u" files use lossy VP8, which is not
-supported yet, and must fail as unsupported.
+color indexing, metadata, and animations. Lossy ("lossy_" and "im_")
+fixtures cover sizes, qualities, methods, alpha and lossy animations with
+Pillow, and the loop filter types, sharpness, segments, token partitions
+and raw or filtered alpha with ImageMagick's libwebp options. Each frame
+Pillow decodes, composited and converted to RGBA, is summarized by CRC-32.
+Files starting with "x" are corrupt and must fail; "u" files would use a
+feature that isn't supported and must fail as unsupported.
 
-Usage: python3 lang/images-webp/tests/make_fixtures.py   (needs Pillow and numpy)
+Usage: python3 lang/images-webp/tests/make_fixtures.py
+(needs Pillow, numpy and ImageMagick's `convert` with WebP support)
 """
 import os
 import shutil
+import subprocess
+import tempfile
 import zlib
 
 import numpy as np
@@ -71,11 +77,86 @@ def write_fixtures():
         sprite[disc] = [200, 40 + 40 * t, 60, 255]
         sprites.append(Image.fromarray(sprite, "RGBA"))
     sprites[0].save(path("anim_sprites.webp"), "WEBP", lossless=True, save_all=True, append_images=sprites[1:], duration=50, loop=2)
-    scene(64, 48, seed=9).save(path("u_lossy.webp"), "WEBP", quality=80)
+    write_lossy_fixtures()
     good = open(path("method4.webp"), "rb").read()
     write_raw("x_truncated.webp", good[: len(good) // 2])
     write_raw("x_bad_header.webp", b"RIFX" + good[4:])
     write_raw("x_bad_signature.webp", good[:20] + b"\x00" + good[21:])
+    # A lossy file cut short, with its RIFF and chunk sizes made to agree,
+    # so the VP8 decoder itself runs out of data.
+    lossy = open(path("lossy_q95.webp"), "rb").read()
+    cut = lossy[: len(lossy) // 2]
+    cut = cut[:4] + (len(cut) - 8).to_bytes(4, "little") + cut[8:16] + (len(cut) - 20).to_bytes(4, "little") + cut[20:]
+    write_raw("x_lossy_truncated.webp", cut)
+
+
+def blocks(width, height, seed):
+    """Flat rectangles without noise, so many macroblocks have no residuals."""
+    rng = np.random.default_rng(seed)
+    pixels = np.full((height, width, 3), 200, np.uint8)
+    for _ in range(12):
+        x, y = rng.integers(0, width), rng.integers(0, height)
+        pixels[y : y + rng.integers(4, 40), x : x + rng.integers(4, 60)] = rng.integers(0, 256, 3)
+    return Image.fromarray(pixels, "RGB")
+
+
+def save_lossy(name, image, **options):
+    image.save(path(name), "WEBP", **options)
+
+
+def save_magick(name, image, defines):
+    """Encodes with ImageMagick, which exposes more libwebp options."""
+    with tempfile.TemporaryDirectory() as scratch:
+        source = os.path.join(scratch, "source.png")
+        image.save(source)
+        arguments = ["convert", source]
+        for define in defines:
+            arguments += ["-define", "webp:" + define]
+        subprocess.run(arguments + [path(name)], check=True)
+
+
+def write_lossy_fixtures():
+    for (w, h) in [(1, 1), (7, 5), (16, 16), (33, 17), (97, 61), (128, 96)]:
+        save_lossy(f"lossy_{w}x{h}.webp", scene(w, h, seed=w))
+        save_lossy(f"lossy_alpha_{w}x{h}.webp", scene(w, h, seed=w, alpha=True))
+    picture = scene(150, 100, seed=7)
+    for quality in [0, 20, 50, 95, 100]:
+        save_lossy(f"lossy_q{quality}.webp", picture, quality=quality)
+    for method in range(7):
+        save_lossy(f"lossy_method{method}.webp", picture, method=method)
+    save_lossy("lossy_blocks.webp", blocks(200, 120, 3), quality=90)
+    save_lossy("lossy_alpha_q30.webp", scene(80, 50, seed=4, alpha=True), alpha_quality=30)
+    exif = Image.Exif()
+    exif[0x0112] = 3
+    save_lossy("lossy_metadata.webp", scene(40, 24, seed=2), exif=exif.tobytes(), icc_profile=bytes(range(256)))
+    frames = [scene(60, 40, t, seed=t) for t in range(3)]
+    frames[0].save(path("lossy_anim.webp"), "WEBP", save_all=True, append_images=frames[1:], duration=[80, 40, 120], loop=0, quality=70)
+    sprites = [scene(48, 32, t, seed=t, alpha=True) for t in range(3)]
+    sprites[0].save(path("lossy_anim_alpha.webp"), "WEBP", save_all=True, append_images=sprites[1:], duration=60, loop=3, quality=60)
+    picture = scene(160, 112, seed=11)
+    alpha_picture = scene(96, 64, seed=12, alpha=True)
+    variants = {
+        "im_simple_filter.webp": (picture, ["filter-type=0", "filter-strength=60"]),
+        "im_simple_sharp.webp": (picture, ["filter-type=0", "filter-strength=100", "filter-sharpness=5"]),
+        "im_strong_filter.webp": (picture, ["filter-type=1", "filter-strength=100"]),
+        "im_strong_sharp.webp": (picture, ["filter-type=1", "filter-strength=80", "filter-sharpness=3"]),
+        "im_no_filter.webp": (picture, ["filter-strength=0"]),
+        "im_one_segment.webp": (picture, ["segments=1"]),
+        "im_segments.webp": (picture, ["segments=4", "sns-strength=100"]),
+        "im_partitions.webp": (picture, ["partitions=3"]),
+        "im_sharp_yuv.webp": (picture, ["use-sharp-yuv=true"]),
+        "im_alpha_raw.webp": (alpha_picture, ["alpha-compression=0"]),
+        "im_alpha_unfiltered.webp": (alpha_picture, ["alpha-filtering=0"]),
+        "im_alpha_filtered.webp": (alpha_picture, ["alpha-filtering=2"]),
+    }
+    for name, (image, defines) in variants.items():
+        save_magick(name, image, defines)
+    # Alpha shapes for which libwebp's best filter is gradient, and vertical.
+    y, x = np.mgrid[0:64, 0:96]
+    rgb = np.dstack([x * 2, y * 3, x + y])
+    for name, alpha in [("im_alpha_gradient.webp", x * y // 24), ("im_alpha_vertical.webp", ((x - 48) ** 2 + (y - 32) ** 2) // 20)]:
+        pixels = np.dstack([rgb, np.clip(alpha, 0, 255)]).astype(np.uint8)
+        save_magick(name, Image.fromarray(pixels, "RGBA"), ["alpha-filtering=2"])
 
 
 def write_raw(name, data):

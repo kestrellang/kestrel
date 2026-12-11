@@ -5,7 +5,7 @@ import images.(ImageFormat, ImageDecoder, ImageSink, DecodeOptions, EncodeOption
 // The RIFF container: simple files (one VP8L chunk) and extended ones
 // (VP8X with ICC, EXIF, XMP and ANIM/ANMF animation frames).
 
-/// The WebP format: lossless stills and animations. Decode only.
+/// The WebP format: lossy and lossless stills and animations. Decode only.
 ///
 /// # Examples
 ///
@@ -69,6 +69,8 @@ struct WebpDecoder: ImageDecoder {
     var orientation: Orientation;
     /// A still image waits for metadata chunks after it before ending.
     var stillPending: Bool;
+    /// The still image's ALPH chunk (start, size), seen before its VP8 chunk.
+    var alphaChunk: (Int64, Int64)?;
 
     init(options options: DecodeOptions) {
         self.options = options;
@@ -86,6 +88,7 @@ struct WebpDecoder: ImageDecoder {
         self.metadata = ImageMetadata();
         self.orientation = .normal;
         self.stillPending = false;
+        self.alphaChunk = .None;
     }
 
     mutating func write(input: Array[UInt8], mutating into sink: any ImageSink) -> Result[DecodeStatus, ImageError] {
@@ -143,9 +146,16 @@ struct WebpDecoder: ImageDecoder {
             self.stillPending = true;
             return .Ok(());
         }
-        if kind == "VP8 " or kind == "ALPH" {
-            if self.animated { return .Ok(()); }
-            return .Err(ImageError(kind: .unsupported, format: "webp", message: "lossy (VP8) WebP is not supported yet"));
+        if kind == "ALPH" {
+            if not self.animated { self.alphaChunk = .Some((start, size)); }
+            return .Ok(());
+        }
+        if kind == "VP8 " {
+            if self.animated or self.frames > 0 { return .Ok(()); }
+            let image = try self.decodeLossyChunk(start, size, self.alphaChunk);
+            self.deliver(image, .None, into: sink);
+            self.stillPending = true;
+            return .Ok(());
         }
         if kind == "ANIM" {
             if size < 6 { return .Err(webpError("short ANIM chunk")); }
@@ -191,19 +201,23 @@ struct WebpDecoder: ImageDecoder {
         if (flags & 2) != 0 { blend = .source; }
         // The frame's own chunks follow its 16-byte header.
         var at = start + 16;
+        var alpha: (Int64, Int64)? = .None;
         while at + 8 <= start + size {
             let kind = fourCC(self.data, at);
             let length = uint32(self.data, at + 4);
             if at + 8 + length > start + size { return .Err(webpError("frame chunk runs past its frame")); }
-            if kind == "VP8L" {
-                let image = try self.decodeBitstream(kind, at + 8, length);
+            if kind == "ALPH" { alpha = .Some((at + 8, length)); }
+            if kind == "VP8L" or kind == "VP8 " {
+                var image = RawImage(width: 1, height: 1, layout: .rgba8);
+                if kind == "VP8L" {
+                    image = try self.decodeBitstream(kind, at + 8, length);
+                } else {
+                    image = try self.decodeLossyChunk(at + 8, length, alpha);
+                }
                 let info = FrameInfo(durationMilliseconds: duration, region: Rect(x: x, y: y, width: image.width, height: image.height), dispose: dispose, blend: blend, canvasWidth: self.canvasWidth, canvasHeight: self.canvasHeight, loopCount: self.loopCount);
                 self.deliver(image, .Some(info), into: sink);
                 sink.endImage(self.frames - 1, self.metadata);
                 return .Ok(());
-            }
-            if kind == "VP8 " or kind == "ALPH" {
-                return .Err(ImageError(kind: .unsupported, format: "webp", message: "lossy (VP8) frames are not supported yet"));
             }
             at = at + 8 + length + (length & 1);
         }
@@ -237,6 +251,32 @@ struct WebpDecoder: ImageDecoder {
             if channels == 4 { bytes(i * channels + 3) = UInt8(truncating: p >> 24); }
         }
         raw.planes(0).bytes = bytes;
+        .Ok(raw)
+    }
+
+    /// Decodes a "VP8 " chunk, with its ALPH chunk if it has one.
+    func decodeLossyChunk(start: Int64, size: Int64, alphaChunk: (Int64, Int64)?) -> Result[RawImage, ImageError] {
+        if size < 10 { return .Err(webpError("short VP8 chunk")); }
+        let width = (Int64(from: self.data(start + 6)) | (Int64(from: self.data(start + 7)) << 8)) & 0x3FFF;
+        let height = (Int64(from: self.data(start + 8)) | (Int64(from: self.data(start + 9)) << 8)) & 0x3FFF;
+        try self.options.check("webp", width, height);
+        let frame = match decodeLossy(self.data, start, size) {
+            .Ok(f) => f,
+            .Err(message) => { return .Err(webpError(message)); }
+        };
+        var alpha: Array[UInt8]? = .None;
+        if let .Some((alphaStart, alphaSize)) = alphaChunk {
+            alpha = match decodeAlpha(self.data, alphaStart, alphaSize, width, height) {
+                .Ok(a) => .Some(a),
+                .Err(message) => { return .Err(webpError(message)); }
+            };
+        } else if self.hasAlpha or self.animated {
+            alpha = .Some(Array[UInt8](repeating: 255, count: width * height));
+        }
+        var layout = PixelLayout.rgb8;
+        if let .Some(_) = alpha { layout = .rgba8; }
+        var raw = RawImage(width: width, height: height, layout: layout);
+        raw.planes(0).bytes = frameToRgb(frame, alpha);
         .Ok(raw)
     }
 
