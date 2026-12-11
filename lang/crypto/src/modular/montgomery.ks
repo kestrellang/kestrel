@@ -76,6 +76,37 @@ func selectLimbs(a: Array[UInt64], b: Array[UInt64], choice: UInt64) -> Array[UI
     out
 }
 
+/// 1 if the two words are equal, else 0. Constant-time.
+func wordsAreEqual(a: UInt64, b: UInt64) -> UInt64 {
+    let difference = a ^ b;
+    // x | -x has bit 63 set exactly when x is nonzero.
+    1 ^ ((difference | UInt64.zero.subtractWrapping(difference)) >> 63)
+}
+
+/// `a · b + addend` as `a.count + b.count` limbs, by schoolbook
+/// multiplication. `addend` has at most that many limbs and the caller
+/// knows the total fits. Constant-time.
+func multiplyAddLimbs(a: Array[UInt64], b: Array[UInt64], addend: Array[UInt64]) -> Array[UInt64] {
+    var out = Array[UInt64](repeating: 0, count: a.count + b.count);
+    for i in 0..<addend.count { out(i) = addend(i); }
+    for i in 0..<a.count {
+        var carry: UInt64 = 0;
+        for j in 0..<b.count {
+            let (low, high) = multiplyAdd(out(i + j), a(i), b(j), carry);
+            out(i + j) = low;
+            carry = high;
+        }
+        // The addend can leave limbs above this row nonzero, so the
+        // carry runs to the top every time.
+        for k in (i + b.count)..<out.count {
+            let (sum, next) = addCarry(out(k), carry, 0);
+            out(k) = sum;
+            carry = next;
+        }
+    }
+    out
+}
+
 /// 1 if every limb is zero, else 0. Constant-time.
 func limbsAreZero(a: Array[UInt64]) -> UInt64 {
     var acc: UInt64 = 0;
@@ -278,17 +309,76 @@ struct Modulus {
         self.multiplied(value, Modulus.plainOne(self.count))
     }
 
+    /// The Montgomery form of `value mod n` for a value of any width,
+    /// such as a number mod p·q being reduced mod p. Folds the limbs in
+    /// from the top, one modulus-width chunk at a time:
+    /// `acc = acc · R + chunk`. Constant-time for a fixed width.
+    func reduced(wide value: Array[UInt64]) -> Array[UInt64] {
+        let count = self.count;
+        var acc = Array[UInt64](repeating: 0, count: count);
+        var chunks = (value.count + count - 1) / count;
+        while chunks > 0 {
+            chunks -= 1;
+            var chunk = Array[UInt64](repeating: 0, count: count);
+            for j in 0..<count {
+                let index = chunks * count + j;
+                if index < value.count { chunk(j) = value(index); }
+            }
+            // In Montgomery form, multiplying by R² multiplies the
+            // value by R, and `encoded` reduces the chunk on the way in.
+            acc = self.added(self.multiplied(acc, self.rSquared), self.encoded(chunk));
+        }
+        acc
+    }
+
     /// `base^exponent mod n` with `base` in Montgomery form and the
-    /// exponent as plain limbs, which may be secret. Square-and-multiply
-    /// that always multiplies and keeps the product by mask, so the
-    /// operations don't depend on the exponent's bits.
+    /// exponent as plain limbs, which may be secret; only its limb count
+    /// is public. Fixed 4-bit windows: the sixteen powers base⁰…base¹⁵
+    /// are precomputed, then each nibble costs four squarings and one
+    /// multiplication by a table entry. The entry is picked by scanning
+    /// the whole table and keeping one by mask, and the multiplication
+    /// always happens (by base⁰ = 1 for a zero nibble), so neither the
+    /// operations nor the memory accesses depend on the exponent.
     func power(base: Array[UInt64], exponent: Array[UInt64]) -> Array[UInt64] {
+        // The table is one flat array, entry i at limbs [i·count, (i+1)·count).
+        let count = self.count;
+        var table: [UInt64] = [];
+        table.append(contentsOf: self.one);
+        var entry = base;
+        for _ in 1..<16 {
+            table.append(contentsOf: entry);
+            entry = self.multiplied(entry, base);
+        }
+
         var result = self.one;
-        var bit = exponent.count * 64 - 1;
+        var limb = exponent.count - 1;
+        while limb >= 0 {
+            var shift: Int64 = 60;
+            while shift >= 0 {
+                for _ in 0..<4 { result = self.multiplied(result, result); }
+                let nibble = (exponent(limb) >> shift) & 0x0f;
+                for j in 0..<count { entry(j) = 0; }
+                for i in 0..<16 {
+                    let mask = bitMask(wordsAreEqual(UInt64(truncating: i), nibble));
+                    for j in 0..<count { entry(j) = entry(j) | (table(i * count + j) & mask); }
+                }
+                result = self.multiplied(result, entry);
+                shift -= 4;
+            }
+            limb -= 1;
+        }
+        result
+    }
+
+    /// `base^exponent mod n` for a **public** exponent, such as RSA's e.
+    /// Plain square-and-multiply: the sequence of operations follows the
+    /// exponent's bits, so it must never be given a secret one.
+    func publicPower(base: Array[UInt64], exponent: UInt64) -> Array[UInt64] {
+        var result = self.one;
+        var bit: Int64 = 63;
         while bit >= 0 {
             result = self.multiplied(result, result);
-            let product = self.multiplied(result, base);
-            result = selectLimbs(result, product, (exponent(bit / 64) >> (bit % 64)) & 1);
+            if (exponent >> bit) & 1 == 1 { result = self.multiplied(result, base); }
             bit -= 1;
         }
         result

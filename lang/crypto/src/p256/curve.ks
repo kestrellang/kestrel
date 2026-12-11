@@ -1,5 +1,7 @@
 module crypto.p256
 
+import crypto.modular.(wordsAreEqual)
+
 // The NIST P-256 curve y² = x³ - 3x + b (FIPS 186-4 §D.1.2.3), in
 // constant time.
 //
@@ -160,9 +162,7 @@ struct P256Point {
                 let nibble = UInt64(from: (byte >> shift) & 0x0f);
                 var entry = table(0);
                 for i in 1..<16 {
-                    let difference = UInt64(truncating: i) ^ nibble;
-                    let isMatch = 1 ^ ((difference | UInt64.zero.subtractWrapping(difference)) >> 63);
-                    entry = entry.selected(table(i), when: isMatch);
+                    entry = entry.selected(table(i), when: wordsAreEqual(UInt64(truncating: i), nibble));
                 }
                 result = result.added(to: entry);
             }

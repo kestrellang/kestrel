@@ -1,14 +1,15 @@
 # Crypto
 
-Cryptographic primitives for Kestrel, implemented in pure Kestrel: hash functions, HMAC, key derivation (HKDF, PBKDF2), password hashing, authenticated encryption (ChaCha20-Poly1305, XChaCha20-Poly1305, AES-GCM), signatures (Ed25519, ECDSA P-256; RSA verification), key agreement (X25519, P-256 ECDH), PEM/DER key formats, and a secure random source.
+Cryptographic primitives for Kestrel, implemented in pure Kestrel: hash functions, HMAC, key derivation (HKDF, PBKDF2), password hashing, authenticated encryption (ChaCha20-Poly1305, XChaCha20-Poly1305, AES-GCM), signatures (Ed25519, ECDSA P-256, RSA PKCS #1 v1.5 and PSS), key agreement (X25519, P-256 ECDH), PEM/DER key formats, and a secure random source.
 
 ## Security status
 
 This code has not been audited. What it does to earn trust:
 
 - **Test vectors.** Every algorithm is checked against its RFC's or standard's own vectors, and against OpenSSL output where no official vector covers a case.
-- **Constant-time secrets.** Code that touches secret keys (Ed25519 and ECDSA P-256 signing, X25519, P-256 ECDH, the AEAD ciphers, tag and MAC comparison) selects by mask and never branches or indexes memory on secret values. AES is bitsliced, so it has no lookup tables. P-256 uses complete addition formulas, which have no special cases to branch on, and Montgomery arithmetic on fixed-width limbs (`crypto.modular`). This is constant-time *as written*: nothing verifies what the optimizer makes of it.
-- **Variable-time only on public data.** RSA uses `bignum`, which is variable-time. That is safe for verifying signatures and unsafe for making them, so RSA only verifies.
+- **Constant-time secrets.** Code that touches secret keys (Ed25519, ECDSA P-256 and RSA signing, X25519, P-256 ECDH, the AEAD ciphers, tag and MAC comparison) selects by mask and never branches or indexes memory on secret values. AES is bitsliced, so it has no lookup tables. P-256 uses complete addition formulas, which have no special cases to branch on. P-256 and RSA private-key arithmetic is Montgomery arithmetic on fixed-width limbs (`crypto.modular`), with exponents and scalars consumed in fixed windows whose table lookups go by mask. The sizes of an RSA key's modulus and primes are treated as public. This is constant-time *as written*: nothing verifies what the optimizer makes of it.
+- **Variable-time only on public data.** RSA verification uses `bignum`, which is variable-time and only ever sees the public key and the signature.
+- **RSA fault check.** Every RSA signature is verified against the public key before it is returned, so a miscomputed CRT half can't leak a prime. There is no blinding.
 - **Strict parsing.** DER must be canonical, PEM must be exactly one block, signatures have one accepted encoding.
 
 ## Installation
@@ -141,14 +142,15 @@ guard let some box = SealedBox[XChaCha20Poly1305](combined: wire) else { return;
   | JWT `alg` | Key |
   |---|---|
   | EdDSA | **Ed25519PublicKey** (sign with **Ed25519PrivateKey**) |
-  | RS256 / RS384 / RS512 | **RSAPKCS1VerifyingKey[SHA256]** / `[SHA384]` / `[SHA512]` |
-  | PS256 / PS384 / PS512 | **RSAPSSVerifyingKey[SHA256]** / `[SHA384]` / `[SHA512]` |
+  | RS256 / RS384 / RS512 | **RSAPKCS1VerifyingKey[SHA256]** / `[SHA384]` / `[SHA512]` (sign with **RSAPKCS1SigningKey[H]**) |
+  | PS256 / PS384 / PS512 | **RSAPSSVerifyingKey[SHA256]** / `[SHA384]` / `[SHA512]` (sign with **RSAPSSSigningKey[H]**) |
   | ES256 | **ECDSAVerifyingKey[SHA256]** (sign with **ECDSASigningKey[SHA256]**) |
 
 - **Ed25519PrivateKey** (RFC 8032) - a 32-byte seed: `random()`, `init(bytes:)?`, `.publicKey`, `signature(for:)` (deterministic). `ByteValue`, but not `Hashable` or formattable
 - **Ed25519PublicKey** - 32 bytes; `init(bytes:)?` is null unless they are a canonical point on the curve. Verification requires a canonical `S` and compares `R` encoded, so each signature has one accepted form
-- **RSAPublicKey** - `init(modulus:, exponent:) throws` from big-endian bytes (JWK `n`, `e`), `.modulus`, `.exponent`, `.bitCount`. At least 2048 bits. Wrap it to verify: `RSAPKCS1VerifyingKey[H](key:)` (H is SHA-224/256/384/512) or `RSAPSSVerifyingKey[H](key:, saltLength: = H.digestSize)`. **Verification only**
-- **ECDSAVerifyingKey[H]**, **ECDSASigningKey[H]** (FIPS 186-4) - a `P256PublicKey` or `P256PrivateKey` (from `crypto.p256`) bound to a hash: `init(key:)`, `.key`. Signing is deterministic (RFC 6979): the nonce comes from the key and the message, so there is no random nonce to repeat or bias. `s` is not normalized to the low half, and verification accepts both halves, as the standard says. About 0.4 ms to sign and 0.7 ms to verify at `-O 2`
+- **RSAPublicKey** - `init(modulus:, exponent:) throws` from big-endian bytes (JWK `n`, `e`), `.modulus`, `.exponent`, `.bitCount`. At least 2048 bits. Wrap it to verify: `RSAPKCS1VerifyingKey[H](key:)` (H is SHA-224/256/384/512) or `RSAPSSVerifyingKey[H](key:, saltLength: = H.digestSize)`
+- **RSAPrivateKey** - a two-prime key of at least 2048 bits, loaded from PEM or DER (PKCS #8, or PKCS #1 `RSA PRIVATE KEY`) or from JWK's eight integers with `init(modulus:, exponent:, privateExponent:, prime1:, prime2:, exponent1:, exponent2:, coefficient:) throws`. Loading checks that the parts are consistent and throws `.InvalidKey` if not. `.publicKey`, `.bitCount`. There is no key generation: make keys with `openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048`. Wrap it to sign: `RSAPKCS1SigningKey[H](key:)` (deterministic) or `RSAPSSSigningKey[H](key:, saltLength: = H.digestSize)` (a fresh random salt per signature). About 3 ms per signature at 2048 bits and 11 ms at 3072 (`-O 2`), against well under 1 ms to verify
+- **ECDSAVerifyingKey[H]**, **ECDSASigningKey[H]** (FIPS 186-4) - a `P256PublicKey` or `P256PrivateKey` (from `crypto.p256`) bound to a hash: `init(key:)`, `.key`. Signing is deterministic (RFC 6979): the nonce comes from the key and the message, so there is no random nonce to repeat or bias. `s` is not normalized to the low half, and verification accepts both halves, as the standard says. About 0.3 ms to sign and 0.5 ms to verify at `-O 2`
 - **PKCS1Digest** (in `crypto.digest`) - the hashes PKCS #1 v1.5 can name; only SHA-2 conforms
 
 ```kestrel
@@ -203,7 +205,7 @@ let key = try HKDF[SHA256].deriveKey(from: secret, length: 32, info: "chat v1".a
 
 ### `crypto.der`, `crypto.pem` — key formats
 
-- **DERRepresentable** - protocol on every asymmetric key: `init(derRepresentation:) throws`, `.derRepresentation`, `init(pemRepresentation:) throws`, `.pemRepresentation`. Public keys are X.509 SubjectPublicKeyInfo (`PUBLIC KEY`), private keys PKCS #8 (`PRIVATE KEY`), which is what `openssl genpkey` and `openssl pkey -pubout` write. `RSAPublicKey` also reads the older `RSA PUBLIC KEY`, and `P256PrivateKey` the older `EC PRIVATE KEY`. A key of another algorithm throws `.UnsupportedAlgorithm`
+- **DERRepresentable** - protocol on every asymmetric key: `init(derRepresentation:) throws`, `.derRepresentation`, `init(pemRepresentation:) throws`, `.pemRepresentation`. Public keys are X.509 SubjectPublicKeyInfo (`PUBLIC KEY`), private keys PKCS #8 (`PRIVATE KEY`), which is what `openssl genpkey` and `openssl pkey -pubout` write. `RSAPublicKey` also reads the older `RSA PUBLIC KEY`, `RSAPrivateKey` the older `RSA PRIVATE KEY`, and `P256PrivateKey` the older `EC PRIVATE KEY`. A key of another algorithm throws `.UnsupportedAlgorithm`
 - **PEMDocument** - one PEM block (RFC 7468): `init(parsing:) throws`, `init(label:bytes:)`, `.label`, `.bytes`, `.text`. Strict: one block, matching labels, standard base64, no encrypted-PEM headers
 - **DERReader**, **DER** - a strict DER reader (`readSequence`, `readUnsignedInteger`, `readObjectIdentifier`, `readBitString`, `readOctetString`, `finish`, …) and element builders, for formats this package doesn't model. Non-canonical DER throws `.InvalidEncoding`
 - JWK is JSON, so it lives with the JSON packages; the `modulus:exponent:` and `x:y:` initializers above take JWK's fields directly
@@ -246,7 +248,7 @@ if stored.needsRehash() { save(PasswordHash.hash(attempt).encoded); }
 
 ## Testing
 
-`lang/crypto/tests/run.sh [path/to/kestrel] [opt-level]` builds and runs six check programs against the in-repo compiler (`-O 1` by default) and fails if any check fails:
+`lang/crypto/tests/run.sh [path/to/kestrel] [opt-level]` builds and runs seven check programs against the in-repo compiler (`-O 1` by default) and fails if any check fails:
 
 - `core.ks`: the core API (SHA-2, MD5, BLAKE2b, HMAC, HKDF, PBKDF2, ChaCha20-Poly1305, hex/base64, defaults)
 - `digests.ks`: every digest across lengths that straddle block boundaries
@@ -254,5 +256,6 @@ if stored.needsRehash() { save(PasswordHash.hash(attempt).encoded); }
 - `publickey.ks`: Ed25519, X25519, ECDSA P-256 signing and verification, P-256 ECDH, RSA verification, DER and PEM, including forged and malformed inputs
 - `aead.ks`: AES-GCM at every key size, XChaCha20-Poly1305, and the `AEAD` protocol across all five ciphers
 - `modular.ks`: the constant-time arithmetic under P-256: Montgomery multiplication, the field, the point formulas at their edge cases, scalars mod n
+- `rsa.ks`: RSA signing at 2048, 2050, 2056 and 3072 bits, byte for byte against OpenSSL for PKCS #1 v1.5 and against fixed-salt vectors for PSS, plus private key formats and inconsistent keys
 
 Expected values come from the RFCs (8032, 7748, 6979, 5903, 8439), FIPS 197, the GCM specification, Python `hashlib`/`hmac`, OpenSSL, `htpasswd` and the BLAKE3 C reference.

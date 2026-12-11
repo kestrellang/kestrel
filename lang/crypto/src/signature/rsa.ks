@@ -20,9 +20,9 @@ func rsaEncryptionOID() -> Array[UInt8] { [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0
 ///
 /// Keys shorter than 2048 bits are rejected.
 ///
-/// Only verification is implemented. The arithmetic is variable-time,
-/// which is safe for public-key operations and is the reason signing is
-/// not offered.
+/// The arithmetic here is variable-time, which is safe because a public
+/// key only ever meets public data. Signing is `RSAPrivateKey`'s job and
+/// uses separate constant-time code.
 ///
 /// # Examples
 ///
@@ -190,15 +190,8 @@ public struct RSAPKCS1VerifyingKey[H]: VerifyingKey where H: PKCS1Digest {
         let length = self.storage.byteCount;
         guard let some encoded = self.storage.recovered(from: signature.bytes, length: length) else { return false; }
 
-        // EM = 0x00 0x01 FF…FF 0x00 DigestInfo, with at least 8 FF bytes.
-        var digestInfo = H.digestInfoPrefix;
-        digestInfo.append(contentsOf: H.hash(message).bytes);
-        let padding = length - digestInfo.count - 3;
-        if padding < 8 { return false; }
-        var expected: [UInt8] = [0x00, 0x01];
-        for _ in 0..<padding { expected.append(0xff); }
-        expected.append(0x00);
-        expected.append(contentsOf: digestInfo);
+        // Build the one valid encoding and compare, instead of parsing.
+        guard let some expected = pkcs1Encoded[H](message, length) else { return false; }
         constantTimeEquals(encoded, expected)
     }
 }
