@@ -393,6 +393,13 @@ public struct BitSet: Iterable, Cloneable, Equatable, Hashable, Formattable {
 extend BitSet: ExpressibleByArrayLiteral {
     type Element = Int64
 
+    public init(consuming _arrayLiteralPointer _arrayLiteralPointer: lang.ptr[Int64], consuming _arrayLiteralCount _arrayLiteralCount: lang.i64) {
+        // Release the literal's originals: the slice clones what it reads.
+        let elements = LiteralSlice(pointer: _arrayLiteralPointer, count: _arrayLiteralCount);
+        self.init(arrayLiteral: elements);
+        unsafe elements.dropElements()
+    }
+
     /// Creates a bit set from a literal. Panics on a negative member.
     public init(arrayLiteral elements: LiteralSlice[Int64]) {
         self.init();

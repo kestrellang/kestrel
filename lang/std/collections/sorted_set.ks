@@ -452,6 +452,21 @@ extend SortedSet[T]: ExpressibleByArrayLiteral where T: Comparable {
     /// `ExpressibleByArrayLiteral` element type — equals `T`.
     type Element = T
 
+    /// @name Literal Bridge
+    /// Compiler-emitted bridge for `[a, b, c]` literals. Not called by
+    /// user code.
+    ///
+    /// # Safety
+    ///
+    /// The compiler guarantees `_arrayLiteralPointer` covers exactly
+    /// `_arrayLiteralCount` initialized elements of `T`.
+    public init(consuming _arrayLiteralPointer _arrayLiteralPointer: lang.ptr[T], consuming _arrayLiteralCount _arrayLiteralCount: lang.i64) {
+        // Release the literal's originals: the slice clones what it reads.
+        let elements = LiteralSlice(pointer: _arrayLiteralPointer, count: _arrayLiteralCount);
+        self.init(arrayLiteral: elements);
+        unsafe elements.dropElements()
+    }
+
     /// @name Array Literal
     /// Creates a sorted set from a literal. Duplicates are dropped.
     ///

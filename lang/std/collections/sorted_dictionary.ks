@@ -987,6 +987,21 @@ extend SortedDictionary[K, V]: std.core._ExpressibleByDictionaryLiteral, std.cor
     /// Value type for the literal protocol — matches `V`.
     type Value = V
 
+    /// @name Literal Bridge
+    /// Compiler-emitted bridge for `[k: v, ...]` literals. Not called
+    /// by user code.
+    ///
+    /// # Safety
+    ///
+    /// The compiler guarantees `_dictionaryLiteralPointer` points to
+    /// exactly `_dictionaryLiteralCount` initialized `(K, V)` pairs.
+    public init(consuming _dictionaryLiteralPointer: lang.ptr[(K, V)], consuming _dictionaryLiteralCount: lang.i64) {
+        // Release the literal's originals: the slice clones what it reads.
+        let elements = LiteralSlice(pointer: _dictionaryLiteralPointer, count: _dictionaryLiteralCount);
+        self.init(dictionaryLiteral: elements);
+        unsafe elements.dropElements()
+    }
+
     /// @name Dictionary Literal
     /// Creates a sorted dictionary from a literal. A repeated key takes
     /// the last value.

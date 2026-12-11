@@ -301,6 +301,13 @@ extend Multiset[T, H]: Formattable where T: Formattable {
 extend Multiset[T, H]: ExpressibleByArrayLiteral {
     type Element = T
 
+    public init(consuming _arrayLiteralPointer _arrayLiteralPointer: lang.ptr[T], consuming _arrayLiteralCount _arrayLiteralCount: lang.i64) {
+        // Release the literal's originals: the slice clones what it reads.
+        let elements = LiteralSlice(pointer: _arrayLiteralPointer, count: _arrayLiteralCount);
+        self.init(arrayLiteral: elements);
+        unsafe elements.dropElements()
+    }
+
     /// Creates a multiset from a literal, counting repeats.
     public init(arrayLiteral elements: LiteralSlice[T]) {
         self.init();
