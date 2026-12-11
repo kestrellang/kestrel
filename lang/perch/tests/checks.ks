@@ -224,7 +224,7 @@ func main() -> Int64 {
     checkJson("Json body + Created", send(app, .Put, "/notes", user, "{\"title\":\"new\"}"), 201,
         ["\"id\":1", "\"owner\":7", "\"title\":\"new\""]);
     check("invalid JSON is 400", send(app, .Put, "/notes", user, "{"), 400,
-        "{\"error\":\"Invalid JSON: JSON parse error at offset 1: unexpected end of input in object\"}");
+        "{\"error\":\"Invalid JSON: line 1, column 2: unexpected end of input in object\"}");
     checkJson("tuple input", send(app, .Post, "/notes/9", user, "{\"title\":\"t\"}"), 200,
         ["\"id\":9", "\"owner\":7", "\"title\":\"t\""]);
     check("JSON of the wrong shape is 422", send(app, .Put, "/notes", user, "{\"name\":\"x\"}"), 422,
