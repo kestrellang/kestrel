@@ -4,7 +4,7 @@
 module semver
 
 /// The operator at the front of a comparator.
-public enum Op: Equatable {
+enum Op {
     /// `=1.2.3`, or a bare `1.2.3`. A partial version matches every version
     /// it prefixes: `=1.2` and `1.2.*` both mean `>=1.2.0, <1.3.0`.
     case Exact
@@ -22,12 +22,8 @@ public enum Op: Equatable {
     /// (`>=1.2.3, <2.0.0`; `^0.2.3` is `>=0.2.3, <0.3.0`; `^0.0.3` is `=0.0.3`).
     case Caret
 
-    public func isEqual(to other: Op) -> Bool {
-        self.symbol == other.symbol
-    }
-
     /// How the operator is written.
-    public var symbol: String {
+    var symbol: String {
         match self {
             .Exact => "=",
             .Greater => ">",
@@ -44,14 +40,14 @@ public enum Op: Equatable {
 ///
 /// A missing `minor` or `patch` means "any": `<2` compares majors only.
 /// `preRelease` can be non-empty only when all three numbers are present.
-public struct Comparator: Cloneable, Formattable {
-    public var op: Op
-    public var major: UInt64
-    public var minor: UInt64?
-    public var patch: UInt64?
-    public var preRelease: Array[Identifier]
+struct Comparator: Cloneable, Formattable {
+    var op: Op
+    var major: UInt64
+    var minor: UInt64?
+    var patch: UInt64?
+    var preRelease: Array[Identifier]
 
-    public init(op op: Op, major major: UInt64, minor minor: UInt64?, patch patch: UInt64?, preRelease preRelease: Array[Identifier]) {
+    init(op op: Op, major major: UInt64, minor minor: UInt64?, patch patch: UInt64?, preRelease preRelease: Array[Identifier]) {
         self.op = op;
         self.major = major;
         self.minor = minor;
@@ -69,7 +65,7 @@ public struct Comparator: Cloneable, Formattable {
 
     /// True when `version` falls inside this comparator's range. Ignores the
     /// pre-release opt-in rule, which `VersionReq.matches` applies on top.
-    public func matches(version: Version) -> Bool {
+    func matches(version: Version) -> Bool {
         match self.op {
             .Exact => self.matchesExact(version),
             .Greater => self.order(version) == Ordering.Greater,
@@ -166,9 +162,9 @@ public struct Comparator: Cloneable, Formattable {
 /// ```
 public struct VersionReq: Cloneable, Formattable {
     /// Every comparator must match. Empty means any version matches.
-    public var comparators: Array[Comparator]
+    var comparators: Array[Comparator]
 
-    public init(comparators comparators: Array[Comparator]) {
+    init(comparators comparators: Array[Comparator]) {
         self.comparators = comparators;
     }
 
@@ -193,10 +189,10 @@ public struct VersionReq: Cloneable, Formattable {
     ///
     /// Throws `SemverError` for an empty comparator, an unknown operator, a
     /// malformed number, or a pre-release on a partial version.
-    public static func parse(text: String) -> VersionReq throws SemverError {
+    public static func parse(text: &StringSlice) -> VersionReq throws SemverError {
         match parseRequirement(text) {
             .Ok(req) => .Ok(req),
-            .Err(reason) => throw SemverError(kind: "requirement", input: text.clone(), reason: reason)
+            .Err(reason) => throw SemverError.InvalidRequirement(input: text.toOwned(), reason: reason)
         }
     }
 
@@ -248,7 +244,7 @@ public struct VersionReq: Cloneable, Formattable {
 // ============================================================================
 
 /// Splits on ',' and parses each comparator; backs `VersionReq.parse`.
-func parseRequirement(text: String) -> VersionReq throws String {
+func parseRequirement(text: &StringSlice) -> VersionReq throws String {
     var cs: Array[Comparator] = [];
     let end = text.bytes.count;
     var partStart: Int64 = 0;
@@ -268,7 +264,7 @@ func parseRequirement(text: String) -> VersionReq throws String {
 
 /// Parses one comparator from `text[start..<end]`. Returns null for a
 /// wildcard major (`*`), which places no constraint.
-func parseComparator(text: String, start: Int64, end: Int64) -> Comparator? throws String {
+func parseComparator(text: &StringSlice, start: Int64, end: Int64) -> Comparator? throws String {
     var i = skipSpaces(text, start, end);
     var stop = end;
     while stop > i and isSpace(byteAt(text, stop - 1)) {
@@ -327,7 +323,7 @@ func parseComparator(text: String, start: Int64, end: Int64) -> Comparator? thro
 }
 
 /// Reads an operator at `text[i]`; a missing one means `Exact`.
-func parseOp(text: String, i: Int64, end: Int64) -> (Op, Int64) {
+func parseOp(text: &StringSlice, i: Int64, end: Int64) -> (Op, Int64) {
     let b = byteAt(text, i);
     let next: UInt8 = if i + 1 < end { byteAt(text, i + 1) } else { 0 };
     if b == 62 { // '>'
@@ -343,7 +339,7 @@ func parseOp(text: String, i: Int64, end: Int64) -> (Op, Int64) {
 }
 
 /// `*`, `x` or `X` standing for a whole component.
-func isWildcard(text: String, start: Int64, end: Int64) -> Bool {
+func isWildcard(text: &StringSlice, start: Int64, end: Int64) -> Bool {
     if end - start != 1 {
         return false
     }
@@ -359,7 +355,7 @@ func componentName(index: Int64) -> String {
     }
 }
 
-func skipSpaces(text: String, start: Int64, end: Int64) -> Int64 {
+func skipSpaces(text: &StringSlice, start: Int64, end: Int64) -> Int64 {
     var i = start;
     while i < end and isSpace(byteAt(text, i)) {
         i = i + 1

@@ -54,7 +54,7 @@ public struct Version: Cloneable, Equatable, Hashable, Comparable, Formattable {
     /// core components, leading zeros in numbers, empty identifiers, or
     /// characters outside `[0-9A-Za-z-]`. Surrounding whitespace and a `v`
     /// prefix are rejected too; trim them first if your input has them.
-    public static func parse(text: String) -> Version throws SemverError {
+    public static func parse(text: &StringSlice) -> Version throws SemverError {
         parseVersion(text)
     }
 

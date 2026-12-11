@@ -6,15 +6,15 @@
 module semver
 
 /// Parses a strict SemVer 2.0.0 version; backs `Version.parse`.
-func parseVersion(text: String) -> Version throws SemverError {
+func parseVersion(text: &StringSlice) -> Version throws SemverError {
     match parseVersionRange(text, 0, text.bytes.count) {
         .Ok(v) => .Ok(v),
-        .Err(reason) => throw SemverError(kind: "version", input: text.clone(), reason: reason)
+        .Err(reason) => throw SemverError.InvalidVersion(input: text.toOwned(), reason: reason)
     }
 }
 
 /// Parses the full version in `text[start..<end]`, failing with a reason.
-func parseVersionRange(text: String, start: Int64, end: Int64) -> Version throws String {
+func parseVersionRange(text: &StringSlice, start: Int64, end: Int64) -> Version throws String {
     if start == end {
         throw "empty string"
     }
@@ -36,7 +36,7 @@ func parseVersionRange(text: String, start: Int64, end: Int64) -> Version throws
 }
 
 /// Parses exactly three dot-separated numbers.
-func parseCore(text: String, start: Int64, end: Int64) -> Version throws String {
+func parseCore(text: &StringSlice, start: Int64, end: Int64) -> Version throws String {
     let dot1 = findByte(text, 46, start, end) ?? end;
     if dot1 == end {
         throw "expected MAJOR.MINOR.PATCH"
@@ -55,7 +55,7 @@ func parseCore(text: String, start: Int64, end: Int64) -> Version throws String 
 }
 
 /// Parses a numeric component: ASCII digits, no leading zero, fits UInt64.
-func parseNumber(text: String, start: Int64, end: Int64, what: String) -> UInt64 throws String {
+func parseNumber(text: &StringSlice, start: Int64, end: Int64, what: String) -> UInt64 throws String {
     if start == end {
         throw "empty \(what)"
     }
@@ -72,7 +72,7 @@ func parseNumber(text: String, start: Int64, end: Int64, what: String) -> UInt64
 }
 
 /// Parses dot-separated pre-release identifiers (§9).
-func parsePreRelease(text: String, start: Int64, end: Int64) -> Array[Identifier] throws String {
+func parsePreRelease(text: &StringSlice, start: Int64, end: Int64) -> Array[Identifier] throws String {
     var ids: Array[Identifier] = [];
     var partStart = start;
     loop {
@@ -87,7 +87,7 @@ func parsePreRelease(text: String, start: Int64, end: Int64) -> Array[Identifier
 }
 
 /// Parses one pre-release identifier: numeric if it is all digits.
-func parseIdentifier(text: String, start: Int64, end: Int64) -> Identifier throws String {
+func parseIdentifier(text: &StringSlice, start: Int64, end: Int64) -> Identifier throws String {
     if start == end {
         throw "empty pre-release identifier"
     }
@@ -102,7 +102,7 @@ func parseIdentifier(text: String, start: Int64, end: Int64) -> Identifier throw
 }
 
 /// Parses dot-separated build identifiers (§10). Leading zeros are allowed.
-func parseBuild(text: String, start: Int64, end: Int64) -> Array[String] throws String {
+func parseBuild(text: &StringSlice, start: Int64, end: Int64) -> Array[String] throws String {
     var parts: Array[String] = [];
     var partStart = start;
     loop {
@@ -126,12 +126,12 @@ func parseBuild(text: String, start: Int64, end: Int64) -> Array[String] throws 
 // BYTE HELPERS
 // ============================================================================
 
-func byteAt(text: String, i: Int64) -> UInt8 {
+func byteAt(text: &StringSlice, i: Int64) -> UInt8 {
     unsafe text.bytes(unchecked: i)
 }
 
 /// Offset of the first `byte` in `text[start..<end]`, or null.
-func findByte(text: String, byte: UInt8, start: Int64, end: Int64) -> Int64? {
+func findByte(text: &StringSlice, byte: UInt8, start: Int64, end: Int64) -> Int64? {
     var i = start;
     while i < end {
         if byteAt(text, i) == byte {
@@ -151,7 +151,7 @@ func isIdentifierByte(b: UInt8) -> Bool {
     isDigit(b) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or b == 45
 }
 
-func allDigits(text: String, start: Int64, end: Int64) -> Bool {
+func allDigits(text: &StringSlice, start: Int64, end: Int64) -> Bool {
     var i = start;
     while i < end {
         if not isDigit(byteAt(text, i)) {
@@ -162,7 +162,7 @@ func allDigits(text: String, start: Int64, end: Int64) -> Bool {
     true
 }
 
-func allIdentifierBytes(text: String, start: Int64, end: Int64) -> Bool {
+func allIdentifierBytes(text: &StringSlice, start: Int64, end: Int64) -> Bool {
     var i = start;
     while i < end {
         if not isIdentifierByte(byteAt(text, i)) {
