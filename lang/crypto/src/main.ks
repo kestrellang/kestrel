@@ -2,8 +2,8 @@
 ///
 /// Pure Kestrel hashes (SHA-1, SHA-2, SHA-3, BLAKE2b, BLAKE3, MD5), HMAC,
 /// HKDF, PBKDF2, password hashing, AEAD ciphers (ChaCha20-Poly1305,
-/// XChaCha20-Poly1305, AES-GCM), signatures (Ed25519; RSA and ECDSA P-256
-/// verification), X25519 key agreement, and PEM/DER key formats.
+/// XChaCha20-Poly1305, AES-GCM), signatures (Ed25519, ECDSA P-256; RSA
+/// verification), X25519 and P-256 key agreement, and PEM/DER key formats.
 ///
 /// # Examples
 ///
