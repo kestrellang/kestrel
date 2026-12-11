@@ -38,6 +38,10 @@ report decode "$out/decode.log"
 "$out/encode" > "$out/encode.log"
 report encode "$out/encode.log"
 
+"$kestrel" build -O "$opt" "$here/streams.ks" "$here/inputs.ks" $(find "$pkg/src" -name '*.ks') -o "$out/streams"
+"$out/streams" > "$out/streams.log"
+report streams "$out/streams.log"
+
 if command -v python3 >/dev/null 2>&1; then
     python3 "$here/check_with_python.py" < "$out/encode.log" > "$out/python.log" || true
     report "python interop" "$out/python.log"

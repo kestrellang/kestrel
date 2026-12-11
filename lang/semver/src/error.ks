@@ -6,8 +6,9 @@ module semver
 ///
 /// Each case carries the whole input and a short, lowercase reason for the
 /// first problem found. Formats as
-/// `invalid version "01.2.3": leading zero in major version`.
-public enum SemverError: Cloneable, Formattable {
+/// `invalid version "01.2.3": leading zero in major version`. Conforms to
+/// `Error`, so it can be another error's `cause()`.
+public enum SemverError: Cloneable, Error {
     /// `Version.parse` rejected `input`.
     case InvalidVersion(input: String, reason: String)
     /// `VersionReq.parse` rejected `input`.

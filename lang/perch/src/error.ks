@@ -33,6 +33,13 @@ public struct HttpError: Cloneable, IntoResponse {
     }
 }
 
+/// Formats as `"<status code>: <message>"`.
+extend HttpError: Error {
+    public func format(mutating into writer: some Formatter, options: FormatOptions = FormatOptions.default()) {
+        writer.pad("\(self.status.code): \(self.message)", options)
+    }
+}
+
 extend HttpError {
     /// 400 Bad Request.
     public static func badRequest(message: String) -> HttpError = HttpError(StatusCode.badRequest(), message)
@@ -77,7 +84,7 @@ public struct ServerError: Cloneable {
 }
 
 /// Printable, so `@main func main() -> () throws ServerError` can report it.
-extend ServerError: Formattable {
+extend ServerError: Error {
     public func format(mutating into writer: some Formatter, options: FormatOptions = FormatOptions.default()) {
         writer.append(self.message);
     }

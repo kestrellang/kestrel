@@ -42,6 +42,8 @@ public struct ZlibDecoder: Decompressor {
     var inflater: Inflater;
     var checksum: Adler32;
     var failure: DeflateError?;
+    // Output made but not yet handed out by `transform` or `finish(into:)`.
+    var outbox: Outbox;
 
     public init() {
         self.state = wrapperHeader;
@@ -49,6 +51,7 @@ public struct ZlibDecoder: Decompressor {
         self.inflater = Inflater();
         self.checksum = Adler32();
         self.failure = .None;
+        self.outbox = Outbox();
     }
 
     public var isFinished: Bool { self.state == wrapperDone }
@@ -118,12 +121,15 @@ public struct ZlibEncoder: Compressor {
     var checksum: Adler32;
     var wroteHeader: Bool;
     var level: CompressionLevel;
+    // Output made but not yet handed out by `transform` or `finish(into:)`.
+    var outbox: Outbox;
 
     public init(level level: CompressionLevel = CompressionLevel.standard) {
         self.deflater = Deflater(level: level);
         self.checksum = Adler32();
         self.wroteHeader = false;
         self.level = level;
+        self.outbox = Outbox();
     }
 
     public mutating func write(input: &Slice[UInt8]) -> Array[UInt8] {
@@ -166,6 +172,8 @@ public struct GzipDecoder: Decompressor {
     var checksum: Crc32;
     var memberLength: Int64;
     var failure: DeflateError?;
+    // Output made but not yet handed out by `transform` or `finish(into:)`.
+    var outbox: Outbox;
 
     public init() {
         self.state = wrapperHeader;
@@ -174,6 +182,7 @@ public struct GzipDecoder: Decompressor {
         self.checksum = Crc32();
         self.memberLength = 0;
         self.failure = .None;
+        self.outbox = Outbox();
     }
 
     /// True after a complete member, when no further member has started.
@@ -280,6 +289,8 @@ public struct GzipEncoder: Compressor {
     var length: Int64;
     var wroteHeader: Bool;
     var level: CompressionLevel;
+    // Output made but not yet handed out by `transform` or `finish(into:)`.
+    var outbox: Outbox;
 
     public init(level level: CompressionLevel = CompressionLevel.standard) {
         self.deflater = Deflater(level: level);
@@ -287,6 +298,7 @@ public struct GzipEncoder: Compressor {
         self.length = 0;
         self.wroteHeader = false;
         self.level = level;
+        self.outbox = Outbox();
     }
 
     public mutating func write(input: &Slice[UInt8]) -> Array[UInt8] {

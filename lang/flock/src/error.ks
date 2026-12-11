@@ -76,6 +76,14 @@ public enum FlockError: Cloneable {
     }
 }
 
+/// Conforms to `Error`, so it can be a `cause()` and print uniformly.
+extend FlockError: Error {
+    /// Writes `description()`.
+    public func format(mutating into writer: some Formatter, options: FormatOptions = FormatOptions.default()) {
+        writer.pad(self.description(), options)
+    }
+}
+
 /// Lets `try Version.parse(…)` and `try VersionReq.parse(…)` propagate
 /// straight out of functions that throw FlockError.
 extend[T] Result[T, FlockError]: FromResidual[SemverError] {
