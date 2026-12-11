@@ -382,6 +382,18 @@ pub(crate) fn solve_associated(
             ctx.poison(result);
             SolveResult::Solved
         },
+        // The type doesn't conform to the associated type's protocol: wait
+        // for that conformance's verdict. If it fails, its E107 is the one
+        // diagnostic (`report_unsolved` poisons this projection), so a
+        // generic's pinned `T.Item = X` doesn't pile an E102 on top.
+        None if assoc_protocol(ctx, &key).is_some() => {
+            SolveResult::Deferred(Constraint::Associated {
+                container,
+                key,
+                result,
+                span,
+            })
+        },
         None => SolveResult::Error(InferError::NoAssociatedType {
             container,
             name: name.to_string(),
@@ -441,6 +453,34 @@ fn declares_assoc_protocol(
     ctx.query_ctx
         .parent_of(assoc)
         .is_some_and(|protocol| ctx.resolver.conforms_to(kind, protocol))
+}
+
+/// The protocol declaring the associated type `key` names, if it names one
+/// by entity.
+fn assoc_protocol(ctx: &InferCtx<'_>, key: &crate::constraint::AssocKey) -> Option<Entity> {
+    match key {
+        crate::constraint::AssocKey::Entity(e)
+        | crate::constraint::AssocKey::Conformance { assoc: e, .. } => ctx.query_ctx.parent_of(*e),
+        crate::constraint::AssocKey::Name(_) => None,
+    }
+}
+
+/// Does a failed conformance in `failed` already explain why `container`
+/// has no associated type `key`? It does when `container: Q` failed for a
+/// `Q` that is, or refines, the protocol declaring it.
+pub(super) fn conformance_failure_covers(
+    ctx: &InferCtx<'_>,
+    failed: &[(TyVar, Entity)],
+    container: TyVar,
+    key: &crate::constraint::AssocKey,
+) -> bool {
+    let Some(protocol) = assoc_protocol(ctx, key) else {
+        return false;
+    };
+    failed.iter().any(|&(ty, q)| {
+        ctx.resolve(ty) == container
+            && kestrel_semantics::bound_closure(ctx.query_ctx, &[q], ctx.root).contains(&protocol)
+    })
 }
 
 /// Is `kind` the bare alias a `Self.Item` projection collapses to — an

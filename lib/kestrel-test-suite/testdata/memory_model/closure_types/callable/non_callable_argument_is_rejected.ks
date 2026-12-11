@@ -12,7 +12,7 @@ func apply(f: some (Int64) -> Int64, x: Int64) -> Int64 { f(x) }
 
 struct NotCallable {}
 
-func main() -> lang.i64 {
+func main() -> Int64 {
     let n = NotCallable();
     apply(n, 1) // ERROR(E107)
 }

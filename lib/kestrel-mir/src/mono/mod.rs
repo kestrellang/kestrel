@@ -1115,13 +1115,7 @@ fn resolve_types_and_layouts(
         }
     }
 
-    refine_mono_copy_behavior(
-        arena,
-        structs,
-        enums,
-        &mut mono_structs,
-        &mut mono_enums,
-    );
+    refine_mono_copy_behavior(arena, structs, enums, &mut mono_structs, &mut mono_enums);
 
     (mono_structs, mono_enums)
 }

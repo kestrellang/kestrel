@@ -554,6 +554,11 @@ pub struct InferCtx<'a> {
     /// wins. Keyed structurally, not by TyVar, because the duplicate sites
     /// form independent TyVar trees for the same concrete type.
     pub(crate) reported_typearg_conformance: HashSet<(String, Entity)>,
+
+    /// `(type, protocol)` conformances that failed while solving. A failed
+    /// `T: P` is the one diagnostic for it: a projection `T.Assoc` of one of
+    /// `P`'s associated types is then poisoned, not a second E102.
+    pub(crate) failed_conformances: Vec<(TyVar, Entity)>,
 }
 
 /// Info about a promotion inserted at a Coerce site.
@@ -702,6 +707,7 @@ impl<'a> InferCtx<'a> {
             type_param_defaults: Vec::new(),
             ref_admitting_vars: Vec::new(),
             reported_typearg_conformance: HashSet::default(),
+            failed_conformances: Vec::new(),
         }
     }
 
