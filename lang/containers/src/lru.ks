@@ -10,13 +10,24 @@ struct LruNode[K, V] {
     var newer: Int64
     /// The next less recently used node, or `-1` for the least recent.
     var older: Int64
+
+    /// Lends the value mutably.
+    mutating func lendValue() -> Optional[&mutating V] {
+        let value = &mutating self.value;
+        let result: Optional[&mutating V] = .Some(value);
+        result
+    }
 }
 
 /// A map with a fixed capacity that, when full, makes room by evicting
 /// the entry used least recently.
 ///
-/// `lookup` and `insert` count as a use and move the entry to the front;
-/// `peek` and `contains` don't. Every operation is O(1) on average.
+/// `lookup`, `insert` and a `&mutating` binding through the subscript
+/// count as a use and move the entry to the front; `peek`, `contains`,
+/// reading through the subscript and iteration don't. Every operation is
+/// O(1) on average.
+///
+/// `H` picks the hasher for the key index, as in `Dictionary`.
 ///
 /// # Examples
 ///
@@ -28,6 +39,8 @@ struct LruNode[K, V] {
 /// cache.insert("c", 3);           // evicts "b", returns Some(("b", 2))
 /// cache.contains("b");            // false
 /// cache.keys;                     // ["c", "a"], most recent first
+/// let n = cache.lookup("d", orInsert: { 4 });   // computes and stores 4
+/// if let .Some(&mutating v) = cache("a") { v = v + 10; }   // in place
 /// ```
 ///
 /// # Representation
@@ -35,9 +48,12 @@ struct LruNode[K, V] {
 /// `nodes` holds the entries, linked into a doubly linked recency list by
 /// index (`newest` .. `oldest`). `positions` maps each key to its node.
 /// Slots freed by `remove` are kept in `freeNodes` and reused.
-public struct LruCache[K, V]: Cloneable where K: Hashable {
+public struct LruCache[K, V, H = DefaultHasher]: Iterable, Cloneable where K: Hashable, H: Hasher, H: Defaultable {
+    type Item = (K, V)
+    type TargetIterator = LruIterator[K, V]
+
     var nodes: Array[LruNode[K, V]]
-    var positions: Dictionary[K, Int64]
+    var positions: Dictionary[K, Int64, H]
     var freeNodes: Array[Int64]
     /// Most recently used node, or `-1` when empty.
     var newest: Int64
@@ -54,14 +70,14 @@ public struct LruCache[K, V]: Cloneable where K: Hashable {
     public init(capacity capacity: Int64) {
         if capacity <= 0 { fatalError("LruCache(capacity:): capacity must be positive"); }
         self.nodes = Array[LruNode[K, V]]();
-        self.positions = Dictionary[K, Int64]();
+        self.positions = Dictionary[K, Int64, H]();
         self.freeNodes = Array[Int64]();
         self.newest = -1;
         self.oldest = -1;
         self.limit = capacity;
     }
 
-    init(nodes nodes: Array[LruNode[K, V]], positions positions: Dictionary[K, Int64], freeNodes freeNodes: Array[Int64], newest newest: Int64, oldest oldest: Int64, limit limit: Int64) {
+    init(nodes nodes: Array[LruNode[K, V]], positions positions: Dictionary[K, Int64, H], freeNodes freeNodes: Array[Int64], newest newest: Int64, oldest oldest: Int64, limit limit: Int64) {
         self.nodes = nodes;
         self.positions = positions;
         self.freeNodes = freeNodes;
@@ -95,6 +111,18 @@ public struct LruCache[K, V]: Cloneable where K: Hashable {
         result
     }
 
+    /// The values from most to least recently used.
+    public var values: Array[V] {
+        var result = Array[V](capacity: self.count);
+        var n = self.newest;
+        while n >= 0 {
+            let node = self.nodes(n);
+            result.append(node.value);
+            n = node.older
+        }
+        result
+    }
+
     /// The most recently used entry, without counting as a use.
     public var mostRecent: (K, V)? {
         if self.newest < 0 { return .None; }
@@ -122,6 +150,47 @@ public struct LruCache[K, V]: Cloneable where K: Hashable {
         .Some(self.nodes(n).value)
     }
 
+    /// Returns the value for `key`, marking it most recently used. When
+    /// absent, stores the value `make` returns and returns that, evicting
+    /// the least recently used entry if the cache is full.
+    public mutating func lookup(key: K, orInsert make: () -> V) -> V {
+        if let .Some(n) = self.positions(key) {
+            self.moveToFront(n);
+            return self.nodes(n).value
+        }
+        let value = make();
+        let _ = self.insert(key, value);
+        value
+    }
+
+    /// @name Key
+    /// The value for `key`, or `null` when absent.
+    ///
+    /// Reading doesn't count as a use, like `peek`. Binding with
+    /// `&mutating` changes the value in place and does count as a use:
+    /// `if let .Some(&mutating v) = cache(key) { v = v + 1; }`.
+    ///
+    /// Assigning `.Some(v)` inserts like `insert` (and may evict);
+    /// assigning `null` removes.
+    public subscript(key: K)? -> V {
+        ref {
+            guard let .Some(n) = self.positions(key) else { return null; }
+            let value = &self.nodes(n).value;
+            .Some(value)
+        }
+        mutating ref {
+            guard let .Some(n) = self.positions(key) else { return null; }
+            self.moveToFront(n);
+            self.nodes(n).lendValue()
+        }
+        set {
+            match newValue {
+                .Some(value) => { let _ = self.insert(key, value); },
+                .None => { let _ = self.remove(key); },
+            }
+        }
+    }
+
     /// Returns the value for `key` without changing its recency.
     public func peek(key: K) -> V? {
         guard let .Some(n) = self.positions(key) else { return .None; }
@@ -143,9 +212,7 @@ public struct LruCache[K, V]: Cloneable where K: Hashable {
     /// cache evicts the least recently used entry and returns it.
     public mutating func insert(key: K, value: V) -> (K, V)? {
         if let .Some(n) = self.positions(key) {
-            var node = self.nodes(n);
-            node.value = value;
-            self.nodes(n) = node;
+            self.nodes(n).value = value;
             self.moveToFront(n);
             return .None
         }
@@ -186,13 +253,19 @@ public struct LruCache[K, V]: Cloneable where K: Hashable {
     /// Removes every entry.
     public mutating func clear() {
         self.nodes = Array[LruNode[K, V]]();
-        self.positions = Dictionary[K, Int64]();
+        self.positions = Dictionary[K, Int64, H]();
         self.freeNodes = Array[Int64]();
         self.newest = -1;
         self.oldest = -1;
     }
 
-    public func clone() -> LruCache[K, V] {
+    /// Iterates `(key, value)` pairs from most to least recently used,
+    /// without counting as a use.
+    public func iter() -> LruIterator[K, V] {
+        LruIterator(nodes: self.nodes, cursor: self.newest)
+    }
+
+    public func clone() -> LruCache[K, V, H] {
         LruCache(nodes: self.nodes.clone(), positions: self.positions.clone(), freeNodes: self.freeNodes.clone(), newest: self.newest, oldest: self.oldest, limit: self.limit)
     }
 
@@ -243,21 +316,68 @@ public struct LruCache[K, V]: Cloneable where K: Hashable {
     }
 
     mutating func setLinks(n: Int64, newer newer: Int64, older older: Int64) {
-        var node = self.nodes(n);
-        node.newer = newer;
-        node.older = older;
-        self.nodes(n) = node;
+        self.nodes(n).newer = newer;
+        self.nodes(n).older = older;
     }
 
     mutating func setNewer(of n: Int64, to newer: Int64) {
-        var node = self.nodes(n);
-        node.newer = newer;
-        self.nodes(n) = node;
+        self.nodes(n).newer = newer;
     }
 
     mutating func setOlder(of n: Int64, to older: Int64) {
-        var node = self.nodes(n);
-        node.older = older;
-        self.nodes(n) = node;
+        self.nodes(n).older = older;
+    }
+}
+
+/// Two caches are equal when they hold the same entries in the same
+/// recency order. Capacity isn't compared.
+extend LruCache[K, V, H]: Equatable where V: Equatable {
+    public func isEqual(to other: LruCache[K, V, H]) -> Bool {
+        if self.count != other.count { return false; }
+        var mine = self.iter();
+        var theirs = other.iter();
+        while let .Some(entry) = mine.next() {
+            let otherEntry = theirs.next().unwrap();
+            if not (entry.0 == otherEntry.0 and entry.1 == otherEntry.1) { return false; }
+        }
+        true
+    }
+}
+
+extend LruCache[K, V, H]: Formattable where K: Formattable, V: Formattable {
+    /// Writes `{key: value, ...}` from most to least recently used.
+    public func format(mutating into writer: some Formatter, options: FormatOptions = FormatOptions.default()) {
+        writer.append(char: '{');
+        var first = true;
+        var iter = self.iter();
+        while let .Some(entry) = iter.next() {
+            if not first { writer.append(", "); }
+            first = false;
+            entry.0.format(into: writer, options);
+            writer.append(": ");
+            entry.1.format(into: writer, options)
+        }
+        writer.append(char: '}')
+    }
+}
+
+/// Iterator over an `LruCache`'s entries from most to least recently
+/// used. Holds its own copy-on-write share of the nodes.
+public struct LruIterator[K, V]: Iterator {
+    type Item = (K, V)
+
+    var nodes: Array[LruNode[K, V]]
+    var cursor: Int64
+
+    init(nodes nodes: Array[LruNode[K, V]], cursor cursor: Int64) {
+        self.nodes = nodes;
+        self.cursor = cursor;
+    }
+
+    public mutating func next() -> (K, V)? {
+        if self.cursor < 0 { return .None; }
+        let node = self.nodes(self.cursor);
+        self.cursor = node.older;
+        .Some((node.key, node.value))
     }
 }

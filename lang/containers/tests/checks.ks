@@ -1,8 +1,8 @@
-// Behavior checks for containers: SlotMap, LruCache and BitSet.
+// Behavior checks for containers: SlotMap, SecondaryMap, LruCache and BitSet.
 
 module containers_tests
 
-import containers.slotmap.(SlotMap, SlotKey)
+import containers.slotmap.(SlotMap, SlotKey, SecondaryMap)
 import containers.lru.(LruCache)
 import containers.bitset.(BitSet)
 
@@ -170,10 +170,153 @@ func bitSetChecks() {
     checkInt("bitset dense iteration", sum, 71071);
 }
 
+func slotMapMoreChecks() {
+    var m = SlotMap[String]();
+    let a = m.insert("a");
+    let b = m.insert("b");
+    if let .Some(&mutating v) = m(a) { v = v + "!"; }
+    check("slotmap in-place edit", "\(m(a))", "Some(a!)");
+    m(b) = .Some("B");
+    check("slotmap subscript set", "\(m(b))", "Some(B)");
+    check("slotmap values", join(m.values), "a!,B");
+
+    // A stale key reads as absent and writes through it do nothing.
+    m.remove(a);
+    if let .Some(&mutating v) = m(a) { v = "stale"; }
+    m(a) = .Some("stale");
+    checkInt("slotmap stale write ignored", m.count, 1);
+
+    let named = m.insert(with: { "key \(it.index)" });
+    check("slotmap insert with key", "\(m(named))", "Some(key 0)");
+    checkInt("slotmap insert with reuses slot", named.index, a.index);
+    checkBool("slotmap insert with new generation", named.generation > a.generation, true);
+
+    var copy = m.clone();
+    checkBool("slotmap equal", copy == m, true);
+    copy(b) = .Some("other");
+    checkBool("slotmap not equal", copy == m, false);
+    check("slotmap format", "\(m)", "{SlotKey(index: 0, generation: 1): key 0, SlotKey(index: 1, generation: 0): B}");
+
+    m.reserveCapacity(additional: 10);
+    checkInt("slotmap reserve keeps count", m.count, 2);
+    var drained = Array[String]();
+    for (key, value) in m.drain() { drained.append(value); }
+    check("slotmap drain", join(drained), "key 0,B");
+    checkBool("slotmap drain empties", m.isEmpty, true);
+    check("slotmap drain stales keys", "\(m(b))", "None");
+
+    // Secondary map keyed by the primary's keys.
+    var names = SlotMap[String]();
+    var ages = SecondaryMap[Int64]();
+    let ada = names.insert("ada");
+    let bob = names.insert("bob");
+    check("secondary insert", "\(ages.insert(ada, 36))", "None");
+    ages(bob) = .Some(40);
+    check("secondary get", "\(ages(ada)) \(ages(bob))", "Some(36) Some(40)");
+    if let .Some(&mutating age) = ages(ada) { age = age + 1; }
+    check("secondary in-place edit", "\(ages(ada))", "Some(37)");
+    check("secondary replace", "\(ages.insert(ada, 50))", "Some(37)");
+    names.remove(ada);
+    let cy = names.insert("cy");
+    check("secondary new generation absent", "\(ages(cy))", "None");
+    check("secondary insert over stale", "\(ages.insert(cy, 9))", "None");
+    checkInt("secondary count", ages.count, 2);
+    check("secondary old key absent", "\(ages(ada))", "None");
+    check("secondary insert with stale key", "\(ages.insert(ada, 1))", "None");
+    check("secondary stale insert ignored", "\(ages(cy))", "Some(9)");
+    check("secondary remove", "\(ages.remove(bob))", "Some(40)");
+    var total: Int64 = 0;
+    for (key, age) in ages { total = total + age; }
+    checkInt("secondary iteration", total, 9);
+    ages.retain(where: { (key, age) in age > 100 });
+    checkBool("secondary retain", ages.isEmpty, true);
+}
+
+func lruMoreChecks() {
+    var cache = LruCache[String, Int64](capacity: 2);
+    cache.insert("a", 1);
+    cache.insert("b", 2);
+    checkInt("lru get or insert hit", cache.lookup("a", orInsert: { 99 }), 1);
+    checkInt("lru get or insert miss", cache.lookup("c", orInsert: { 3 }), 3);
+    check("lru get or insert evicts", join(cache.keys), "c,a");
+
+    // Reading through the subscript doesn't count as a use.
+    check("lru subscript read", "\(cache("a"))", "Some(1)");
+    check("lru subscript read keeps order", join(cache.keys), "c,a");
+    if let .Some(&mutating v) = cache("a") { v = v + 10; }
+    check("lru in-place edit", "\(cache.peek("a"))", "Some(11)");
+    check("lru in-place edit is a use", join(cache.keys), "a,c");
+    cache("d") = .Some(4);
+    check("lru subscript set evicts", join(cache.keys), "d,a");
+    cache("a") = .None;
+    check("lru subscript remove", join(cache.keys), "d");
+
+    cache.insert("e", 5);
+    var seen = Array[String]();
+    for (key, value) in cache { seen.append("\(key)=\(value)"); }
+    check("lru iteration", join(seen), "e=5,d=4");
+    check("lru values", "\(cache.values(0)) \(cache.values(1))", "5 4");
+    check("lru format", "\(cache)", "{e: 5, d: 4}");
+
+    let copy = cache.clone();
+    checkBool("lru equal", copy == cache, true);
+    cache.lookup("d");
+    checkBool("lru order matters", copy == cache, false);
+}
+
+func bitSetMoreChecks() {
+    var s = BitSet();
+    s.insert(range: 60..<130);
+    checkInt("bitset range insert count", s.count, 70);
+    check("bitset range insert ends", "\(s.first) \(s.last)", "Some(60) Some(129)");
+    s.remove(range: 62..<128);
+    check("bitset range remove", "\(s)", "{60, 61, 128, 129}");
+    s.remove(range: -5..<1000);
+    checkBool("bitset range remove clamps", s.isEmpty, true);
+    s.toggle(range: 0..<4);
+    s.toggle(range: 2..<6);
+    check("bitset range toggle", "\(s)", "{0, 1, 4, 5}");
+    checkBool("bitset toggle in", s.toggle(9), true);
+    checkBool("bitset toggle out", s.toggle(0), false);
+    checkInt("bitset cached count", s.count, 4);
+    s.insert(range: 10..<10);
+    checkInt("bitset empty range", s.count, 4);
+
+    let odd: BitSet = [1, 3, 5, 100];
+    check("bitset complement", "\(odd.complement(upTo: 8))", "{0, 2, 4, 6, 7}");
+    checkInt("bitset complement count", odd.complement(upTo: 200).count, 196);
+
+    var from = Array[String]();
+    for x in odd.iter(from: 4) { from.append("\(x)"); }
+    check("bitset iter from", join(from), "5,100");
+    var fromFar = Array[String]();
+    for x in odd.iter(from: 101) { fromFar.append("\(x)"); }
+    check("bitset iter from past end", join(fromFar), "");
+    var fromNegative = Array[String]();
+    for x in odd.iter(from: -3) { fromNegative.append("\(x)"); }
+    check("bitset iter from negative", join(fromNegative), "1,3,5,100");
+
+    var grown: BitSet = [1, 3, 5, 900];
+    grown.remove(900);
+    checkBool("bitset equal after shrink", grown == BitSet(from: [1, 3, 5]), true);
+    var hashes = Dictionary[BitSet, String]();
+    hashes(BitSet(from: [1, 3, 5])) = .Some("odd");
+    check("bitset hash ignores trailing words", "\(hashes(grown))", "Some(odd)");
+
+    var union: BitSet = [1, 2];
+    union.formUnion(odd);
+    checkInt("bitset count after union", union.count, 5);
+    union.formIntersection(BitSet(from: [2, 3, 7]));
+    checkInt("bitset count after intersection", union.count, 2);
+}
+
 @main
 func main() -> Int64 {
     slotMapChecks();
     lruChecks();
     bitSetChecks();
+    slotMapMoreChecks();
+    lruMoreChecks();
+    bitSetMoreChecks();
     0
 }
