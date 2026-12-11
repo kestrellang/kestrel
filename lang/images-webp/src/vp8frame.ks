@@ -41,6 +41,7 @@ func decodeMacroblocks(mutating br: BoolReader, mutating partitions: Array[BoolR
     var work = Array[UInt8](repeating: 0, count: bps * 18);
     var workU = Array[UInt8](repeating: 0, count: bps * 10);
     var workV = Array[UInt8](repeating: 0, count: bps * 10);
+    var scratch = Array[Int64](repeating: 0, count: 16);
     for mby in 0..<mbH {
         var intraLeft: [Int64] = [0, 0, 0, 0];
         var nzLeft = Array[Int64](repeating: 0, count: 9);
@@ -68,7 +69,7 @@ func decodeMacroblocks(mutating br: BoolReader, mutating partitions: Array[BoolR
                 nonzero = parseResiduals(tokens, modes.isI4x4, quant(modes.segment), probabilities, nzTop, mbx * 9, nzLeft, cp);
             }
             if tokens.eof { return .Err("VP8 data ended early"); }
-            reconstruct(modes, mbx, mby, mbW, cp, frame, work, workU, workV);
+            reconstruct(modes, mbx, mby, mbW, cp, frame, work, workU, workV, scratch);
             let index = mby * mbW + mbx;
             var i4x4: Int64 = 0;
             if modes.isI4x4 { i4x4 = 1; }
@@ -291,8 +292,25 @@ func clip255(v: Int64) -> UInt8 {
 }
 
 /// TransformOne: adds one block's inverse DCT to the prediction at `at`.
-func addTransform(coefficients: Pointer[Int16], mutating buffer: Array[UInt8], at: Int64) {
-    var t = Array[Int64](repeating: 0, count: 16);
+/// A block with only a DC coefficient adds (dc + 4) >> 3 everywhere, as
+/// the full transform would (libwebp's TransformDC).
+func addTransform(coefficients: Pointer[Int16], mutating buffer: Array[UInt8], at: Int64, mutating t: Array[Int64]) {
+    var acZero = true;
+    for i in 1..<16 {
+        if unsafe coefficients.offset(by: i).read() != 0 {
+            acZero = false;
+            break;
+        }
+    }
+    if acZero {
+        let dc = (unsafe Int64(from: coefficients.read()) + 4) >> 3;
+        if dc == 0 { return; }
+        for r in 0..<4 {
+            let row = at + r * bps;
+            for c in 0..<4 { buffer(row + c) = clip255(Int64(from: buffer(row + c)) + dc); }
+        }
+        return;
+    }
     for i in 0..<4 {
         let c0 = unsafe Int64(from: coefficients.offset(by: i).read());
         let c4 = unsafe Int64(from: coefficients.offset(by: 4 + i).read());
@@ -347,7 +365,7 @@ func fillBorders(mutating buffer: Array[UInt8], plane: Array[UInt8], stride: Int
 }
 
 /// Predicts and reconstructs one macroblock into the frame.
-func reconstruct(modes: MacroblockModes, mbx: Int64, mby: Int64, mbW: Int64, coefficients: Pointer[Int16], mutating frame: YuvFrame, mutating work: Array[UInt8], mutating workU: Array[UInt8], mutating workV: Array[UInt8]) {
+func reconstruct(modes: MacroblockModes, mbx: Int64, mby: Int64, mbW: Int64, coefficients: Pointer[Int16], mutating frame: YuvFrame, mutating work: Array[UInt8], mutating workU: Array[UInt8], mutating workV: Array[UInt8], mutating scratch: Array[Int64]) {
     fillBorders(work, frame.y, frame.yStride, 16, mbx, mby);
     fillBorders(workU, frame.u, frame.uvStride, 8, mbx, mby);
     fillBorders(workV, frame.v, frame.uvStride, 8, mbx, mby);
@@ -370,19 +388,19 @@ func reconstruct(modes: MacroblockModes, mbx: Int64, mby: Int64, mbW: Int64, coe
         for n in 0..<16 {
             let at = workOffset + blockOffsets(n);
             predict4(work, at, modes.modes(n));
-            addTransform(coefficients.offset(by: n * 16), work, at);
+            addTransform(coefficients.offset(by: n * 16), work, at, scratch);
         }
     } else {
         predictBlock(work, workOffset, 16, edgeMode(modes.modes(0), mbx, mby));
-        for n in 0..<16 { addTransform(coefficients.offset(by: n * 16), work, workOffset + blockOffsets(n)); }
+        for n in 0..<16 { addTransform(coefficients.offset(by: n * 16), work, workOffset + blockOffsets(n), scratch); }
     }
     let uvMode = edgeMode(modes.uvMode, mbx, mby);
     predictBlock(workU, workOffset, 8, uvMode);
     predictBlock(workV, workOffset, 8, uvMode);
     for n in 0..<4 {
         let at = workOffset + (n >> 1) * 4 * bps + (n & 1) * 4;
-        addTransform(coefficients.offset(by: (16 + n) * 16), workU, at);
-        addTransform(coefficients.offset(by: (20 + n) * 16), workV, at);
+        addTransform(coefficients.offset(by: (16 + n) * 16), workU, at, scratch);
+        addTransform(coefficients.offset(by: (20 + n) * 16), workV, at, scratch);
     }
     copyOut(work, frame.y, frame.yStride, 16, mbx, mby);
     copyOut(workU, frame.u, frame.uvStride, 8, mbx, mby);
@@ -480,45 +498,83 @@ func predict4(mutating d: Array[UInt8], at: Int64, mode: Int64) {
     let j = Int64(from: d(at + bps - 1));
     let k = Int64(from: d(at + 2 * bps - 1));
     let l = Int64(from: d(at + 3 * bps - 1));
-    var out = Array[UInt8](repeating: 0, count: 16);
     if mode == 0 {
         let dc = UInt8(truncating: (a + b + c + dd + i + j + k + l + 4) >> 3);
-        for n in 0..<16 { out(n) = dc; }
+        for r in 0..<4 { setRow(d, at + r * bps, dc, dc, dc, dc); }
     } else if mode == 2 {
-        let row = [avg3(x, a, b), avg3(a, b, c), avg3(b, c, dd), avg3(c, dd, e)];
-        for n in 0..<16 { out(n) = row(n % 4); }
+        let p0 = avg3(x, a, b);
+        let p1 = avg3(a, b, c);
+        let p2 = avg3(b, c, dd);
+        let p3 = avg3(c, dd, e);
+        for r in 0..<4 { setRow(d, at + r * bps, p0, p1, p2, p3); }
     } else if mode == 3 {
-        let column = [avg3(x, i, j), avg3(i, j, k), avg3(j, k, l), avg3(k, l, l)];
-        for n in 0..<16 { out(n) = column(n / 4); }
+        let r0 = avg3(x, i, j);
+        let r1 = avg3(i, j, k);
+        let r2 = avg3(j, k, l);
+        let r3 = avg3(k, l, l);
+        setRow(d, at, r0, r0, r0, r0);
+        setRow(d, at + bps, r1, r1, r1, r1);
+        setRow(d, at + 2 * bps, r2, r2, r2, r2);
+        setRow(d, at + 3 * bps, r3, r3, r3, r3);
     } else if mode == 4 {
         // RD: down-right diagonals from the bottom-left.
-        let diagonal = [avg3(j, k, l), avg3(i, j, k), avg3(x, i, j), avg3(a, x, i), avg3(b, a, x), avg3(c, b, a), avg3(dd, c, b)];
-        for r in 0..<4 {
-            for col in 0..<4 { out(r * 4 + col) = diagonal(3 - r + col); }
-        }
+        let d0 = avg3(j, k, l);
+        let d1 = avg3(i, j, k);
+        let d2 = avg3(x, i, j);
+        let d3 = avg3(a, x, i);
+        let d4 = avg3(b, a, x);
+        let d5 = avg3(c, b, a);
+        let d6 = avg3(dd, c, b);
+        setRow(d, at, d3, d4, d5, d6);
+        setRow(d, at + bps, d2, d3, d4, d5);
+        setRow(d, at + 2 * bps, d1, d2, d3, d4);
+        setRow(d, at + 3 * bps, d0, d1, d2, d3);
     } else if mode == 5 {
         // VR.
-        out = [avg2(x, a), avg2(a, b), avg2(b, c), avg2(c, dd), avg3(i, x, a), avg3(x, a, b), avg3(a, b, c), avg3(b, c, dd), avg3(j, i, x), avg2(x, a), avg2(a, b), avg2(b, c), avg3(k, j, i), avg3(i, x, a), avg3(x, a, b), avg3(a, b, c)];
+        setRow(d, at, avg2(x, a), avg2(a, b), avg2(b, c), avg2(c, dd));
+        setRow(d, at + bps, avg3(i, x, a), avg3(x, a, b), avg3(a, b, c), avg3(b, c, dd));
+        setRow(d, at + 2 * bps, avg3(j, i, x), avg2(x, a), avg2(a, b), avg2(b, c));
+        setRow(d, at + 3 * bps, avg3(k, j, i), avg3(i, x, a), avg3(x, a, b), avg3(a, b, c));
     } else if mode == 6 {
         // LD: down-left diagonals from the top.
-        let diagonal = [avg3(a, b, c), avg3(b, c, dd), avg3(c, dd, e), avg3(dd, e, f), avg3(e, f, g), avg3(f, g, h), avg3(g, h, h)];
-        for r in 0..<4 {
-            for col in 0..<4 { out(r * 4 + col) = diagonal(r + col); }
-        }
+        let d0 = avg3(a, b, c);
+        let d1 = avg3(b, c, dd);
+        let d2 = avg3(c, dd, e);
+        let d3 = avg3(dd, e, f);
+        let d4 = avg3(e, f, g);
+        let d5 = avg3(f, g, h);
+        let d6 = avg3(g, h, h);
+        setRow(d, at, d0, d1, d2, d3);
+        setRow(d, at + bps, d1, d2, d3, d4);
+        setRow(d, at + 2 * bps, d2, d3, d4, d5);
+        setRow(d, at + 3 * bps, d3, d4, d5, d6);
     } else if mode == 7 {
         // VL.
-        out = [avg2(a, b), avg2(b, c), avg2(c, dd), avg2(dd, e), avg3(a, b, c), avg3(b, c, dd), avg3(c, dd, e), avg3(dd, e, f), avg2(b, c), avg2(c, dd), avg2(dd, e), avg3(e, f, g), avg3(b, c, dd), avg3(c, dd, e), avg3(dd, e, f), avg3(f, g, h)];
+        setRow(d, at, avg2(a, b), avg2(b, c), avg2(c, dd), avg2(dd, e));
+        setRow(d, at + bps, avg3(a, b, c), avg3(b, c, dd), avg3(c, dd, e), avg3(dd, e, f));
+        setRow(d, at + 2 * bps, avg2(b, c), avg2(c, dd), avg2(dd, e), avg3(e, f, g));
+        setRow(d, at + 3 * bps, avg3(b, c, dd), avg3(c, dd, e), avg3(dd, e, f), avg3(f, g, h));
     } else if mode == 8 {
         // HD.
-        out = [avg2(i, x), avg3(i, x, a), avg3(x, a, b), avg3(a, b, c), avg2(j, i), avg3(j, i, x), avg2(i, x), avg3(i, x, a), avg2(k, j), avg3(k, j, i), avg2(j, i), avg3(j, i, x), avg2(l, k), avg3(l, k, j), avg2(k, j), avg3(k, j, i)];
+        setRow(d, at, avg2(i, x), avg3(i, x, a), avg3(x, a, b), avg3(a, b, c));
+        setRow(d, at + bps, avg2(j, i), avg3(j, i, x), avg2(i, x), avg3(i, x, a));
+        setRow(d, at + 2 * bps, avg2(k, j), avg3(k, j, i), avg2(j, i), avg3(j, i, x));
+        setRow(d, at + 3 * bps, avg2(l, k), avg3(l, k, j), avg2(k, j), avg3(k, j, i));
     } else {
         // HU.
         let lb = UInt8(truncating: l);
-        out = [avg2(i, j), avg3(i, j, k), avg2(j, k), avg3(j, k, l), avg2(j, k), avg3(j, k, l), avg2(k, l), avg3(k, l, l), avg2(k, l), avg3(k, l, l), lb, lb, lb, lb, lb, lb];
+        setRow(d, at, avg2(i, j), avg3(i, j, k), avg2(j, k), avg3(j, k, l));
+        setRow(d, at + bps, avg2(j, k), avg3(j, k, l), avg2(k, l), avg3(k, l, l));
+        setRow(d, at + 2 * bps, avg2(k, l), avg3(k, l, l), lb, lb);
+        setRow(d, at + 3 * bps, lb, lb, lb, lb);
     }
-    for r in 0..<4 {
-        for col in 0..<4 { d(at + r * bps + col) = out(r * 4 + col); }
-    }
+}
+
+func setRow(mutating d: Array[UInt8], at: Int64, p0: UInt8, p1: UInt8, p2: UInt8, p3: UInt8) {
+    d(at) = p0;
+    d(at + 1) = p1;
+    d(at + 2) = p2;
+    d(at + 3) = p3;
 }
 
 // Loop filter (dsp/dec.c). Runs over the whole frame in raster order,

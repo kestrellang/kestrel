@@ -31,7 +31,7 @@ Decoding matches libjpeg-turbo (what Pillow uses) sample for sample: the same in
 
 ## Performance
 
-On a 2000 × 1500 photo-like image built with `-O 1`, a whole-process decode takes about 0.10 s for baseline 4:2:0 and 0.14 s for progressive. Pillow (libjpeg-turbo with SIMD) takes about 0.018 s and 0.044 s.
+On a 2000 × 1500 photo-like image built with `-O 1`, a whole-process decode to RGBA takes about 0.07 s for baseline 4:2:0 and 0.10 s for progressive. Pillow (libjpeg-turbo with SIMD) takes about 0.021 s and 0.035 s.
 
 ## Tests
 

@@ -15,9 +15,7 @@ struct ByteQueue {
     /// Adds input, first dropping bytes already used.
     mutating func append(input: Array[UInt8]) {
         if self.position > 0 and self.position * 2 >= self.data.count {
-            var rest: [UInt8] = [];
-            for i in self.position..<self.data.count { rest.append(self.data(i)); }
-            self.data = rest;
+            self.data.removeSubrange(0..<self.position);
             self.position = 0;
         }
         self.data.append(contentsOf: input);
@@ -38,8 +36,11 @@ struct ByteQueue {
 
     /// The next `count` bytes as an array.
     mutating func takeBytes(count: Int64) -> Array[UInt8] {
-        var out: [UInt8] = [];
-        for i in 0..<count { out.append(self.data(self.position + i)); }
+        var out = Array[UInt8](repeating: 0, count: count);
+        out.ensureUnique();
+        let dst = out.asUnsafeSlice().pointer;
+        let src = self.data.asUnsafeSlice().pointer.offset(by: self.position);
+        for i in 0..<count { unsafe dst.offset(by: i).write(src.offset(by: i).read()); }
         self.position = self.position + count;
         out
     }

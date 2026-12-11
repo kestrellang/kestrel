@@ -294,6 +294,9 @@ public struct ColorConverter {
         self.premultiply = targetAlpha == .premultiplied and sourceAlpha != .premultiplied;
     }
 
+    /// True when `convert` returns its input unchanged.
+    var isIdentity: Bool { self.passThrough and not self.unpremultiply and not self.premultiply }
+
     /// Signal values in the source encoding to linear light.
     func linearize(c: RgbaF32) -> RgbaF32 {
         if self.sourceCurve.code != 18 {
@@ -472,6 +475,33 @@ struct PixelCodec {
     }
 }
 
+/// True when converting between the codecs' layouts only moves 8-bit
+/// samples: no CMYK, and gray output only from gray input. Matches the
+/// float path exactly, since 8-bit samples round-trip through `Float32`.
+func shufflesBytes(reader: PixelCodec, writer: PixelCodec) -> Bool {
+    if reader.sampleBytes != 1 or writer.sampleBytes != 1 or reader.isFloat or writer.isFloat { return false; }
+    if reader.map.isCmyk or writer.map.isCmyk { return false; }
+    not writer.map.isGray or reader.map.isGray
+}
+
+/// Copies one row of 8-bit pixels between channel orders; missing alpha
+/// becomes 255.
+func shuffleRow(from: ChannelMap, to: ChannelMap, src: Pointer[UInt8], sourceBpp: Int64, dst: Pointer[UInt8], targetBpp: Int64, width: Int64) {
+    for x in 0..<width {
+        let s = src.offset(by: x * sourceBpp);
+        let d = dst.offset(by: x * targetBpp);
+        if to.a >= 0 {
+            var a: UInt8 = 255;
+            if from.a >= 0 { a = unsafe s.offset(by: from.a).read(); }
+            unsafe d.offset(by: to.a).write(a);
+        }
+        unsafe d.offset(by: to.r).write(s.offset(by: from.r).read());
+        if to.isGray { continue; }
+        unsafe d.offset(by: to.g).write(s.offset(by: from.g).read());
+        unsafe d.offset(by: to.b).write(s.offset(by: from.b).read());
+    }
+}
+
 extend RawImage {
     /// Converts to another layout and color encoding: the one conversion
     /// path every other conversion uses.
@@ -497,6 +527,8 @@ extend RawImage {
         out.frame = self.frame;
         out.auxiliary = self.auxiliary;
         var target = out.planes(0);
+        // Drop the image's reference so the bytes aren't copied on write.
+        out.planes(0).bytes = [];
         target.bytes.ensureUnique();
         let reader = PixelCodec(layout: source.layout);
         let writer = PixelCodec(layout: layout);
@@ -504,6 +536,13 @@ extend RawImage {
         let targetBpp = layout.bytesPerPixel;
         let src = source.bytes.asUnsafeSlice().pointer;
         let dst = target.bytes.asUnsafeSlice().pointer;
+        if converter.isIdentity and shufflesBytes(reader, writer) {
+            for y in 0..<self.height {
+                shuffleRow(reader.map, writer.map, src.offset(by: y * source.strideBytes), sourceBpp, dst.offset(by: y * target.strideBytes), targetBpp, self.width);
+            }
+            out.planes(0) = target;
+            return .Ok(out);
+        }
         for y in 0..<self.height {
             let srcRow = src.offset(by: y * source.strideBytes);
             let dstRow = dst.offset(by: y * target.strideBytes);

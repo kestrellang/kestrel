@@ -3,16 +3,13 @@ module images.jpeg
 import images.(ImageSink, ImageMetadata, Rect, exifOrientation)
 
 /// How the stored components become output samples.
-struct ColorTransform: Equatable {
-    let name: String;
-
-    static var gray: ColorTransform { ColorTransform(name: "gray") }
-    static var rgb: ColorTransform { ColorTransform(name: "rgb") }
-    static var ycbcr: ColorTransform { ColorTransform(name: "ycbcr") }
-    static var cmyk: ColorTransform { ColorTransform(name: "cmyk") }
-    static var ycck: ColorTransform { ColorTransform(name: "ycck") }
-
-    func isEqual(to other: ColorTransform) -> Bool { self.name == other.name }
+@derive(Equatable)
+enum ColorTransform {
+    case gray
+    case rgb
+    case ycbcr
+    case cmyk
+    case ycck
 }
 
 /// Rows per `receive` call.
@@ -63,15 +60,17 @@ func convertRow(rows: Array[Array[UInt8]], width: Int64, transform: ColorTransfo
     let c2 = rows(2).asUnsafeSlice().pointer;
     let n = rows.count;
     if transform == .rgb or transform == .cmyk {
-        for x in 0..<width {
-            for ci in 0..<n {
-                var v = unsafe rows(ci).asUnsafeSlice().pointer.offset(by: x).read();
+        for ci in 0..<n {
+            let c = rows(ci).asUnsafeSlice().pointer;
+            for x in 0..<width {
+                var v = unsafe c.offset(by: x).read();
                 if inverted { v = 255 - v; }
                 unsafe out.offset(by: x * n + ci).write(v);
             }
         }
         return;
     }
+    let isYcbcr = transform == .ycbcr;
     // YCbCr → RGB (jdcolor.c ycc_rgb_convert); YCCK converts the first
     // three to inverted CMY and passes K through.
     for x in 0..<width {
@@ -81,17 +80,24 @@ func convertRow(rows: Array[Array[UInt8]], width: Int64, transform: ColorTransfo
         let r = luma + tables.crR(cr);
         let g = luma + ((tables.cbG(cb) + tables.crG(cr)) >> 16);
         let b = luma + tables.cbB(cb);
-        if transform == .ycbcr {
+        if isYcbcr {
             unsafe out.offset(by: x * 3).write(clamp255(r));
             unsafe out.offset(by: x * 3 + 1).write(clamp255(g));
             unsafe out.offset(by: x * 3 + 2).write(clamp255(b));
             continue;
         }
-        var cmyk: [Int64] = [Int64(from: clamp255(255 - r)), Int64(from: clamp255(255 - g)), Int64(from: clamp255(255 - b)), unsafe Int64(from: rows(3).asUnsafeSlice().pointer.offset(by: x).read())];
-        for ci in 0..<4 {
-            var v = cmyk(ci);
-            if inverted { v = 255 - v; }
-            unsafe out.offset(by: x * 4 + ci).write(UInt8(truncating: v));
-        }
+        let k = unsafe rows(3).asUnsafeSlice().pointer.offset(by: x).read();
+        let o = out.offset(by: x * 4);
+        writeInk(o, clamp255(255 - r), inverted);
+        writeInk(o.offset(by: 1), clamp255(255 - g), inverted);
+        writeInk(o.offset(by: 2), clamp255(255 - b), inverted);
+        writeInk(o.offset(by: 3), k, inverted);
     }
+}
+
+/// Writes one CMYK sample, undoing Adobe's inversion when `inverted`.
+func writeInk(at: Pointer[UInt8], value: UInt8, inverted: Bool) {
+    var v = value;
+    if inverted { v = 255 - v; }
+    unsafe at.write(v);
 }

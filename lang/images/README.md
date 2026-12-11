@@ -74,7 +74,7 @@ JPEG, GIF and WebP decoding are in [`images-jpeg`](../images-jpeg), [`images-gif
 
 ## Performance
 
-On a 2000 × 2000 RGBA PNG (8.4 MB), built with `-O 1`: decode about 0.7 s, PNG encode about 3 s, QOI encode about 0.1 s, Lanczos resize to 500 × 500 about 0.3 s. Pillow (C) decodes the same file in about 0.12 s and encodes it in about 2.2 s.
+On a 2000 × 2000 RGBA PNG (8.4 MB), built with `-O 1`: decode about 0.7 s, PNG encode about 3 s, QOI encode about 0.1 s, Lanczos resize to 500 × 500 about 0.3 s. Pillow (C) decodes the same file in about 0.12 s and encodes it in about 2.2 s. Later measurement: a 2000 × 1500 noisy photo-like PNG decodes to RGBA in about 0.13 s (RGB source) and 0.16 s (RGBA source), against Pillow's 0.063 s and 0.073 s.
 
 ## Tests
 

@@ -26,7 +26,7 @@ let frames = try Animation.load(path: "loader.webp", formats: formats).composite
 
 ## Performance
 
-A 2000 × 1500 RGBA lossless file (libwebp method 4) decodes in about 0.22 s, whole process, built with `-O 1`. Pillow takes about 0.085 s. A 2000 × 1500 lossy file (quality 80) takes about 0.30 s, or 0.33 s with alpha; Pillow takes about 0.06 s and 0.09 s.
+A 2000 × 1500 RGBA lossless file (libwebp method 4) decodes in about 0.22 s, whole process, built with `-O 1`. Pillow takes about 0.085 s. A 2000 × 1500 lossy file (quality 80) takes about 0.13 s, or 0.20 s with alpha; Pillow takes about 0.06 s and 0.09 s.
 
 ## Tests
 
