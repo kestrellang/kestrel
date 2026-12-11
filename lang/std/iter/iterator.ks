@@ -758,7 +758,7 @@ extend Iterator {
     /// [1, 2, 3, 4, 5].iter().find { it > 3 };   // Some(4)
     /// [1, 2, 3].iter().find { it > 10 };        // None
     /// ```
-    public mutating func find(where predicate: (Item) -> Bool) -> Item? {
+    public mutating func find(where predicate: some (&Item) -> Bool) -> Item? {
         while let .Some(item) = self.next() {
             if predicate(item) {
                 return .Some(item)
@@ -986,7 +986,7 @@ extend Iterator {
     /// // By absolute value
     /// [-1, 2, -3, 4].iter().isSorted { (a, b) in a.abs() <= b.abs() };   // true
     /// ```
-    public consuming func isSorted(by comparator: (Item, Item) -> Bool) -> Bool {
+    public consuming func isSorted(by comparator: some (&Item, &Item) -> Bool) -> Bool {
         if let .Some(first) = self.next() {
             var prev = first;
             while let .Some(item) = self.next() {
@@ -1008,7 +1008,7 @@ extend Iterator {
     /// let words = ["a", "bb", "ccc"];
     /// words.iter().isSorted { it.count };   // true
     /// ```
-    public consuming func isSorted[K](consuming byKey key: (Item) -> K) -> Bool where K: Comparable {
+    public consuming func isSorted[K](consuming byKey key: some (Item) -> K) -> Bool where K: Comparable {
         // Carry the previous key so each element's key is computed once.
         if let .Some(first) = self.next() {
             var prevKey = key(first);

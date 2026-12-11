@@ -904,7 +904,7 @@ public struct Array[T, A = GlobalAllocator]: Iterable, Cloneable where A: Alloca
     /// var arr = [1, 2, 3, 4, 5];
     /// arr.retain(where: { (x) in x % 2 == 0 });  // [2, 4]
     /// ```
-    public mutating func retain(where predicate: (T) -> Bool) {
+    public mutating func retain(where predicate: some (&T) -> Bool) {
         self.makeUnique();
         let s = &mutating self.storage.value;
         var writeIdx: Int64 = 0;
@@ -937,7 +937,7 @@ public struct Array[T, A = GlobalAllocator]: Iterable, Cloneable where A: Alloca
     /// var names = ["Alice", "", "Bob", ""];
     /// names.removeAll(where: { (s) in s.isEmpty });  // ["Alice", "Bob"]
     /// ```
-    public mutating func removeAll(consuming where predicate: (T) -> Bool) {
+    public mutating func removeAll(consuming where predicate: some (&T) -> Bool) {
         self.retain(where: { (x) in predicate(x) == false })
     }
 
@@ -1259,7 +1259,7 @@ public struct Array[T, A = GlobalAllocator]: Iterable, Cloneable where A: Alloca
     /// // arr might be [2, 4, 3, 1, 5] (or another valid permutation)
     /// // pivot == 2 — first two elements satisfy the predicate
     /// ```
-    public mutating func partition(by predicate: (T) -> Bool) -> Int64 {
+    public mutating func partition(by predicate: some (&T) -> Bool) -> Int64 {
         self.asMutableSlice().partition(by: predicate)
     }
 
@@ -1277,7 +1277,7 @@ public struct Array[T, A = GlobalAllocator]: Iterable, Cloneable where A: Alloca
     /// // evens = [2, 4]
     /// // odds  = [1, 3, 5]
     /// ```
-    public func partitioned(by predicate: (T) -> Bool) -> (Array[T], Array[T]) where T: Copyable {
+    public func partitioned(by predicate: some (&T) -> Bool) -> (Array[T], Array[T]) where T: Copyable {
         var matching = Array[T]();
         var notMatching = Array[T]();
         let myLen = self.len();
@@ -1794,7 +1794,7 @@ extend Array[T, A] {
     /// var arr = [1, 5, 3, 2, 4];
     /// arr.sort(by: { (a, b) in a > b });  // [5, 4, 3, 2, 1] descending
     /// ```
-    public mutating func sort(by comparator: (T, T) -> Bool) {
+    public mutating func sort(by comparator: some (&T, &T) -> Bool) {
         self.asMutableSlice().sort(by: comparator)
     }
 
@@ -1808,7 +1808,7 @@ extend Array[T, A] {
     /// let arr = [3, 1, 2];
     /// let desc = arr.sorted(by: { (a, b) in a > b });  // [3, 2, 1]
     /// ```
-    public func sorted(by comparator: (T, T) -> Bool) -> Array[T, A] {
+    public func sorted(by comparator: some (&T, &T) -> Bool) -> Array[T, A] {
         var result = self.clone();
         result.sort(by: comparator);
         result

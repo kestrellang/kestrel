@@ -92,7 +92,7 @@ public enum Result[T, E]: Tryable, not Copyable where T: not Static {
     /// Ok(-1).isOkAnd(where: { it > 0 });      // false
     /// Err("x").isOkAnd(where: { it > 0 });    // false
     /// ```
-    public func isOkAnd(where predicate: (T) -> Bool) -> Bool {
+    public func isOkAnd(where predicate: some (&T) -> Bool) -> Bool {
         match self {
             .Ok(value) => predicate(value),
             .Err(_) => false
@@ -110,7 +110,7 @@ public enum Result[T, E]: Tryable, not Copyable where T: not Static {
     /// Err(500).isErrAnd(where: { it == 404 });   // false
     /// Ok(1).isErrAnd(where: { it == 404 });      // false
     /// ```
-    public func isErrAnd(where predicate: (E) -> Bool) -> Bool {
+    public func isErrAnd(where predicate: some (&E) -> Bool) -> Bool {
         match self {
             .Ok(_) => false,
             .Err(error) => predicate(error)
@@ -290,7 +290,7 @@ public enum Result[T, E]: Tryable, not Copyable where T: not Static {
     ///     .inspect { print("port = \(it)") }
     ///     .map { it + 1 };
     /// ```
-    public consuming func inspect(mutating fn: mutating (T) -> ()) -> Result[T, E] {
+    public consuming func inspect(mutating fn: some mutating (&T) -> ()) -> Result[T, E] {
         match self {
             .Ok(value) => {
                 fn(value);
@@ -311,7 +311,7 @@ public enum Result[T, E]: Tryable, not Copyable where T: not Static {
     ///     .inspectErr { print("failed: \(it)") }
     ///     .mapErr { AppError.Parse(it) };
     /// ```
-    public consuming func inspectErr(mutating fn: mutating (E) -> ()) -> Result[T, E] {
+    public consuming func inspectErr(mutating fn: some mutating (&E) -> ()) -> Result[T, E] {
         match self {
             .Ok(value) => .Ok(value),
             .Err(error) => {

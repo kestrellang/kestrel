@@ -114,7 +114,7 @@ public enum Optional[T]: not Copyable where T: not Static {
     /// Some(-1).isSomeAnd(where: { it > 0 });    // false
     /// None.isSomeAnd(where: { it > 0 });        // false
     /// ```
-    public func isSomeAnd(where predicate: (T) -> Bool) -> Bool {
+    public func isSomeAnd(where predicate: some (&T) -> Bool) -> Bool {
         match self {
             .Some(value) => predicate(value),
             .None => false
@@ -266,7 +266,7 @@ public enum Optional[T]: not Copyable where T: not Static {
     /// Some(3).filter(where: { it % 2 == 0 });   // None
     /// None.filter(where: { it % 2 == 0 });      // None
     /// ```
-    public consuming func filter(where predicate: (T) -> Bool) -> Optional[T] {
+    public consuming func filter(where predicate: some (&T) -> Bool) -> Optional[T] {
         match self {
             .Some(value) => {
                 if predicate(value) {
@@ -290,7 +290,7 @@ public enum Optional[T]: not Copyable where T: not Static {
     ///     .inspect { print("Found: \(it.name)") }
     ///     .map { it.email };
     /// ```
-    public consuming func inspect(mutating fn: mutating (T) -> ()) -> Optional[T] {
+    public consuming func inspect(mutating fn: some mutating (&T) -> ()) -> Optional[T] {
         match self {
             .Some(value) => {
                 fn(value);
@@ -484,7 +484,7 @@ public enum Optional[T]: not Copyable where T: not Static {
     /// var opt2 = Some(42);
     /// opt2.take(where: { it < 0 });   // None;     opt2 is still Some(42)
     /// ```
-    public mutating func take(where predicate: (T) -> Bool) -> Optional[T] where T: Copyable {
+    public mutating func take(where predicate: some (&T) -> Bool) -> Optional[T] where T: Copyable {
         match self {
             .Some(value) => {
                 if predicate(value) {

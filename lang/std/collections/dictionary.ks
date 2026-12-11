@@ -1028,7 +1028,7 @@ public struct Dictionary[K, V, H = DefaultHasher, A = GlobalAllocator]: Iterable
     /// a.merge(b) { (old, new) in old + new };
     /// // a == ["x": 1, "y": 22, "z": 30]
     /// ```
-    public mutating func merge(other: Dictionary[K, V, H, A], uniquingKeysWith combine: (V, V) -> V) {
+    public mutating func merge(other: Dictionary[K, V, H, A], uniquingKeysWith combine: some (&V, &V) -> V) {
         var otherIter = other.iter();
         while let .Some(pair) = otherIter.next() {
             let maybeExisting = self(pair.0);
@@ -1057,7 +1057,7 @@ public struct Dictionary[K, V, H = DefaultHasher, A = GlobalAllocator]: Iterable
     /// dict.merge(from: [("b", 2), ("c", 3)]) { (_, new) in new };
     /// // dict == ["a": 1, "b": 2, "c": 3]
     /// ```
-    public mutating func merge[I](from pairs: I, uniquingKeysWith combine: (V, V) -> V)
+    public mutating func merge[I](from pairs: I, uniquingKeysWith combine: some (&V, &V) -> V)
         where I: Iterable, I: not Static, I.Item = (K, V)
     {
         var iter = pairs.iter();
@@ -1087,7 +1087,7 @@ public struct Dictionary[K, V, H = DefaultHasher, A = GlobalAllocator]: Iterable
     /// var dict = ["a": 1, "b": 2, "c": 3];
     /// dict.retain { (k, v) in v > 1 };  // ["b": 2, "c": 3]
     /// ```
-    public mutating func retain(where predicate: (K, V) -> Bool) {
+    public mutating func retain(where predicate: some (&K, &V) -> Bool) {
         self.makeUnique();
         for i in 0..<self.cap() {
             let doomed = match self.entryAt(i) {
@@ -1111,7 +1111,7 @@ public struct Dictionary[K, V, H = DefaultHasher, A = GlobalAllocator]: Iterable
     /// var dict = ["a": 1, "b": 2, "c": 3];
     /// dict.removeAll { (k, v) in v < 2 };  // ["b": 2, "c": 3]
     /// ```
-    public mutating func removeAll(consuming where predicate: (K, V) -> Bool) {
+    public mutating func removeAll(consuming where predicate: some (&K, &V) -> Bool) {
         self.retain(where: { (k, v) in not predicate(k, v) })
     }
 
@@ -1206,7 +1206,7 @@ public struct Dictionary[K, V, H = DefaultHasher, A = GlobalAllocator]: Iterable
     /// ["a": 1, "b": 5].contains { (k, v) in v > 3 };  // true
     /// ["a": 1, "b": 2].contains { (k, v) in v > 3 };  // false
     /// ```
-    public func contains(where predicate: (K, V) -> Bool) -> Bool {
+    public func contains(where predicate: some (&K, &V) -> Bool) -> Bool {
 
         for i in 0..<self.capacity {
             if let .Some(e) = self.entryAt(i) {
@@ -1233,7 +1233,7 @@ public struct Dictionary[K, V, H = DefaultHasher, A = GlobalAllocator]: Iterable
     /// dict.find { (k, v) in v > 2 };  // Some entry with v > 2
     /// dict.find { (k, v) in v > 99 }; // None
     /// ```
-    public func find(where predicate: (K, V) -> Bool) -> Optional[(&K, &V)] {
+    public func find(where predicate: some (&K, &V) -> Bool) -> Optional[(&K, &V)] {
         for i in 0..<self.capacity {
             if not self.storage.value.isFull(i) { continue }
             let e = unsafe &self.entrySlot(i).value;
@@ -1259,7 +1259,7 @@ public struct Dictionary[K, V, H = DefaultHasher, A = GlobalAllocator]: Iterable
     /// ["a": 1, "b": 2].all { (k, v) in v % 2 == 0 };  // false
     /// [:].all { (k, v) in false };                    // true (vacuous)
     /// ```
-    public func all(where predicate: (K, V) -> Bool) -> Bool {
+    public func all(where predicate: some (&K, &V) -> Bool) -> Bool {
 
         for i in 0..<self.capacity {
             if let .Some(e) = self.entryAt(i) {
@@ -1285,7 +1285,7 @@ public struct Dictionary[K, V, H = DefaultHasher, A = GlobalAllocator]: Iterable
     /// ["a": 1, "b": 5].any { (k, v) in v > 3 };  // true
     /// [:].any { (k, v) in true };                // false (empty)
     /// ```
-    public func any(where predicate: (K, V) -> Bool) -> Bool {
+    public func any(where predicate: some (&K, &V) -> Bool) -> Bool {
         self.contains(where: predicate)
     }
 
@@ -1302,7 +1302,7 @@ public struct Dictionary[K, V, H = DefaultHasher, A = GlobalAllocator]: Iterable
     /// ["a": 1, "b": 2, "c": 3].countItems { (k, v) in v > 1 };  // 2
     /// [:].countItems { (k, v) in true };                        // 0
     /// ```
-    public func countItems(where predicate: (K, V) -> Bool) -> Int64 {
+    public func countItems(where predicate: some (&K, &V) -> Bool) -> Int64 {
         var result: Int64 = 0;
 
         for i in 0..<self.capacity {
@@ -1391,7 +1391,7 @@ public struct Dictionary[K, V, H = DefaultHasher, A = GlobalAllocator]: Iterable
     /// let dict = ["a": 1, "b": 2, "c": 3];
     /// let big = dict.filter { (k, v) in v > 1 };  // ["b": 2, "c": 3]
     /// ```
-    public func filter(where predicate: (K, V) -> Bool) -> Dictionary[K, V, H, A] {
+    public func filter(where predicate: some (&K, &V) -> Bool) -> Dictionary[K, V, H, A] {
         var result = Dictionary[K, V, H, A](allocator: self.allocator);
 
         for i in 0..<self.capacity {
@@ -1421,7 +1421,7 @@ public struct Dictionary[K, V, H = DefaultHasher, A = GlobalAllocator]: Iterable
     /// // merged == ["x": 1, "y": 20, "z": 30]
     /// // a is unchanged
     /// ```
-    public func merging(other: Dictionary[K, V, H, A], uniquingKeysWith combine: (V, V) -> V)
+    public func merging(other: Dictionary[K, V, H, A], uniquingKeysWith combine: some (&V, &V) -> V)
         -> Dictionary[K, V, H, A]
     {
         var result = self.clone();
