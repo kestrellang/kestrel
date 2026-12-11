@@ -6,7 +6,7 @@ module quill.tests.json
 import quill.value.(Value)
 import quill.error.(DeserializeError)
 import quill.deserialize.(Deserialize, extract)
-import quill.json.parser.(parseJson)
+import quill.json.parser.(parseJson, parseJson5)
 import quill.json.emitter.(emitJson, emitJsonPretty)
 import quill.json.lines.(JsonLines, parseJsonLines, fromJsonLines, toJsonLines)
 
@@ -89,11 +89,34 @@ func linesChecks() {
     checkEqual("JsonLines rejects a non-array", if JsonLines.encode(Value.Int(1)).isErr { "error" } else { "ok" }, "error");
 }
 
+/// Parses as JSON5 and re-emits compactly, or returns the error text.
+func reparse5(source: String) -> String {
+    match parseJson5(source) {
+        .Ok(v) => emitJson(v),
+        .Err(e) => e.description()
+    }
+}
+
+func json5Checks() {
+    checkEqual("JSON5 comments", reparse5("// head\n{ /* a */ \"a\": 1 // tail\n}"), "{\"a\":1}");
+    checkEqual("JSON5 trailing commas", reparse5("{\"a\": [1, 2,],}"), "{\"a\":[1,2]}");
+    checkEqual("JSON5 identifier keys", reparse5("{ unquoted: 1, $dollar_1: 2, 'single': 3 }"), "{\"unquoted\":1,\"$dollar_1\":2,\"single\":3}");
+    checkEqual("JSON5 single-quoted strings", reparse5("'it\\'s \"q\"'"), "\"it's \\\"q\\\"\"");
+    checkEqual("JSON5 numbers", reparse5("[0x1F, -0xA, +1, .5, 5., -.25]"), "[31,-10,1,0.5,5.0,-0.25]");
+    checkEqual("JSON5 Infinity and NaN", reparse5("[Infinity, -Infinity, NaN]"), "[null,null,null]");
+    checkEqual("JSON5 extra escapes", reparse5("'\\x41\\v\\0\\q'"), "\"A\\u000b\\u0000q\"");
+    checkEqual("JSON5 line continuation", reparse5("'a\\\nb'"), "\"ab\"");
+    checkEqual("JSON5 unterminated comment", reparse5("[1 /* x"), "line 1, column 4: unterminated comment");
+    checkEqual("JSON5 lone comma", reparse5("[,]"), "line 1, column 2: unexpected character ','");
+    checkEqual("strict JSON still rejects comments", reparse("[1 // x\n]"), "line 1, column 4: expected ',' or ']' in array");
+}
+
 @main
 func main() -> Int64 {
     grammarChecks();
     errorChecks();
     emitterChecks();
     linesChecks();
+    json5Checks();
     0
 }

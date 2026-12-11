@@ -1,15 +1,21 @@
-/// Recursive-descent JSON parser (RFC 8259).
+/// Recursive-descent JSON parser (RFC 8259), with a lenient JSON5 mode.
 ///
 /// Produces a quill `Value` tree. Scans bytes with the shared
 /// `TextCursor`: every JSON syntax character is ASCII, so string
 /// contents are copied through as raw UTF-8 runs. Nesting is capped at
 /// `JsonParser.maxDepth` so hostile input can't exhaust the stack.
 ///
+/// `parseJson5` accepts JSON5 (and so JSONC, its comments-and-trailing-
+/// commas subset): comments, trailing commas, unquoted and single-quoted
+/// keys, single-quoted strings, extra escapes and line continuations,
+/// hex integers, `+`, leading or trailing decimal points, `Infinity` and
+/// `NaN`.
+///
 /// # Examples
 ///
 /// ```
 /// let v = try parseJson("{\"a\": [1, true, null]}");
-/// // v == Value.Obj(["a": Value.Arr([Value.Int(1), Value.Boolean(true), Value.Null])])
+/// let c = try parseJson5("{a: [1, 2,], // tidy\n}");
 /// ```
 
 module quill.json.parser
@@ -23,7 +29,7 @@ import quill.error.(SyntaxError)
 // PUBLIC API
 // ============================================================================
 
-/// Parses a complete JSON document into a `Value`.
+/// Parses a complete, strict JSON document into a `Value`.
 ///
 /// Leading and trailing whitespace is allowed; anything else after the
 /// top-level value is an error. Integers that fit in `Int64` become
@@ -44,10 +50,26 @@ import quill.error.(SyntaxError)
 /// parseJson("[1, 2,]");     // Err(line 1, column 7: unexpected character ']')
 /// ```
 public func parseJson(source: String) -> Value throws SyntaxError {
-    var parser = JsonParser(cursor: TextCursor(source), depth: 0);
-    parser.skipWhitespace();
+    parseDocument(source, false)
+}
+
+/// Parses a JSON5 document: JSON plus the conveniences listed in the
+/// module docs. Every strict JSON document parses the same way.
+///
+/// # Examples
+///
+/// ```
+/// parseJson5("{name: 'quill', tags: ['a', 'b',], /* note */ size: .5}");
+/// ```
+public func parseJson5(source: String) -> Value throws SyntaxError {
+    parseDocument(source, true)
+}
+
+func parseDocument(source: String, lenient: Bool) -> Value throws SyntaxError {
+    var parser = JsonParser(cursor: TextCursor(source), depth: 0, lenient: lenient);
+    try parser.skipWhitespace();
     let value = try parser.parseValue();
-    parser.skipWhitespace();
+    try parser.skipWhitespace();
     if not parser.cursor.atEnd {
         throw parser.cursor.error("unexpected trailing content")
     }
@@ -58,17 +80,38 @@ public func parseJson(source: String) -> Value throws SyntaxError {
 // PARSER
 // ============================================================================
 
-/// Parser state: the cursor and the current array/object nesting depth.
+/// Parser state: the cursor, the current array/object nesting depth, and
+/// whether JSON5 syntax is allowed.
 struct JsonParser {
     var cursor: TextCursor
     var depth: Int64
+    var lenient: Bool
 
     /// Deepest array/object nesting accepted. Each level is a native
     /// stack frame, so unbounded input could otherwise crash the process.
     static var maxDepth: Int64 { 512 }
 
-    mutating func skipWhitespace() {
-        let _ = self.cursor.skip(while: { it == ' ' or it == '\t' or it == '\n' or it == '\r' });
+    /// Skips whitespace, and in lenient mode `//` and `/* */` comments
+    /// and vertical tab / form feed.
+    mutating func skipWhitespace() -> () throws SyntaxError {
+        loop {
+            let _ = self.cursor.skip(while: { it == ' ' or it == '\t' or it == '\n' or it == '\r' });
+            if not self.lenient { return .Ok(()) }
+            if self.cursor.eat(0x0B) or self.cursor.eat(0x0C) { continue }
+            if self.cursor.eat(literal: "//") {
+                let _ = self.cursor.skip(while: { it != '\n' });
+                continue
+            }
+            if not self.cursor.looks(at: "/*") { return .Ok(()) }
+            let start = self.cursor.pos;
+            self.cursor.advance(by: 2);
+            while not self.cursor.eat(literal: "*/") {
+                if self.cursor.atEnd {
+                    throw self.cursor.error("unterminated comment", at: start)
+                }
+                self.cursor.advance();
+            }
+        }
     }
 
     /// Dispatches on the first byte of a value.
@@ -79,11 +122,18 @@ struct JsonParser {
         if b == '-' or isDigit(b) {
             return self.parseNumber()
         }
+        if self.lenient and (b == '+' or b == '.' or b == 'I' or b == 'N') {
+            return self.parseNumber()
+        }
         match b {
             'n' => self.parseKeyword("null", Value.Null),
             't' => self.parseKeyword("true", Value.Boolean(true)),
             'f' => self.parseKeyword("false", Value.Boolean(false)),
             '"' => .Ok(Value.Str(try self.parseString())),
+            '\'' => {
+                if not self.lenient { throw self.unexpectedCharacter() }
+                .Ok(Value.Str(try self.parseString()))
+            },
             '[' => self.parseArray(),
             '{' => self.parseObject(),
             _ => throw self.unexpectedCharacter()
@@ -120,28 +170,44 @@ struct JsonParser {
     // Numbers
     // ------------------------------------------------------------------------
 
-    /// Parses a number per RFC 8259 §6, validating the grammar while
-    /// scanning and handing the matched text to the std parsers.
+    /// Parses a number per RFC 8259 §6 (or JSON5 §6 when lenient),
+    /// validating the grammar while scanning and handing the matched text
+    /// to the std parsers.
     mutating func parseNumber() -> Value throws SyntaxError {
         let start = self.cursor.pos;
-        let _ = self.cursor.eat('-');
+        let negative = self.cursor.eat('-');
+        if not negative and self.lenient {
+            let _ = self.cursor.eat('+');
+        }
+        if self.lenient {
+            if let some special = try self.parseSpecialNumber(negative, start) {
+                return .Ok(special)
+            }
+        }
 
         // Integer part: a lone `0`, or a digit run with no leading zero.
+        // JSON5 also allows it to be empty before a `.`.
         guard let some first = self.cursor.peek() else {
             throw self.cursor.error("unexpected end of input in number")
         }
-        if not isDigit(first) {
+        let leadingPoint = self.lenient and first == '.';
+        if not isDigit(first) and not leadingPoint {
             throw self.cursor.error("invalid number", at: start)
         }
-        self.cursor.advance();
-        if first != '0' {
-            let _ = self.skipDigits();
+        if not leadingPoint {
+            self.cursor.advance();
+            if first != '0' {
+                let _ = self.skipDigits();
+            }
         }
 
         var isFloat = false;
         if self.cursor.eat('.') {
             isFloat = true;
-            if self.skipDigits() == 0 {
+            let fraction = self.skipDigits();
+            // Strict JSON needs a digit after `.`; JSON5 needs one on at
+            // least one side of it.
+            if fraction == 0 and (not self.lenient or leadingPoint) {
                 throw self.cursor.error("expected digit after '.'")
             }
         }
@@ -155,7 +221,7 @@ struct JsonParser {
             }
         }
 
-        let text = self.cursor.text(from: start);
+        let text = self.normalizedNumber(start);
         if isFloat {
             guard let some f = Float64(parsing: text) else {
                 throw self.cursor.error("invalid float: \(text)", at: start)
@@ -172,6 +238,37 @@ struct JsonParser {
         Value.UInt(n)
     }
 
+    /// JSON5's `Infinity`, `NaN` and `0x` hex integers, after any sign.
+    /// Returns `null` for an ordinary decimal number.
+    mutating func parseSpecialNumber(negative: Bool, start: Int64) -> Value? throws SyntaxError {
+        if self.cursor.eat(literal: "Infinity") {
+            return .Ok(.Some(Value.Float(if negative { -1.0 / 0.0 } else { 1.0 / 0.0 })))
+        }
+        if self.cursor.eat(literal: "NaN") {
+            return .Ok(.Some(Value.Float(0.0 / 0.0)))
+        }
+        if not (self.cursor.eat(literal: "0x") or self.cursor.eat(literal: "0X")) {
+            return .Ok(null)
+        }
+        let digitsStart = self.cursor.pos;
+        if self.cursor.skip(while: { hexDigitValue(it).isSome }) == 0 {
+            throw self.cursor.error("expected hex digits after '0x'")
+        }
+        guard let some magnitude = Int64(parsing: self.cursor.text(from: digitsStart), radix: 16) else {
+            throw self.cursor.error("hex integer out of range", at: start)
+        }
+        .Some(Value.Int(if negative { -magnitude } else { magnitude }))
+    }
+
+    /// The scanned number text, with a JSON5 `+`, leading `.` or trailing
+    /// `.` rewritten into a form the std parsers accept.
+    func normalizedNumber(start: Int64) -> String {
+        let raw = self.cursor.text(from: start);
+        if not self.lenient { return raw }
+        let unsigned = if raw.starts(with: "+") { raw.asSlice().subslice(from: 1, to: raw.bytes.count).toOwned() } else { raw };
+        unsigned.replaced("-.", with: "-0.").replaced(".e", with: ".0e").replaced(".E", with: ".0E").withLeadingZero().withTrailingZero()
+    }
+
     mutating func skipDigits() -> Int64 {
         self.cursor.skip(while: { isDigit(it) })
     }
@@ -180,21 +277,23 @@ struct JsonParser {
     // Strings
     // ------------------------------------------------------------------------
 
-    /// Parses a quoted string, decoding escapes. Unescaped runs are
-    /// copied as raw bytes; control characters must be escaped.
+    /// Parses a string quoted with the byte at the cursor (`"`, or `'` in
+    /// lenient mode), decoding escapes. Unescaped runs are copied as raw
+    /// bytes; control characters must be escaped.
     mutating func parseString() -> String throws SyntaxError {
         let open = self.cursor.pos;
-        try self.cursor.expect('"', "'\"'");
+        let quote = self.cursor.peek().unwrap(or: '"');
+        self.cursor.advance();
         var result = String();
         loop {
             let runStart = self.cursor.pos;
-            let _ = self.cursor.skip(while: { it != '"' and it != '\\' and it >= 0x20 });
+            let _ = self.cursor.skip(while: { it != quote and it != '\\' and it >= 0x20 });
             result.append(self.cursor.text(from: runStart));
 
             guard let some b = self.cursor.peek() else {
                 throw self.cursor.error("unterminated string", at: open)
             }
-            if b == '"' {
+            if b == quote {
                 self.cursor.advance();
                 return .Ok(result)
             }
@@ -202,8 +301,14 @@ struct JsonParser {
                 throw self.cursor.error("unescaped control character in string")
             }
             self.cursor.advance();
+            if self.lenient and self.eatLineContinuation() { continue }
             result.append(char: try self.parseEscape())
         }
+    }
+
+    /// JSON5: a backslash before a line break joins the lines.
+    mutating func eatLineContinuation() -> Bool {
+        self.cursor.eat(literal: "\r\n") or self.cursor.eat('\n') or self.cursor.eat('\r')
     }
 
     /// Decodes the escape after a backslash.
@@ -223,8 +328,45 @@ struct JsonParser {
             'r' => .Ok('\r'),
             't' => .Ok('\t'),
             'u' => self.parseUnicodeEscape(start),
-            _ => throw self.cursor.error("invalid escape sequence", at: start)
+            _ => {
+                if not self.lenient {
+                    throw self.cursor.error("invalid escape sequence", at: start)
+                }
+                self.parseJson5Escape(b, start)
+            }
         }
+    }
+
+    /// JSON5's extra escapes: `\v`, `\0`, `\xHH`, and any other non-digit
+    /// character standing for itself (so `\'` is `'`). `b` is already
+    /// consumed.
+    mutating func parseJson5Escape(b: UInt8, start: Int64) -> Char throws SyntaxError {
+        if b == 'v' { return .Ok('\u{0B}') }
+        if b == '0' {
+            if self.cursor.peek().map { isDigit(it) } ?? false {
+                throw self.cursor.error("'\\0' may not be followed by a digit", at: start)
+            }
+            return .Ok('\u{00}')
+        }
+        if b == 'x' {
+            let high = self.cursor.peek().andThen { hexDigitValue(it) };
+            let low = self.cursor.peek(at: 1).andThen { hexDigitValue(it) };
+            guard let some h = high, let some l = low else {
+                throw self.cursor.error("expected 2 hex digits in '\\x' escape", at: start)
+            }
+            self.cursor.advance(by: 2);
+            return .Ok(Char(UInt32(truncating: h * 16 + l)).unwrap())
+        }
+        if isDigit(b) {
+            throw self.cursor.error("invalid escape sequence", at: start)
+        }
+        // Any other character escapes to itself; re-decode it as UTF-8
+        // from where it started.
+        self.cursor.pos = self.cursor.pos - 1;
+        guard let some c = self.cursor.nextChar() else {
+            throw self.cursor.error("invalid UTF-8", at: start)
+        }
+        c
     }
 
     /// Decodes `\uXXXX`, joining a UTF-16 surrogate pair
@@ -266,21 +408,30 @@ struct JsonParser {
     // Containers
     // ------------------------------------------------------------------------
 
+    /// After a `,`: in lenient mode, consumes `close` if it follows (a
+    /// trailing comma) and returns `true`.
+    mutating func eatTrailingClose(close: UInt8) -> Bool throws SyntaxError {
+        if not self.lenient { return .Ok(false) }
+        try self.skipWhitespace();
+        self.cursor.eat(close)
+    }
+
     /// Parses `[value, ...]`.
     mutating func parseArray() -> Value throws SyntaxError {
         try self.enter();
         self.cursor.advance();
         var items: [Value] = [];
-        self.skipWhitespace();
+        try self.skipWhitespace();
         if not self.cursor.eat(']') {
             loop {
-                self.skipWhitespace();
+                try self.skipWhitespace();
                 items.append(try self.parseValue());
-                self.skipWhitespace();
+                try self.skipWhitespace();
                 if self.cursor.eat(']') { break; }
                 if not self.cursor.eat(',') {
                     throw self.cursor.error("expected ',' or ']' in array")
                 }
+                if try self.eatTrailingClose(']') { break; }
             }
         }
         self.depth = self.depth - 1;
@@ -292,28 +443,61 @@ struct JsonParser {
         try self.enter();
         self.cursor.advance();
         var obj = Object();
-        self.skipWhitespace();
+        try self.skipWhitespace();
         if not self.cursor.eat('}') {
             loop {
-                self.skipWhitespace();
-                match self.cursor.peek() {
-                    some '"' => {},
-                    null => throw self.cursor.error("unexpected end of input in object"),
-                    _ => throw self.cursor.error("expected string key in object")
-                };
-                let key = try self.parseString();
-                self.skipWhitespace();
+                try self.skipWhitespace();
+                let key = try self.parseKey();
+                try self.skipWhitespace();
                 try self.cursor.expect(':', "':' after object key");
-                self.skipWhitespace();
+                try self.skipWhitespace();
                 let _ = obj.insert(key, try self.parseValue());
-                self.skipWhitespace();
+                try self.skipWhitespace();
                 if self.cursor.eat('}') { break; }
                 if not self.cursor.eat(',') {
                     throw self.cursor.error("expected ',' or '}' in object")
                 }
+                if try self.eatTrailingClose('}') { break; }
             }
         }
         self.depth = self.depth - 1;
         Value.Obj(obj)
+    }
+
+    /// An object key: a string, or in lenient mode a single-quoted string
+    /// or an identifier (`[A-Za-z_$][A-Za-z0-9_$]*`).
+    mutating func parseKey() -> String throws SyntaxError {
+        guard let some b = self.cursor.peek() else {
+            throw self.cursor.error("unexpected end of input in object")
+        }
+        if b == '"' or (self.lenient and b == '\'') {
+            return self.parseString()
+        }
+        if not self.lenient {
+            throw self.cursor.error("expected string key in object")
+        }
+        if not isIdentifierStart(b) {
+            throw self.cursor.error("expected a key in object")
+        }
+        let start = self.cursor.pos;
+        let _ = self.cursor.skip(while: { isIdentifierStart(it) or isDigit(it) });
+        self.cursor.text(from: start)
+    }
+}
+
+/// ASCII identifier starts for JSON5 unquoted keys.
+func isIdentifierStart(b: UInt8) -> Bool {
+    (b >= 'a' and b <= 'z') or (b >= 'A' and b <= 'Z') or b == '_' or b == '$'
+}
+
+extend String {
+    /// `.5` → `0.5`, `-.5` handled by the caller's `-0.` rewrite.
+    fileprivate func withLeadingZero() -> String {
+        if self.starts(with: ".") { "0" + self } else { self.clone() }
+    }
+
+    /// `5.` → `5.0`.
+    fileprivate func withTrailingZero() -> String {
+        if self.ends(with: ".") { self + "0" } else { self.clone() }
     }
 }

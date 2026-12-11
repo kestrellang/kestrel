@@ -3,7 +3,8 @@
 /// This module provides `Json`, a `Format` conformer that encodes and
 /// decodes quill `Value` trees as JSON text, plus `toJson`,
 /// `toJsonPretty` and `fromJson`, which combine (de)serialization and
-/// encoding in one call.
+/// encoding in one call. `Json5` and `fromJson5` read the lenient JSON5
+/// superset (comments, trailing commas, unquoted keys) for config files.
 ///
 /// # Examples
 ///
@@ -25,7 +26,7 @@ import quill.error.(SerializeError, DeserializeError)
 import quill.serialize.(Serialize)
 import quill.deserialize.(Deserialize)
 import quill.format.(Format)
-import quill.json.parser.(parseJson)
+import quill.json.parser.(parseJson, parseJson5)
 import quill.json.emitter.(emitJson, emitJsonPretty)
 
 // ============================================================================
@@ -68,6 +69,35 @@ public struct Json: Format {
     public static func contentType() -> String { "application/json" }
 }
 
+/// JSON5 as a quill `Format`: reads the JSON5 superset and writes plain
+/// JSON, which every JSON5 reader accepts.
+///
+/// JSON5 adds `//` and `/* */` comments, trailing commas, unquoted and
+/// single-quoted keys, single-quoted strings, hex numbers, a leading
+/// `+`, leading or trailing decimal points, and `Infinity` / `NaN`. It
+/// also covers JSONC (JSON with comments).
+public struct Json5: Format {
+    /// JSON5 is text.
+    type Encoded = String
+
+    /// Encodes a `Value` as compact JSON.
+    public static func encode(value: Value) -> String throws SerializeError {
+        emitJson(value)
+    }
+
+    /// Decodes JSON5 text into a `Value`.
+    ///
+    /// # Errors
+    ///
+    /// Throws a `.Syntax` `DeserializeError` for malformed input.
+    public static func decode(source: String) -> Value throws DeserializeError {
+        parseJson5(source).mapErr { DeserializeError.syntax(it) }
+    }
+
+    /// `"application/json5"`.
+    public static func contentType() -> String { "application/json5" }
+}
+
 // ============================================================================
 // CONVENIENCE API
 // ============================================================================
@@ -100,4 +130,15 @@ public func toJsonPretty[T](value: T) -> String throws SerializeError where T: S
 /// ```
 public func fromJson[T](source: String) -> T throws DeserializeError where T: Deserialize {
     T.fromValue(try Json.decode(source))
+}
+
+/// Parses JSON5 text and deserializes it as `T`.
+///
+/// # Examples
+///
+/// ```
+/// let config = try fromJson5[Config]("{ port: 8080, // dev\n }");
+/// ```
+public func fromJson5[T](source: String) -> T throws DeserializeError where T: Deserialize {
+    T.fromValue(try Json5.decode(source))
 }
