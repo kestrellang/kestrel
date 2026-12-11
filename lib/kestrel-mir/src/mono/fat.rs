@@ -41,7 +41,6 @@ pub fn legalize(
     module: &mut MonoModule,
     func_ids: &HashMap<InstantiationKey, MonoFuncId>,
     clone_thunk: Option<Entity>,
-    cloneable_protocol: Option<Entity>,
     clone_shims: &HashSet<Entity>,
 ) {
     for i in 0..module.functions.len() {
@@ -53,7 +52,6 @@ pub fn legalize(
             body: &mut body,
             func_ids,
             clone_thunk,
-            cloneable_protocol,
             clone_shims,
         };
         cx.run();
@@ -66,7 +64,6 @@ struct Legalize<'a> {
     body: &'a mut crate::body::OssaBody,
     func_ids: &'a HashMap<InstantiationKey, MonoFuncId>,
     clone_thunk: Option<Entity>,
-    cloneable_protocol: Option<Entity>,
     /// The synthesized memberwise `__clone$T` functions (`FunctionKind::CloneShim`).
     clone_shims: &'a HashSet<Entity>,
 }
@@ -126,7 +123,6 @@ impl Legalize<'_> {
             ty,
             &self.module.structs,
             &self.module.enums,
-            self.cloneable_protocol,
         )
     }
 

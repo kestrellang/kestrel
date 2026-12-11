@@ -144,11 +144,6 @@ pub fn monomorphize(
         &witnesses,
         &mono_bodies,
         target,
-        // Inert `Clone(_)` payload for escaping-closure values — matches the
-        // pre-mono `ty_query` answer so the two sides of the mono boundary
-        // agree (lockstep 1). Same lang item `ty_query::find_cloneable_protocol`
-        // reads, so the two cannot drift.
-        cloneable_protocol,
     );
 
     // Phase 5: Assembly
@@ -293,7 +288,6 @@ pub fn monomorphize(
         &mut mono_module,
         &func_id_map,
         existential_clone_thunk,
-        cloneable_protocol,
         &clone_shims,
     );
 
@@ -923,7 +917,6 @@ fn resolve_types_and_layouts(
     witnesses: &[WitnessDef],
     mono_bodies: &[MonoBodyResult],
     target: &TargetConfig,
-    cloneable_proto: Option<Entity>,
 ) -> (
     IndexMap<MonoTypeKey, MonoStruct>,
     IndexMap<MonoTypeKey, MonoEnum>,
@@ -1128,7 +1121,6 @@ fn resolve_types_and_layouts(
         enums,
         &mut mono_structs,
         &mut mono_enums,
-        cloneable_proto,
     );
 
     (mono_structs, mono_enums)
@@ -1155,7 +1147,6 @@ fn refine_mono_copy_behavior(
     enums: &IndexMap<Entity, EnumDef>,
     mono_structs: &mut IndexMap<MonoTypeKey, MonoStruct>,
     mono_enums: &mut IndexMap<MonoTypeKey, MonoEnum>,
-    cloneable_proto: Option<Entity>,
 ) {
     loop {
         let layer = MonoCopyLayer {
@@ -1164,7 +1155,6 @@ fn refine_mono_copy_behavior(
             enums,
             mono_structs,
             mono_enums,
-            cloneable_proto,
         };
         // (key, is_struct, new copy) — collected read-only, applied after.
         let mut updates: Vec<(MonoTypeKey, bool, CopyBehavior)> = Vec::new();
@@ -1214,9 +1204,6 @@ struct MonoCopyLayer<'a> {
     enums: &'a IndexMap<Entity, EnumDef>,
     mono_structs: &'a IndexMap<MonoTypeKey, MonoStruct>,
     mono_enums: &'a IndexMap<MonoTypeKey, MonoEnum>,
-    /// Inert `Clone(_)` payload for escaping-closure values (the same protocol
-    /// entity `ty_query`/`clone_shim` stamp). Never destructured.
-    cloneable_proto: Option<Entity>,
 }
 
 impl CopyLayer for MonoCopyLayer<'_> {
@@ -1244,13 +1231,7 @@ impl CopyLayer for MonoCopyLayer<'_> {
 
     fn member_semantics(&self, &ty: &TyId) -> CopyBehavior {
         // Stays per-layer: mono-map lookups, no where_clause.
-        concrete_copy(
-            self.arena,
-            ty,
-            self.mono_structs,
-            self.mono_enums,
-            self.cloneable_proto,
-        )
+        concrete_copy(self.arena, ty, self.mono_structs, self.mono_enums)
     }
 
     fn sem_from_class(&self, entity: Entity, class: CopySemantics) -> CopyBehavior {
@@ -1272,7 +1253,6 @@ pub(super) fn concrete_copy(
     ty: TyId,
     mono_structs: &IndexMap<MonoTypeKey, MonoStruct>,
     mono_enums: &IndexMap<MonoTypeKey, MonoEnum>,
-    cloneable_proto: Option<Entity>,
 ) -> CopyBehavior {
     match arena.get(ty) {
         MirTy::Named { entity, type_args } => {
@@ -1291,7 +1271,7 @@ pub(super) fn concrete_copy(
         MirTy::Tuple(elems) => {
             let mut first_clone = None;
             for &e in elems {
-                match concrete_copy(arena, e, mono_structs, mono_enums, cloneable_proto) {
+                match concrete_copy(arena, e, mono_structs, mono_enums) {
                     CopyBehavior::None => return CopyBehavior::None,
                     b @ CopyBehavior::Clone(_) if first_clone.is_none() => first_clone = Some(b),
                     _ => {},
@@ -1878,11 +1858,11 @@ mod tests {
         ));
         module.add_witness(witness);
 
-        for (function, name) in [(entity(2), "target")] {
+        {
             let ret = ValueId::new(0);
             module.add_function(FunctionDef {
-                entity: function,
-                name: name.into(),
+                entity: entity(2),
+                name: "target".into(),
                 kind: FunctionKind::Free,
                 type_params: vec![],
                 params: vec![],

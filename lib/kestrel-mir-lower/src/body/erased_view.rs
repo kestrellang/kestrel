@@ -72,7 +72,7 @@ impl OssaBodyCtx<'_, '_> {
             })
             .collect();
         let handle_ptr_ty = self.ctx.module.ty_arena.pointer(box_ty);
-        let mut env_def = StructDef::new(env_entity, &format!("{name}.env"));
+        let mut env_def = StructDef::new(env_entity, format!("{name}.env"));
         env_def.type_params = type_params.clone();
         env_def.add_field(FieldDef::new("cap0".to_string(), handle_ptr_ty));
         self.ctx.module.add_struct(env_def);
@@ -185,7 +185,7 @@ fn synthesize_thunk(
         .collect();
     for (i, (&(ty, _), &conv)) in params.iter().zip(&convs).enumerate() {
         func.params.push(ParamDef::new(
-            &format!("a{i}"),
+            format!("a{i}"),
             ValueId::new(i + 1),
             ty,
             conv,
