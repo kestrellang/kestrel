@@ -477,7 +477,7 @@ impl OssaBodyCtx<'_, '_> {
             closure_ty,
         );
         let borrow_body = self.emit_begin_borrow(body);
-        self.emit_call_returning(
+        self.emit_call_void(
             Callee::Witness {
                 protocol,
                 method: key,
@@ -494,7 +494,6 @@ impl OssaBodyCtx<'_, '_> {
                     convention: ParamConvention::Borrow,
                 },
             ],
-            unit,
         );
         self.emit_end_borrow(borrow_body);
         self.emit_destroy_value(body);

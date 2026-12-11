@@ -585,7 +585,13 @@ pub(crate) fn self_conformance_error(
         return None;
     }
     let pinned: Vec<Entity> = existential.bindings.iter().map(|(a, _)| *a).collect();
-    let needs = kestrel_semantics::self_conformance(ctx.query_ctx, protocol, &pinned, ctx.root);
+    let needs = kestrel_semantics::self_conformance(
+        ctx.query_ctx,
+        protocol,
+        &existential.bounds,
+        &pinned,
+        ctx.root,
+    );
     let shown = describe_tyvar(ctx, tv);
     let proto = entity_name(ctx, protocol);
     let cloneable = ctx.resolver.builtin(Builtin::Cloneable);

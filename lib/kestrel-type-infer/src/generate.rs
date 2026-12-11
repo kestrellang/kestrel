@@ -2672,6 +2672,17 @@ fn closure_destination(
         })
     });
     let (holder, tier) = holder?;
+    // A literal's own type is move-only, so a holder that must be Copyable
+    // (a written-out generic `F: Callable` keeps its implicit bound; only
+    // `some` relaxes it) takes the literal as a function view instead.
+    let copyable = ctx.resolver.builtin(Builtin::Copyable);
+    if ctx.constraints.iter().any(|c| {
+        matches!(c, Constraint::Conforms { ty, protocol, .. }
+            if ctx.resolve(*ty) == holder && Some(*protocol) == copyable)
+    }) {
+        kestrel_debug::ktrace!("closure-type", "holder {holder:?} must be Copyable: view");
+        return None;
+    }
     // The pinned `Args` / `Result`, from the holder's pending projections.
     let pinned = |tag: Builtin| {
         let assoc = ctx.resolver.builtin(tag)?;

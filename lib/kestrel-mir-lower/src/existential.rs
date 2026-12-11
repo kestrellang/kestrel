@@ -716,8 +716,18 @@ fn box_witnesses(ctx: &mut LowerCtx, box_ty: TyId, boxed: Entity, raw: TyId) {
     // The box type's own type params are the witness pattern's wildcards.
     let mut params = Vec::new();
     collect_type_params(&ctx.module.ty_arena, box_ty, &mut params);
-    for protocol in kestrel_semantics::bound_closure(&ctx.query, &bounds, ctx.root) {
-        let needs = kestrel_semantics::self_conformance(&ctx.query, protocol, &pinned, ctx.root);
+    let suppliers = kestrel_semantics::bound_closure(&ctx.query, &bounds, ctx.root);
+    for &protocol in &suppliers {
+        let needs =
+            kestrel_semantics::self_conformance(&ctx.query, protocol, &bounds, &pinned, ctx.root);
+        kestrel_debug::ktrace!(
+            "vtable",
+            "self-conformance {:?} of box {:?} ({:?}): {:?}",
+            protocol,
+            box_ty,
+            boxed,
+            needs
+        );
         if needs.blocker.is_some() {
             continue;
         }
@@ -736,7 +746,23 @@ fn box_witnesses(ctx: &mut LowerCtx, box_ty: TyId, boxed: Entity, raw: TyId) {
             .slots()
             .collect();
         for requirement in requirements {
-            let Some(func) = forwarder(ctx, box_ty, boxed, protocol, requirement, &params) else {
+            // A refining bound's extension default stands in for the table
+            // (`self_conformance` counted its needs instead), with the box
+            // as `Self`.
+            let supplied = kestrel_semantics::refined_default(
+                &ctx.query,
+                &suppliers,
+                protocol,
+                requirement,
+                ctx.root,
+            )
+            .map(|(_, default)| {
+                ctx.register_name(default);
+                default
+            });
+            let Some(func) =
+                supplied.or_else(|| forwarder(ctx, box_ty, boxed, protocol, requirement, &params))
+            else {
                 continue;
             };
             let key = ctx.witness_method_key(requirement);
@@ -834,6 +860,24 @@ pub(crate) fn box_peel(ctx: &LowerCtx, boxed: Entity, mutating: bool) -> Option<
     ctx.find_ref_accessor_child(place, mutating)
 }
 
+/// Does box `boxed` conform to `ConsumingIndirection` (can it give up its
+/// payload)? Asked of the front end: witness tables don't exist yet.
+fn box_gives_up_payload(ctx: &LowerCtx, boxed: Entity) -> bool {
+    ctx.query
+        .query(kestrel_name_res::ResolveBuiltin {
+            builtin: kestrel_hir::Builtin::ConsumingIndirection,
+            root: ctx.root,
+        })
+        .is_some_and(|p| {
+            ctx.query
+                .query(kestrel_name_res::ConformingProtocols {
+                    entity: boxed,
+                    root: ctx.root,
+                })
+                .contains(&p)
+        })
+}
+
 /// `fn requirement(self: B[rawany P], args…) -> R` forwarding through the
 /// payload's table. `None` when the box lacks the accessor it needs.
 fn forwarder(
@@ -856,9 +900,12 @@ fn forwarder(
         .map(receiver_convention)
         .unwrap_or(ParamConvention::Borrow);
     let callable_params = callable.map(|c| c.params).unwrap_or_default();
-    // A consuming requirement goes through `ConsumingIndirection`
-    // (existentials plan Phase 10), not a borrow of the payload.
-    if receiver == ParamConvention::Consuming {
+    // A consuming requirement moves the payload out of a read view, then
+    // frees the box through `ConsumingIndirection` without the payload's
+    // deinit, as a direct call does (`existential_consuming_receiver`). Only
+    // a box that can give up its payload gets one.
+    let consuming = receiver == ParamConvention::Consuming;
+    if consuming && !box_gives_up_payload(ctx, boxed) {
         return None;
     }
     let peel = box_peel(ctx, boxed, receiver == ParamConvention::MutBorrow)?;
@@ -936,11 +983,17 @@ fn forwarder(
             span: None,
         }));
     }
+    // A consuming receiver is viewed through a borrow of the owned box.
+    let (peel_arg, peel_conv) = if consuming {
+        (b.emit_begin_borrow(values[0]), ParamConvention::Borrow)
+    } else {
+        (values[0], receiver)
+    };
     let view = b.emit_call_returning(
         Callee::direct_with_args(peel, box_args, None),
         vec![CallArg {
-            value: values[0],
-            convention: receiver,
+            value: peel_arg,
+            convention: peel_conv,
         }],
         raw,
     );
@@ -953,6 +1006,9 @@ fn forwarder(
         convention: c,
     }));
     let result = b.emit_dynamic_call(requirement, raw, args, ret)?;
+    if consuming {
+        b.emit_release_consumed_box(values[0], peel_arg);
+    }
     b.emit_ret(result);
     let body = b.body;
     if let Some(f) = ctx.module.functions.get_mut(&entity) {

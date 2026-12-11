@@ -540,7 +540,8 @@ impl FrontEndLayer<'_, '_> {
             return Some(Supply::Sources(sources));
         }
         let pinned: Vec<Entity> = bindings.iter().map(|b| b.assoc).collect();
-        let needs = kestrel_semantics::self_conformance(self.ctx, protocol, &pinned, self.root);
+        let needs =
+            kestrel_semantics::self_conformance(self.ctx, protocol, &bounds, &pinned, self.root);
         kestrel_debug::ktrace!(
             "existential",
             "  pinned {:?}; self-conformance: {:?}",
