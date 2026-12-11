@@ -3279,7 +3279,20 @@ fn gen_call_args_phased(
                 postponed.push((placeholder, arg.value));
                 placeholder
             } else {
-                gen_expr(ctx, hir, arg.value)
+                let ty = gen_expr(ctx, hir, arg.value);
+                // A tuple-index / field argument is typed by its own
+                // constraint, which may solve after the call's: its coercion
+                // into the parameter waits for it, so a `&T` element (`f(a.0)`
+                // on `a: (&T,)`) decays instead of being pinned to `T`.
+                // (Operator calls keep coercing eagerly: `-1` must take the
+                // parameter's type before literals default.)
+                if matches!(
+                    hir.exprs[arg.value],
+                    HirExpr::TupleIndex { .. } | HirExpr::Field { .. }
+                ) {
+                    mark_synth_pending(ctx, hir, arg.value, ty);
+                }
+                ty
             };
             CallArg {
                 label: arg.label.clone(),

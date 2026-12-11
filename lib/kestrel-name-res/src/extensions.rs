@@ -67,24 +67,14 @@ impl QueryFn for ExtensionTargetEntity {
             kestrel_ast::AstType::Tuple(elems, _) if elems.len() >= 2 => {
                 return resolve_lang_type(ctx, self.root, LangType::Tuple(elems.len()));
             },
-            // `kind (P…) -> R` → the synthetic function entity of that kind
-            // and arity. Only the default (owned) parameter convention has one.
+            // `kind (P…) -> R` → the synthetic function entity of that kind,
+            // arity and borrowed params. A `mutating` parameter has none.
             kestrel_ast::AstType::Function {
                 kind,
-                params,
                 param_conventions,
                 ..
             } => {
-                if param_conventions
-                    .iter()
-                    .any(|c| *c != kestrel_ast::ParamConvention::Consuming)
-                {
-                    return None;
-                }
-                let ty = LangType::Function {
-                    kind: *kind,
-                    arity: params.len(),
-                };
+                let ty = LangType::function(*kind, param_conventions)?;
                 return resolve_lang_type(ctx, self.root, ty);
             },
             // Type sugar names its standard type: `extend [T]` is
@@ -364,14 +354,16 @@ pub fn lang_tuple_arity(ctx: &QueryContext<'_>, entity: Entity) -> Option<usize>
 }
 
 /// Reverse detector for the synthetic function-type entities: the kind and
-/// arity of a `lang` function entity, `None` otherwise. THE check for every
-/// Entity-keyed site that must map the entity back to a function type.
+/// parameter conventions (one per parameter) of a `lang` function entity,
+/// `None` otherwise. THE check for every Entity-keyed site that must map the
+/// entity back to a function type.
 pub fn lang_function_type(
     ctx: &QueryContext<'_>,
     entity: Entity,
-) -> Option<(kestrel_ast::FnTypeKind, usize)> {
-    match ctx.get::<LangType>(entity)? {
-        LangType::Function { kind, arity } => Some((*kind, *arity)),
+) -> Option<(kestrel_ast::FnTypeKind, Vec<kestrel_ast::ParamConvention>)> {
+    let lang = *ctx.get::<LangType>(entity)?;
+    match lang {
+        LangType::Function { kind, .. } => Some((kind, lang.function_conventions())),
         _ => None,
     }
 }

@@ -730,13 +730,59 @@ pub enum LangType {
     /// Synthetic `(A, B, …)` extension target of this arity (≥ 2).
     Tuple(usize),
     /// Synthetic function-type extension target: `kind (P0, …) -> R` of this
-    /// arity, every parameter at the default (owned) convention. Type params
-    /// are the parameters then the result, so `extend (A) -> R: Callable`
-    /// binds `A` and `R` positionally.
+    /// arity. Bit `i` of `borrowed` marks parameter `i` borrowed (`&Pi`);
+    /// every other parameter takes the default (owned) convention. Type
+    /// params are the parameters then the result, so `extend (A) -> R:
+    /// Callable` binds `A` and `R` positionally. A `mutating` parameter has
+    /// no target.
     Function {
         kind: kestrel_ast::FnTypeKind,
         arity: usize,
+        borrowed: u8,
     },
+}
+
+impl LangType {
+    /// The function-type target for `kind` with these parameter
+    /// conventions, `None` when one is `mutating` (no target exists).
+    pub fn function(
+        kind: kestrel_ast::FnTypeKind,
+        conventions: &[kestrel_ast::ParamConvention],
+    ) -> Option<LangType> {
+        let mut borrowed = 0u8;
+        for (i, c) in conventions.iter().enumerate() {
+            match c {
+                kestrel_ast::ParamConvention::Consuming => {},
+                kestrel_ast::ParamConvention::Borrow if i < 8 => borrowed |= 1 << i,
+                _ => return None,
+            }
+        }
+        Some(LangType::Function {
+            kind,
+            arity: conventions.len(),
+            borrowed,
+        })
+    }
+
+    /// The parameter conventions a function-type target stands for (see
+    /// [`LangType::function`]); empty for any other target.
+    pub fn function_conventions(self) -> Vec<kestrel_ast::ParamConvention> {
+        let LangType::Function {
+            arity, borrowed, ..
+        } = self
+        else {
+            return Vec::new();
+        };
+        (0..arity)
+            .map(|i| {
+                if i < 8 && borrowed & (1 << i) != 0 {
+                    kestrel_ast::ParamConvention::Borrow
+                } else {
+                    kestrel_ast::ParamConvention::Consuming
+                }
+            })
+            .collect()
+    }
 }
 
 impl LangType {
@@ -759,8 +805,12 @@ impl LangType {
             LangType::Ref { mutating: false } => "&",
             LangType::Ref { mutating: true } => "&mutating",
             LangType::Tuple(arity) => return crate::lang_module::lang_tuple_name(arity),
-            LangType::Function { kind, arity } => {
-                return crate::lang_module::lang_function_name(kind, arity);
+            LangType::Function {
+                kind,
+                arity,
+                borrowed,
+            } => {
+                return crate::lang_module::lang_function_name(kind, arity, borrowed);
             },
         };
         fixed.to_string()

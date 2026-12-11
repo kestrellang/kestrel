@@ -802,6 +802,8 @@ a();                        // 12
 
 The lazy iterator adapters are generic over their closure the same way (`MapIterator[I, U, F]` with `F: mutating (I.Item) -> U`), so `xs.iter().map { it * k }` stores the literal unboxed and calls it statically. An adapter may also hold a function view (`map(as: view)`); it is then not `Static`, so it can be used locally but not erased into an `any` box or returned, since an `any` payload must be `Static`.
 
+A `some` parameter that only reads its arguments spells them `&T` (`filter(where: some (&T) -> Bool)`, `sort(by: some (&T, &T) -> Bool)`): its `Args` lend each argument, so the caller keeps it. A closure literal's parameter there is a plain borrowed `T`, as in a named function. A function value fits too: a named function, a `(&T) -> R` view, or a `(T) -> R` view, which acts as `(&T) -> R` for that one call.
+
 A returned `some` closure is move-only for now. A literal everywhere else (a `let`, a view parameter, an `any` slot) still builds a function value of the kind its expected type names, as described above.
 
 ## Parameter Conventions

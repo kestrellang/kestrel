@@ -65,9 +65,14 @@ pub fn seed_lang_module(world: &mut World, root: Entity) -> Entity {
     // Function types `kind (P…) -> R` likewise, per kind and arity, so std
     // can conform them to the calling protocols (`extend (A) -> R:
     // Callable`). `lang_function_type` is the reverse detector.
+    // Each arity also gets an all-borrowed variant (`(&A, &B) -> R`), so a
+    // function value can fill a `some (&T) -> R` slot.
     for kind in EXTENDABLE_FN_KINDS {
         for arity in 0..=MAX_EXTENDABLE_FN_ARITY {
-            seed_function(world, lang, kind, arity);
+            seed_function(world, lang, kind, arity, 0);
+            if arity > 0 {
+                seed_function(world, lang, kind, arity, (1u8 << arity) - 1);
+            }
         }
     }
 
@@ -200,18 +205,42 @@ pub const EXTENDABLE_FN_KINDS: [kestrel_ast::FnTypeKind; 3] = [
 ];
 
 /// The name of the synthetic `lang` entity for `kind` function types of
-/// `arity`: `(_,_)->`, `mutating (_)->`, `any consuming ()->`, …. THE naming.
-pub fn lang_function_name(kind: kestrel_ast::FnTypeKind, arity: usize) -> String {
-    format!("{}({})->", kind.prefix(), vec!["_"; arity].join(","))
+/// `arity`, bit `i` of `borrowed` marking parameter `i` borrowed: `(_,_)->`,
+/// `(&_)->`, `mutating (_)->`, `any consuming ()->`, …. THE naming.
+pub fn lang_function_name(kind: kestrel_ast::FnTypeKind, arity: usize, borrowed: u8) -> String {
+    let params: Vec<&str> = (0..arity)
+        .map(|i| {
+            if i < 8 && borrowed & (1 << i) != 0 {
+                "&_"
+            } else {
+                "_"
+            }
+        })
+        .collect();
+    format!("{}({})->", kind.prefix(), params.join(","))
 }
 
-/// Create the generic synthetic entity for `kind` function types of `arity`:
-/// one type parameter per parameter, then the result.
-fn seed_function(world: &mut World, lang: Entity, kind: kestrel_ast::FnTypeKind, arity: usize) {
+/// Create the generic synthetic entity for `kind` function types of `arity`
+/// (`borrowed` as in `LangType::Function`): one type parameter per
+/// parameter, then the result.
+fn seed_function(
+    world: &mut World,
+    lang: Entity,
+    kind: kestrel_ast::FnTypeKind,
+    arity: usize,
+    borrowed: u8,
+) {
     let func = world.spawn();
     world.set(func, NodeKind::Struct);
-    world.set(func, Name(lang_function_name(kind, arity)));
-    world.set(func, LangType::Function { kind, arity });
+    world.set(func, Name(lang_function_name(kind, arity, borrowed)));
+    world.set(
+        func,
+        LangType::Function {
+            kind,
+            arity,
+            borrowed,
+        },
+    );
     world.set(func, Vis::Public);
     world.set(func, Typed);
     world.set(func, Intrinsic);

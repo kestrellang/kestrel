@@ -2032,7 +2032,7 @@ fn compile_thick_call(
     sig.params.push(AbiParam::new(ptr_ty)); // env_ptr
     for (ty, convention) in &param_tys {
         let repr = fc.ctx.tc.repr(*ty, arena, fc.ctx.module);
-        match abi::param_pass_mode(*convention, repr) {
+        match abi::thick_param_pass_mode(*convention, repr) {
             PassMode::ByVal(t) => sig.params.push(AbiParam::new(t)),
             PassMode::ByRef => sig.params.push(AbiParam::new(ptr_ty)),
             PassMode::Zst => {},
@@ -2060,7 +2060,7 @@ fn compile_thick_call(
         }
         let (ty, convention) = &param_tys[i];
         let repr = fc.ctx.tc.repr(*ty, arena, fc.ctx.module);
-        let pass = abi::param_pass_mode(*convention, repr);
+        let pass = abi::thick_param_pass_mode(*convention, repr);
         let val = fc.get_value(builder, call_arg.value);
         let arg_is_guaranteed = fc.body.values[call_arg.value.index()].ownership
             == kestrel_mir::value::Ownership::Guaranteed;

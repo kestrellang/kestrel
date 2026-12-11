@@ -7,7 +7,7 @@ use crate::ty::{Cranelift, TypeCache};
 
 pub type PassMode = kestrel_codegen::PassMode<Cranelift>;
 pub type ReturnMode = kestrel_codegen::ReturnMode<Cranelift>;
-pub use kestrel_codegen::{param_pass_mode, return_mode};
+pub use kestrel_codegen::{param_pass_mode, return_mode, thick_param_pass_mode};
 
 pub fn build_signature(
     func: &kestrel_mir::mono::MonoFunction,

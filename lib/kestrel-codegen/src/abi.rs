@@ -35,6 +35,20 @@ pub fn param_pass_mode<M: ScalarModel>(
     }
 }
 
+/// How an argument crosses a call through a function value (`FuncThick`).
+/// Closure thunks take every non-`mutating` parameter as `Consuming`
+/// (`passes/thunk.rs`), so a borrowed one (`(&T) -> R`) passes the same way:
+/// the `&` changes the `Args` a function value answers, not its calls.
+pub fn thick_param_pass_mode<M: ScalarModel>(
+    convention: ParamConvention,
+    repr: TypeRepr<M>,
+) -> PassMode<M> {
+    match convention {
+        ParamConvention::Borrow => param_pass_mode(ParamConvention::Consuming, repr),
+        other => param_pass_mode(other, repr),
+    }
+}
+
 pub fn return_mode<M: ScalarModel>(repr: TypeRepr<M>) -> ReturnMode<M> {
     // The `@main` entry point is an ordinary `i64`-returning function (the
     // MIR-synthesized wrapper), so no entry-point special-casing is needed here.

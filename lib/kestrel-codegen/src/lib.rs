@@ -12,6 +12,6 @@ pub mod c_abi;
 pub mod layout;
 pub mod repr;
 
-pub use abi::{PassMode, ReturnMode, param_pass_mode, return_mode};
+pub use abi::{PassMode, ReturnMode, param_pass_mode, return_mode, thick_param_pass_mode};
 pub use kestrel_target::TargetConfig;
 pub use repr::{ScalarModel, TypeCache, TypeRepr, ref_slot_loads_pointee};

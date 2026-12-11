@@ -159,6 +159,15 @@ pub(crate) fn solve_associated(
         return SolveResult::Solved;
     }
 
+    // A function value whose `Args` must lend an argument (`some (&T) -> R`)
+    // where it takes that argument by value fills the slot as its borrowed
+    // twin, `(&T) -> R`.
+    if matches!(kind, TyKind::Function { .. })
+        && borrow_view_params_for_args(ctx, resolved, &key, result)
+    {
+        return solve_associated(ctx, container, key, result, span);
+    }
+
     // A projection off a param bounded `where T: P[Args]` names the
     // conformance those args select: a type conforming to `P[A]` and `P[B]`
     // must project through the one the bound picked, not the first found.
@@ -664,4 +673,43 @@ fn written_arg_matches(ctx: &InferCtx<'_>, written: &kestrel_hir::ty::HirTy, tv:
         },
         _ => false,
     }
+}
+
+/// For `Args` of the function view `container`: mark borrowed each by-value
+/// parameter whose expected element (`result`, a resolved tuple) is a shared
+/// `&T`. `true` when anything changed.
+fn borrow_view_params_for_args(
+    ctx: &mut InferCtx<'_>,
+    container: TyVar,
+    key: &crate::constraint::AssocKey,
+    result: TyVar,
+) -> bool {
+    let crate::constraint::AssocKey::Entity(assoc) = key else {
+        return false;
+    };
+    if ctx.resolver.builtin(kestrel_hir::Builtin::CallableArgs) != Some(*assoc) {
+        return false;
+    }
+    let TySlot::Resolved(TyKind::Tuple(elems)) = ctx.slot(ctx.resolve(result)).clone() else {
+        return false;
+    };
+    let mut changed = false;
+    for (i, elem) in elems.iter().enumerate() {
+        if matches!(
+            ctx.slot(ctx.resolve(*elem)),
+            TySlot::Resolved(TyKind::Ref {
+                mutating: false,
+                ..
+            })
+        ) {
+            changed |= ctx.borrow_fn_param(container, i);
+        }
+    }
+    if changed {
+        kestrel_debug::ktrace!(
+            "infer",
+            "function value {container:?} borrows params for Args"
+        );
+    }
+    changed
 }

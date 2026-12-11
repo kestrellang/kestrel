@@ -615,6 +615,28 @@ pub(super) fn solve_coerce(
         return SolveResult::Error(err);
     }
 
+    // A function value passed into an open parameter (a `some` closure's
+    // `F`) fills it with a copy of its type, not the value's own type var:
+    // the copy may still borrow its params for that call's `Args`
+    // (`borrow_fn_param`) without retyping the value's other uses.
+    if ctx.call_arg_exprs.contains(&expr)
+        && !ctx.closure_literal_exprs.contains(&expr)
+        && matches!(ctx.slot(tr), TySlot::Unresolved { literal: None })
+        && let TySlot::Resolved(TyKind::Function {
+            kind,
+            params,
+            conventions,
+            ret,
+        }) = ctx.slot(fr).clone()
+        && kind.is_view()
+    {
+        let copy = ctx.function_conv(kind, params, conventions, ret);
+        return match unify::unify(ctx, to, copy) {
+            Ok(()) => SolveResult::Solved,
+            Err(_) => SolveResult::Error(mismatch_error(ctx, to, from, span)),
+        };
+    }
+
     // Try unification first (handles the common case)
     match unify::unify(ctx, from, to) {
         Ok(()) => return SolveResult::Solved,

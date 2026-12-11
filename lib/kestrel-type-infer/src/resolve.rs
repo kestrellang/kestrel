@@ -1163,16 +1163,7 @@ pub(crate) fn function_structural_view(
     else {
         return None;
     };
-    if conventions
-        .iter()
-        .any(|c| *c != kestrel_ast::ParamConvention::Consuming)
-    {
-        return None;
-    }
-    let lang_ty = kestrel_ast_builder::LangType::Function {
-        kind: *kind,
-        arity: params.len(),
-    };
+    let lang_ty = kestrel_ast_builder::LangType::function(*kind, conventions)?;
     let entity = kestrel_name_res::extensions::resolve_lang_type(ctx, root, lang_ty)?;
     let mut args = params.clone();
     args.push(*ret);
@@ -1212,14 +1203,16 @@ pub(crate) fn structural_ty_kind(
     if let Some(arity) = lang_tuple_arity(ctx, entity) {
         return (args.len() == arity).then(|| TyKind::Tuple(args.to_vec()));
     }
-    if let Some((kind, arity)) = kestrel_name_res::extensions::lang_function_type(ctx, entity) {
+    if let Some((kind, conventions)) = kestrel_name_res::extensions::lang_function_type(ctx, entity)
+    {
+        let arity = conventions.len();
         if args.len() != arity + 1 {
             return None;
         }
         return Some(TyKind::Function {
             kind,
             params: args[..arity].to_vec(),
-            conventions: vec![kestrel_ast::ParamConvention::Consuming; arity],
+            conventions,
             ret: args[arity],
         });
     }

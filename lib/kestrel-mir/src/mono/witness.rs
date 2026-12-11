@@ -243,12 +243,13 @@ pub fn match_pattern(
                 ret: r2,
             },
         ) => {
+            // Conventions match exactly too: `(&P0) -> R`'s witness takes a
+            // `(&P0,)` Args tuple, `(P0) -> R`'s a `(P0,)` one.
             k1 == k2
                 && p1.len() == p2.len()
-                && p1
-                    .iter()
-                    .zip(p2.iter())
-                    .all(|((pt, _), (ct, _))| match_pattern(arena, *pt, *ct, bindings))
+                && p1.iter().zip(p2.iter()).all(|((pt, pc), (ct, cc))| {
+                    pc == cc && match_pattern(arena, *pt, *ct, bindings)
+                })
                 && match_pattern(arena, r1, r2, bindings)
         },
 

@@ -14,7 +14,7 @@ use crate::ty::{Llvm, TypeCache};
 
 pub type PassMode = kestrel_codegen::PassMode<Llvm>;
 pub type ReturnMode = kestrel_codegen::ReturnMode<Llvm>;
-pub use kestrel_codegen::{param_pass_mode, return_mode};
+pub use kestrel_codegen::{param_pass_mode, return_mode, thick_param_pass_mode};
 
 fn finish_fn_type<'ctx>(
     cx: &'ctx Context,

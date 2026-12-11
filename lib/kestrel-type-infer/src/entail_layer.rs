@@ -63,7 +63,7 @@ impl<'q, 'c> FrontEndLayer<'q, 'c> {
             ret,
             ..
         } = ty
-            && let Some(entity) = self.function_lang_entity(*kind, params.len(), param_conventions)
+            && let Some(entity) = self.function_lang_entity(*kind, param_conventions)
         {
             return ETy::Nominal {
                 entity,
@@ -113,16 +113,16 @@ impl<'q, 'c> FrontEndLayer<'q, 'c> {
         let span = Span::synthetic(0);
         // The synthetic function entity stands for the function type.
         if let ETy::Nominal { entity, args } = ty
-            && let Some((kind, arity)) =
+            && let Some((kind, conventions)) =
                 kestrel_name_res::extensions::lang_function_type(self.ctx, *entity)
-            && args.len() == arity + 1
+            && args.len() == conventions.len() + 1
         {
             let mut hir: Vec<HirTy> = args.iter().map(|a| self.ety_to_hir(a)).collect();
             let ret = hir.pop().unwrap_or(HirTy::Error(span.clone()));
             return HirTy::Function {
                 kind,
                 params: hir,
-                param_conventions: vec![kestrel_ast::ParamConvention::Consuming; arity],
+                param_conventions: conventions,
                 ret: Box::new(ret),
                 span,
             };
@@ -265,20 +265,13 @@ impl<'q, 'c> FrontEndLayer<'q, 'c> {
     }
 
     /// The synthetic `lang` entity of a `kind (P…) -> R` function type, when
-    /// every parameter takes the default owned convention.
+    /// no parameter is `mutating`.
     fn function_lang_entity(
         &self,
         kind: kestrel_ast::FnTypeKind,
-        arity: usize,
         conventions: &[kestrel_ast::ParamConvention],
     ) -> Option<Entity> {
-        if conventions
-            .iter()
-            .any(|c| *c != kestrel_ast::ParamConvention::Consuming)
-        {
-            return None;
-        }
-        let ty = kestrel_ast_builder::LangType::Function { kind, arity };
+        let ty = kestrel_ast_builder::LangType::function(kind, conventions)?;
         kestrel_name_res::extensions::resolve_lang_type(self.ctx, self.root, ty)
     }
 

@@ -2115,7 +2115,7 @@ fn compile_thick_call<'ctx>(
     params.push(ptr_scalar.llvm(cx).into()); // env_ptr
     for (ty, convention) in &param_tys {
         let repr = fc.ctx.tc.repr(*ty, &module.ty_arena, module);
-        match abi::param_pass_mode(*convention, repr) {
+        match abi::thick_param_pass_mode(*convention, repr) {
             PassMode::ByVal(t) => params.push(t.llvm(cx).into()),
             PassMode::ByRef => params.push(ptr_scalar.llvm(cx).into()),
             PassMode::Zst => {},
@@ -2142,7 +2142,7 @@ fn compile_thick_call<'ctx>(
         }
         let (ty, convention) = param_tys[i];
         let repr = fc.ctx.tc.repr(ty, &module.ty_arena, module);
-        let pass = abi::param_pass_mode(convention, repr);
+        let pass = abi::thick_param_pass_mode(convention, repr);
         let val = fc.get_value(call_arg.value);
         let arg_is_guaranteed =
             fc.body.values[call_arg.value.index()].ownership == Ownership::Guaranteed;

@@ -1242,6 +1242,31 @@ impl<'a> InferCtx<'a> {
         }
     }
 
+    /// Mark parameter `index` of the function view `tv` borrowed, in place:
+    /// a `(T) -> R` value filling a `some (&T) -> R` slot. Free at runtime,
+    /// since a function value already takes every non-`mutating` argument
+    /// by borrow; only the `Args` it answers changes. `false` (no change)
+    /// unless `tv` is a view whose parameter `index` is by value.
+    pub(crate) fn borrow_fn_param(&mut self, tv: TyVar, index: usize) -> bool {
+        let root = self.resolve(tv);
+        let TySlot::Resolved(TyKind::Function {
+            kind, conventions, ..
+        }) = &mut self.types[root.0 as usize]
+        else {
+            return false;
+        };
+        if !kind.is_view() {
+            return false;
+        }
+        match conventions.get_mut(index) {
+            Some(c @ kestrel_ast::ParamConvention::Consuming) => {
+                *c = kestrel_ast::ParamConvention::Borrow;
+                true
+            },
+            _ => false,
+        }
+    }
+
     /// Allocate a TyVar bound to Never.
     pub fn never(&mut self) -> TyVar {
         let idx = self.types.len() as u32;
