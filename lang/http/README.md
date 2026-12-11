@@ -63,7 +63,7 @@ gzip (and its alias `x-gzip`), deflate and br, using the `deflate` and
 `brotli` packages. swoop
 decodes responses with it and perch decodes request bodies with it. A codec
 package plugs in by conforming a type to `ContentDecoding` and calling
-`adding(_:)`.
+`adding(_:)`; the `zstd` package does this with `ZstdDecoding`.
 
 ```kestrel
 let decoders = ContentDecoders.standard();

@@ -16,14 +16,3 @@
 /// let text = try reader.readText();
 /// ```
 module brotli
-
-/// One-shot Brotli decoding.
-public struct Brotli {
-    /// Decodes a complete Brotli stream.
-    public static func decompress(data: &Slice[UInt8]) -> Result[Array[UInt8], BrotliError] {
-        var decoder = BrotliDecoder();
-        var output = try decoder.transformAll(data);
-        output.append(contentsOf: try decoder.finishAll());
-        .Ok(output)
-    }
-}
