@@ -8,6 +8,7 @@ module jessup.toolchain
 import clutch.shell.(runShell, shellOutput, entryNames)
 
 import jessup.error.(JessupError)
+import jessup.files.(createDirectory, removeTree, removeFile, makeExecutable, replaceLink, moveFile, toolchainBinaries)
 import jessup.config.(jessupHome, binDir, toolchainsDir, ensureDirectories, readConfig, writeConfig, JessupConfig)
 import jessup.platform.(Platform, detectPlatform)
 import jessup.github.(Release, fetchRelease, fetchJessupRelease)
@@ -80,10 +81,7 @@ public func installToolchain(channel channel: String) -> String throws JessupErr
     var tmpDir = String();
     tmpDir.append("/tmp/jessup-download-");
     tmpDir.append(toolchainName);
-    var mkdirCmd = String();
-    mkdirCmd.append("mkdir -p ");
-    mkdirCmd.append(tmpDir);
-     runShell(mkdirCmd);
+    try createDirectory(tmpDir);
     var archivePath = String();
     archivePath.append(tmpDir);
     archivePath.append("/toolchain.tar.gz");
@@ -107,18 +105,12 @@ public func installToolchain(channel channel: String) -> String throws JessupErr
     curlCmd.append(release.assetUrl);
     let exitCode = runShell(curlCmd);
     if exitCode != 0 {
-        var rmCmd = String();
-        rmCmd.append("rm -rf ");
-        rmCmd.append(tmpDir);
-         runShell(rmCmd);
+        removeTree(tmpDir);
         throw JessupError.NetworkError("failed to download toolchain")
     }
 
     // Create toolchain directory
-    var mkdirTcCmd = String();
-    mkdirTcCmd.append("mkdir -p ");
-    mkdirTcCmd.append(tcDir);
-     runShell(mkdirTcCmd);
+    try createDirectory(tcDir);
 
     // Extract archive (strip the top-level directory from the tarball)
     var tarCmd = String();
@@ -129,51 +121,20 @@ public func installToolchain(channel channel: String) -> String throws JessupErr
     tarCmd.append(" --strip-components=1");
     let tarExit = runShell(tarCmd);
     if tarExit != 0 {
-        var rmTmpCmd = String();
-        rmTmpCmd.append("rm -rf ");
-        rmTmpCmd.append(tmpDir);
-         runShell(rmTmpCmd);
-        var rmTcCmd = String();
-        rmTcCmd.append("rm -rf ");
-        rmTcCmd.append(tcDir);
-         runShell(rmTcCmd);
+        removeTree(tmpDir);
+        removeTree(tcDir);
         throw JessupError.InstallError("failed to extract toolchain archive")
     }
 
     // Clean up temp files
-    var rmCleanCmd = String();
-    rmCleanCmd.append("rm -rf ");
-    rmCleanCmd.append(tmpDir);
-     runShell(rmCleanCmd);
+    removeTree(tmpDir);
 
-    // Make binaries executable
-    var chmodKestrel = String();
-    chmodKestrel.append("chmod +x ");
-    chmodKestrel.append(tcDir);
-    chmodKestrel.append("/bin/kestrel");
-     runShell(chmodKestrel);
-    var chmodFlock = String();
-    chmodFlock.append("chmod +x ");
-    chmodFlock.append(tcDir);
-    chmodFlock.append("/bin/flock");
-     runShell(chmodFlock);
-    var lspBin = String();
-    lspBin.append(tcDir);
-    lspBin.append("/bin/kestrel-lsp");
-    if Path(lspBin).exists() {
-        var chmodLsp = String();
-        chmodLsp.append("chmod +x ");
-        chmodLsp.append(lspBin);
-         runShell(chmodLsp);
-    }
-    var docBin = String();
-    docBin.append(tcDir);
-    docBin.append("/bin/kestrel-doc");
-    if Path(docBin).exists() {
-        var chmodDoc = String();
-        chmodDoc.append("chmod +x ");
-        chmodDoc.append(docBin);
-         runShell(chmodDoc);
+    // Make binaries executable (the optional ones only if shipped)
+    for name in toolchainBinaries {
+        let bin = "\(tcDir)/bin/\(name)";
+        if name == "kestrel" or name == "flock" or Path(bin).exists() {
+            try makeExecutable(bin)
+        }
     }
 
     var installedMsg = String();
@@ -220,70 +181,18 @@ public func setDefault(toolchainName toolchainName: String) -> () throws JessupE
         .Ok(dir) => binPath = dir
     }
 
-    var mkdirBinCmd = String();
-    mkdirBinCmd.append("mkdir -p ");
-    mkdirBinCmd.append(binPath);
-     runShell(mkdirBinCmd);
+    try createDirectory(binPath);
 
-    // Remove existing symlinks and create new ones
-    var rmKestrel = String();
-    rmKestrel.append("rm -f ");
-    rmKestrel.append(binPath);
-    rmKestrel.append("/kestrel");
-     runShell(rmKestrel);
-    var rmFlock = String();
-    rmFlock.append("rm -f ");
-    rmFlock.append(binPath);
-    rmFlock.append("/flock");
-     runShell(rmFlock);
-    var rmLsp = String();
-    rmLsp.append("rm -f ");
-    rmLsp.append(binPath);
-    rmLsp.append("/kestrel-lsp");
-     runShell(rmLsp);
-    var rmDoc = String();
-    rmDoc.append("rm -f ");
-    rmDoc.append(binPath);
-    rmDoc.append("/kestrel-doc");
-     runShell(rmDoc);
-
-    var lnKestrel = String();
-    lnKestrel.append("ln -s ");
-    lnKestrel.append(tcDir);
-    lnKestrel.append("/bin/kestrel ");
-    lnKestrel.append(binPath);
-    lnKestrel.append("/kestrel");
-     runShell(lnKestrel);
-    var lnFlock = String();
-    lnFlock.append("ln -s ");
-    lnFlock.append(tcDir);
-    lnFlock.append("/bin/flock ");
-    lnFlock.append(binPath);
-    lnFlock.append("/flock");
-     runShell(lnFlock);
-    var lspBin = String();
-    lspBin.append(tcDir);
-    lspBin.append("/bin/kestrel-lsp");
-    if Path(lspBin).exists() {
-        var lnLsp = String();
-        lnLsp.append("ln -s ");
-        lnLsp.append(lspBin);
-        lnLsp.append(" ");
-        lnLsp.append(binPath);
-        lnLsp.append("/kestrel-lsp");
-         runShell(lnLsp);
-    }
-    var docBin = String();
-    docBin.append(tcDir);
-    docBin.append("/bin/kestrel-doc");
-    if Path(docBin).exists() {
-        var lnDoc = String();
-        lnDoc.append("ln -s ");
-        lnDoc.append(docBin);
-        lnDoc.append(" ");
-        lnDoc.append(binPath);
-        lnDoc.append("/kestrel-doc");
-         runShell(lnDoc);
+    // Point ~/.jessup/bin at this toolchain's binaries. A stale link for an
+    // optional binary this toolchain doesn't ship is removed.
+    for name in toolchainBinaries {
+        let bin = "\(tcDir)/bin/\(name)";
+        let link = "\(binPath)/\(name)";
+        if name == "kestrel" or name == "flock" or Path(bin).exists() {
+            try replaceLink(at: link, to: bin)
+        } else {
+            removeFile(link)
+        }
     }
 
     // Update config with the channel name
@@ -385,35 +294,15 @@ public func removeToolchain(toolchainName toolchainName: String) -> () throws Je
         // Remove symlinks
         match binDir() {
             .Ok(bp) => {
-                var rmK = String();
-                rmK.append("rm -f ");
-                rmK.append(bp);
-                rmK.append("/kestrel");
-                 runShell(rmK);
-                var rmF = String();
-                rmF.append("rm -f ");
-                rmF.append(bp);
-                rmF.append("/flock");
-                 runShell(rmF);
-                var rmLsp = String();
-                rmLsp.append("rm -f ");
-                rmLsp.append(bp);
-                rmLsp.append("/kestrel-lsp");
-                 runShell(rmLsp);
-                var rmDoc = String();
-                rmDoc.append("rm -f ");
-                rmDoc.append(bp);
-                rmDoc.append("/kestrel-doc");
-                 runShell(rmDoc);
+                for name in toolchainBinaries {
+                    removeFile("\(bp)/\(name)")
+                }
             },
             .Err(_) => {}
         }
     }
 
-    var rmTcCmd = String();
-    rmTcCmd.append("rm -rf ");
-    rmTcCmd.append(tcDir);
-     runShell(rmTcCmd);
+    removeTree(tcDir);
     var removedMsg = String();
     removedMsg.append("Removed toolchain ");
     removedMsg.append(toolchainName);
@@ -508,12 +397,7 @@ public func updateToolchains() -> () throws JessupError {
              println(updMsg);
 
             // Remove old version
-            var rmOldCmd = String();
-            rmOldCmd.append("rm -rf ");
-            rmOldCmd.append(tcDirPath);
-            rmOldCmd.append("/");
-            rmOldCmd.append(name);
-             runShell(rmOldCmd);
+            removeTree("\(tcDirPath)/\(name)");
 
             // Install latest
             match installToolchain(channel: channel) {
@@ -576,10 +460,7 @@ public func selfUpdate() -> () throws JessupError {
     }
 
     let tmpDir = "/tmp/jessup-self-update";
-    var mkdirSelfCmd = String();
-    mkdirSelfCmd.append("mkdir -p ");
-    mkdirSelfCmd.append(tmpDir);
-     runShell(mkdirSelfCmd);
+    try createDirectory(tmpDir);
     var archivePath = String();
     archivePath.append(tmpDir);
     archivePath.append("/jessup.tar.gz");
@@ -602,10 +483,7 @@ public func selfUpdate() -> () throws JessupError {
     curlCmd.append(downloadUrl);
     let exitCode = runShell(curlCmd);
     if exitCode != 0 {
-        var rmSelfCmd = String();
-        rmSelfCmd.append("rm -rf ");
-        rmSelfCmd.append(tmpDir);
-         runShell(rmSelfCmd);
+        removeTree(tmpDir);
         throw JessupError.NetworkError("failed to download jessup update")
     }
 
@@ -617,22 +495,10 @@ public func selfUpdate() -> () throws JessupError {
     tarSelfCmd.append(tmpDir);
     tarSelfCmd.append(" --strip-components=1");
      runShell(tarSelfCmd);
-    var chmodSelfCmd = String();
-    chmodSelfCmd.append("chmod +x ");
-    chmodSelfCmd.append(tmpDir);
-    chmodSelfCmd.append("/jessup");
-     runShell(chmodSelfCmd);
-    var mvCmd = String();
-    mvCmd.append("mv ");
-    mvCmd.append(tmpDir);
-    mvCmd.append("/jessup ");
-    mvCmd.append(bp);
-    mvCmd.append("/jessup");
-     runShell(mvCmd);
-    var rmFinalCmd = String();
-    rmFinalCmd.append("rm -rf ");
-    rmFinalCmd.append(tmpDir);
-     runShell(rmFinalCmd);
+    let downloaded = "\(tmpDir)/jessup";
+    try makeExecutable(downloaded);
+    try moveFile(downloaded, to: "\(bp)/jessup");
+    removeTree(tmpDir);
 
      println("jessup has been updated");
 
