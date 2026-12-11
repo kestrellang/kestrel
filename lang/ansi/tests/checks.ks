@@ -65,19 +65,21 @@ func checkStyles() {
     check("bright background", visible(bg.prefix), "^[[30;103m");
     let redThenBlue: Style = [.Red, .Blue];
     check("later color wins", visible(redThenBlue.prefix), "^[[34m");
-    check("gray", visible(Style().gray.prefix), "^[[90m");
-    check("chained style", visible(Style().bold.red.background(.Indexed(17)).prefix), "^[[1;31;48;5;17m");
-    check("merged", visible(Style().red.merged(with: Style().bold.blue).prefix), "^[[1;34m");
+    check("gray", visible(Style.gray.prefix), "^[[90m");
+    check("chained style", visible(Style.bold.adding(.Red).background(.Indexed(17)).prefix), "^[[1;31;48;5;17m");
+    check("merged", visible(Style.red.merged(with: [.Bold, .Blue]).prefix), "^[[1;34m");
 }
 
 func checkStyled() {
-    check("chain merges", visible("\("error".red.bold)"), "^[[1;31merror^[[22;39m");
-    check("number", visible("\(42.underline)"), "^[[4m42^[[24m");
-    check("foreground", visible("\("x".foreground(.Rgb(r: 1, g: 2, b: 3)))"), "^[[38;2;1;2;3mx^[[39m");
-    check("format spec pads text", visible("[\("ab".red:>4)]"), "[^[[31m  ab^[[39m]");
-    check("nesting keeps outer", visible("\("a \("b".red) c".bold)"), "^[[1ma ^[[31mb^[[39m c^[[22m");
-    check("link", visible("\("docs".link(to: "https://x.dev"))"), "^[]8;;https://x.dev^[\\docs^[]8;;^[\\");
-    check("styled link", visible("\("docs".underline.link(to: "u"))"), "^[]8;;u^[\\^[[4mdocs^[[24m^[]8;;^[\\");
+    let error: Style = [.Red, .Bold];
+    check("combined style", visible("\(error("error"))"), "^[[1;31merror^[[22;39m");
+    check("restyle merges", visible("\(Style.red("x").styled(with: Style.bold))"), "^[[1;31mx^[[22;39m");
+    check("number", visible("\(Style.underline(42))"), "^[[4m42^[[24m");
+    check("foreground", visible("\(Style().foreground(.Rgb(r: 1, g: 2, b: 3))("x"))"), "^[[38;2;1;2;3mx^[[39m");
+    check("format spec pads text", visible("[\(Style.red("ab"):>4)]"), "[^[[31m  ab^[[39m]");
+    check("nesting keeps outer", visible("\(Style.bold("a \(Style.red("b")) c"))"), "^[[1ma ^[[31mb^[[39m c^[[22m");
+    check("link", visible("\(Style.plain("docs").link(to: "https://x.dev"))"), "^[]8;;https://x.dev^[\\docs^[]8;;^[\\");
+    check("styled link", visible("\(Style.underline("docs").link(to: "u"))"), "^[]8;;u^[\\^[[4mdocs^[[24m^[]8;;^[\\");
 }
 
 func checkColors() {
@@ -87,12 +89,12 @@ func checkColors() {
     checkBool("hex bad digit", Color.hex("#ff88zz") == null, true);
     checkBool("hex bad length", Color.hex("#ff88") == null, true);
 
-    let orange = "x".foreground(.Rgb(r: 255, g: 136, b: 0));
+    let orange = Style().foreground(.Rgb(r: 255, g: 136, b: 0))("x");
     check("rgb to 256", through("\(orange)", .Extended), "^[[38;5;208mx^[[39m");
     check("rgb to 16", through("\(orange)", .Basic), "^[[33mx^[[39m");
-    check("gray rgb to 256", through("\("x".foreground(.Rgb(r: 128, g: 128, b: 128)))", .Extended), "^[[38;5;244mx^[[39m");
-    check("indexed to 16", through("\("x".background(.Indexed(196)))", .Basic), "^[[101mx^[[49m");
-    check("named stays", through("\("x".red)", .Basic), "^[[31mx^[[39m");
+    check("gray rgb to 256", through("\(Style().foreground(.Rgb(r: 128, g: 128, b: 128))("x"))", .Extended), "^[[38;5;244mx^[[39m");
+    check("indexed to 16", through("\(Style().background(.Indexed(196))("x"))", .Basic), "^[[101mx^[[49m");
+    check("named stays", through("\(Style.red("x"))", .Basic), "^[[31mx^[[39m");
 }
 
 func checkProfiles() {
@@ -123,10 +125,10 @@ func checkProfiles() {
 }
 
 func checkParsing() {
-    let styled = "\("hi".bold) \(Cursor.Up(1))\("link".link(to: "u"))";
+    let styled = "\(Style.bold("hi")) \(Cursor.Up(1))\(Style.plain("link").link(to: "u"))";
     check("strip", strip(styled), "hi link");
     check("strip plain", strip("no escapes"), "no escapes");
-    checkBool("visible width", visibleWidth(of: "\("\u{65E5}\u{672C}".red)") == 4, true);
+    checkBool("visible width", visibleWidth(of: "\(Style.red("\u{65E5}\u{672C}"))") == 4, true);
 
     let ts = tokens(of: "\u{1b}[1mhi\u{1b}[22m!");
     checkBool("token count", ts.count == 4, true);
@@ -141,11 +143,11 @@ func checkParsing() {
 }
 
 func checkTerminal() {
-    let text = "\("a".bold.red) \(Cursor.Up(1))\(Erase.Line)";
+    let text = "\(Style.bold.adding(.Red)("a")) \(Cursor.Up(1))\(Erase.Line)";
     check("truecolor passes", through(text, .TrueColor), "^[[1;31ma^[[22;39m ^[[1A^[[2K");
     check("plain strips all", through(text, .Plain), "a ");
     check("nocolor keeps attributes", through(text, .NoColor), "^[[1ma^[[22m ^[[1A^[[2K");
-    check("nocolor drops color-only", through("\("a".red)", .NoColor), "a");
+    check("nocolor drops color-only", through("\(Style.red("a"))", .NoColor), "a");
     check("reset kept", through("\u{1b}[mx\u{1b}[0m", .NoColor), "^[[mx^[[0m");
     check("underline color basic", through("\u{1b}[4;58;2;1;2;3mx", .Basic), "^[[4mx");
     check("underline color 256", through("\u{1b}[4;58;2;255;136;0mx", .Extended), "^[[4;58;5;208mx");

@@ -45,8 +45,9 @@ public enum StyleOption {
 /// println(info("hello, world"));
 /// ```
 ///
-/// Styles also chain: `Style().bold.red`, `Style().foreground(.Indexed(208))`.
-/// Every chain returns a new style.
+/// Presets cover single attributes and colors: `Style.red("text")`,
+/// `Style.bold(count)`. `adding`, `foreground`, `background` and `merged`
+/// return a new style with more set.
 @derive(Equatable)
 public struct Style: ExpressibleByArrayLiteral {
     type Element = StyleOption
@@ -119,23 +120,26 @@ public struct Style: ExpressibleByArrayLiteral {
         s
     }
 
-    public var bold: Style { self.adding(.Bold) }
-    public var dim: Style { self.adding(.Dim) }
-    public var italic: Style { self.adding(.Italic) }
-    public var underline: Style { self.adding(.Underline) }
-    public var blink: Style { self.adding(.Blink) }
-    public var reverse: Style { self.adding(.Reverse) }
-    public var hidden: Style { self.adding(.Hidden) }
-    public var strikethrough: Style { self.adding(.Strikethrough) }
-    public var black: Style { self.adding(.Black) }
-    public var red: Style { self.adding(.Red) }
-    public var green: Style { self.adding(.Green) }
-    public var yellow: Style { self.adding(.Yellow) }
-    public var blue: Style { self.adding(.Blue) }
-    public var magenta: Style { self.adding(.Magenta) }
-    public var cyan: Style { self.adding(.Cyan) }
-    public var white: Style { self.adding(.White) }
-    public var gray: Style { self.adding(.Gray) }
+    // Presets: `Style.red("text")`. Combine several with an array literal
+    // (`[.Red, .Bold]`) or `merged(with:)`.
+    public static var plain: Style { Style() }
+    public static var bold: Style { Style().adding(.Bold) }
+    public static var dim: Style { Style().adding(.Dim) }
+    public static var italic: Style { Style().adding(.Italic) }
+    public static var underline: Style { Style().adding(.Underline) }
+    public static var blink: Style { Style().adding(.Blink) }
+    public static var reverse: Style { Style().adding(.Reverse) }
+    public static var hidden: Style { Style().adding(.Hidden) }
+    public static var strikethrough: Style { Style().adding(.Strikethrough) }
+    public static var black: Style { Style().adding(.Black) }
+    public static var red: Style { Style().adding(.Red) }
+    public static var green: Style { Style().adding(.Green) }
+    public static var yellow: Style { Style().adding(.Yellow) }
+    public static var blue: Style { Style().adding(.Blue) }
+    public static var magenta: Style { Style().adding(.Magenta) }
+    public static var cyan: Style { Style().adding(.Cyan) }
+    public static var white: Style { Style().adding(.White) }
+    public static var gray: Style { Style().adding(.Gray) }
 
     /// This style with text color `color`.
     public func foreground(color: Color) -> Style { self.adding(.Fg(color)) }

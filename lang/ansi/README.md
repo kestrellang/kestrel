@@ -22,8 +22,8 @@ import ansi.(Style, StyleOption, Color, Cursor, Erase, standardOutput)
 let info: Style = [.White, .Bold];
 let accent: Style = [.Fg(.Rgb(r: 255, g: 136, b: 0)), .Underline];
 
-// Or chain on the value itself, in interpolation.
-let line = "\(info("hello, world")) \("error".red.bold): \(path.underline)";
+// Presets cover single attributes and colors.
+let line = "\(info("hello, world")) \(Style.red("error")): \(Style.underline(path))";
 
 // Write through a Terminal so the output fits the destination.
 var out = standardOutput();
@@ -44,17 +44,17 @@ but keeps bold and underline, and a pipe or file gets plain text. Plain
   the 256-color palette, `Rgb(r:g:b:)`. `Color.hex("#ff8800")` parses hex.
 - `Style`: an optional foreground and background color plus bold, dim,
   italic, underline, blink, reverse, hidden and strikethrough. Build it from
-  `StyleOption`s (`[.Yellow, .Bold, .Bg(.Blue)]`) or by chaining
-  (`Style().bold.red.background(.Indexed(17))`). `merged(with:)` lays one
-  style over another; `prefix` and `suffix` are its SGR sequences.
-- `style(value)` styles any `Formattable` value and returns a `Styled`.
-- Every `Formattable` value has the same chaining members: `.bold`,
-  `.italic`, `.underline`, `.red`, `.gray`, `.foreground(c)`,
-  `.background(c)`, `.styled(with: style)`, `.link(to: url)` (an OSC 8
-  hyperlink). Chaining on a `Styled` value adds to its style.
+  `StyleOption`s (`[.Yellow, .Bold, .Bg(.Blue)]`) or start from a preset
+  (`Style.bold`, `Style.red`, `Style.gray`, `Style.plain`, …) and add with
+  `adding(.Italic)`, `foreground(c)`, `background(c)` or `merged(with:)`.
+  `prefix` and `suffix` are its SGR sequences.
+- `style(value)` styles any `Formattable` value and returns a `Styled`:
+  `Style.red("error")`, `info(count)`.
+- `Styled`: `styled(with: style)` adds to its style; `link(to: url)` makes
+  it an OSC 8 hyperlink (`Style.plain("docs").link(to: url)`).
 - A style is turned off with the matching off codes (`22`, `39`, …), not a
-  full reset, so `"\("a \("b".red) c".bold)"` stays bold after the red part.
-  An inner color does return the text to the default color.
+  full reset, so `"\(Style.bold("a \(Style.red("b")) c"))"` stays bold after
+  the red part. An inner color does return the text to the default color.
 
 ### Escape sequences
 
