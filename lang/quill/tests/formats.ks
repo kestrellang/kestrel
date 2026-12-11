@@ -1,4 +1,5 @@
-// Checks for the smaller formats: form-urlencoded, .env and CBOR.
+// Checks for the smaller formats: form-urlencoded, .env, CBOR, CSV and
+// MessagePack.
 // Prints one PASS/FAIL line per check.
 
 module quill.tests.formats
@@ -10,6 +11,10 @@ import quill.json.emitter.(emitJson)
 import quill.form.(Form, parseForm, emitForm, fromForm)
 import quill.env.(Env, parseEnv, emitEnv)
 import quill.cbor.(Cbor, parseCbor, emitCbor)
+import quill.serialize.(Serialize)
+import quill.error.(SerializeError)
+import quill.csv.(Csv, Tsv, CsvOptions, parseCsv, emitCsv, fromCsv, toCsv)
+import quill.msgpack.(MsgPack, parseMsgPack, emitMsgPack)
 
 func checkEqual(name: String, got: String, want: String) {
     if got == want {
@@ -155,10 +160,111 @@ func cborChecks() {
     };
 }
 
+struct Person: Deserialize, Serialize {
+    var name: String
+    var city: String
+    static func fromValue(value: Value) -> Person throws DeserializeError {
+        Person(name: try extract[String](from: value, "name"), city: try extract[String](from: value, "city"))
+    }
+    func toValue() -> Value throws SerializeError {
+        Value.Obj(["name": Value.Str(self.name.clone()), "city": Value.Str(self.city.clone())])
+    }
+}
+
+/// Parses CSV with `options` and renders it as JSON, or the error text.
+func csvText(source: String, options: CsvOptions = CsvOptions()) -> String {
+    match parseCsv(source, options) {
+        .Ok(v) => emitJson(v),
+        .Err(e) => e.description()
+    }
+}
+
+func csvChecks() {
+    checkEqual("csv headers and quoting", csvText("name,age\nAna,31\r\nBo,\"4,2\"\n"), "[{\"name\":\"Ana\",\"age\":\"31\"},{\"name\":\"Bo\",\"age\":\"4,2\"}]");
+    checkEqual("csv doubled quotes and line breaks", csvText("a\n\"x\"\"y\nz\"\n"), "[{\"a\":\"x\\\"y\\nz\"}]");
+    checkEqual("csv empty fields", csvText("a,b,c\n,,\n"), "[{\"a\":\"\",\"b\":\"\",\"c\":\"\"}]");
+    checkEqual("csv byte-order mark", csvText("\u{FEFF}a\n1"), "[{\"a\":\"1\"}]");
+    checkEqual("csv without headers", csvText("1,2\n\n3\n", CsvOptions(headers: false)), "[[\"1\",\"2\"],[\"3\"]]");
+    checkEqual("csv quote inside an unquoted field", csvText("a\nx\"y\n"), "[{\"a\":\"x\\\"y\"}]");
+    checkEqual("tsv", emitJson(Tsv.decode("a\tb\n1\t2\n").unwrap(or: Value.Null)), "[{\"a\":\"1\",\"b\":\"2\"}]");
+    checkEqual("csv ragged row", csvText("a,b\n1\n"), "line 2, column 1: row has 1 fields, the header has 2");
+    checkEqual("csv duplicate header", csvText("a,a\n"), "line 1, column 1: duplicate header 'a'");
+    checkEqual("csv unterminated quote", csvText("a\n\"abc"), "line 2, column 1: unterminated quoted field");
+    checkEqual("csv text after a closing quote", csvText("\"a\"b,c"), "line 1, column 4: unexpected text after closing quote");
+
+    let rows = Value.Arr([
+        Value.Obj(["name": Value.Str("Ana"), "note": Value.Str("say \"hi\", ok")]),
+        Value.Obj(["name": Value.Str("Bo"), "age": Value.Int(4), "ok": Value.Boolean(true)])
+    ]);
+    checkEqual("csv emit unions columns and quotes", emitCsv(rows).unwrap(or: "error"), "name,note,age,ok\nAna,\"say \"\"hi\"\", ok\",,\nBo,,4,true\n");
+    checkEqual("csv emit without headers", emitCsv(Value.Arr([Value.Arr([Value.Int(1), Value.Str("a\tb")])]), CsvOptions(delimiter: '\t', headers: false)).unwrap(or: "error"), "1\t\"a\tb\"\n");
+    checkEqual("csv rejects nested values", if emitCsv(Value.Arr([Value.Obj(["a": Value.Arr([])])])).isErr { "error" } else { "ok" }, "error");
+
+    match fromCsv[Person]("name,city\nAna,Lisbon\nBo,Oslo\n") {
+        .Ok(people) => checkEqual("fromCsv", "\(people.count) \(people(1).name) \(people(1).city)", "2 Bo Oslo"),
+        .Err(e) => checkEqual("fromCsv", e.description(), "ok")
+    };
+    let people = [Person(name: "Ana", city: "Lisbon")];
+    checkEqual("toCsv", toCsv(people).unwrap(or: "error"), "name,city\nAna,Lisbon\n");
+}
+
+/// Decodes hex-encoded MessagePack and renders it as JSON.
+func msgpackText(source: String) -> String {
+    match parseMsgPack(unhex(source)) {
+        .Ok(v) => emitJson(v),
+        .Err(e) => e.description()
+    }
+}
+
+func msgpackHex(value: Value) -> String {
+    hex(emitMsgPack(value).unwrap(or: []))
+}
+
+func msgpackChecks() {
+    checkEqual("msgpack fixint", msgpackHex(Value.Int(127)), "7f");
+    checkEqual("msgpack uint8", msgpackHex(Value.Int(128)), "cc80");
+    checkEqual("msgpack uint16", msgpackHex(Value.Int(256)), "cd0100");
+    checkEqual("msgpack uint32", msgpackHex(Value.Int(65536)), "ce00010000");
+    checkEqual("msgpack uint64", msgpackHex(Value.UInt(18446744073709551615)), "cfffffffffffffffff");
+    checkEqual("msgpack negative fixint", msgpackHex(Value.Int(-32)), "e0");
+    checkEqual("msgpack int8", msgpackHex(Value.Int(-33)), "d0df");
+    checkEqual("msgpack int16", msgpackHex(Value.Int(-129)), "d1ff7f");
+    checkEqual("msgpack int32", msgpackHex(Value.Int(-32769)), "d2ffff7fff");
+    checkEqual("msgpack int64", msgpackHex(Value.Int(-9223372036854775807 - 1)), "d38000000000000000");
+    checkEqual("msgpack float32", msgpackHex(Value.Float(1.5)), "ca3fc00000");
+    checkEqual("msgpack float64", msgpackHex(Value.Float(0.1)), "cb3fb999999999999a");
+    checkEqual("msgpack nil and bools", msgpackHex(Value.Arr([Value.Null, Value.Boolean(false), Value.Boolean(true)])), "93c0c2c3");
+    checkEqual("msgpack fixstr and fixmap", msgpackHex(Value.Obj(["a": Value.Int(1)])), "81a16101");
+    var long = String();
+    for _ in 0..<32 { long.append("x") }
+    checkEqual("msgpack str8", msgpackHex(Value.Str(long)).bytes.substring(0..<6), "d92078");
+    var many: [Value] = [];
+    for _ in 0..<16 { many.append(Value.Int(0)) }
+    checkEqual("msgpack array16", msgpackHex(Value.Arr(many)).bytes.substring(0..<8), "dc001000");
+    checkEqual("msgpack bin8", msgpackHex(Value.Bytes([1, 2])), "c4020102");
+
+    checkEqual("msgpack decode widths", msgpackText("94ccffd080cfffffffffffffffffd1ff7f"), "[255,-128,18446744073709551615,-129]");
+    checkEqual("msgpack decode str16 and map16", msgpackText("de0001da0001619100"), "{\"a\":[0]}");
+    checkEqual("msgpack decode fixext as bytes", msgpackText("d6ff01020304"), "[1,2,3,4]");
+    checkEqual("msgpack 0xC1", msgpackText("c1"), "MessagePack error at byte 0: 0xC1 is never used");
+    checkEqual("msgpack truncated", msgpackText("cd01"), "MessagePack error at byte 2: unexpected end of input");
+    checkEqual("msgpack trailing bytes", msgpackText("0000"), "MessagePack error at byte 1: trailing bytes after the object");
+    checkEqual("msgpack non-string key", msgpackText("810101"), "MessagePack error at byte 1: map keys must be strings");
+    checkEqual("msgpack string past the end", msgpackText("a361"), "MessagePack error at byte 1: 3 bytes run past the end of input");
+
+    let doc = Value.Obj(["name": Value.Str("quill"), "n": Value.Int(-7), "big": Value.UInt(18446744073709551615), "f": Value.Float(0.1), "raw": Value.Bytes([0, 255]), "list": Value.Arr([Value.Null, Value.Boolean(true)])]);
+    match MsgPack.decode(MsgPack.encode(doc).unwrap(or: [])) {
+        .Ok(back) => checkEqual("msgpack round trip", emitJson(back), emitJson(doc)),
+        .Err(e) => checkEqual("msgpack round trip", e.description(), "ok")
+    };
+}
+
 @main
 func main() -> Int64 {
     formChecks();
     envChecks();
     cborChecks();
+    csvChecks();
+    msgpackChecks();
     0
 }

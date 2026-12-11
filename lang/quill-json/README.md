@@ -40,6 +40,10 @@ let back = try fromJson[MyType](jsonStr);
 
 - `parseJsonLines` / `emitJsonLines`, `fromJsonLines[T]` / `toJsonLines`, and the
   `JsonLines` format - JSON Lines (NDJSON), one value per line
+- `parseJson5`, `fromJson5[T]` and the `Json5` format - read JSON5 (and JSONC):
+  comments, trailing commas, unquoted and single-quoted keys, single-quoted
+  strings, hex numbers, leading `+`, leading or trailing `.`, `Infinity` and
+  `NaN`. `Json5` writes plain JSON, which every JSON5 reader accepts.
 
 Integers above `Int64.maxValue` decode as `.UInt`. `.Bytes` is written as an
 array of integers, and NaN or infinity as `null`. Parse errors are quill

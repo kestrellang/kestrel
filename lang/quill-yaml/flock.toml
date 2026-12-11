@@ -1,0 +1,10 @@
+[package]
+name = "quill-yaml"
+version = "0.1.0"
+description = "YAML 1.2 support for quill"
+author = "jkpdino"
+license = "MIT"
+repository = "https://github.com/kestrellang/kestrel"
+
+[dependencies]
+quill = { path = "../quill" }
