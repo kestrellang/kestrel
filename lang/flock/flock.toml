@@ -14,3 +14,4 @@ quill-json = { path = "../quill-json" }
 http = { path = "../http" }
 swoop = { path = "../swoop" }
 semver = { path = "../semver" }
+ignore = { path = "../ignore" }
