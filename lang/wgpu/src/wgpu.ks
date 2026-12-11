@@ -49,6 +49,14 @@ public enum WgpuError {
     }
 }
 
+/// Conforms to `Error`, so it can be a `cause()` and print uniformly.
+extend WgpuError: Error {
+    /// Writes the message from wgpu.
+    public func format(mutating into writer: some Formatter, options: FormatOptions = FormatOptions.default()) {
+        writer.pad(self.message, options)
+    }
+}
+
 // ===== Strings =====
 
 /// A view of `s`'s bytes, valid while `s` is.

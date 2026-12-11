@@ -21,3 +21,22 @@ public enum CryptoError {
     /// memory or parallelism.
     case InvalidParameter
 }
+
+/// Conforms to `Error`, so it can be a `cause()` and print uniformly.
+extend CryptoError: Error {
+    /// A short lowercase message, such as `"authentication failed"`.
+    public func description() -> String {
+        match self {
+            .AuthenticationFailure => "authentication failed",
+            .InvalidKeySize => "invalid key size",
+            .InvalidLength => "invalid output length",
+            .InvalidIterationCount => "invalid iteration count",
+            .InvalidParameter => "invalid cost parameter"
+        }
+    }
+
+    /// Writes `description()`.
+    public func format(mutating into writer: some Formatter, options: FormatOptions = FormatOptions.default()) {
+        writer.pad(self.description(), options)
+    }
+}

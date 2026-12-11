@@ -72,3 +72,11 @@ func unsupported(format: String, message: String) -> ImageError {
 func truncated(format: String) -> ImageError {
     ImageError(kind: .truncated, format: format, message: "data ended early")
 }
+
+/// Conforms to `Error`, so it can be a `cause()` and print uniformly.
+extend ImageError: Error {
+    /// Writes `description`.
+    public func format(mutating into writer: some Formatter, options: FormatOptions = FormatOptions.default()) {
+        writer.pad(self.description, options)
+    }
+}

@@ -48,3 +48,11 @@ public struct TomlParseError: Cloneable {
         "TOML parse error at line \(self.line): \(self.message)"
     }
 }
+
+/// Conforms to `Error`, so it can be a `cause()` and print uniformly.
+extend TomlParseError: Error {
+    /// Writes `description()`.
+    public func format(mutating into writer: some Formatter, options: FormatOptions = FormatOptions.default()) {
+        writer.pad(self.description(), options)
+    }
+}
