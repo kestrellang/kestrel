@@ -1,6 +1,6 @@
 # Images
 
-Image decoding, encoding and processing for Kestrel, in pure Kestrel. PNG, QOI, BMP and ICO are built in; other packages add formats ([JPEG](../images-jpeg), [GIF](../images-gif), [WebP](../images-webp), [TIFF](../images-tiff)) through a registry.
+Image decoding, encoding and processing for Kestrel, in pure Kestrel. PNG, QOI, BMP and ICO are built in; other packages add formats ([JPEG](../images-jpeg), [GIF](../images-gif), [WebP](../images-webp), [TIFF](../images-tiff), [PNM](../images-pnm)) through a registry.
 
 ## Installation
 
