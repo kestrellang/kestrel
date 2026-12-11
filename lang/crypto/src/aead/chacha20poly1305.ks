@@ -5,95 +5,6 @@ import crypto.key.(SymmetricKey)
 import crypto.error.(CryptoError)
 import crypto.random.(RandomByteValue)
 
-/// A 12-byte nonce (number used once) for AEAD ciphers.
-///
-/// `hexString`, `init(hex:)?` and a constant-time `==` come from `ByteValue`.
-public struct Nonce: ByteValue, RandomByteValue, Equatable {
-    private var storage: Array[UInt8];
-
-    /// Creates a nonce from exactly 12 bytes. Returns null if wrong length.
-    public init(bytes bytes: Array[UInt8])? {
-        if bytes.count != 12 { return null; }
-        self.storage = bytes;
-    }
-
-    /// `Nonce.random()` makes the required 12 bytes.
-    public static var randomCount: Int64 { 12 }
-
-    /// The raw nonce bytes.
-    public var bytes: Array[UInt8] { self.storage }
-
-}
-
-/// The output of an AEAD seal operation.
-///
-/// Contains the nonce, ciphertext, and authentication tag. The tag is
-/// always exactly 16 bytes: the fields are read-only and every
-/// initializer checks the length, so `open` can rely on it.
-public struct SealedBox {
-    private var nonceStorage: Nonce;
-    private var ciphertextStorage: Array[UInt8];
-    private var tagStorage: Array[UInt8];
-
-    /// Creates a box from its parts. Returns null if `tag` is not 16 bytes.
-    public init(nonce nonce: Nonce, ciphertext ciphertext: Array[UInt8], tag tag: Array[UInt8])? {
-        if tag.count != 16 { return null; }
-        self.nonceStorage = nonce;
-        self.ciphertextStorage = ciphertext;
-        self.tagStorage = tag;
-    }
-
-    /// Reconstructs from combined bytes (nonce || ciphertext || tag).
-    /// Returns null if too short (minimum 28 bytes).
-    public init(combined combined: Array[UInt8])? {
-        if combined.count < 28 { return null; }
-
-        var nonceBytes: [UInt8] = [];
-        for i in 0..<12 {
-            nonceBytes.append(combined(i));
-        }
-        guard let some n = Nonce(bytes: nonceBytes) else { return null; }
-        self.nonceStorage = n;
-
-        self.ciphertextStorage = Array[UInt8]();
-        let ctEnd = combined.count - 16;
-        for i in 12..<ctEnd {
-            self.ciphertextStorage.append(combined(i));
-        }
-
-        self.tagStorage = Array[UInt8]();
-        for i in ctEnd..<combined.count {
-            self.tagStorage.append(combined(i));
-        }
-    }
-
-    /// Builds a box from a tag `seal` just computed, which is 16 bytes
-    /// by construction.
-    fileprivate init(sealed nonce: Nonce, ciphertext ciphertext: Array[UInt8], tag tag: Array[UInt8]) {
-        self.nonceStorage = nonce;
-        self.ciphertextStorage = ciphertext;
-        self.tagStorage = tag;
-    }
-
-    /// The nonce the message was sealed with.
-    public var nonce: Nonce { self.nonceStorage }
-
-    /// The encrypted message.
-    public var ciphertext: Array[UInt8] { self.ciphertextStorage }
-
-    /// The 16-byte Poly1305 authentication tag.
-    public var tag: Array[UInt8] { self.tagStorage }
-
-    /// Serialized form: nonce (12) || ciphertext || tag (16).
-    public var combined: Array[UInt8] {
-        var result: [UInt8] = [];
-        result.append(contentsOf: self.nonceStorage.bytes.asUnsafeSlice());
-        result.append(contentsOf: self.ciphertextStorage.asUnsafeSlice());
-        result.append(contentsOf: self.tagStorage.asUnsafeSlice());
-        return result;
-    }
-}
-
 /// ChaCha20-Poly1305 authenticated encryption (RFC 8439).
 ///
 /// # Examples
@@ -102,95 +13,71 @@ public struct SealedBox {
 /// let sealed = try ChaCha20Poly1305.seal(plaintext, using: key);
 /// let plaintext = try ChaCha20Poly1305.open(sealed, using: key);
 /// ```
-public struct ChaCha20Poly1305 {
+public struct ChaCha20Poly1305: AEAD {
+    public type Nonce = crypto.aead.Nonce
+
     /// The required key length in bytes.
     public static var keySize: Int64 { 32 }
 
-    /// Encrypts `message`, and authenticates (without encrypting) `aad`
-    /// when given. `nonce` defaults to a fresh random one, which is what you
-    /// want unless a protocol dictates the nonce. Throws `.InvalidKeySize`
-    /// unless the key is 32 bytes.
-    public static func seal(
+    public static func encrypt(
         message: &Slice[UInt8],
         using key: SymmetricKey,
-        authenticating aad: &Slice[UInt8] = Array[UInt8](),
-        nonce nonce: Nonce = Nonce.random()
-    ) -> SealedBox throws CryptoError {
-        return ChaCha20Poly1305.sealWith(message.asUnsafeSlice(), key, nonce, aad.asUnsafeSlice());
+        nonce nonce: Nonce,
+        authenticating aad: &Slice[UInt8]
+    ) -> (Array[UInt8], Array[UInt8]) throws CryptoError {
+        if key.count != ChaCha20Poly1305.keySize { throw CryptoError.InvalidKeySize; }
+        return .Ok(ChaCha20Poly1305.sealWith(message.asUnsafeSlice(), key.bytes, nonce.bytes, aad.asUnsafeSlice()));
     }
 
-    /// Decrypts and verifies `box` and `aad` (empty unless given). Throws
-    /// `.InvalidKeySize` unless the key is 32 bytes, and
-    /// `.AuthenticationFailure` if the tag doesn't match.
-    public static func open(
-        box: SealedBox,
+    public static func decrypt(
+        ciphertext: &Slice[UInt8],
+        tag tag: &Slice[UInt8],
         using key: SymmetricKey,
-        authenticating aad: &Slice[UInt8] = Array[UInt8]()
+        nonce nonce: Nonce,
+        authenticating aad: &Slice[UInt8]
     ) -> Array[UInt8] throws CryptoError {
-        return ChaCha20Poly1305.openWith(box, key, aad.asUnsafeSlice());
+        if key.count != ChaCha20Poly1305.keySize { throw CryptoError.InvalidKeySize; }
+        return ChaCha20Poly1305.openWith(ciphertext.asUnsafeSlice(), tag, key.bytes, nonce.bytes, aad.asUnsafeSlice());
     }
 
-    // --- internals ---
+    // --- internals, shared with XChaCha20Poly1305 ---
 
+    /// RFC 8439 §2.8 with a 32-byte key and 12-byte nonce already
+    /// checked: returns (ciphertext, tag).
     static func sealWith(
         plaintext: UnsafeSlice[UInt8],
-        key: SymmetricKey,
-        nonce: Nonce,
+        keyBytes: Array[UInt8],
+        nonceBytes: Array[UInt8],
         aad: UnsafeSlice[UInt8]
-    ) -> SealedBox throws CryptoError {
-        if key.count != ChaCha20Poly1305.keySize { throw CryptoError.InvalidKeySize; }
-        let keyBytes = key.bytes;
-        let nonceBytes = nonce.bytes;
-
-        // Poly1305 one-time key from block 0
-        var polyKeyBlock = Array[UInt8](repeating: 0, count: 64);
-        ChaCha20Poly1305.chachaBlock(keyBytes, nonceBytes, 0, polyKeyBlock);
-        var polyKey: [UInt8] = [];
-        for i in 0..<32 {
-            polyKey.append(polyKeyBlock(i));
-        }
-
+    ) -> (Array[UInt8], Array[UInt8]) {
+        let polyKey = ChaCha20Poly1305.polyKey(keyBytes, nonceBytes);
         // Encrypt starting at counter 1
         let ct = ChaCha20Poly1305.chachaEncrypt(keyBytes, nonceBytes, 1, plaintext);
-
-        // Compute tag
         let tag = ChaCha20Poly1305.computeTag(polyKey, aad, ct.asUnsafeSlice());
-
-        return .Ok(SealedBox(sealed: nonce, ciphertext: ct, tag: tag));
+        (ct, tag)
     }
 
     static func openWith(
-        box: SealedBox,
-        key: SymmetricKey,
+        ciphertext: UnsafeSlice[UInt8],
+        tag: &Slice[UInt8],
+        keyBytes: Array[UInt8],
+        nonceBytes: Array[UInt8],
         aad: UnsafeSlice[UInt8]
     ) -> Array[UInt8] throws CryptoError {
-        if key.count != ChaCha20Poly1305.keySize { throw CryptoError.InvalidKeySize; }
-        let keyBytes = key.bytes;
-        let nonceBytes = box.nonce.bytes;
+        let polyKey = ChaCha20Poly1305.polyKey(keyBytes, nonceBytes);
+        // Verify the tag before releasing any plaintext.
+        let expectedTag = ChaCha20Poly1305.computeTag(polyKey, aad, ciphertext);
+        if not tagsMatch(tag, expectedTag) { throw CryptoError.AuthenticationFailure; }
+        return .Ok(ChaCha20Poly1305.chachaEncrypt(keyBytes, nonceBytes, 1, ciphertext));
+    }
 
-        // Poly1305 one-time key from block 0
-        var polyKeyBlock = Array[UInt8](repeating: 0, count: 64);
-        ChaCha20Poly1305.chachaBlock(keyBytes, nonceBytes, 0, polyKeyBlock);
+    /// The Poly1305 one-time key: the first 32 bytes of block 0.
+    static func polyKey(keyBytes: Array[UInt8], nonceBytes: Array[UInt8]) -> Array[UInt8] {
+        var block = Array[UInt8](repeating: 0, count: 64);
+        ChaCha20Poly1305.chachaBlock(keyBytes, nonceBytes, 0, block);
         var polyKey: [UInt8] = [];
-        for i in 0..<32 {
-            polyKey.append(polyKeyBlock(i));
-        }
-
-        // Verify tag (constant-time)
-        let ciphertext = box.ciphertext;
-        let expectedTag = ChaCha20Poly1305.computeTag(polyKey, aad, ciphertext.asUnsafeSlice());
-        let tag = box.tag;  // 16 bytes: SealedBox enforces it
-        var diff: UInt8 = 0;
-        for i in 0..<16 {
-            diff = diff | (tag(i) ^ expectedTag(i));
-        }
-        if diff != 0 {
-            throw CryptoError.AuthenticationFailure;
-        }
-
-        // Decrypt
-        let plaintext = ChaCha20Poly1305.chachaEncrypt(keyBytes, nonceBytes, 1, ciphertext.asUnsafeSlice());
-        return .Ok(plaintext);
+        polyKey.append(contentsOf: block(0..<32));
+        polyKey
     }
 
     // ========================================================================
@@ -207,31 +94,17 @@ public struct ChaCha20Poly1305 {
         state(c) = state(c).addWrapping(state(d)); state(b) = (state(b) ^ state(c)).rotateLeft(by: 7);
     }
 
-    static func chachaBlock(
-        key: Array[UInt8],
-        nonce: Array[UInt8],
-        counter: UInt32,
-        mutating out: Array[UInt8]
-    ) {
-        var state: [UInt32] = [
-            0x61707865, 0x3320646e, 0x79622d32, 0x6b206574,
-            0, 0, 0, 0, 0, 0, 0, 0,
-            0, 0, 0, 0
-        ];
+    /// The initial state: constants, key, then four words of counter
+    /// and nonce (`tail`).
+    static func initialState(key: Array[UInt8], tail: Array[UInt32]) -> Array[UInt32] {
+        var state: [UInt32] = [0x61707865, 0x3320646e, 0x79622d32, 0x6b206574];
+        for i in 0..<8 { state.append(loadLE32(key, i * 4)); }
+        for i in 0..<4 { state.append(tail(i)); }
+        state
+    }
 
-        for i in 0..<8 {
-            state(4 + i) = loadLE32(key, i * 4);
-        }
-        state(12) = counter;
-        for i in 0..<3 {
-            state(13 + i) = loadLE32(nonce, i * 4);
-        }
-
-        var w = Array[UInt32](repeating: 0, count: 16);
-        for i in 0..<16 {
-            w(i) = state(i);
-        }
-
+    /// The 20-round ChaCha permutation, in place.
+    static func permute(mutating w: Array[UInt32]) {
         for round in 0..<10 {
             ChaCha20Poly1305.quarterRound(w, 0, 4,  8, 12);
             ChaCha20Poly1305.quarterRound(w, 1, 5,  9, 13);
@@ -242,6 +115,17 @@ public struct ChaCha20Poly1305 {
             ChaCha20Poly1305.quarterRound(w, 2, 7,  8, 13);
             ChaCha20Poly1305.quarterRound(w, 3, 4,  9, 14);
         }
+    }
+
+    static func chachaBlock(
+        key: Array[UInt8],
+        nonce: Array[UInt8],
+        counter: UInt32,
+        mutating out: Array[UInt8]
+    ) {
+        let state = ChaCha20Poly1305.initialState(key, [counter, loadLE32(nonce, 0), loadLE32(nonce, 4), loadLE32(nonce, 8)]);
+        var w = state;
+        ChaCha20Poly1305.permute(w);
 
         for i in 0..<16 {
             let val = w(i).addWrapping(state(i));
@@ -251,6 +135,20 @@ public struct ChaCha20Poly1305 {
             out(off + 2) = UInt8(truncating: val >> 16);
             out(off + 3) = UInt8(truncating: val >> 24);
         }
+    }
+
+    /// HChaCha20 (draft-irtf-cfrg-xchacha §2.2): derives a 32-byte subkey
+    /// from the key and the first 16 nonce bytes. It is the ChaCha
+    /// permutation without the final addition, keeping the first and
+    /// last rows.
+    static func hchacha(key: Array[UInt8], nonce16: Array[UInt8]) -> Array[UInt8] {
+        var w = ChaCha20Poly1305.initialState(key, [loadLE32(nonce16, 0), loadLE32(nonce16, 4), loadLE32(nonce16, 8), loadLE32(nonce16, 12)]);
+        ChaCha20Poly1305.permute(w);
+        var out: [UInt8] = [];
+        for i in [0, 1, 2, 3, 12, 13, 14, 15] {
+            out.append(contentsOf: w(i).toBytesLittleEndian());
+        }
+        out
     }
 
     static func chachaEncrypt(
@@ -412,5 +310,58 @@ public struct ChaCha20Poly1305 {
         let b2 = UInt32(from: bytes(offset + 2));
         let b3 = UInt32(from: bytes(offset + 3));
         return b0 | (b1 << 8) | (b2 << 16) | (b3 << 24);
+    }
+}
+
+/// XChaCha20-Poly1305 (draft-irtf-cfrg-xchacha): ChaCha20-Poly1305 with a
+/// 24-byte nonce.
+///
+/// The longer nonce can be chosen at random for any number of messages,
+/// which makes this the cipher to reach for when nothing dictates
+/// another. It is what libsodium's `secretbox`-style APIs use.
+///
+/// # Examples
+///
+/// ```
+/// let sealed = try XChaCha20Poly1305.seal(plaintext, using: key);
+/// let plaintext = try XChaCha20Poly1305.open(sealed, using: key);
+/// ```
+public struct XChaCha20Poly1305: AEAD {
+    public type Nonce = XNonce
+
+    /// The required key length in bytes.
+    public static var keySize: Int64 { 32 }
+
+    public static func encrypt(
+        message: &Slice[UInt8],
+        using key: SymmetricKey,
+        nonce nonce: XNonce,
+        authenticating aad: &Slice[UInt8]
+    ) -> (Array[UInt8], Array[UInt8]) throws CryptoError {
+        if key.count != XChaCha20Poly1305.keySize { throw CryptoError.InvalidKeySize; }
+        let (subkey, inner) = XChaCha20Poly1305.derive(key.bytes, nonce.bytes);
+        return .Ok(ChaCha20Poly1305.sealWith(message.asUnsafeSlice(), subkey, inner, aad.asUnsafeSlice()));
+    }
+
+    public static func decrypt(
+        ciphertext: &Slice[UInt8],
+        tag tag: &Slice[UInt8],
+        using key: SymmetricKey,
+        nonce nonce: XNonce,
+        authenticating aad: &Slice[UInt8]
+    ) -> Array[UInt8] throws CryptoError {
+        if key.count != XChaCha20Poly1305.keySize { throw CryptoError.InvalidKeySize; }
+        let (subkey, inner) = XChaCha20Poly1305.derive(key.bytes, nonce.bytes);
+        return ChaCha20Poly1305.openWith(ciphertext.asUnsafeSlice(), tag, subkey, inner, aad.asUnsafeSlice());
+    }
+
+    /// The HChaCha20 subkey from the first 16 nonce bytes, and the inner
+    /// 12-byte nonce: four zero bytes then the last 8 nonce bytes.
+    static func derive(key: Array[UInt8], nonce: Array[UInt8]) -> (Array[UInt8], Array[UInt8]) {
+        var head: [UInt8] = [];
+        head.append(contentsOf: nonce(0..<16));
+        var inner: [UInt8] = [0, 0, 0, 0];
+        inner.append(contentsOf: nonce(16..<24));
+        (ChaCha20Poly1305.hchacha(key, head), inner)
     }
 }

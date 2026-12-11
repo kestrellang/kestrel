@@ -1,5 +1,7 @@
 module crypto.curve25519
 
+import crypto.bytes.(bitMask)
+
 // Arithmetic in GF(2^255 - 19), the field under Ed25519 and X25519.
 //
 // An element is ten limbs in radix 2^25.5: even limbs hold 26 bits, odd
@@ -231,7 +233,7 @@ struct FieldElement {
 
     /// `other` when `choice` is 1, `self` when it is 0, without branching.
     func selected(other: FieldElement, when choice: UInt64) -> FieldElement {
-        let m = 0 - choice;
+        let m = bitMask(choice);
         FieldElement(
             l0: self.l0 ^ (m & (self.l0 ^ other.l0)), l1: self.l1 ^ (m & (self.l1 ^ other.l1)),
             l2: self.l2 ^ (m & (self.l2 ^ other.l2)), l3: self.l3 ^ (m & (self.l3 ^ other.l3)),

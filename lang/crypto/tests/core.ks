@@ -83,12 +83,12 @@ func main() {
     let rfcNonce = Nonce(bytes: [0x07, 0x00, 0x00, 0x00, 0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47]).expect("nonce");
     let rfcAad: [UInt8] = [0x50, 0x51, 0x52, 0x53, 0xc0, 0xc1, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7];
     let rfcMsg = bytes("Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.");
-    let rfcBox = ChaCha20Poly1305.seal(rfcMsg, using: key, authenticating: rfcAad, nonce: rfcNonce).expect("seal");
+    let rfcBox = ChaCha20Poly1305.seal(rfcMsg, using: key, nonce: rfcNonce, authenticating: rfcAad).expect("seal");
     check("aead rfc8439 2.8.2 tag", hex(rfcBox.tag), "1ae10b594f09e26a7e902ecbd0600691");
 
     // --- fix 1: malformed SealedBox ---
     let shortTag: [UInt8] = [1, 2, 3, 4, 5];
-    match SealedBox(nonce: Nonce.random(), ciphertext: [], tag: shortTag) { .Some(_) => { print("FAIL short tag accepted\n"); }, .None => { print("PASS short tag rejected\n"); } }
+    match SealedBox[ChaCha20Poly1305](nonce: Nonce.random(), ciphertext: [], tag: shortTag) { .Some(_) => { print("FAIL short tag accepted\n"); }, .None => { print("PASS short tag rejected\n"); } }
     let zeros = Array[UInt8](repeating: 0, count: 28);
     let zbox = SealedBox(combined: zeros).expect("combined");
     match ChaCha20Poly1305.open(zbox, using: key) { .Ok(_) => { print("FAIL zero box opened\n"); }, .Err(.AuthenticationFailure) => { print("PASS zero box -> AuthenticationFailure\n"); }, .Err(_) => { print("FAIL zero box wrong error\n"); } }

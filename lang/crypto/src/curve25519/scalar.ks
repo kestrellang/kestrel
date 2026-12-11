@@ -43,12 +43,12 @@ func reduceLimbs(limbs: Array[UInt64]) -> Array[UInt8] {
         // t = r - L; the final borrow says whether r < L.
         var borrow: UInt64 = 0;
         for i in 0..<8 {
-            let difference = r(i) - order(i) - borrow;
+            let difference = r(i).subtractWrapping(order(i)).subtractWrapping(borrow);
             t(i) = difference & 0xffffffff;
             borrow = (difference >> 32) & 1;
         }
         // Keep t unless the subtraction borrowed.
-        let keep = borrow - 1;
+        let keep = borrow.subtractWrapping(1);
         for i in 0..<8 {
             r(i) = r(i) ^ (keep & (r(i) ^ t(i)));
         }
