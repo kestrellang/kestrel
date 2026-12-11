@@ -7,7 +7,7 @@
 module flock.source
 
 import flock.error.(FlockError)
-import flock.version.(Version)
+import semver.(Version)
 import flock.dependency.(DependencySpec)
 import flock.manifest.(Manifest, PackageInfo, parseManifest)
 

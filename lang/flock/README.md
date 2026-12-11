@@ -81,6 +81,12 @@ kestrel/quill = "0.1.0"
 kestrel/quill-json = "0.1.0"
 ```
 
+A registry dependency's version is a requirement, parsed by the
+[semver](../semver) package. A bare `"1.2.3"` pins that exact version;
+`"^1.2"` (same major), `"~1.2.3"` (same minor), `">=1.2, <2"` and `"*"`
+work as in Cargo and npm. Pre-releases are only picked when the requirement
+names that release with a pre-release, such as `">=2.0.0-rc.1"`.
+
 ## Publishing
 
 ```

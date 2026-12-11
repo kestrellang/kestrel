@@ -15,3 +15,4 @@ http = { path = "../http" }
 swoop = { path = "../swoop" }
 deflate = { path = "../deflate" }
 tar = { path = "../tar" }
+semver = { path = "../semver" }

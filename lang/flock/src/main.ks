@@ -21,7 +21,7 @@ import flock.source.(ResolvedPackage, PathSource, joinPath, flockHome)
 import flock.graph.(DepNode, buildGraph, topologicalSort)
 import flock.discover.(discoverSources, discoverBins, BinTarget)
 import flock.compiler.(invokeCompiler)
-import flock.version.(Version, parseVersion, VersionConstraint)
+import semver.(Version, VersionReq)
 import flock.dependency.(DependencySpec)
 import flock.registry.(RegistryConfig, resolveRegistryUrl, isRegistryName)
 import flock.registry_source.(RegistrySource)
@@ -309,7 +309,7 @@ func handlePublish() -> lang.i32 {
     }
 
     let name = manifest.package.name;
-    let version = manifest.package.version.toString();
+    let version = "\(manifest.package.version)";
 
     // Resolve org. The package's own [package] org in flock.toml is the default
     // (version-controlled identity); FLOCK_ORG overrides it for forks / CI / one-offs.
@@ -503,14 +503,9 @@ func resolveInstallRoot(target target: String?) -> ResolvedPackage throws FlockE
                 i = i + 1
             }
             // Bare name => latest stable (.Any); `@x.y.z` => exact pin.
-            var constraint = VersionConstraint.Any;
+            var constraint = VersionReq.any;
             match verOpt {
-                .Some(v) => {
-                    match parseVersion(s: v) {
-                        .Ok(ver) => constraint = VersionConstraint.Exact(ver),
-                        .Err(e) => throw e
-                    }
-                },
+                .Some(v) => constraint = VersionReq.exactly(try Version.parse(v)),
                 .None => {}
             }
             let regUrl = resolveRegistryUrl(projectUrl: .None);

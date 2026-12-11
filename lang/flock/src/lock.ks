@@ -21,7 +21,7 @@ module flock.lock
 import quill.value.(Value)
 import quill.toml.parser.(parseToml)
 import flock.error.(FlockError)
-import flock.version.(Version, parseVersion)
+import semver.(Version)
 import flock.source.(joinPath)
 
 // ============================================================================
@@ -142,12 +142,7 @@ func parseLockEntry(val val: Value) -> LockEntry throws FlockError {
     match val.value(for: "version") {
         .Some(v) => {
             match v.asString() {
-                .Some(s) => {
-                    match parseVersion(s: s) {
-                        .Ok(ver) => version = ver,
-                        .Err(e) => throw e
-                    }
-                },
+                .Some(s) => version = try Version.parse(s),
                 .None => throw FlockError.ManifestParse("lock entry: version is not a string")
             }
         },
@@ -204,7 +199,7 @@ public func generateLockFile(entries entries: Array[LockEntry]) -> String {
     for entry in entries {
         buf.append("\n[[package]]\n");
         buf.append("name = \""); buf.append(entry.name); buf.append("\"\n");
-        buf.append("version = \""); buf.append(entry.version.toString()); buf.append("\"\n");
+        buf.append("version = \""); buf.append("\(entry.version)"); buf.append("\"\n");
         buf.append("source = \""); buf.append(entry.source); buf.append("\"\n");
 
         match entry.checksum {
