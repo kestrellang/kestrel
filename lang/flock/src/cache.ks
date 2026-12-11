@@ -10,6 +10,8 @@ import clutch.shell.(runShell)
 import flock.error.(FlockError)
 import flock.version.(Version)
 import flock.source.(joinPath, flockHome)
+import tar.(TarReader, TarWriter)
+import deflate.(GzipDecoder, GzipEncoder)
 
 // ============================================================================
 // CACHE PATHS
@@ -86,13 +88,38 @@ public func downloadFile(url url: String, outputPath outputPath: String) -> () t
     .Ok(())
 }
 
-/// Extracts a .tar.gz archive into the target directory.
+/// Extracts a .tar.gz archive into the target directory, in process: no
+/// `tar` binary is needed. Entries that would land outside `targetDir`
+/// are refused.
 public func extractArchive(archivePath archivePath: String, targetDir targetDir: String) -> () throws FlockError {
-    var cmd = String(); cmd.append("tar xzf "); cmd.append(archivePath); cmd.append(" -C "); cmd.append(targetDir);
-    let exitCode = runShell(cmd);
-    if exitCode != 0 {
-        var msg = String(); msg.append("failed to extract archive: "); msg.append(archivePath);
-        throw FlockError.CacheError(msg)
+    match unpackTarGz(Path(archivePath), Path(targetDir)) {
+        .Ok(_) => .Ok(()),
+        .Err(e) => throw FlockError.CacheError("failed to extract archive \(archivePath): \(e)")
     }
+}
+
+/// Packs everything under `sourceDir` into a .tar.gz at `archivePath`, as
+/// `tar czf <archive> -C <sourceDir> .` would: entries are `./` and
+/// `./<name>...`, in name order.
+public func createArchive(sourceDir sourceDir: String, archivePath archivePath: String) -> () throws FlockError {
+    match packTarGz(Path(sourceDir), Path(archivePath)) {
+        .Ok(_) => .Ok(()),
+        .Err(e) => throw FlockError.CacheError("failed to create archive \(archivePath): \(e)")
+    }
+}
+
+func unpackTarGz(archive: Path, target: Path) -> Result[(), IoError] {
+    let file = try File.open(archive);
+    var reader = TarReader(file.buffered().transformed(by: GzipDecoder()));
+    try reader.extractAll(to: target);
     .Ok(())
+}
+
+func packTarGz(source: Path, archive: Path) -> Result[(), IoError] {
+    let file = try File.create(archive);
+    var writer = TarWriter(TransformWriter(BufferedWriter(file), transform: GzipEncoder()));
+    try writer.appendTree(from: source, as: ".");
+    var gzip = try writer.finish();
+    var buffered = try gzip.finish();
+    buffered.flush()
 }

@@ -13,3 +13,5 @@ quill-toml = { path = "../quill-toml" }
 quill-json = { path = "../quill-json" }
 http = { path = "../http" }
 swoop = { path = "../swoop" }
+deflate = { path = "../deflate" }
+tar = { path = "../tar" }

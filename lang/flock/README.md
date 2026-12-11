@@ -89,6 +89,14 @@ FLOCK_ORG=myorg flock publish
 
 Requires an auth token saved to `~/.flock/credentials` or set via `FLOCK_TOKEN`.
 
+Package archives are `.tar.gz`. flock packs and unpacks them itself, using
+the `tar` and `deflate` packages, so no `tar` binary is needed. Unpacking
+refuses entries that would land outside the package's cache directory.
+Uploads and downloads still go through `curl`.
+
+`tests/publish_install.sh` publishes a package to a local fake registry
+and builds a project against it, with no `tar` or `gzip` on `PATH`.
+
 ## Features
 
 - Dependency resolution with lock files
