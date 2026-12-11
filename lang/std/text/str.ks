@@ -21,6 +21,47 @@ import std.text.unicode as unicode
 /// `&StringSlice` takes a `String` or a string literal as well.
 extend StringSlice {
 
+    /// Number of terminal columns the text occupies when printed.
+    ///
+    /// Sums `Grapheme.displayWidth` over the graphemes, so wide CJK
+    /// characters and emoji count 2, combining marks and ZWJ-joined
+    /// emoji sequences add nothing extra, and control characters
+    /// (including `\n` and `\t`) count 0. Does not interpret ANSI
+    /// escape sequences: strip them first. All-ASCII text takes a fast
+    /// byte-counting path.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// "hello".displayWidth;               // 5
+    /// "\u{65E5}\u{672C}".displayWidth;    // 4  (日本)
+    /// "e\u{0301}".displayWidth;           // 1  (é, decomposed)
+    /// ```
+    public var displayWidth: Int64 {
+        // ASCII fast path: every byte is its own one-column grapheme,
+        // except controls.
+        var width: Int64 = 0;
+        var allAscii = true;
+        for b in self.bytes {
+            if b >= 0x80 {
+                allAscii = false;
+                break
+            }
+            if b >= 0x20 and b != 0x7F {
+                width = width + 1
+            }
+        }
+        if allAscii {
+            return width
+        }
+
+        width = 0;
+        for g in self.graphemes {
+            width = width + g.displayWidth
+        }
+        width
+    }
+
     // -- Views ---------------------------------------------------------------
 
     /// View over the raw UTF-8 bytes. Passes as a `&Slice[UInt8]`

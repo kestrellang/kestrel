@@ -1,0 +1,9 @@
+[package]
+name = "ansi"
+version = "0.1.0"
+description = "ANSI terminal styling, escape sequences and color detection for Kestrel"
+author = "jkpdino"
+license = "MIT"
+repository = "https://github.com/kestrellang/kestrel"
+
+[dependencies]
