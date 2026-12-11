@@ -4,7 +4,7 @@
 module ansi_tests
 
 import std.streams.(Buffer)
-import ansi.(Color, Style, StyleOption, Styled, Cursor, Erase, ColorProfile, TerminalEnvironment, Terminal, Token, tokens, strip, visibleWidth)
+import ansi.(StyledRun, styledRuns, Color, Style, StyleOption, Styled, Cursor, Erase, ColorProfile, TerminalEnvironment, Terminal, Token, tokens, strip, visibleWidth)
 
 func check(name: String, got: String, want: String) {
     if got == want { print("PASS \(name)\n"); } else { print("FAIL \(name)\n  got  \(visible(got))\n  want \(visible(want))\n"); }
@@ -139,6 +139,14 @@ func checkParsing() {
     checkBool("unfinished escape", unfinished.count == 2 and unfinished(1) == Token.Escape("\u{1b}[3"), true);
     let osc = tokens(of: "\u{1b}]0;title\u{7}x");
     checkBool("OSC with BEL", osc.count == 2 and osc(0) == Token.Escape("\u{1b}]0;title\u{7}"), true);
+    let runs = styledRuns(of: "a \(Style.bold("b")) \(Style().foreground(.Indexed(208))("c"))\u{1b}[0m!");
+    checkBool("runs count", runs.count == 5, true);
+    checkBool("run 0 plain", runs(0).text == "a " and runs(0).style.isPlain, true);
+    checkBool("run 1 bold", runs(1).text == "b" and runs(1).style == Style.bold, true);
+    checkBool("run 3 indexed", runs(3).text == "c" and runs(3).style == Style().foreground(.Indexed(208)), true);
+    checkBool("run 4 reset", runs(4).text == "!" and runs(4).style.isPlain, true);
+    let parsed = Style().applying(["1", "38", "2", "1", "2", "3", "4"]);
+    checkBool("applying rgb", parsed == Style.bold.adding(.Underline).foreground(.Rgb(r: 1, g: 2, b: 3)), true);
     check("two-byte escape stripped", strip("\(Cursor.Save)x\(Cursor.Restore)"), "x");
 }
 

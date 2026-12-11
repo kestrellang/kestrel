@@ -18,7 +18,7 @@ module ansi
 ///
 /// ```
 /// var out = standardOutput();          // profile detected for stdout
-/// try out.write(line: "\("ok".green) \("3 warnings".yellow)");
+/// try out.write(line: "\(Style.green("ok")) \(Style.yellow("3 warnings"))");
 /// ```
 public struct Terminal[W]: Writable, not Copyable where W: Writable, W: not Copyable, W: not Static {
     var inner: W

@@ -50,7 +50,7 @@ public func tokens(of text: &StringSlice) -> Array[Token] {
 /// # Examples
 ///
 /// ```
-/// strip("\("ok".green)")   // "ok"
+/// strip("\(Style.green("ok"))")   // "ok"
 /// ```
 public func strip(text: &StringSlice) -> String {
     var scanner = EscapeScanner();
@@ -59,6 +59,51 @@ public func strip(text: &StringSlice) -> String {
         if let .Text = scanner.feed(b) { kept.append(b); }
     }
     utf8(kept)
+}
+
+/// A run of text and the style it is shown in.
+public struct StyledRun: Cloneable {
+    public var text: String
+    public var style: Style
+
+    /// A deep copy.
+    public func clone() -> StyledRun { StyledRun(text: self.text.clone(), style: self.style) }
+}
+
+/// Splits text containing SGR escape sequences into runs of text and the
+/// style each is shown in, starting from a plain style. Other escape
+/// sequences are dropped. This turns already-styled output (from
+/// `Styled`, or another program) back into styled values.
+///
+/// # Examples
+///
+/// ```
+/// styledRuns(of: "a \(Style.bold("b"))")
+/// // [StyledRun(text: "a ", style: Style()), StyledRun(text: "b", style: Style.bold)]
+/// ```
+public func styledRuns(of text: &StringSlice) -> Array[StyledRun] {
+    var runs = Array[StyledRun]();
+    var style = Style();
+    for token in tokens(of: text) {
+        match token {
+            .Text(t) => {
+                // Merge with the previous run when the style didn't change.
+                if runs.count > 0 and runs(runs.count - 1).style == style {
+                    runs(runs.count - 1).text.append(t);
+                } else {
+                    runs.append(StyledRun(text: t, style: style));
+                }
+            },
+            .Escape(e) => {
+                var bytes = Array[UInt8]();
+                bytes.append(contentsOf: e.bytes);
+                if isSgr(bytes) {
+                    style = style.applying(sgrParams(bytes));
+                }
+            }
+        };
+    }
+    runs
 }
 
 /// The number of terminal columns `text` fills once its escape sequences

@@ -164,6 +164,59 @@ public struct Style: ExpressibleByArrayLiteral {
         s
     }
 
+    /// This style after a terminal applies the SGR parameters `params`
+    /// (the `1;31` in `ESC [ 1;31 m`). An empty list resets.
+    public func applying(params: &Array[String]) -> Style {
+        if params.isEmpty { return Style() }
+        var s = self;
+        var i: Int64 = 0;
+        while i < params.count {
+            let code = Int64(parsing: params(i)) ?? -1;
+            i = i + 1;
+            match code {
+                0 => s = Style(),
+                1 => s.isBold = true,
+                2 => s.isDim = true,
+                3 => s.isItalic = true,
+                4 => s.isUnderlined = true,
+                5 => s.isBlinking = true,
+                7 => s.isReversed = true,
+                8 => s.isHidden = true,
+                9 => s.isStruckThrough = true,
+                22 => { s.isBold = false; s.isDim = false; },
+                23 => s.isItalic = false,
+                24 => s.isUnderlined = false,
+                25 => s.isBlinking = false,
+                27 => s.isReversed = false,
+                28 => s.isHidden = false,
+                29 => s.isStruckThrough = false,
+                39 => s.foregroundColor = null,
+                49 => s.backgroundColor = null,
+                38 => {
+                    let (color, used) = extendedColor(params, i);
+                    i = i + used;
+                    if let some c = color { s.foregroundColor = c; }
+                },
+                48 => {
+                    let (color, used) = extendedColor(params, i);
+                    i = i + used;
+                    if let some c = color { s.backgroundColor = c; }
+                },
+                58 => {
+                    let (_, used) = extendedColor(params, i);
+                    i = i + used;
+                },
+                _ => {
+                    if code >= 30 and code <= 37 { s.foregroundColor = namedColor(code - 30); }
+                    if code >= 90 and code <= 97 { s.foregroundColor = namedColor(code - 82); }
+                    if code >= 40 and code <= 47 { s.backgroundColor = namedColor(code - 40); }
+                    if code >= 100 and code <= 107 { s.backgroundColor = namedColor(code - 92); }
+                }
+            };
+        }
+        s
+    }
+
     // ========================================================================
     // APPLYING
     // ========================================================================
