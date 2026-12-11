@@ -22,3 +22,13 @@ if [ "$fail" -ne 0 ]; then
     grep -B1 'FAIL' "$out/fixtures.log" | grep -v '^PASS\|^--'
     exit 1
 fi
+
+"$kestrel" build -O "$opt" "$here/encode.ks" "$here/encode_expected.ks" $sources -o "$out/encode"
+JPEG_ENCODE_FIXTURES="$here/encode" "$out/encode" > "$out/encode.log"
+pass=$(grep -c '^PASS' "$out/encode.log" || true)
+fail=$(grep -c 'FAIL' "$out/encode.log" || true)
+echo "encode: $pass passed, $fail failed"
+if [ "$fail" -ne 0 ]; then
+    grep 'FAIL' "$out/encode.log"
+    exit 1
+fi

@@ -1,6 +1,6 @@
 # images-jpeg
 
-JPEG decoding for [`images`](../images), in pure Kestrel. Register it with a `Formats` value:
+JPEG decoding and encoding for [`images`](../images), in pure Kestrel. Register it with a `Formats` value:
 
 ```kestrel
 import images.(Image, Rgba8, Formats)
@@ -27,11 +27,19 @@ Decoding matches libjpeg-turbo (what Pillow uses) sample for sample: the same in
 
 **Streaming.** Markers are parsed as bytes arrive. Each scan's entropy-coded data is decoded once the whole scan is buffered, and rows go to the sink after the last scan, so a progressive file costs one coefficient buffer (2 bytes per sample) and a baseline file one sample plane per component.
 
-**Not supported:** files with no DHT segment (Motion JPEG frames that rely on the standard tables), arithmetic coding (SOF9 to SOF11), lossless and hierarchical JPEG (SOF3, SOF5 to SOF7), 12-bit and 16-bit samples, DNL-defined heights, fractional sampling ratios (libjpeg rejects these too), MPO's extra images, and encoding (planned).
+## Encoding
+
+`JpegFormat(quality:subsampling:progressive:optimizeHuffman:)` encodes `gray8` and `rgb8` images (other layouts convert to one of those first). The encoder follows libjpeg-turbo's defaults step for step: the same quality scaling of the standard tables, YCbCr tables, chroma downsampling and edge padding, integer FDCT, Huffman tables (standard or optimized) and default progressive script. The tests encode 104 images (every subsampling, gray, odd sizes, qualities 1 to 100, optimized and progressive) and check the output is byte-identical to Pillow's. With `keepMetadata`, EXIF, XMP and ICC profiles are written back.
+
+```kestrel
+let bytes = try JpegFormat(quality: 90, progressive: true).encode(image, EncodeOptions());
+```
+
+**Not supported:** files with no DHT segment (Motion JPEG frames that rely on the standard tables), arithmetic coding (SOF9 to SOF11), lossless and hierarchical JPEG (SOF3, SOF5 to SOF7), 12-bit and 16-bit samples, DNL-defined heights, fractional sampling ratios (libjpeg rejects these too), and MPO's extra images. The encoder writes 8-bit Huffman-coded gray or YCbCr only: no CMYK, arithmetic coding or restart markers.
 
 ## Performance
 
-On a 2000 × 1500 photo-like image built with `-O 1`, a whole-process decode to RGBA takes about 0.07 s for baseline 4:2:0 and 0.10 s for progressive. Pillow (libjpeg-turbo with SIMD) takes about 0.021 s and 0.035 s.
+On a 2000 × 1500 photo-like image built with `-O 1`, a whole-process decode to RGBA takes about 0.07 s for baseline 4:2:0 and 0.10 s for progressive. Pillow (libjpeg-turbo with SIMD) takes about 0.021 s and 0.035 s. Encoding the same image at quality 90 takes about 0.24 s baseline and 0.37 s progressive, including loading the source PNG (about 0.13 s).
 
 ## Tests
 
@@ -39,4 +47,4 @@ On a 2000 × 1500 photo-like image built with `-O 1`, a whole-process decode to 
 lang/images-jpeg/tests/run.sh       # needs target/release/kestrel
 ```
 
-`make_fixtures.py` writes the fixture JPEGs with Pillow (every sampling factor, progressive, restart intervals, gray, CMYK, odd sizes, metadata) and records the CRC-32 of the pixels Pillow decodes. `fixtures.ks` decodes each file whole and in 1 and 7 byte chunks and compares, along with truncated and corrupt files that must fail.
+`make_fixtures.py` writes the fixture JPEGs with Pillow (every sampling factor, progressive, restart intervals, gray, CMYK, odd sizes, metadata) and records the CRC-32 of the pixels Pillow decodes. `fixtures.ks` decodes each file whole and in 1 and 7 byte chunks and compares, along with truncated and corrupt files that must fail. `make_encode_fixtures.py` writes source PNGs and the JPEGs Pillow encodes from them; `encode.ks` encodes each PNG and compares bytes.

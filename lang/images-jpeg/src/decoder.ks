@@ -2,18 +2,34 @@ module images.jpeg
 
 import images.(ImageFormat, ImageDecoder, ImageSink, DecodeOptions, EncodeOptions, DecodeStatus, ImageError, ImageInfo, ImageMetadata, PixelLayout, ColorInfo, AlphaMode, Orientation, RawImage, Rect, PlaneInfo, SinkChoice, exifOrientation)
 
-/// The JPEG format: baseline, extended and progressive Huffman-coded
-/// files. Decode only.
+/// The JPEG format: decodes baseline, extended and progressive
+/// Huffman-coded files; encodes `gray8` and `rgb8` as baseline or
+/// progressive JFIF, matching libjpeg-turbo's output byte for byte.
 ///
 /// # Examples
 ///
 /// ```
 /// var formats = Formats.standard;
-/// formats.add(JpegFormat());
+/// formats.add(JpegFormat(quality: 85, progressive: true));
 /// let photo = try Image[Rgba8].load(path: "photo.jpg", formats: formats);
+/// try photo.save(path: "small.jpg", formats: formats);
 /// ```
 public struct JpegFormat: ImageFormat {
-    public init() {}
+    /// 1 to 100, scaling the standard quantization tables as libjpeg does.
+    public let quality: Int64;
+    public let subsampling: ChromaSubsampling;
+    /// Writes a progressive file with libjpeg's default scan script.
+    public let progressive: Bool;
+    /// Builds Huffman tables for the image instead of using the standard
+    /// ones. Progressive files always do.
+    public let optimizeHuffman: Bool;
+
+    public init(quality quality: Int64 = 75, subsampling subsampling: ChromaSubsampling = .halfWidthAndHeight, progressive progressive: Bool = false, optimizeHuffman optimizeHuffman: Bool = false) {
+        self.quality = quality;
+        self.subsampling = subsampling;
+        self.progressive = progressive;
+        self.optimizeHuffman = optimizeHuffman;
+    }
 
     public var name: String { "jpeg" }
     public var extensions: Array[String] { ["jpg", "jpeg", "jpe", "jfif"] }
@@ -24,12 +40,21 @@ public struct JpegFormat: ImageFormat {
 
     public func makeDecoder(options: DecodeOptions) -> any ImageDecoder { JpegDecoder(options: options) }
 
-    public func canEncode(layout: PixelLayout) -> Bool { false }
+    public func canEncode(layout: PixelLayout) -> Bool { layout == .gray8 or layout == .rgb8 }
 
-    public func preferredLayout(for layout: PixelLayout) -> PixelLayout { .rgb8 }
+    public func preferredLayout(for layout: PixelLayout) -> PixelLayout {
+        if layout.channels == .gray or layout.channels == .grayAlpha { return .gray8; }
+        .rgb8
+    }
 
     public func encode(image: RawImage, options: EncodeOptions) -> Result[Array[UInt8], ImageError] {
-        .Err(ImageError(kind: .unsupported, format: "jpeg", message: "JPEG encoding is not implemented yet"))
+        if not image.isInterleaved or not self.canEncode(image.layout) {
+            return .Err(ImageError(kind: .layoutMismatch, format: "jpeg", message: "JPEG can't write \(image.layout.description) directly"));
+        }
+        if image.width > 65535 or image.height > 65535 { return .Err(jpegUnsupported("JPEG is limited to 65535 pixels a side")); }
+        var metadata: ImageMetadata? = .None;
+        if options.keepMetadata { metadata = .Some(image.metadata); }
+        .Ok(encodeJpeg(image, self.quality, self.subsampling, self.progressive, self.optimizeHuffman, metadata))
     }
 }
 
