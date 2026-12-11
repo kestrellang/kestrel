@@ -130,6 +130,70 @@ def parse_grapheme_break_property(path: Path) -> dict[int, str]:
     return properties
 
 
+def parse_general_categories(path: Path) -> dict[int, str]:
+    """Parse UnicodeData.txt for the General_Category of each codepoint.
+
+    `<..., First>` / `<..., Last>` pairs cover whole ranges (CJK, Hangul,
+    private use) and are expanded.
+    """
+    categories: dict[int, str] = {}
+    range_start: int | None = None
+
+    with open(path, "r", encoding="utf-8") as f:
+        for line in f:
+            fields = line.strip().split(";")
+            if len(fields) < 3:
+                continue
+            cp = int(fields[0], 16)
+            name, category = fields[1], fields[2]
+            if name.endswith(", First>"):
+                range_start = cp
+                continue
+            if name.endswith(", Last>") and range_start is not None:
+                for c in range(range_start, cp + 1):
+                    categories[c] = category
+                range_start = None
+                continue
+            categories[cp] = category
+
+    return categories
+
+
+def parse_property_ranges(path: Path, include_missing: bool = False) -> list[tuple[int, int, str]]:
+    """Parse a `start..end ; Value` UCD file into (start, end, value) ranges.
+
+    With `include_missing`, `# @missing:` default lines are returned
+    first, so explicit entries applied afterwards override them.
+    """
+    missing: list[tuple[int, int, str]] = []
+    explicit: list[tuple[int, int, str]] = []
+
+    def parse_entry(text: str) -> tuple[int, int, str] | None:
+        fields = [f.strip() for f in text.split(";")]
+        if len(fields) < 2 or not fields[0]:
+            return None
+        if ".." in fields[0]:
+            start, end = fields[0].split("..")
+            return (int(start, 16), int(end, 16), fields[1])
+        cp = int(fields[0], 16)
+        return (cp, cp, fields[1])
+
+    with open(path, "r", encoding="utf-8") as f:
+        for line in f:
+            if line.startswith("# @missing:"):
+                entry = parse_entry(line[len("# @missing:"):])
+                if include_missing and entry:
+                    missing.append(entry)
+                continue
+            if "#" in line:
+                line = line[:line.index("#")]
+            entry = parse_entry(line.strip())
+            if entry:
+                explicit.append(entry)
+
+    return missing + explicit
+
+
 # ============================================================================
 # TWO-STAGE TABLE GENERATION
 # ============================================================================
@@ -271,6 +335,67 @@ def generate_grapheme_data(properties: dict[int, str], output_dir: Path) -> None
     write_int32_binary(stage2, output_dir / "gbp_stage2.bin")
 
 
+# Format characters that render visibly (prepended concatenation marks
+# and the soft hyphen) and so keep width 1 despite General_Category Cf.
+VISIBLE_FORMAT_CHARS = {
+    0x00AD, 0x0600, 0x0601, 0x0602, 0x0603, 0x0604, 0x0605, 0x06DD,
+    0x070F, 0x0890, 0x0891, 0x08E2, 0x110BD, 0x110CD,
+}
+
+
+def generate_width_data(
+    categories: dict[int, str],
+    east_asian: list[tuple[int, int, str]],
+    emoji: list[tuple[int, int, str]],
+    output_dir: Path,
+) -> None:
+    """Generate the display-width range table.
+
+    Each codepoint gets a terminal column width of 0, 1, or 2:
+    - 2 for East_Asian_Width Wide/Fullwidth (including the unassigned
+      CJK defaults from `@missing`) and Emoji_Presentation;
+    - 0 for controls, nonspacing/enclosing marks, invisible format
+      characters, and Hangul medial vowels / final consonants (which
+      combine into the preceding syllable);
+    - 1 otherwise.
+    Zero width wins over wide (e.g. the combining kana voicing marks).
+
+    Only non-1 runs are stored, as (start, end, width) Int32 triples in
+    ascending order, for binary search.
+    """
+    MAX_CP = 0x10FFFF
+    width = bytearray([1]) * (MAX_CP + 1)
+
+    for start, end, value in east_asian:
+        if value in ("W", "F"):
+            width[start:end + 1] = bytes([2]) * (end - start + 1)
+    for start, end, value in emoji:
+        if value == "Emoji_Presentation":
+            width[start:end + 1] = bytes([2]) * (end - start + 1)
+
+    for cp, category in categories.items():
+        if category in ("Cc", "Mn", "Me"):
+            width[cp] = 0
+        elif category == "Cf" and cp not in VISIBLE_FORMAT_CHARS:
+            width[cp] = 0
+    for start, end in ((0x1160, 0x11FF), (0xD7B0, 0xD7FF)):
+        width[start:end + 1] = bytes([0]) * (end - start + 1)
+
+    triples: list[int] = []
+    cp = 0
+    while cp <= MAX_CP:
+        w = width[cp]
+        run_end = cp
+        while run_end + 1 <= MAX_CP and width[run_end + 1] == w:
+            run_end += 1
+        if w != 1:
+            triples.extend([cp, run_end, w])
+        cp = run_end + 1
+
+    print("  Generating display width ranges...")
+    write_int32_binary(triples, output_dir / "width_ranges.bin")
+
+
 # ============================================================================
 # MAIN
 # ============================================================================
@@ -280,7 +405,10 @@ def main():
     data_dir = script_dir / "data"
 
     # Check raw data files exist
-    required_files = ["UnicodeData.txt", "CaseFolding.txt", "GraphemeBreakProperty.txt"]
+    required_files = [
+        "UnicodeData.txt", "CaseFolding.txt", "GraphemeBreakProperty.txt",
+        "EastAsianWidth.txt", "emoji-data.txt",
+    ]
     for name in required_files:
         if not (data_dir / name).exists():
             print(f"Error: {name} not found in {data_dir}")
@@ -303,6 +431,12 @@ def main():
     grapheme_props = parse_grapheme_break_property(data_dir / "GraphemeBreakProperty.txt")
     print(f"  Found {len(grapheme_props)} grapheme properties")
 
+    print("Parsing width data (UnicodeData.txt, EastAsianWidth.txt, emoji-data.txt)...")
+    categories = parse_general_categories(data_dir / "UnicodeData.txt")
+    east_asian = parse_property_ranges(data_dir / "EastAsianWidth.txt", include_missing=True)
+    emoji = parse_property_ranges(data_dir / "emoji-data.txt")
+    print(f"  Found {len(categories)} categorized codepoints")
+
     print()
     print("Generating binary files...")
 
@@ -310,6 +444,7 @@ def main():
     generate_case_data(case_mappings, data_dir)
     generate_fold_data(case_folding, data_dir)
     generate_grapheme_data(grapheme_props, data_dir)
+    generate_width_data(categories, east_asian, emoji, data_dir)
 
     print()
     print("Done! Binary files written to data/")

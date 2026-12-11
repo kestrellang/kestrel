@@ -125,6 +125,24 @@ public struct Char: Equatable, Comparable, Matchable, ExpressibleByCharLiteral, 
         self < '\u{80}'
     }
 
+    /// Number of terminal columns this codepoint occupies on its own:
+    /// 0, 1, or 2.
+    ///
+    /// Wide CJK characters and most emoji take 2; combining marks,
+    /// controls, and zero-width format characters take 0. To measure
+    /// text, use `Str.displayWidth`, which works per grapheme.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// 'a'.displayWidth;           // 1
+    /// '\u{65E5}'.displayWidth;    // 2  (日)
+    /// '\u{0301}'.displayWidth;    // 0  (combining acute accent)
+    /// ```
+    public var displayWidth: Int64 {
+        unicode.displayWidth(of: self)
+    }
+
     /// Returns true for ASCII letters `A`–`Z` / `a`–`z`.
     ///
     /// **ASCII-only.** Non-ASCII letters (e.g. `é`, `Ω`, `日`) return
@@ -634,6 +652,36 @@ public struct Grapheme: Equatable, Cloneable {
             .None => self._first.isAscii,
             .Some(_) => false
         }
+    }
+
+    /// Number of terminal columns this cluster occupies: 0, 1, or 2.
+    ///
+    /// Takes the width of the first `Char`; the rest of the cluster
+    /// (combining marks, ZWJ-joined emoji) renders in the same cell.
+    /// A narrow base followed by U+FE0F (emoji presentation selector)
+    /// widens to 2, as terminals render it as an emoji.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// var chars = Array[Char]();
+    /// chars.append('e');
+    /// chars.append('\u{0301}');
+    /// Grapheme(chars: chars).displayWidth;  // 1  (é)
+    /// ```
+    public var displayWidth: Int64 {
+        let base = self._first.displayWidth;
+        if base != 1 {
+            return base
+        }
+        if let .Some(r) = self._rest {
+            for c in r {
+                if c == '\u{FE0F}' {
+                    return 2
+                }
+            }
+        }
+        base
     }
 
     /// Returns the total UTF-8 byte length of all constituent `Char`s.
