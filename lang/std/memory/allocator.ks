@@ -52,6 +52,18 @@ public protocol Allocator {
     unsafe mutating func reallocate(ptr: RawPointer, oldLayout: Layout, newLayout: Layout) -> RawPointer?
 }
 
+/// The byte count to pass to libc for a `size`-byte request: `size`, or 1
+/// when `size` is 0.
+///
+/// Zero-byte blocks are real (an `Array` of a zero-sized type grows its
+/// capacity without needing bytes), but libc treats them unevenly:
+/// `realloc(p, 0)` frees `p` and returns null, which reads as failure, and
+/// `malloc(0)` may return null on some platforms. Asking for one byte gives
+/// every zero-size request a unique, freeable, non-null block.
+func libcByteCount(size: Int64) -> Int64 {
+    if size == 0 { 1 } else { size }
+}
+
 /// `Allocator` backed by libc `malloc`/`free`/`realloc`. Used as the
 /// default `GlobalAllocator` and by every collection that doesn't pick a
 /// custom allocator.
@@ -73,8 +85,9 @@ public struct SystemAllocator: Allocator, Defaultable {
         };
 
         let naturalAlignment = Layout.of[RawPointer]().alignment;
+        let size = libcByteCount(layout.size);
         if layout.alignment <= naturalAlignment {
-            let ptr = unsafe malloc(layout.size);
+            let ptr = unsafe malloc(size);
             if ptr.isNull {
                 .None
             } else {
@@ -85,7 +98,7 @@ public struct SystemAllocator: Allocator, Defaultable {
             let status = unsafe posixMemalign(
                 Pointer(to: ptr).asRaw(),
                 layout.alignment,
-                layout.size
+                size
             );
             if status != 0 or ptr.isNull {
                 .None
@@ -109,7 +122,7 @@ public struct SystemAllocator: Allocator, Defaultable {
             }
             return result
         }
-        let ptr = unsafe calloc(1, layout.size);
+        let ptr = unsafe calloc(1, libcByteCount(layout.size));
         if ptr.isNull { .None } else { .Some(ptr) }
     }
 
@@ -130,7 +143,7 @@ public struct SystemAllocator: Allocator, Defaultable {
 
         let naturalAlignment = Layout.of[RawPointer]().alignment;
         if oldLayout.alignment <= naturalAlignment and newLayout.alignment <= naturalAlignment {
-            let newPtr = unsafe realloc(ptr, newLayout.size);
+            let newPtr = unsafe realloc(ptr, libcByteCount(newLayout.size));
             if newPtr.isNull {
                 .None
             } else {
