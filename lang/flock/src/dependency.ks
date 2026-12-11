@@ -4,7 +4,8 @@ module flock.dependency
 
 import quill.value.(Value)
 import flock.error.(FlockError)
-import flock.version.(VersionConstraint, parseConstraint)
+import flock.version.(parseConstraint)
+import semver.(VersionReq)
 
 // ============================================================================
 // DEPENDENCY SPEC
@@ -15,7 +16,7 @@ public enum DependencySpec: Cloneable {
     /// Local path dependency: { path = "../quill" }
     case Path(String)
     /// Registry dependency with version constraint: "^1.0.0" (future)
-    case Registry(VersionConstraint)
+    case Registry(VersionReq)
 
     public func clone() -> DependencySpec {
         match self {

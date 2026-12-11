@@ -1,202 +1,25 @@
-// Semantic versioning for flock packages
+// Version parsing for flock, backed by the semver package.
+//
+// semver owns the Version and VersionReq types and their rules; this module
+// only adapts semver's errors to FlockError so call sites can `try` them.
 
 module flock.version
 
 import flock.error.(FlockError)
+import semver.(Version, VersionReq)
 
-// ============================================================================
-// VERSION
-// ============================================================================
-
-/// A semantic version with major.minor.patch components.
-public struct Version: Cloneable {
-    public var major: Int64
-    public var minor: Int64
-    public var patch: Int64
-
-    public init(major major: Int64, minor minor: Int64, patch patch: Int64) {
-        self.major = major;
-        self.minor = minor;
-        self.patch = patch;
-    }
-
-    public func clone() -> Version {
-        Version(major: self.major, minor: self.minor, patch: self.patch)
-    }
-
-    /// Returns "major.minor.patch" string representation.
-    public func toString() -> String {
-        "\(self.major).\(self.minor).\(self.patch)"
-    }
-
-    /// Returns true if this version equals another.
-    public func isEqual(to other: Version) -> Bool {
-        self.major == other.major and self.minor == other.minor and self.patch == other.patch
-    }
-
-    /// Returns true if this version is less than another.
-    public func lessThan(other other: Version) -> Bool {
-        if self.major != other.major {
-            return self.major < other.major
-        }
-        if self.minor != other.minor {
-            return self.minor < other.minor
-        }
-        self.patch < other.patch
-    }
-}
-
-// ============================================================================
-// VERSION CONSTRAINT
-// ============================================================================
-
-/// A constraint on which versions are acceptable.
-public enum VersionConstraint: Cloneable {
-    /// Exact match: "=1.2.3" or "1.2.3"
-    case Exact(Version)
-    /// Compatible: "^1.2.3" (>=1.2.3, <2.0.0)
-    case Compatible(Version)
-    /// Tilde: "~1.2.3" (>=1.2.3, <1.3.0)
-    case TildeCompat(Version)
-    /// Any version matches
-    case Any
-
-    public func clone() -> VersionConstraint {
-        match self {
-            .Exact(v) => .Exact(v.clone()),
-            .Compatible(v) => .Compatible(v.clone()),
-            .TildeCompat(v) => .TildeCompat(v.clone()),
-            .Any => .Any
-        }
-    }
-}
-
-/// Returns true if the given version satisfies the constraint.
-public func satisfies(version: Version, constraint: VersionConstraint) -> Bool {
-    match constraint {
-        .Any => true,
-        .Exact(required) => version.isEqual(to: required),
-        .Compatible(minimum) => {
-            if version.lessThan(other: minimum) {
-                return false
-            }
-            // Must share major version (for major > 0)
-            if minimum.major > 0 {
-                return version.major == minimum.major
-            }
-            // For 0.x.y, must share minor version
-            if minimum.minor > 0 {
-                return version.major == 0 and version.minor == minimum.minor
-            }
-            // For 0.0.z, must be exact
-            version.isEqual(to: minimum)
-        },
-        .TildeCompat(minimum) => {
-            if version.lessThan(other: minimum) {
-                return false
-            }
-            // Must share major and minor
-            version.major == minimum.major and version.minor == minimum.minor
-        }
-    }
-}
-
-// ============================================================================
-// PARSING
-// ============================================================================
-
-/// Parses a version string like "1.2.3".
+/// Parses a SemVer 2.0.0 version like "1.2.3" or "1.0.0-rc.1".
 public func parseVersion(s s: String) -> Version throws FlockError {
-    let parts = splitOnDot(s);
-    if parts.count != 3 {
-        throw FlockError.InvalidVersion(s)
-    }
-
-    let majorStr = unsafe parts(unchecked: 0);
-    let minorStr = unsafe parts(unchecked: 1);
-    let patchStr = unsafe parts(unchecked: 2);
-
-    match parseInt(majorStr) {
-        .Some(major) => {
-            match parseInt(minorStr) {
-                .Some(minor) => {
-                    match parseInt(patchStr) {
-                        .Some(patch) => .Ok(Version(major: major, minor: minor, patch: patch)),
-                        .None => throw FlockError.InvalidVersion(s)
-                    }
-                },
-                .None => throw FlockError.InvalidVersion(s)
-            }
-        },
-        .None => throw FlockError.InvalidVersion(s)
+    match Version.parse(s) {
+        .Ok(v) => .Ok(v),
+        .Err(e) => throw FlockError.InvalidVersion("\(e)")
     }
 }
 
-/// Parses a version constraint string like "^1.2.3", "~1.2.3", "1.2.3", or "*".
-public func parseConstraint(s s: String) -> VersionConstraint throws FlockError {
-    let trimmed = s.trimmed().toOwned();
-
-    if trimmed == "*" {
-        return .Ok(VersionConstraint.Any)
-    }
-
-    if trimmed.starts(with: "^") {
-        let versionStr = trimmed.asSlice().subslice(from: 1, to: trimmed.bytes.count).toOwned();
-        match parseVersion(s: versionStr) {
-            .Ok(v) => return .Ok(VersionConstraint.Compatible(v)),
-            .Err(e) => throw e
-        }
-    }
-
-    if trimmed.starts(with: "~") {
-        let versionStr = trimmed.asSlice().subslice(from: 1, to: trimmed.bytes.count).toOwned();
-        match parseVersion(s: versionStr) {
-            .Ok(v) => return .Ok(VersionConstraint.TildeCompat(v)),
-            .Err(e) => throw e
-        }
-    }
-
-    // Default: exact match
-    match parseVersion(s: trimmed) {
-        .Ok(v) => .Ok(VersionConstraint.Exact(v)),
-        .Err(e) => throw e
-    }
-}
-
-// ============================================================================
-// HELPERS
-// ============================================================================
-
-/// Splits a string on '.' characters.
-func splitOnDot(s: String) -> Array[String] {
-    var result = [];
-    var start: Int64 = 0;
-    var i: Int64 = 0;
-    let len = s.bytes.count;
-
-    while i < len {
-        let byte = unsafe s.bytes(unchecked: i);
-        if byte == 46 { // '.'
-            result.append(s.asSlice().subslice(from: start, to: i).toOwned());
-            start = i + 1
-        }
-        i = i + 1
-    }
-
-    // Add the last segment
-    if start <= len {
-        result.append(s.asSlice().subslice(from: start, to: len).toOwned())
-    }
-
-    result
-}
-
-/// Parses a non-negative integer from a string. Returns None on failure.
-func parseInt(s: String) -> Int64? {
-    match Int64(parsing: s) {
-        .Some(n) => {
-            if n >= 0 { .Some(n) } else { .None }
-        },
-        .None => .None
+/// Parses a version requirement like "^1.2.3", "~1.2", ">=1.0, <2", "1.2.3" or "*".
+public func parseConstraint(s s: String) -> VersionReq throws FlockError {
+    match VersionReq.parse(s) {
+        .Ok(r) => .Ok(r),
+        .Err(e) => throw FlockError.InvalidVersion("\(e)")
     }
 }

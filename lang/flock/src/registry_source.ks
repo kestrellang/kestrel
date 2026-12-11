@@ -8,7 +8,8 @@ module flock.registry_source
 import swoop.swoop.(Swoop)
 import quill.value.(Value)
 import flock.error.(FlockError)
-import flock.version.(Version, VersionConstraint, parseVersion, satisfies)
+import flock.version.(parseVersion)
+import semver.(Version, VersionReq)
 import flock.dependency.(DependencySpec)
 import flock.source.(ResolvedPackage, PackageSource, joinPath)
 import flock.manifest.(Manifest, parseManifest)
@@ -42,7 +43,7 @@ public struct RegistrySource: PackageSource, Cloneable {
     // RESOLUTION
     // ========================================================================
 
-    func resolveRegistry(name name: String, constraint constraint: VersionConstraint) -> ResolvedPackage throws FlockError {
+    func resolveRegistry(name name: String, constraint constraint: VersionReq) -> ResolvedPackage throws FlockError {
         // 1. Split org/pkg
         match splitPackageName(name: name) {
             .None => {
@@ -124,7 +125,7 @@ public struct RegistrySource: PackageSource, Cloneable {
     /// Response: { "name": "org/pkg", "version": "1.2.3", "checksum": "sha256:...",
     ///             "archive_url": "/api/v1/packages/{org}/{pkg}/{version}/download" }
     func fetchVersionMeta(org org: String, pkg pkg: String, version version: Version) -> VersionMeta throws FlockError {
-        let versionStr = version.toString();
+        let versionStr = "\(version)";
         let url = "\(self.config.url)/api/v1/packages/\(org)/\(pkg)/\(versionStr)";
 
         var client = Swoop();
@@ -276,14 +277,14 @@ func parseVersionMeta(json json: Value) -> VersionMeta throws FlockError {
 // ============================================================================
 
 /// Selects the highest version that satisfies the given constraint.
-func selectBestVersion(versions versions: Array[Version], constraint constraint: VersionConstraint) -> Version? {
+func selectBestVersion(versions versions: Array[Version], constraint constraint: VersionReq) -> Version? {
     var best: Version? = .None;
     for v in versions {
-        if satisfies(v, constraint) {
+        if constraint.matches(v) {
             match best {
                 .None => best = .Some(v),
                 .Some(current) => {
-                    if current.lessThan(other: v) {
+                    if current < v {
                         best = .Some(v)
                     }
                 }

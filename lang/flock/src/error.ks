@@ -6,6 +6,7 @@ module flock.error
 public enum FlockError: Cloneable {
     case ManifestNotFound(String)
     case ManifestParse(String)
+    /// A version or requirement that semver rejected; holds its full message.
     case InvalidVersion(String)
     case DependencyCycle(Array[String])
     case DependencyNotFound(String)
@@ -55,7 +56,7 @@ public enum FlockError: Cloneable {
         match self {
             .ManifestNotFound(path) => "flock.toml not found: \(path)",
             .ManifestParse(msg) => "failed to parse manifest: \(msg)",
-            .InvalidVersion(msg) => "invalid version: \(msg)",
+            .InvalidVersion(msg) => msg.clone(),
             .DependencyCycle(names) => "dependency cycle detected: \(names.joined(by: " -> "))",
             .DependencyNotFound(name) => "dependency not found: \(name)",
             .CompilerFailed(code) => "compiler exited with code \(Int64(from: code))",
