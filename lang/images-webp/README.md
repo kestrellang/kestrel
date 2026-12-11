@@ -1,6 +1,6 @@
 # images-webp
 
-WebP decoding for [`images`](../images), in pure Kestrel: lossy (VP8) and lossless (VP8L) stills and animations, with alpha.
+WebP decoding and lossless encoding for [`images`](../images), in pure Kestrel: lossy (VP8) and lossless (VP8L) stills and animations, with alpha.
 
 ```kestrel
 import images.(Image, Rgba8, Formats, Animation)
@@ -22,7 +22,18 @@ let frames = try Animation.load(path: "loader.webp", formats: formats).composite
 - **Metadata:** ICC profiles, EXIF (the load helpers apply its orientation) and XMP. Unknown chunks are kept raw.
 - **Streaming:** chunks are parsed as bytes arrive, and each image is decoded once its whole chunk has arrived.
 
-**Not supported yet:** encoding.
+## Encoding
+
+`WebpFormat().encode(image, options)` and `encode(animation:options:)` (or `save(path:)` on an image or `Animation`) write lossless VP8L. Pixels survive exactly, including the color of fully transparent pixels.
+
+- Images with at most 256 colors use the color-indexing transform, packing 2, 4 or 8 indices per pixel for small palettes. Others use subtract green and the predictor transform, picking the best of the 14 modes for each 16 × 16 tile.
+- LZ77 looks at the pixel to the left, the one above and a hash chain, and sends nearby offsets with the short distance codes. A color cache of 16, 128 or 1024 entries is added when its estimated size is smaller. One group of length-limited prefix codes covers the image.
+- Animations keep each frame's region, duration, disposal, blending and loop count. WebP can't restore the previous canvas or place a frame at an odd offset, so when a frame needs either, every frame is composited and stored whole instead.
+- ICC, EXIF and XMP are written when `keepMetadata` is set.
+
+Files come out about 4% larger than libwebp's default lossless setting on the test fixtures, and 10% larger on a 2000 × 1500 photo, mostly for lack of the cross-color transform and per-region prefix codes. That photo encodes in about 1.8 s including loading the PNG; Pillow takes 1.05 s.
+
+**Not supported yet:** lossy encoding.
 
 ## Performance
 
@@ -34,4 +45,4 @@ A 2000 × 1500 RGBA lossless file (libwebp method 4) decodes in about 0.22 s, wh
 lang/images-webp/tests/run.sh       # needs target/release/kestrel
 ```
 
-`make_fixtures.py` writes lossless fixtures with Pillow (libwebp). They cover 1×1 to 150×100, RGB and RGBA, every compression method, 2 to 200-color images that use color indexing, a flat image, metadata, and opaque and transparent animations. It also writes lossy fixtures: 1×1 to 128×96 with and without alpha, qualities 0 to 100, every method, flat blocks, lossy alpha, metadata and lossy animations, plus ImageMagick-encoded files for each loop filter type and sharpness, no filter, one or four segments, eight token partitions, sharp YUV, and raw, unfiltered, horizontal, vertical and gradient alpha. It records each composited frame as Pillow decodes it. `fixtures.ks` decodes every file as an `Animation`, whole and in 1 and 7 byte chunks, and checks the canvas, the loop count, the durations and every frame's pixels. Corrupt files, including a truncated lossy one, must fail.
+`make_fixtures.py` writes lossless fixtures with Pillow (libwebp). They cover 1×1 to 150×100, RGB and RGBA, every compression method, 2 to 200-color images that use color indexing, a flat image, metadata, and opaque and transparent animations. It also writes lossy fixtures: 1×1 to 128×96 with and without alpha, qualities 0 to 100, every method, flat blocks, lossy alpha, metadata and lossy animations, plus ImageMagick-encoded files for each loop filter type and sharpness, no filter, one or four segments, eight token partitions, sharp YUV, and raw, unfiltered, horizontal, vertical and gradient alpha. It records each composited frame as Pillow decodes it. `fixtures.ks` decodes every file as an `Animation`, whole and in 1 and 7 byte chunks, and checks the canvas, the loop count, the durations and every frame's pixels. Corrupt files, including a truncated lossy one, must fail. `encode.ks` re-encodes every fixture (lossy ones too) and synthetic images (palettes of 1 to 257 colors, gradients, alpha, extreme aspect ratios, animations with odd offsets and restore-previous) and checks they decode to the same pixels; `check_encoded_with_python.py` checks Pillow sees the same frames.

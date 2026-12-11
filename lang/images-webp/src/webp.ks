@@ -1,11 +1,12 @@
 module images.webp
 
-import images.(ImageFormat, ImageDecoder, ImageSink, DecodeOptions, EncodeOptions, DecodeStatus, ImageError, ImageInfo, ImageMetadata, PixelLayout, ColorInfo, AlphaMode, Orientation, RawImage, Rect, PlaneInfo, SinkChoice, FrameInfo, FrameDispose, FrameBlend, exifOrientation)
+import images.(Animation, ImageFormat, ImageDecoder, ImageSink, DecodeOptions, EncodeOptions, DecodeStatus, ImageError, ImageInfo, ImageMetadata, PixelLayout, ColorInfo, AlphaMode, Orientation, RawImage, Rect, PlaneInfo, SinkChoice, FrameInfo, FrameDispose, FrameBlend, exifOrientation)
 
 // The RIFF container: simple files (one VP8L chunk) and extended ones
 // (VP8X with ICC, EXIF, XMP and ANIM/ANMF animation frames).
 
-/// The WebP format: lossy and lossless stills and animations. Decode only.
+/// The WebP format: decodes lossy and lossless stills and animations, and
+/// encodes them losslessly.
 ///
 /// # Examples
 ///
@@ -26,12 +27,16 @@ public struct WebpFormat: ImageFormat {
 
     public func makeDecoder(options: DecodeOptions) -> any ImageDecoder { WebpDecoder(options: options) }
 
-    public func canEncode(layout: PixelLayout) -> Bool { false }
+    public func canEncode(layout: PixelLayout) -> Bool { layout == .rgba8 }
 
     public func preferredLayout(for layout: PixelLayout) -> PixelLayout { .rgba8 }
 
     public func encode(image: RawImage, options: EncodeOptions) -> Result[Array[UInt8], ImageError] {
-        .Err(ImageError(kind: .unsupported, format: "webp", message: "WebP encoding is not implemented yet"))
+        encodeWebpStill(image, options)
+    }
+
+    public func encode(animation animation: Animation, options options: EncodeOptions) -> Result[Array[UInt8], ImageError] {
+        encodeWebpAnimation(animation.frames, animation.width, animation.height, animation.loopCount, options)
     }
 }
 

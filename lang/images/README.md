@@ -71,7 +71,7 @@ let image = try Image[Rgba8].load(path: "cat.webp", formats: formats);
 - **Orientation:** EXIF orientation is read and recorded on `RawImage`; `Image[P]` helpers apply it.
 - **Safety:** `DecodeOptions.maxPixels` (default 100 million) and `maxMetadataBytes` guard against decompression bombs.
 
-JPEG and GIF (decode and encode) and WebP decoding are in [`images-jpeg`](../images-jpeg), [`images-gif`](../images-gif) and [`images-webp`](../images-webp). Not yet: a WebP encoder, TIFF, APNG frames, planar YCbCr conversion, and a streaming encoder.
+JPEG, GIF and WebP decoding and encoding (lossless only for WebP) are in [`images-jpeg`](../images-jpeg), [`images-gif`](../images-gif) and [`images-webp`](../images-webp). Not yet: TIFF, APNG frames, planar YCbCr conversion, and a streaming encoder.
 
 ## Performance
 
