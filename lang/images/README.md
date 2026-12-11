@@ -66,11 +66,12 @@ let image = try Image[Rgba8].load(path: "cat.webp", formats: formats);
 - **Pixel types:** `Gray8`, `GrayAlpha8`, `Gray16`, `Rgb8`, `Rgba8`, `Bgra8`, `Rgba16`, `RgbaF16`, `RgbaF32`. Images store plain bytes, so `Image[P]` and `RawImage` convert without copying.
 - **Color:** CICP code points (sRGB, linear, Display P3, BT.2020, PQ, HLG). Conversion handles transfer curves, primaries and premultiplied alpha. HDR loaded into an integer type is tone mapped with BT.2390 (1000-nit content to SDR white at 203 nits); float types get linear light with values above 1. ICC profiles are kept but not applied.
 - **Operations:** crop, zero-copy views, flips, 90° rotations, resize (nearest, bilinear, Lanczos3, with pixel centers at +0.5), alpha blending, fill. Resize and blend work in linear light with premultiplied alpha.
-- **Animation:** `Animation` gathers a file's frames with their timing and loop count. `FrameCompositor` draws them onto the canvas one at a time, handling disposal (none, background, previous) and blending (source, or straight-alpha over). Any format fills in `FrameInfo` and gets this for free. `RawImage.decode` returns an animation's first frame placed on its canvas.
+- **Animation:** `Animation` gathers a file's frames with their timing and loop count. `FrameCompositor` draws them onto the canvas one at a time, handling disposal (none, background, previous) and blending (source, or straight-alpha over). Any format fills in `FrameInfo` and gets this for free. `RawImage.decode` returns an animation's first frame placed on its canvas. `Animation(stills:durationMilliseconds:loopCount:)` builds one to encode, and `Animation.save(path:)` writes it with any format that stores animations.
+- **Palettes:** `IndexedImage(quantizing:maxColors:dither:)` turns an rgba8 image into palette indices: exact when it has few enough colors, otherwise median cut with optional Floyd–Steinberg dithering.
 - **Orientation:** EXIF orientation is read and recorded on `RawImage`; `Image[P]` helpers apply it.
 - **Safety:** `DecodeOptions.maxPixels` (default 100 million) and `maxMetadataBytes` guard against decompression bombs.
 
-JPEG (decode and encode), GIF and WebP decoding are in [`images-jpeg`](../images-jpeg), [`images-gif`](../images-gif) and [`images-webp`](../images-webp). Not yet: GIF and WebP encoders, TIFF, APNG frames, planar YCbCr conversion, a streaming encoder, dithering.
+JPEG and GIF (decode and encode) and WebP decoding are in [`images-jpeg`](../images-jpeg), [`images-gif`](../images-gif) and [`images-webp`](../images-webp). Not yet: a WebP encoder, TIFF, APNG frames, planar YCbCr conversion, and a streaming encoder.
 
 ## Performance
 

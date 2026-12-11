@@ -1,12 +1,14 @@
 module images.gif
 
-import images.(ImageFormat, ImageDecoder, ImageSink, DecodeOptions, EncodeOptions, DecodeStatus, ImageError, ImageInfo, ImageMetadata, PixelLayout, ColorInfo, AlphaMode, Orientation, RawImage, Rect, PlaneInfo, SinkChoice, FrameInfo, FrameDispose, FrameBlend)
+import images.(Animation, Image, Rgba8, IndexedImage, ConversionOptions, ImageFormat, ImageDecoder, ImageSink, DecodeOptions, EncodeOptions, DecodeStatus, ImageError, ImageInfo, ImageMetadata, PixelLayout, ColorInfo, AlphaMode, Orientation, RawImage, Rect, PlaneInfo, SinkChoice, FrameInfo, FrameDispose, FrameBlend)
 
 // GIF87a and GIF89a: palette images with LZW compression, optionally
 // animated. Each frame goes to the sink as its own image with
 // `FrameInfo`; `Animation` and `FrameCompositor` put frames on the canvas.
 
-/// The GIF format. Decode only.
+/// The GIF format: decodes stills and animations, and encodes them.
+/// Encoding keeps images with few enough colors exact and quantizes the
+/// rest to `maxColors` (see `IndexedImage`).
 ///
 /// # Examples
 ///
@@ -15,9 +17,18 @@ import images.(ImageFormat, ImageDecoder, ImageSink, DecodeOptions, EncodeOption
 /// formats.add(GifFormat());
 /// let animation = try Animation.load(path: "spinner.gif", formats: formats);
 /// let frames = try animation.composited[Rgba8]();
+/// let gif = try GifFormat(dither: true).encode(animation: animation, options: EncodeOptions());
 /// ```
 public struct GifFormat: ImageFormat {
-    public init() {}
+    /// Palette entries per frame when encoding, 2 to 256.
+    public var maxColors: Int64;
+    /// Floyd–Steinberg dithering when a frame has to be quantized.
+    public var dither: Bool;
+
+    public init(maxColors maxColors: Int64 = 256, dither dither: Bool = false) {
+        self.maxColors = maxColors;
+        self.dither = dither;
+    }
 
     public var name: String { "gif" }
     public var extensions: Array[String] { ["gif"] }
@@ -28,12 +39,20 @@ public struct GifFormat: ImageFormat {
 
     public func makeDecoder(options: DecodeOptions) -> any ImageDecoder { GifDecoder(options: options) }
 
-    public func canEncode(layout: PixelLayout) -> Bool { false }
+    public func canEncode(layout: PixelLayout) -> Bool { layout == .rgba8 }
 
     public func preferredLayout(for layout: PixelLayout) -> PixelLayout { .rgba8 }
 
     public func encode(image: RawImage, options: EncodeOptions) -> Result[Array[UInt8], ImageError] {
-        .Err(ImageError(kind: .unsupported, format: "gif", message: "GIF encoding is not implemented yet"))
+        // A local, not `[image]`: an array literal takes a borrowed
+        // parameter without cloning it today (see the compiler test
+        // borrowed_param_in_array_literal_clones.ks).
+        let still = image;
+        encodeGif([still], image.width, image.height, 1, false, self, options)
+    }
+
+    public func encode(animation animation: Animation, options options: EncodeOptions) -> Result[Array[UInt8], ImageError] {
+        encodeGif(animation.frames, animation.width, animation.height, animation.loopCount, true, self, options)
     }
 }
 

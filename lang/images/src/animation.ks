@@ -58,6 +58,34 @@ public struct Animation {
         self.frames = placed;
     }
 
+    /// An animation of whole-canvas frames shown for `durationMilliseconds`
+    /// each, for encoding. The canvas is the first image's size.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// let animation = Animation(stills: [a.toRaw(), b.toRaw()], durationMilliseconds: 100);
+    /// try animation.save(path: "out.gif", formats: formats);
+    /// ```
+    public init(stills stills: Array[RawImage], durationMilliseconds durationMilliseconds: Int64, loopCount loopCount: Int64 = 0) {
+        var width: Int64 = 0;
+        var height: Int64 = 0;
+        if stills.count > 0 {
+            width = stills(0).width;
+            height = stills(0).height;
+        }
+        self.width = width;
+        self.height = height;
+        self.loopCount = loopCount;
+        var placed: [RawImage] = [];
+        for still in stills {
+            var f = still;
+            f.frame = .Some(FrameInfo(durationMilliseconds: durationMilliseconds, region: Rect(x: 0, y: 0, width: f.width, height: f.height), dispose: .none, blend: .source, canvasWidth: width, canvasHeight: height, loopCount: loopCount));
+            placed.append(f);
+        }
+        self.frames = placed;
+    }
+
     /// Decodes every frame in `data`.
     public static func decode(data data: Array[UInt8], options options: DecodeOptions = DecodeOptions(), formats formats: Formats = Formats.standard) -> Result[Animation, ImageError] {
         let frames = try RawImage.decodeAll(data: data, options: options, formats: formats);
@@ -67,6 +95,23 @@ public struct Animation {
     public static func load(path path: String, options options: DecodeOptions = DecodeOptions(), formats formats: Formats = Formats.standard) -> Result[Animation, ImageError] {
         let data = try readImageFile(path);
         Animation.decode(data: data, options: options, formats: formats)
+    }
+
+    /// Encodes every frame with the format named `name`.
+    public func encoded(format name: String, options options: EncodeOptions = EncodeOptions(), formats formats: Formats = Formats.standard) -> Result[Array[UInt8], ImageError] {
+        guard let .Some(format) = formats.named(name) else {
+            return .Err(ImageError(kind: .unknownFormat, format: name, message: "no format named \(name)"));
+        }
+        format.encode(animation: self, options: options)
+    }
+
+    /// Saves every frame in the format matching the path's extension.
+    public func save(path path: String, options options: EncodeOptions = EncodeOptions(), formats formats: Formats = Formats.standard) -> Result[(), ImageError] {
+        guard let .Some(format) = formats.forPath(path) else {
+            return .Err(ImageError(kind: .unknownFormat, format: "", message: "no format for \(path)"));
+        }
+        let data = try format.encode(animation: self, options: options);
+        writeImageFile(path, data)
     }
 
     /// Every frame drawn onto the full canvas, in order.

@@ -1,7 +1,7 @@
 [package]
 name = "images-gif"
 version = "0.1.0"
-description = "GIF decoding for the images package: still and animated"
+description = "GIF decoding and encoding for the images package: still and animated"
 author = "jkpdino"
 license = "MIT"
 repository = "https://github.com/kestrellang/kestrel"

@@ -163,6 +163,15 @@ public protocol ImageFormat {
     func encode(image: RawImage, options: EncodeOptions) -> Result[Array[UInt8], ImageError]
     /// The layout to convert to when `canEncode` says no.
     func preferredLayout(for layout: PixelLayout) -> PixelLayout
+    /// Encodes every frame of an animation. Formats without animation
+    /// return `.unsupported` (the default).
+    func encode(animation animation: Animation, options options: EncodeOptions) -> Result[Array[UInt8], ImageError]
+}
+
+extend ImageFormat {
+    public func encode(animation animation: Animation, options options: EncodeOptions) -> Result[Array[UInt8], ImageError] {
+        .Err(ImageError(kind: .unsupported, format: self.name, message: "\(self.name) can't store animations"))
+    }
 }
 
 /// A set of formats to choose from by name, extension or magic bytes.
