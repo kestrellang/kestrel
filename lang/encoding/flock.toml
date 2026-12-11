@@ -1,0 +1,9 @@
+[package]
+name = "encoding"
+version = "0.1.0"
+description = "Base64, hex, percent-encoding and WHATWG charset decoding as stream transforms"
+author = "jkpdino"
+license = "MIT"
+repository = "https://github.com/kestrellang/kestrel"
+
+[dependencies]
