@@ -138,6 +138,7 @@ description = "A Kestrel package"
 author = "you"
 license = "MIT"
 toolchain = "nightly"     # optional: jessup runs this toolchain here
+kestrel = ">=0.17"        # optional: the compilers this package builds with
 
 [dependencies]
 "kestrel/quill" = "^0.1"
@@ -152,6 +153,20 @@ A registry dependency's version is a requirement, parsed by the
 `"^1.2"` (same major), `"~1.2.3"` (same minor), `">=1.2, <2"` and `"*"`
 work as in Cargo and npm. Pre-releases are only picked when the requirement
 names that release with a pre-release, such as `">=2.0.0-rc.1"`.
+
+## Minimum Kestrel version
+
+`kestrel = ">=0.17"` under `[package]` says which compilers a package builds
+with, like Cargo's `rust-version`. flock reads the compiler's version from
+`kestrel --version` (a pre-release such as a nightly counts as its release
+number) and:
+
+- fails before building when this package or any dependency needs a
+  different compiler, naming the package and the requirement;
+- passes over dependency versions that need a newer compiler, when the store
+  reports their requirement, and picks the newest one that fits.
+
+The requirement is published with the package; `flock info` shows it.
 
 ## Publishing
 

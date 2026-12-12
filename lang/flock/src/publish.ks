@@ -82,7 +82,8 @@ public func publish(project: Project, options options: PublishOptions) -> Bool t
     for dep in manifest.dependencies {
         if let .Registry(req) = dep.spec { deps.append((dep.name.clone(), "\(req)")); }
     }
-    let entry = VersionEntry(version: version.clone(), checksum: .Some(checksumOf(archive.asSlice())), description: manifest.package.description.clone(), dependencies: deps);
+    var entry = VersionEntry(version: version.clone(), checksum: .Some(checksumOf(archive.asSlice())), description: manifest.package.description.clone(), dependencies: deps);
+    entry.kestrel = manifest.package.kestrel.map({ "\(it)" });
     status("Uploading", "\(name) v\(version) to \(store.name)");
     try store.publish(name, entry: entry, archive: archive, docs: docs);
     status("Published", "\(name) v\(version)");

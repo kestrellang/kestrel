@@ -179,5 +179,13 @@ contains "doctor checks the compiler here" "$o" "here: nightly-2026-12-11"
 o=$(cd "$out" && PATH=/usr/bin:/bin "$jessup" doctor 2>&1); code_is "doctor fails without PATH" 1 $? "$o"
 contains "doctor says how to fix PATH" "$o" "export PATH"
 
+# A project's `kestrel` requirement against the toolchain it pins.
+mkdir -p "$out/req"
+printf '[package]\nname = "req"\nversion = "0.1.0"\ntoolchain = "0.15.0"\nkestrel = ">=0.16"\n' > "$out/req/flock.toml"
+o=$(cd "$out/req" && "$jessup" doctor 2>&1); code_is "doctor fails when the pin is too old" 1 $? "$o"
+contains "doctor names the requirement" "$o" "needs kestrel >=0.16"
+printf '[package]\nname = "req"\nversion = "0.1.0"\ntoolchain = "0.15.0"\nkestrel = ">=0.15"\n' > "$out/req/flock.toml"
+o=$(cd "$out/req" && "$jessup" doctor 2>&1); contains "doctor passes a met requirement" "$o" "meets kestrel >=0.15"
+
 echo "jessup cli: $passed passed, $failed failed"
 [ "$failed" -eq 0 ]

@@ -7,7 +7,8 @@
 module flock.compiler
 
 import flock.error.(FlockError)
-import flock.process.(runProgram)
+import flock.process.(runProgram, programOutput)
+import semver.(Version, VersionReq)
 
 /// What to compile and link.
 public struct CompileUnit: Cloneable {
@@ -35,6 +36,24 @@ public struct CompileUnit: Cloneable {
 /// The compiler to run.
 public func compilerPath() -> String {
     Environment.variable("KESTREL") ?? "kestrel"
+}
+
+/// The compiler's version from `kestrel --version` ("kestrel 0.20.0"),
+/// without its pre-release part, so a nightly of 0.21.0 counts as 0.21.0
+/// (as Cargo treats `rust-version`). Null when it can't be run or read;
+/// then nothing is checked.
+public func compilerVersion() -> Version? {
+    guard let .Ok(text) = programOutput(compilerPath(), ["--version"]) else { return null }
+    for word in text.words {
+        guard let .Ok(v) = Version.parse(word) else { continue }
+        return Version(major: v.major, minor: v.minor, patch: v.patch)
+    }
+    null
+}
+
+/// Whether `compiler` satisfies a package's `kestrel` requirement.
+public func compilerSatisfies(requirement: VersionReq, compiler: Version) -> Bool {
+    requirement.matches(compiler)
 }
 
 /// Builds `unit` into the executable `output`. `release` passes `-O 2`.

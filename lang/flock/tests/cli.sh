@@ -184,6 +184,42 @@ check "workspace build" $? "$ws_log"
 check "workspace shares one lock" "$([ -f "$out/ws/flock.lock" ] && [ ! -f "$out/ws/b/flock.lock" ]; echo $?)"
 check "workspace member binary" "$([ "$("$out/ws/b/b")" = "b 1" ]; echo $?)"
 
+# --- minimum kestrel versions ------------------------------------------------------
+# The compiler here is target/release/kestrel; 99 is newer than any of it.
+publish_fancy() { # version, kestrel requirement
+    local dir="$out/fancy-$1"
+    mkdir -p "$dir/src"
+    printf '[package]\nname = "fancy"\nversion = "%s"\norg = "testers"\nkestrel = "%s"\n' "$1" "$2" > "$dir/flock.toml"
+    printf 'module fancy\npublic func fancy() -> String { "fancy %s" }\n' "$1" > "$dir/src/fancy.ks"
+    (cd "$dir" && "$flock" publish -y) > /dev/null 2>&1
+}
+publish_fancy 1.0.0 ">=0.1"
+publish_fancy 1.1.0 ">=99"
+publish_fancy 2.0.0 ">=99"
+mkdir -p "$out/needs/src"
+printf 'module needs.main\n@main\nfunc main() -> Int64 { 0 }\n' > "$out/needs/src/main.ks"
+printf '[package]\nname = "needs"\nversion = "0.1.0"\nkestrel = ">=99"\n' > "$out/needs/flock.toml"
+needs_log="$(cd "$out/needs" && "$flock" build 2>&1)"
+check "a package needing a newer compiler fails" "$([ $? -ne 0 ]; echo $?)" "$needs_log"
+contains "the compiler check names the requirement" "$needs_log" "needs kestrel >=99"
+contains "the compiler check says how to fix it" "$needs_log" "jessup update"
+printf '[package]\nname = "needs"\nversion = "0.1.0"\nkestrel = "banana"\n' > "$out/needs/flock.toml"
+contains "a bad kestrel requirement is a manifest error" "$(cd "$out/needs" && "$flock" build 2>&1)" "package.kestrel"
+printf '[package]\nname = "needs"\nversion = "0.1.0"\nkestrel = ">=0.1"\n\n[dependencies]\n"testers/fancy" = "^1"\n' > "$out/needs/flock.toml"
+needs_log="$(cd "$out/needs" && "$flock" build 2>&1)"
+check "a satisfied requirement builds" $? "$needs_log"
+contains "the resolver skips versions needing a newer compiler" "$(cat "$out/needs/flock.lock")" 'version = "1.0.0"'
+contains "info shows the requirement" "$("$flock" info testers/fancy 2>&1)" "needs kestrel: >=99"
+printf '[package]\nname = "needs"\nversion = "0.1.0"\n\n[dependencies]\n"testers/fancy" = "^2"\n' > "$out/needs/flock.toml"
+needs_log="$(cd "$out/needs" && "$flock" build 2>&1)"
+contains "no compatible version is reported" "$needs_log" "builds with kestrel"
+mkdir -p "$out/fancy-local/src"
+printf '[package]\nname = "fancy-local"\nversion = "1.0.0"\norg = "me"\nkestrel = ">=0.1"\n' > "$out/fancy-local/flock.toml"
+printf 'module fancy_local\npublic func f() -> Int64 { 1 }\n' > "$out/fancy-local/src/f.ks"
+"$flock" store add local2 "$out/store2" > /dev/null 2>&1
+(cd "$out/fancy-local" && "$flock" publish --store local2 -y) > /dev/null 2>&1
+contains "a directory store records the requirement" "$(cat "$out/store2/me/fancy-local/index.jsonl")" '"kestrel":">=0.1"'
+
 # --- odds and ends --------------------------------------------------------------------
 contains "bash completions" "$("$flock" completions bash)" "complete -o default -F _flock flock"
 contains "cache info" "$("$flock" cache 2>&1)" "packages"

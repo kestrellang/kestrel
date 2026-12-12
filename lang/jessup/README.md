@@ -40,7 +40,7 @@ updates everything and `i` installs a channel.
 | `jessup update [--keep]` | Update every installed channel; unchanged ones are skipped |
 | `jessup remove [toolchain] [-y]` | Remove a toolchain; removing the default asks first |
 | `jessup run <toolchain> -- <cmd>…` | Run a command with that toolchain |
-| `jessup doctor` | Check `PATH`, links, toolchains and network |
+| `jessup doctor` | Check `PATH`, links, toolchains, network, and that the toolchain used here meets the project's `kestrel` requirement |
 | `jessup self update` | Install the latest jessup into `~/.jessup/bin` |
 | `jessup completions <shell>` | Print a bash, zsh or fish completion script |
 

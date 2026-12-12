@@ -53,6 +53,7 @@ public func infoCommand(name: String, store store: String?) -> () throws FlockEr
     println(heading);
     if let some d = details.description { println("  \(d)"); }
     if let some r = details.repository { println("  repository: \(r)"); }
+    if let some k = newest.kestrel { println("  needs kestrel: \(k)"); }
     var shown = Array[String]();
     for v in details.versions {
         if shown.count == 10 { shown.append("… (\(details.versions.count) in all)"); break }

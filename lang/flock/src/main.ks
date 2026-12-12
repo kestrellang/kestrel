@@ -159,6 +159,7 @@ func report(e: FlockError) -> Int64 {
     match e {
         .ManifestNotFound(_) => help("run `flock init` to make one, or `flock new <name>` for a new directory"),
         .DependencyNotFound(_) => help("`flock search <name>` lists what the stores have"),
+        .IncompatibleCompiler(_) => help("`jessup update` gets the newest compiler; `jessup install <version>` a specific one"),
         .ChecksumMismatch(_) => help("the package changed after it was locked; if you trust the new copy, `flock update <name>` re-locks it"),
         .CompilerFailed(_) => {},
         _ => {}

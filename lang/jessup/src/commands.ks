@@ -15,7 +15,8 @@ import jessup.files.(removeTree, removeFile, makeExecutable, toolchainBinaries)
 import jessup.platform.(detectTarget)
 import jessup.github.(Release, fetchRelease, fetchJessupRelease, downloadAsset, releasesApi, githubClient, namedChannels, isNamedChannel)
 import jessup.toolchain.(Toolchain, installedToolchains, findInstalled, toolchainName, installRelease, directorySize)
-import jessup.proxy.(Request, activeRequest, resolve, activeToolchain, currentDirectory, linkBinaries, isProxy, exitCode)
+import jessup.proxy.(Request, activeRequest, resolve, activeToolchain, currentDirectory, linkBinaries, isProxy, exitCode, kestrelRequirement)
+import semver.(Version, VersionReq)
 
 // ============================================================================
 // INSTALL
@@ -336,7 +337,10 @@ public func doctorCommand() -> Int64 throws JessupError {
         match resolve(request) {
             .Ok(tc) => {
                 match commandOutput(tc.binary("kestrel"), ["--version"]) {
-                    some v => pass("here: \(tc.name) from \(request.source) (\(v))"),
+                    some v => {
+                        pass("here: \(tc.name) from \(request.source) (\(v))");
+                        failures = failures + checkRequirement(tc, v);
+                    },
                     null => { failures = failures + fail("here: \(tc.name)'s kestrel does not run", "reinstall it"); }
                 }
             },
@@ -352,6 +356,26 @@ public func doctorCommand() -> Int64 throws JessupError {
         .Err(e) => caution("cannot reach GitHub: \(e)", "installs and updates need the network")
     };
     .Ok(failures)
+}
+
+/// Checks the nearest flock.toml's `kestrel` requirement against the
+/// compiler version text `versionText`; returns 1 if it isn't met.
+func checkRequirement(tc: Toolchain, versionText: String) -> Int64 {
+    guard let some (text, manifest) = kestrelRequirement(currentDirectory()) else { return 0 }
+    guard let .Ok(requirement) = VersionReq.parse(text) else {
+        return fail("\(manifest) has an invalid kestrel requirement: \(text)", "use a semver requirement such as \">=0.17\"")
+    }
+    // As flock does: the version without any pre-release part.
+    for word in versionText.words {
+        guard let .Ok(v) = Version.parse(word) else { continue }
+        let compiler = Version(major: v.major, minor: v.minor, patch: v.patch);
+        if requirement.matches(compiler) {
+            pass("\(tc.name) meets kestrel \(text) from \(manifest)");
+            return 0
+        }
+        return fail("\(tc.name) is kestrel \(compiler), but \(manifest) needs kestrel \(text)", "pin a newer toolchain in .kestrel-toolchain, or `jessup update`")
+    }
+    0
 }
 
 func pass(message: String) { checkLine("\(Style.green("✓"))", message, null); }

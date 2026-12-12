@@ -129,16 +129,21 @@ public struct VersionEntry: Cloneable {
     public var description: String?
     /// `(name, requirement)` pairs, when the store reports them.
     public var dependencies: Array[(String, String)]
+    /// The version's `kestrel` requirement, when the store reports it.
+    public var kestrel: String?
 
     public init(version version: Version, checksum checksum: String?, description description: String?, dependencies dependencies: Array[(String, String)]) {
         self.version = version;
         self.checksum = checksum;
         self.description = description;
         self.dependencies = dependencies;
+        self.kestrel = null;
     }
 
     public func clone() -> VersionEntry {
-        VersionEntry(version: self.version.clone(), checksum: self.checksum.clone(), description: self.description.clone(), dependencies: self.dependencies.clone())
+        var entry = VersionEntry(version: self.version.clone(), checksum: self.checksum.clone(), description: self.description.clone(), dependencies: self.dependencies.clone());
+        entry.kestrel = self.kestrel.clone();
+        entry
     }
 }
 
@@ -224,6 +229,13 @@ extend Store {
                         } else if let some entry = parseVersionEntry(item) {
                             details.versions.append(entry);
                         }
+                    }
+                }
+                // flock-registry: {"kestrel_requirements": {"1.2.0": ">=0.17"}}.
+                if let some reqs = json.value(for: "kestrel_requirements") {
+                    for i in 0..<details.versions.count {
+                        let key = "\(details.versions(i).version)";
+                        details.versions(i).kestrel = reqs.value(for: key).andThen({ it.asString() });
                     }
                 }
                 details.versions = newestFirst(details.versions);
@@ -588,7 +600,9 @@ func parseVersionEntry(value: Value) -> VersionEntry? {
             if let some r = req.asString() { deps.append((name, r)); }
         }
     }
-    .Some(VersionEntry(version: version, checksum: stringField(value, "checksum"), description: stringField(value, "description"), dependencies: deps))
+    var entry = VersionEntry(version: version, checksum: stringField(value, "checksum"), description: stringField(value, "description"), dependencies: deps);
+    entry.kestrel = stringField(value, "kestrel");
+    .Some(entry)
 }
 
 /// The JSON object a directory store's index line holds for `entry`.
@@ -597,6 +611,7 @@ func versionEntryValue(entry: VersionEntry) -> Value {
     let _ = table.insert("version", Value.Str("\(entry.version)"));
     if let some sum = entry.checksum { let _ = table.insert("checksum", Value.Str(sum.clone())); }
     if let some d = entry.description { let _ = table.insert("description", Value.Str(d.clone())); }
+    if let some k = entry.kestrel { let _ = table.insert("kestrel", Value.Str(k.clone())); }
     var deps = Object();
     for (name, req) in entry.dependencies { let _ = deps.insert(name.clone(), Value.Str(req.clone())); }
     let _ = table.insert("dependencies", Value.Obj(deps));

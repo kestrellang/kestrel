@@ -72,6 +72,22 @@ func pinIn(directory: String) -> Request? {
     null
 }
 
+/// The `kestrel` requirement (`[package] kestrel = ">=0.17"`) of the nearest
+/// flock.toml at or above `directory`, with that file's path.
+public func kestrelRequirement(directory: String) -> (String, String)? {
+    var current: Path? = Path(directory);
+    while let some dir = current {
+        let manifest = dir.joined(with: Path("flock.toml"));
+        if manifest.exists() {
+            let root = readToml(manifest.string);
+            let requirement = root.value(for: "package").andThen({ it.value(for: "kestrel") }).andThen({ it.asString() });
+            return requirement.map({ (it, manifest.string) })
+        }
+        current = dir.parent;
+    }
+    null
+}
+
 /// The installed toolchain for `request`.
 public func resolve(request: Request) -> Toolchain throws JessupError {
     match try findInstalled(request.spec) {

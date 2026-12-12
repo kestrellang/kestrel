@@ -5,7 +5,7 @@ module flock.manifest
 import quill.value.(Value)
 import quill.toml.parser.(parseToml)
 import flock.error.(FlockError)
-import semver.(Version)
+import semver.(Version, VersionReq)
 import flock.dependency.(Dependency, parseDependencies)
 
 // ============================================================================
@@ -30,6 +30,10 @@ public struct PackageInfo: Cloneable {
     /// The toolchain this package builds with (`"nightly"`, `"0.17.0"`);
     /// jessup's proxies read it.
     public var toolchain: String?
+    /// The compiler versions this package builds with (`kestrel = ">=0.17"`),
+    /// like Cargo's `rust-version`. flock checks it before building and
+    /// skips dependency versions that need a newer compiler.
+    public var kestrel: VersionReq?
 
     public init(name name: String, version version: Version, description description: String?, source source: String) {
         self.name = name;
@@ -43,6 +47,7 @@ public struct PackageInfo: Cloneable {
         self.org = .None;
         self.source = source;
         self.toolchain = null;
+        self.kestrel = null;
     }
 
     public func clone() -> PackageInfo {
@@ -54,6 +59,7 @@ public struct PackageInfo: Cloneable {
         info.documentation = self.documentation.clone();
         info.org = self.org.clone();
         info.toolchain = self.toolchain.clone();
+        info.kestrel = self.kestrel.clone();
         info
     }
 }
@@ -232,6 +238,12 @@ func parseManifestText(source: String) -> Manifest throws FlockError {
     packageInfo.documentation = parseOptionalString(pkg, "documentation");
     packageInfo.org = parseOptionalString(pkg, "org");
     packageInfo.toolchain = parseOptionalString(pkg, "toolchain");
+    if let some text = parseOptionalString(pkg, "kestrel") {
+        packageInfo.kestrel = match VersionReq.parse(text) {
+            .Ok(r) => .Some(r),
+            .Err(e) => throw FlockError.ManifestParse("package.kestrel: \(e)")
+        };
+    }
 
     // [dependencies] — a manifest with none is still valid
     var deps: [Dependency] = [];

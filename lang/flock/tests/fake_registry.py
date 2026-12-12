@@ -3,7 +3,7 @@
 
   PUT /api/v1/packages/<org>/<pkg>/<version>           store the archive
   PUT /api/v1/packages/<org>/<pkg>/<version>/docs      accepted, ignored
-  GET /api/v1/packages/<org>/<pkg>                     {"versions": [...], "description": ...}
+  GET /api/v1/packages/<org>/<pkg>                     {"versions": [...], "description": ..., "kestrel_requirements": {...}}
   GET /api/v1/packages/<org>/<pkg>/<version>           checksum + archive_url
   GET /api/v1/packages/<org>/<pkg>/<version>/download  the archive
   GET /api/v1/packages?q=<text>                        {"packages": [{org, name, description, latest_version}]}
@@ -22,17 +22,22 @@ import urllib.parse
 archives = {}
 
 
-def description(archive):
-    """The description from flock.toml inside a .tar.gz archive."""
+def manifest_field(archive, key):
+    """A [package] string field from flock.toml inside a .tar.gz archive."""
     try:
         with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
             text = tar.extractfile("./flock.toml").read().decode()
     except Exception:
         return ""
     for line in text.splitlines():
-        if line.startswith("description"):
+        name = line.split("=", 1)[0].strip()
+        if name == key and "=" in line:
             return line.split("=", 1)[1].strip().strip('"')
     return ""
+
+
+def description(archive):
+    return manifest_field(archive, "description")
 
 
 def version_key(v):
@@ -94,7 +99,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if not versions:
                 return self.reply(404, b"{}")
             d = description(archives[(p[0], p[1], versions[-1])])
-            return self.reply(200, json.dumps({"versions": versions, "description": d, "license": "MIT"}).encode())
+            # Like flock-registry: requirements only for versions that declare one.
+            reqs = {}
+            for v in versions:
+                k = manifest_field(archives[(p[0], p[1], v)], "kestrel")
+                if k:
+                    reqs[v] = k
+            body = {"versions": versions, "description": d, "license": "MIT", "kestrel_requirements": reqs}
+            return self.reply(200, json.dumps(body).encode())
         key = tuple(p[:3])
         if key not in archives:
             return self.reply(404, b"{}")

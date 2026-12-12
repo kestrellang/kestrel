@@ -19,6 +19,7 @@ import flock.lock.(LockFile, LockEntry)
 import flock.cache.(fetchPackage)
 import semver.(Version, VersionReq)
 import clutch.output.(status)
+import flock.compiler.(compilerVersion, compilerSatisfies)
 
 // ============================================================================
 // DEPENDENCY NODE
@@ -86,12 +87,16 @@ public struct ResolveOptions: Cloneable {
     public var unlock: Array[String]
     /// Never touch the network: locked, cached packages only.
     public var offline: Bool
+    /// The compiler's version, for `kestrel` requirements. Null asks the
+    /// compiler (`kestrel --version`).
+    public var compiler: Version?
 
     public init() {
         self.includeDev = false;
         self.unlockAll = false;
         self.unlock = [];
         self.offline = false;
+        self.compiler = null;
     }
 
     public func clone() -> ResolveOptions {
@@ -100,6 +105,7 @@ public struct ResolveOptions: Cloneable {
         o.unlockAll = self.unlockAll;
         o.unlock = self.unlock.clone();
         o.offline = self.offline;
+        o.compiler = self.compiler.clone();
         o
     }
 }
@@ -159,12 +165,14 @@ public func resolve(root root: ResolvedPackage, stores stores: StoreSet, lock lo
     var head: Int64 = 0;
     var entries = Array[LockEntry]();
     var downloads: Int64 = 0;
+    let compiler: Version? = if let some c = options.compiler { .Some(c.clone()) } else { compilerVersion() };
 
     while head < queue.count {
         let key = queue(head).0.clone();
         let package = queue(head).1.clone();
         let isRoot = queue(head).2;
         head = head + 1;
+        try checkCompiler(package, isRoot, compiler);
 
         var deps = package.manifest.dependencies.clone();
         if isRoot and options.includeDev {
@@ -198,7 +206,7 @@ public func resolve(root root: ResolvedPackage, stores stores: StoreSet, lock lo
                         }
                         continue
                     }
-                    let picked = try pick(dep, req, stores, lock, options);
+                    let picked = try pick(dep, req, stores, lock, options, compiler);
                     let (store, version, expected) = picked;
                     let fetched = try fetchPackage(store, dep.name, version: version, expected: expected, offline: options.offline);
                     if fetched.downloaded {
@@ -229,7 +237,7 @@ public func resolve(root root: ResolvedPackage, stores stores: StoreSet, lock lo
 }
 
 /// Picks the store, version and expected checksum for a registry dependency.
-func pick(dep: Dependency, req: VersionReq, stores: StoreSet, lock: LockFile, options: ResolveOptions) -> (Store, Version, String?) throws FlockError {
+func pick(dep: Dependency, req: VersionReq, stores: StoreSet, lock: LockFile, options: ResolveOptions, compiler: Version?) -> (Store, Version, String?) throws FlockError {
     let unlocked = options.unlockAll or options.unlock.contains(dep.name);
     if not unlocked {
         if let some locked = lock.registryEntry(dep.name) {
@@ -247,14 +255,43 @@ func pick(dep: Dependency, req: VersionReq, stores: StoreSet, lock: LockFile, op
         let place = dep.store.map({ "store \(it)" }) ?? "any store";
         throw FlockError.DependencyNotFound("\(dep.name) isn't in \(place)")
     }
-    // Newest first, so the first match is the best one.
+    // Newest first, so the first match is the best one. A version whose
+    // `kestrel` requirement the compiler doesn't meet is passed over.
+    var tooNew = Array[String]();
     for entry in versions {
-        if req.matches(entry.version) {
-            return .Ok((store, entry.version.clone(), entry.checksum.clone()))
+        if not req.matches(entry.version) { continue }
+        if not runsOn(entry, compiler) {
+            tooNew.append("\(entry.version) needs kestrel \(entry.kestrel ?? "")");
+            continue
+        }
+        return .Ok((store, entry.version.clone(), entry.checksum.clone()))
+    }
+    if let some c = compiler {
+        if not tooNew.isEmpty {
+            throw FlockError.IncompatibleCompiler("no version of \(dep.name) matching \(req) builds with kestrel \(c) (\(tooNew.joined(by: ", ")))")
         }
     }
     let available = versions.map { "\(it.version)" }.joined(by: ", ");
     .Err(FlockError.DependencyNotFound("no version of \(dep.name) matches \(req) (store \(store.name) has \(available))"))
+}
+
+/// Whether `entry`'s `kestrel` requirement, if the store reported one, holds
+/// for `compiler`. Unknown either way counts as yes.
+func runsOn(entry: VersionEntry, compiler: Version?) -> Bool {
+    guard let some c = compiler else { return true }
+    guard let some text = entry.kestrel else { return true }
+    guard let .Ok(requirement) = VersionReq.parse(text) else { return true }
+    compilerSatisfies(requirement, c)
+}
+
+/// Fails when `package` declares a `kestrel` requirement the compiler
+/// doesn't meet.
+func checkCompiler(package: ResolvedPackage, isRoot: Bool, compiler: Version?) -> () throws FlockError {
+    guard let some c = compiler else { return .Ok(()) }
+    guard let some requirement = package.manifest.package.kestrel else { return .Ok(()) }
+    if compilerSatisfies(requirement, c) { return .Ok(()) }
+    let who = if isRoot { "this package (\(package.name))" } else { "\(package.name) \(package.version)" };
+    throw FlockError.IncompatibleCompiler("\(who) needs kestrel \(requirement), but the compiler is \(c)")
 }
 
 /// The newest version of `name` matching `req`, ignoring the lock: for
