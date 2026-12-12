@@ -1,992 +1,246 @@
-// Flock - Package manager for Kestrel
+// flock, the Kestrel package manager: the command line.
 //
-// Usage:
-//   flock build    Build the current package
-//   flock run      Build and run the current package
-//   flock check    Type-check the current package
-//   flock init     Create a new flock.toml
+// Each command lives in a cmd_* module; this file defines the arguments,
+// dispatches, and turns errors into an `error:` line and an exit code.
 
 module flock.main
-
-import clutch.shell.(runShell, shellOutput)
 
 import clutch.os.(getArgv)
 import clutch.command.(Command)
 import clutch.argument.(Argument)
 import clutch.matches.(ArgumentMatches)
 import clutch.error.(ParseError)
+import clutch.output.(error, help, isInteractive)
 import flock.error.(FlockError)
-import flock.manifest.(Manifest, BuildConfig, parseManifest)
-import flock.source.(ResolvedPackage, PathSource, joinPath, flockHome)
-import flock.graph.(DepNode, buildGraph, topologicalSort)
-import flock.discover.(discoverSources, discoverBins, BinTarget)
-import flock.compiler.(invokeCompiler)
-import semver.(Version, VersionReq)
-import flock.dependency.(DependencySpec)
-import flock.registry.(RegistryConfig, resolveRegistryUrl, isRegistryName)
-import flock.registry_source.(RegistrySource)
-import flock.lock.(LockFile, LockEntry, parseLockFile, generateLockFile)
-import flock.cache.(createArchive)
+import flock.context.(locate, currentDir)
+import flock.cmd_build.(BuildOptions, buildCommand, runCommand, checkCommand, testCommand, installCommand)
+import flock.cmd_deps.(AddOptions, addCommand, removeCommand, updateCommand, treeCommand, outdatedCommand)
+import flock.cmd_registry.(searchCommand, infoCommand, storeListCommand, storeAddCommand, storeRemoveCommand, cacheInfoCommand, cacheCleanCommand)
+import flock.cmd_project.(InitOptions, initCommand, newCommand, docCommand)
+import flock.publish.(PublishOptions, publish)
+import flock.cmd_build.(singleProject)
+import flock.browse.(browseCommand)
 
-// ============================================================================
-// ENTRY POINT
-// ============================================================================
+let flockVersion: String = "0.3.0"
 
 @main
-func main() -> lang.i32 {
-    let argv = getArgv();
-
-    var cmd = Command("flock");
-    cmd = cmd.about("Package manager for Kestrel");
-    cmd = cmd.version("0.1.0");
-    var buildCmd = Command("build").about("Build the current package");
-    buildCmd = buildCmd.argument(flag: "release", about: "Build optimized (passes -O 2 to the compiler)");
-    buildCmd = buildCmd.argument("bin", about: "Build only the named binary target");
-    cmd = cmd.subcommand(buildCmd);
-    var runCmd = Command("run").about("Build and run the current package");
-    runCmd = runCmd.argument(flag: "release", about: "Build optimized (passes -O 2 to the compiler)");
-    runCmd = runCmd.argument("bin", about: "Run only the named binary target");
-    cmd = cmd.subcommand(runCmd);
-    cmd = cmd.subcommand(Command("check").about("Type-check the current package"));
-    var initCmd = Command("init").about("Create a new flock.toml in the current directory");
-    initCmd = initCmd.argument(flag: "lib", about: "Create a library package (src/lib.ks) instead of a binary (src/main.ks)");
-    cmd = cmd.subcommand(initCmd);
-    cmd = cmd.subcommand(Command("publish").about("Publish a package to the registry"));
-    cmd = cmd.subcommand(Command("update").about("Update dependencies (re-resolve and rewrite flock.lock)"));
-    var installCmd = Command("install").about("Build and install a package's binaries into ~/.flock/bin");
-    installCmd = installCmd.argument(Argument(positional: "package", about: "Registry <org>/<pkg>[@version] or a local path; omit for the current package").optional());
-    installCmd = installCmd.argument("bin", about: "Install only the named binary target");
-    installCmd = installCmd.argument(flag: "force", about: "Overwrite an existing installed binary");
-    installCmd = installCmd.argument(flag: "debug", about: "Build unoptimized (default is optimized)");
-    cmd = cmd.subcommand(installCmd);
-
-    match cmd.parse(from: argv) {
-        .Ok(matches) => {
-            match matches.subcommand {
-                .Some(sub) => {
-                    // The subcommand's own flags live in submatches[0]; `--release`
-                    // turns on optimized codegen for build/run, `--bin` selects a
-                    // single binary target.
-                    var release = false;
-                    var binFlag: String? = .None;
-                    if matches.submatches.count > 0 {
-                        let sm = unsafe matches.submatches(unchecked: 0);
-                        release = sm.hasFlag("release");
-                        binFlag = sm.value(of: "bin")
-                    }
-                    if sub == "build" {
-                        handleBuild(release: release, binFlag: binFlag.clone())
-                    } else if sub == "run" {
-                        handleRun(release: release, binFlag: binFlag.clone())
-                    } else if sub == "check" {
-                        handleCheck()
-                    } else if sub == "init" {
-                        var lib = false;
-                        if matches.submatches.count > 0 {
-                            lib = unsafe matches.submatches(unchecked: 0).hasFlag("lib")
-                        }
-                        handleInit(lib: lib)
-                    } else if sub == "publish" {
-                        handlePublish()
-                    } else if sub == "update" {
-                        handleUpdate()
-                    } else if sub == "install" {
-                        // install defaults to an optimized build; --debug opts out.
-                        var force = false;
-                        var pkg: String? = .None;
-                        var instRelease = true;
-                        if matches.submatches.count > 0 {
-                            let sm2 = unsafe matches.submatches(unchecked: 0);
-                            force = sm2.hasFlag("force");
-                            pkg = sm2.value(of: "package");
-                            instRelease = not sm2.hasFlag("debug")
-                        }
-                        handleInstall(target: pkg, binFlag: binFlag.clone(), force: force, release: instRelease)
-                    } else {
-                        0
-                    }
-                },
-                .None => {
-                    // No subcommand — show help
-                     println(cmd.helpText());
-                    0
-                }
-            }
-        },
+func main() -> Int64 {
+    let cli = commandLine();
+    let matches = match cli.parse(from: getArgv()) {
+        .Ok(m) => m,
         .Err(e) => {
-            // ParseError.Message carries --help/--version text (success); every
-            // other variant is a real usage error and must exit non-zero.
-             eprintln(e.description());
+            // --help and --version arrive as a Message: printed, and a success.
             match e {
-                .Message(_) => 0,
-                _ => 1
-            }
-        }
-    }
-}
-
-// ============================================================================
-// COMMAND HANDLERS
-// ============================================================================
-
-func handleBuild(release release: Bool, binFlag binFlag: String?) -> lang.i32 {
-    match resolveAndDiscover() {
-        .Err(e) => {  eprintln(e.description()); 1 },
-        .Ok(built) => {
-            match selectBin(bins: built.bins, binFlag: binFlag, packageName: built.name) {
-                .Err(e) => {  eprintln(e.description()); 1 },
-                .Ok(bin) => {
-                    var sources = built.shared.clone();
-                    sources.append(bin.entry.clone());
-                    var msg = String(); msg.append("Building "); msg.append(bin.name.clone());
-                    if release { msg.append(" (release)") };
-                    msg.append("...");
-                     println(msg);
-                    match invokeCompiler(mode: "build", sources: sources, output: .Some(bin.name.clone()), linkLibs: built.linkLibs, linkPaths: built.linkPaths, frameworks: built.frameworks, release: release) {
-                        .Ok(_) => {
-                            var doneMsg = String(); doneMsg.append("Built "); doneMsg.append(bin.name); doneMsg.append(" successfully");
-                             println(doneMsg);
-                            0
-                        },
-                        .Err(e) => {  eprintln(e.description()); 1 }
-                    }
+                .Message(text) => { println(text); return 0 },
+                _ => {
+                    // ParseError descriptions carry their own "error: ".
+                    let text = e.description();
+                    eprintln(if text.starts(with: "error") { text } else { "error: \(text)" });
+                    return 2
                 }
             }
         }
-    }
-}
-
-func handleRun(release release: Bool, binFlag binFlag: String?) -> lang.i32 {
-    match resolveAndDiscover() {
-        .Err(e) => {  eprintln(e.description()); 1 },
-        .Ok(built) => {
-            match selectBin(bins: built.bins, binFlag: binFlag, packageName: built.name) {
-                .Err(e) => {  eprintln(e.description()); 1 },
-                .Ok(bin) => {
-                    var sources = built.shared.clone();
-                    sources.append(bin.entry.clone());
-                    match invokeCompiler(mode: "run", sources: sources, output: .None, linkLibs: built.linkLibs, linkPaths: built.linkPaths, frameworks: built.frameworks, release: release) {
-                        .Ok(_) => 0,
-                        .Err(e) => {  eprintln(e.description()); 1 }
-                    }
-                }
-            }
-        }
-    }
-}
-
-func handleCheck() -> lang.i32 {
-    match resolveAndDiscover() {
-        .Err(e) => {  eprintln(e.description()); 1 },
-        .Ok(built) => {
-            // Check the whole package: shared sources plus every bin entry.
-            var sources = built.shared.clone();
-            for element in built.bins {
-                sources.append(element.entry.clone());
-            }
-            var msg = String(); msg.append("Checking "); msg.append(built.name); msg.append("...");
-             println(msg);
-            match invokeCompiler(mode: "check", sources: sources, output: .None, linkLibs: [], linkPaths: [], frameworks: [], release: false) {
-                .Ok(_) => {  println("Check passed"); 0 },
-                .Err(e) => {  eprintln(e.description()); 1 }
-            }
-        }
-    }
-}
-
-func handleInit(lib lib: Bool) -> lang.i32 {
-    let cwd = Environment.currentDirectory().map { p in p.string }.unwrap(or: String());
-    let manifestPath = joinPath(base: cwd, rel: "flock.toml");
-
-    if Path(manifestPath).exists() {
-         eprintln("flock.toml already exists in this directory");
-        return 1
-    }
-
-    // Extract directory name as default package name
-    let dirName = lastPathComponent(cwd);
-
-    var content = String();
-    content.append("[package]\nname = \""); content.append(dirName.clone()); content.append("\"\nversion = \"0.1.0\"\norg = \"\"\ndescription = \"\"\nauthor = \"\"\nlicense = \"\"\nrepository = \"\"\nwebsite = \"\"\ndocumentation = \"\"\n\n[dependencies]\n");
-
-    match File.writeText(Path(manifestPath), content) {
-        .Ok(_) => {  println("Created flock.toml"); },
-        .Err(e) => {
-             eprintln("Failed to create flock.toml");
-            return 1
-        }
-    }
-
-    // Create src/ directory
-    let srcDir = joinPath(base: cwd, rel: "src");
-    if not Path(srcDir).isDirectory() {
-        if let .Err(e) = Directory.createAll(Path(srcDir)) {
-             eprintln("cannot create src/: \(e)");
-            return 1
-        }
-         println("Created src/");
-    }
-
-    // Scaffold an entry source so the package has a target out of the box:
-    // a binary (src/main.ks) by default, or a library (src/lib.ks) with --lib.
-    let modName = sanitizeModuleName(name: dirName.clone());
-    if lib {
-        let libPath = joinPath(base: srcDir, rel: "lib.ks");
-        if not Path(libPath).exists() {
-            var c = String();
-            c.append("module "); c.append(modName); c.append(".lib\n\n/// Returns a friendly greeting.\npublic func greeting() -> String {\n    \"Hello from "); c.append(dirName); c.append("\"\n}\n");
-            match File.writeText(Path(libPath), c) {
-                .Ok(_) => {  println("Created src/lib.ks"); },
-                .Err(_) => {}
-            }
-        }
-    } else {
-        let mainPath = joinPath(base: srcDir, rel: "main.ks");
-        if not Path(mainPath).exists() {
-            var c = String();
-            c.append("module "); c.append(modName); c.append(".main\n\n@main\nfunc main() -> lang.i32 {\n    println(\"Hello from "); c.append(dirName); c.append("!\");\n    0\n}\n");
-            match File.writeText(Path(mainPath), c) {
-                .Ok(_) => {  println("Created src/main.ks"); },
-                .Err(_) => {}
-            }
-        }
-    }
-    0
-}
-
-/// Turns a package/directory name into a valid module-name segment by replacing
-/// any non-identifier byte with `_` (e.g. "my-tool" -> "my_tool").
-func sanitizeModuleName(name name: String) -> String {
-    var result = String();
-    var i: Int64 = 0;
-    while i < name.bytes.count {
-        let b = unsafe name.bytes(unchecked: i);
-        let ok = (b >= 97 and b <= 122) or (b >= 65 and b <= 90) or (b >= 48 and b <= 57) or b == 95;
-        if ok {
-            result.append(name.asSlice().subslice(from: i, to: i + 1).toOwned())
-        } else {
-            result.append("_")
-        }
-        i = i + 1
-    }
-    if result.bytes.count == 0 {
-        result.append("pkg")
-    }
-    result
-}
-
-func handlePublish() -> lang.i32 {
-    let cwd = Environment.currentDirectory().map { p in p.string }.unwrap(or: String());
-    let manifestPath = joinPath(base: cwd, rel: "flock.toml");
-
-    if not Path(manifestPath).exists() {
-         eprintln("flock.toml not found in current directory");
-        return 1
-    }
-
-    // Parse manifest
-    var manifest: Manifest = Manifest(
-        package: flock.manifest.PackageInfo(
-            name: "",
-            version: Version(major: 0, minor: 0, patch: 0),
-            description: .None,
-            source: "src"
-        ),
-        dependencies: []
-    );
-    match File.readText(Path(manifestPath)) {
-        .Err(_) => {
-             eprintln("cannot read flock.toml");
-            return 1
-        },
-        .Ok(source) => {
-            match parseManifest(source: source) {
-                .Err(e) => {
-                     eprintln(e.description());
-                    return 1
-                },
-                .Ok(m) => manifest = m
-            }
-        }
-    }
-
-    let name = manifest.package.name;
-    let version = "\(manifest.package.version)";
-
-    // Resolve org. The package's own [package] org in flock.toml is the default
-    // (version-controlled identity); FLOCK_ORG overrides it for forks / CI / one-offs.
-    var org = "";
-    let manifestOrg = manifest.package.org;
-    match manifestOrg {
-        .Some(o) => org = o,
-        .None => {}
-    }
-    match Environment.variable("FLOCK_ORG") {
-        .Some(o) => org = o,
-        .None => {}
-    }
-    if org.bytes.count == 0 {
-        let _ = eprintln("No org specified. Add `org = \"myorg\"` under [package] in flock.toml, or set FLOCK_ORG.");
-        return 1
-    }
-
-    // Read token from ~/.flock/credentials
-    var token = "";
-    let credPath = joinPath(base: flockHome(), rel: "credentials");
-    match File.readText(Path(credPath)) {
-        .Ok(contents) => token = trimWhitespace(contents),
-        .Err(_) => {}
-    }
-
-    // Fall back to FLOCK_TOKEN env var
-    if token.bytes.count == 0 {
-        match Environment.variable("FLOCK_TOKEN") {
-            .Some(t) => token = t,
-            .None => {
-                 eprintln("No auth token found.");
-                 eprintln("Set FLOCK_TOKEN or save your token to ~/.flock/credentials");
-                return 1
-            }
-        }
-    }
-
-    // Resolve registry URL
-    let regUrl = resolveRegistryUrl(projectUrl: manifest.registryUrl);
-
-    // Create archive
-    var archivePath = String(); archivePath.append("/tmp/flock-publish-"); archivePath.append(name); archivePath.append("-"); archivePath.append(version); archivePath.append(".tar.gz");
-    match createArchive(sourceDir: cwd, archivePath: archivePath) {
-        .Ok(_) => {},
-        .Err(e) => {
-            eprintln("failed to create archive: \(e.description())");
-            return 1
-        }
-    }
-
-    // Generate docs (best-effort — publish continues without docs)
-    var docsDir = String(); docsDir.append("/tmp/flock-docs-"); docsDir.append(name); docsDir.append("-"); docsDir.append(version);
-    let sourceDir = joinPath(base: cwd, rel: manifest.package.source);
-    var docCmd = String(); docCmd.append("kestrel-doc --src "); docCmd.append(quoteArg(sourceDir)); docCmd.append(" --out "); docCmd.append(quoteArg(docsDir)); docCmd.append(" --bundle --format json");
-    let docExit = runShell(docCmd);
-    var hasDocs = false;
-    if docExit == 0 {
-        var docsPath = String(); docsPath.append(docsDir); docsPath.append("/docs.json");
-        if Path(docsPath).exists() {
-            hasDocs = true
-        }
-    } else {
-         eprintln("Note: docs not generated (kestrel-doc not available or source has errors)");
-    }
-
-    // Upload archive via curl
-    var url = String(); url.append(regUrl); url.append("/api/v1/packages/"); url.append(org); url.append("/"); url.append(name); url.append("/"); url.append(version);
-    var curlCmd = String(); curlCmd.append("curl -s -X PUT "); curlCmd.append(quoteArg(url)); curlCmd.append(" -H \"Authorization: Bearer "); curlCmd.append(token); curlCmd.append("\" -H \"Content-Type: application/gzip\" --data-binary @"); curlCmd.append(archivePath);
-    var pubMsg = String(); pubMsg.append("Publishing "); pubMsg.append(org); pubMsg.append("/"); pubMsg.append(name); pubMsg.append("@"); pubMsg.append(version); pubMsg.append(" to "); pubMsg.append(regUrl); pubMsg.append("...");
-     println(pubMsg);
-
-    let output = shellOutput(curlCmd);
-     println(output);
-
-    // Upload docs if generated
-    if hasDocs {
-        var docsPath = String(); docsPath.append(docsDir); docsPath.append("/docs.json");
-        var docsUrl = String(); docsUrl.append(regUrl); docsUrl.append("/api/v1/packages/"); docsUrl.append(org); docsUrl.append("/"); docsUrl.append(name); docsUrl.append("/"); docsUrl.append(version); docsUrl.append("/docs");
-        var docsCurlCmd = String(); docsCurlCmd.append("curl -s -X PUT "); docsCurlCmd.append(quoteArg(docsUrl)); docsCurlCmd.append(" -H \"Authorization: Bearer "); docsCurlCmd.append(token); docsCurlCmd.append("\" -H \"Content-Type: application/json\" --data-binary @"); docsCurlCmd.append(docsPath);
-         println("Uploading documentation...");
-        let docsOutput = shellOutput(docsCurlCmd);
-         println(docsOutput);
-    }
-
-    // Clean up
-    let _ = File.remove(Path(archivePath));
-    let _ = Directory.removeAll(Path(docsDir));
-    0
-}
-
-func handleUpdate() -> lang.i32 {
-    let cwd = Environment.currentDirectory().map { p in p.string }.unwrap(or: String());
-    let lockPath = joinPath(base: cwd, rel: "flock.lock");
-
-    // Delete existing lock file to force re-resolution
-    if Path(lockPath).exists() {
-        if let .Err(e) = File.remove(Path(lockPath)) {
-             eprintln("cannot remove flock.lock: \(e)");
-            return 1
-        }
-         println("Removed flock.lock");
-    }
-
-    // Re-resolve everything
-    match resolveAndDiscover() {
-        .Err(e) => {  eprintln(e.description()); 1 },
-        .Ok(built) => {
-            var msg = String(); msg.append("Dependencies updated for "); msg.append(built.name);
-             println(msg);
-            0
-        }
-    }
-}
-
-func handleInstall(target target: String?, binFlag binFlag: String?, force force: Bool, release release: Bool) -> lang.i32 {
-    match resolveInstallRoot(target: target) {
-        .Err(e) => {  eprintln(e.description()); 1 },
-        .Ok(root) => {
-            let pkgName = root.manifest.package.name.clone();
-            match collectBuild(root: root) {
-                .Err(e) => {  eprintln(e.description()); 1 },
-                .Ok(built) => {
-                    if built.bins.count == 0 {
-                         eprintln(FlockError.NoBinaryTargets(pkgName).description());
-                        return 1
-                    }
-
-                    // Select targets: --bin narrows to one, otherwise install all.
-                    var targets = [];
-                    match binFlag {
-                        .Some(name) => {
-                            match selectBin(bins: built.bins, binFlag: .Some(name.clone()), packageName: pkgName.clone()) {
-                                .Ok(b) => targets.append(b),
-                                .Err(e) => {  eprintln(e.description()); return 1 }
-                            }
-                        },
-                        .None => {
-                            for element in built.bins {
-                                targets.append(element.clone());
-                            }
-                        }
-                    }
-
-                    // Ensure ~/.flock/bin exists.
-                    let binDir = joinPath(base: flockHome(), rel: "bin");
-                    match Directory.createAll(Path(binDir)) {
-                        .Ok(_) => {},
-                        .Err(_) => {  eprintln("failed to create ~/.flock/bin"); return 1 }
-                    }
-
-                    // Build + install each target.
-                    var i: Int64 = 0;
-                    while i < targets.count {
-                        let bin = unsafe targets(unchecked: i);
-                        i = i + 1;
-                        match installOne(bin: bin, built: built, binDir: binDir, force: force, release: release) {
-                            .Ok(_) => {},
-                            .Err(e) => {  eprintln(e.description()); return 1 }
-                        }
-                    }
-
-                    printPathHintIfNeeded(binDir: binDir);
-                    0
-                }
-            }
-        }
-    }
-}
-
-/// Resolves the package to install: the current directory (no target), a
-/// registry package `<org>/<pkg>[@version]`, or a local directory path.
-func resolveInstallRoot(target target: String?) -> ResolvedPackage throws FlockError {
-    match target {
-        .None => loadLocalPackage(rootDir: Environment.currentDirectory().map { p in p.string }.unwrap(or: String())),
-        .Some(t) => {
-            if not isRegistryName(name: t) {
-                // A bare (non-`org/pkg`) target is treated as a local path.
-                return loadLocalPackage(rootDir: t)
-            }
-            // Split `<org>/<pkg>@<version>` into the name and an optional pin.
-            var name = t.clone();
-            var verOpt: String? = .None;
-            var i: Int64 = 0;
-            while i < t.bytes.count {
-                if unsafe t.bytes(unchecked: i) == 64 { // '@'
-                    name = t.asSlice().subslice(from: 0, to: i).toOwned();
-                    verOpt = .Some(t.asSlice().subslice(from: i + 1, to: t.bytes.count).toOwned());
-                    break
-                }
-                i = i + 1
-            }
-            // Bare name => latest stable (.Any); `@x.y.z` => exact pin.
-            var constraint = VersionReq.any;
-            match verOpt {
-                .Some(v) => constraint = VersionReq.exactly(try Version.parse(v)),
-                .None => {}
-            }
-            let regUrl = resolveRegistryUrl(projectUrl: .None);
-            let regSrc = RegistrySource(config: RegistryConfig(url: regUrl));
-            regSrc.resolve(name: name, spec: DependencySpec.Registry(constraint), baseDir: Environment.currentDirectory().map { p in p.string }.unwrap(or: String()))
-        }
-    }
-}
-
-/// Builds one binary target to a temp file, then atomically moves it into
-/// `~/.flock/bin`. Refuses toolchain names and won't clobber without `force`.
-func installOne(bin bin: BinTarget, built built: ResolvedBuild, binDir binDir: String, force force: Bool, release release: Bool) -> () throws FlockError {
-    if bin.name == "flock" or bin.name == "kestrel" or bin.name == "jessup" {
-        var m = String(); m.append("refusing to install a binary named '"); m.append(bin.name.clone()); m.append("' (would shadow the toolchain)");
-        throw FlockError.IoError(m)
-    }
-
-    let dest = joinPath(base: binDir, rel: bin.name);
-    if Path(dest).exists() and not force {
-        throw FlockError.BinaryExists(bin.name.clone())
-    }
-
-    var tmp = String(); tmp.append(dest); tmp.append(".tmp");
-    var sources = built.shared.clone();
-    sources.append(bin.entry.clone());
-    match invokeCompiler(mode: "build", sources: sources, output: .Some(tmp.clone()), linkLibs: built.linkLibs.clone(), linkPaths: built.linkPaths.clone(), frameworks: built.frameworks.clone(), release: release) {
-        .Err(e) => throw e,
-        .Ok(_) => {}
-    }
-
-    match File.rename(Path(tmp), to: Path(dest.clone())) {
-        .Ok(_) => {},
-        .Err(_) => {
-            var m = String(); m.append("failed to move binary into "); m.append(binDir.clone());
-            throw FlockError.IoError(m)
-        }
-    }
-
-    var msg = String(); msg.append("Installed "); msg.append(bin.name.clone()); msg.append(" -> "); msg.append(dest);
-     println(msg);
-    .Ok(())
-}
-
-// ============================================================================
-// RESOLVED BUILD
-// ============================================================================
-
-/// Everything needed to build a package's binaries: the shared compile set
-/// (all dependency + package sources EXCEPT every package's bin entries), the
-/// package's own binary targets, the collected link flags, and the resolved
-/// dependency nodes (for lock-file generation). `build`, `run`, and `install`
-/// all compile `shared + [one bin entry]`.
-struct ResolvedBuild: Cloneable {
-    var name: String
-    var shared: Array[String]
-    var bins: Array[BinTarget]
-    var linkLibs: Array[String]
-    var linkPaths: Array[String]
-    var frameworks: Array[String]
-    var nodes: Array[DepNode]
-
-    init(name name: String, shared shared: Array[String], bins bins: Array[BinTarget], linkLibs linkLibs: Array[String], linkPaths linkPaths: Array[String], frameworks frameworks: Array[String], nodes nodes: Array[DepNode]) {
-        self.name = name;
-        self.shared = shared;
-        self.bins = bins;
-        self.linkLibs = linkLibs;
-        self.linkPaths = linkPaths;
-        self.frameworks = frameworks;
-        self.nodes = nodes;
-    }
-
-    func clone() -> ResolvedBuild {
-        ResolvedBuild(name: self.name.clone(), shared: self.shared.clone(), bins: self.bins.clone(), linkLibs: self.linkLibs.clone(), linkPaths: self.linkPaths.clone(), frameworks: self.frameworks.clone(), nodes: self.nodes.clone())
-    }
-}
-
-// ============================================================================
-// CORE LOGIC
-// ============================================================================
-
-/// Reads and parses `<rootDir>/flock.toml` into a ResolvedPackage.
-func loadLocalPackage(rootDir rootDir: String) -> ResolvedPackage throws FlockError {
-    let manifestPath = joinPath(base: rootDir, rel: "flock.toml");
-    if not Path(manifestPath).exists() {
-        throw FlockError.ManifestNotFound(manifestPath)
-    }
-    match File.readText(Path(manifestPath)) {
-        .Err(e) => {
-            var msg = String(); msg.append("cannot read "); msg.append(manifestPath);
-            .Err(FlockError.IoError(msg))
-        },
-        .Ok(source) => {
-            match parseManifest(source: source) {
-                .Err(e) => throw e,
-                .Ok(m) => .Ok(ResolvedPackage(name: m.package.name, version: m.package.version, rootDir: rootDir, manifest: m))
-            }
-        }
-    }
-}
-
-/// Resolves `root`'s dependency graph, discovers sources (excluding each
-/// package's own bin entries so a dependency's `@main` can't leak in), compiles
-/// C, and collects link flags. Returns the shared compile set plus `root`'s
-/// binary targets. Does NOT write the lock file.
-func collectBuild(root root: ResolvedPackage) -> ResolvedBuild throws FlockError {
-    let pathSrc = PathSource();
-    let regUrl = resolveRegistryUrl(projectUrl: root.manifest.registryUrl);
-    let regSrc = RegistrySource(config: RegistryConfig(url: regUrl));
-
-    var nodes = [];
-    match buildGraph(root: root, pathSource: pathSrc, registrySource: regSrc) {
-        .Err(e) => throw e,
-        .Ok(n) => nodes = n
-    }
-
-    // Topological sort
-    var sorted = [];
-    match topologicalSort(nodes: nodes) {
-        .Err(e) => throw e,
-        .Ok(s) => sorted = s
-    }
-
-    // Discover sources, compile C, and collect link flags in dependency order
-    var allSources = [];
-    var allLinkLibs = [];
-    var allLinkPaths = [];
-    var allFrameworks = [];
-
-    for node in sorted {
-        let build = node.build;
-
-        // Discover .ks sources, then exclude this package's own bin entries so
-        // a dependency's @main never leaks into the shared compile.
-        let srcDir = joinPath(base: node.rootDir, rel: node.sourceDir);
-        let sources = try discoverSources(rootDir: srcDir);
-        var nodeEntries = [];
-        match discoverBins(rootDir: node.rootDir, sourceDir: node.sourceDir, packageName: node.name, bins: node.bins) {
-            .Err(e) => throw e,
-            .Ok(targets) => {
-                for element in targets {
-                    nodeEntries.append(element.entry.clone());
-                }
-            }
-        }
-        var j: Int64 = 0;
-        var nodeLibCount: Int64 = 0;
-        for s in sources {
-            if not containsString(arr: nodeEntries, value: s) {
-                allSources.append(s);
-                nodeLibCount = nodeLibCount + 1
-            }
-        }
-
-        // Cargo strategy: a dependency must expose a library (≥1 non-bin source).
-        // A bin-only package can't be depended on. The root is exempt — you
-        // build/install ITS binaries.
-        if node.rootDir != root.rootDir and nodeLibCount == 0 {
-            throw FlockError.NoLibraryTarget(node.name)
-        }
-
-        // Resolve dynamic C flags if c-flags-cmd is set
-        var cFlags = [];
-        j = 0;
-        for element in build.cFlags {
-            cFlags.append(element);
-        }
-        match build.cFlagsCmd {
-            .Some(cmd) => {
-                let output = shellOutput(cmd);
-                let extra = splitWhitespace(output);
-                j = 0;
-                for element in extra {
-                    cFlags.append(element);
-                }
-            },
-            .None => {}
-        }
-
-        // Compile C sources
-        j = 0;
-        for cSource in build.cSources {
-            let cPath = joinPath(base: node.rootDir, rel: cSource);
-            var oPath = String(); oPath.append(cPath); oPath.append(".o");
-
-            // Build cc command: cc -c <cFlags> <source> -o <output>
-            var ccCmd = String();
-            ccCmd.append("cc -c");
-            for element in cFlags {
-                ccCmd.append(" "); ccCmd.append(element);
-            }
-            ccCmd.append(" "); ccCmd.append(quoteArg(cPath)); ccCmd.append(" -o "); ccCmd.append(quoteArg(oPath));
-
-            let exitCode = runShell(ccCmd);
-            if exitCode != 0 {
-                throw FlockError.CompilerFailed(exitCode)
-            }
-
-            // Add the object file as a link library (: prefix for literal path)
-            var libPath = String(); libPath.append(":"); libPath.append(oPath);
-            allLinkLibs.append(libPath);
-        }
-
-        // Resolve dynamic link flags if link-cmd is set
-        match build.linkCmd {
-            .Some(cmd) => {
-                let output = shellOutput(cmd);
-                let flags = splitWhitespace(output);
-                j = 0;
-                while j < flags.count {
-                    let flag = unsafe flags(unchecked: j);
-                    // Parse -l, -L, and -framework flags from command output
-                    if flag.starts(with: "-l") {
-                        allLinkLibs.append(flag.asSlice().subslice(from: 2, to: flag.bytes.count).toOwned())
-                    } else if flag.starts(with: "-L") {
-                        allLinkPaths.append(flag.asSlice().subslice(from: 2, to: flag.bytes.count).toOwned())
-                    } else if flag.starts(with: "-framework") {
-                        // -framework is usually followed by the name as next arg
-                        // but sometimes it's -framework<Name>
-                    }
-                    j = j + 1;
-                    // Handle "-framework Name" as two separate tokens
-                    if flag == "-framework" and j < flags.count {
-                        allFrameworks.append(unsafe flags(unchecked: j));
-                        j = j + 1
-                    }
-                }
-            },
-            .None => {}
-        }
-
-        // Collect static link flags
-        j = 0;
-        for element in build.link {
-            allLinkLibs.append(element);
-        }
-        j = 0;
-        for element in build.linkPaths {
-            allLinkPaths.append(element);
-        }
-        j = 0;
-        for element in build.frameworks {
-            allFrameworks.append(element);
-        }
-
-    }
-
-    // Discover the package's own binary targets.
-    var bins = [];
-    match discoverBins(rootDir: root.rootDir, sourceDir: root.manifest.package.source, packageName: root.manifest.package.name, bins: root.manifest.bins) {
-        .Err(e) => throw e,
-        .Ok(b) => bins = b
-    }
-
-    .Ok(ResolvedBuild(name: root.manifest.package.name, shared: allSources, bins: bins, linkLibs: allLinkLibs, linkPaths: allLinkPaths, frameworks: allFrameworks, nodes: sorted))
-}
-
-/// Writes flock.lock from the resolved dependency nodes (skips the root).
-func writeLockFile(cwd cwd: String, rootName rootName: String, nodes nodes: Array[DepNode]) {
-    var lockEntries = [];
-    for node in nodes {
-        // Skip the root package itself
-        if node.name != rootName {
-            let isRegistry = isRegistryDep(name: node.name);
-            let src = if isRegistry { "registry" } else { "path" };
-            var entryPath: String? = .None;
-            if not isRegistry {
-                entryPath = .Some(node.rootDir)
-            }
-            let entry = LockEntry(
-                name: node.name,
-                version: Version(major: 0, minor: 0, patch: 0),
-                source: src,
-                checksum: .None,
-                path: entryPath
-            );
-            lockEntries.append(entry)
-        }
-    }
-
-    let lockContent = generateLockFile(entries: lockEntries);
-    let lockPath = joinPath(base: cwd, rel: "flock.lock");
-    match File.writeText(Path(lockPath), lockContent) {
-        .Ok(_) => {},
-        .Err(_) => {}
-    }
-}
-
-/// Reads the current package, resolves + discovers everything, writes the lock
-/// file, and returns the build set (shared sources + binary targets).
-func resolveAndDiscover() -> ResolvedBuild throws FlockError {
-    let cwd = Environment.currentDirectory().map { p in p.string }.unwrap(or: String());
-    match loadLocalPackage(rootDir: cwd) {
-        .Err(e) => throw e,
-        .Ok(root) => {
-            let rootName = root.name.clone();
-            match collectBuild(root: root) {
-                .Err(e) => throw e,
-                .Ok(built) => {
-                    writeLockFile(cwd: cwd, rootName: rootName, nodes: built.nodes);
-                    .Ok(built)
-                }
-            }
-        }
-    }
-}
-
-/// Selects which binary target to build. With `--bin`, the named target (or
-/// BinNotFound). Otherwise the sole target, else the package-named default
-/// (src/main.ks), else AmbiguousBinary listing the candidates.
-func selectBin(bins bins: Array[BinTarget], binFlag binFlag: String?, packageName packageName: String) -> BinTarget throws FlockError {
-    if bins.count == 0 {
-        throw FlockError.NoBinaryTargets(packageName)
-    }
-    match binFlag {
-        .Some(name) => {
-            for element in bins {
-                if element.name == name {
-                    return .Ok(element.clone())
-                }
-            }
-            .Err(FlockError.BinNotFound(name))
-        },
-        .None => {
-            if bins.count == 1 {
-                return .Ok(unsafe bins(unchecked: 0).clone())
-            }
-            // Prefer the package-named default (src/main.ks).
-            for element in bins {
-                if element.name == packageName {
-                    return .Ok(element.clone())
-                }
-            }
-            // Ambiguous — list the candidate names.
-            var names = String();
-            for (index, bin) in bins.iter().enumerate() {
-                if index > 0 { names.append(", ") };
-                names.append(bin.name.clone())
-            }
-            .Err(FlockError.AmbiguousBinary(names))
-        }
-    }
-}
-
-// ============================================================================
-// HELPERS
-// ============================================================================
-
-/// Prints a hint to add `binDir` to PATH when it isn't already there.
-func printPathHintIfNeeded(binDir binDir: String) {
-    let path = match Environment.variable("PATH") {
-        .Some(p) => p,
-        .None => return
     };
-    if pathContains(path: path, dir: binDir) {
-        return
-    }
-     println("");
-    var m = String(); m.append("note: "); m.append(binDir.clone()); m.append(" is not on your PATH. Add it with:");
-     println(m);
-     println("    export PATH=\"$HOME/.flock/bin:$PATH\"");
+    guard let some sub = matches.subcommand else {
+        // Bare `flock` in a terminal, inside a package: the package browser.
+        if isInteractive() and locate(currentDir()).isOk {
+            return finish(browseCommand())
+        }
+        println(cli.helpText());
+        return 0
+    };
+    let m = if matches.submatches.isEmpty { ArgumentMatches() } else { matches.submatches(0).clone() };
+    dispatch(sub, m, cli)
 }
 
-/// True if the `:`-separated `path` contains a segment equal to `dir`.
-func pathContains(path path: String, dir dir: String) -> Bool {
-    var start: Int64 = 0;
-    var i: Int64 = 0;
-    let len = path.bytes.count;
-    while i <= len {
-        if i == len or unsafe path.bytes(unchecked: i) == 58 { // ':'
-            if i > start {
-                let seg = path.asSlice().subslice(from: start, to: i).toOwned();
-                if seg == dir {
-                    return true
-                }
-            }
-            start = i + 1
+/// Runs subcommand `sub` with its matches `m`; returns the exit code.
+func dispatch(sub: String, m: ArgumentMatches, cli: Command) -> Int64 {
+    if sub == "build" { return finish(buildCommand(buildOptions(m))) }
+    if sub == "run" {
+        return match runCommand(buildOptions(m), m.allPositionals(of: "args")) {
+            .Ok(code) => Int64(from: code),
+            .Err(e) => report(e)
         }
-        i = i + 1
     }
-    false
+    if sub == "check" { return finish(checkCommand(buildOptions(m))) }
+    if sub == "test" {
+        return match testCommand(buildOptions(m), filter: m.value(of: "filter")) {
+            .Ok(failed) => if failed == 0 { 0 } else { 1 },
+            .Err(e) => report(e)
+        }
+    }
+    if sub == "install" {
+        var o = buildOptions(m);
+        o.release = not m.hasFlag("debug");
+        return finish(installCommand(m.value(of: "package"), o, force: m.hasFlag("force")))
+    }
+    if sub == "init" { return finish(initCommand(initOptions(m))) }
+    if sub == "new" { return finish(newCommand(m.value(of: "name") ?? "", initOptions(m))) }
+    if sub == "add" {
+        var o = AddOptions();
+        o.dev = m.hasFlag("dev");
+        o.store = m.value(of: "store");
+        o.offline = m.hasFlag("offline");
+        return finish(addCommand(m.allPositionals(of: "packages"), options: o))
+    }
+    if sub == "remove" { return finish(removeCommand(m.allPositionals(of: "packages"), dev: m.hasFlag("dev"), offline: m.hasFlag("offline"))) }
+    if sub == "update" { return finish(updateCommand(m.allPositionals(of: "packages"))) }
+    if sub == "tree" { return finish(treeCommand(m.hasFlag("dev"))) }
+    if sub == "outdated" { return finish(outdatedCommand()) }
+    if sub == "publish" {
+        var o = PublishOptions();
+        o.store = m.value(of: "store");
+        o.dryRun = m.hasFlag("dry-run");
+        o.yes = m.hasFlag("yes");
+        let project = match singleProject() { .Ok(p) => p, .Err(e) => return report(e) };
+        return match publish(project, options: o) {
+            .Ok(true) => 0,
+            .Ok(false) => { error("publish cancelled"); 1 },
+            .Err(e) => report(e)
+        }
+    }
+    if sub == "search" { return finish(searchCommand(m.value(of: "query") ?? "", store: m.value(of: "store"))) }
+    if sub == "info" { return finish(infoCommand(m.value(of: "package") ?? "", store: m.value(of: "store"))) }
+    if sub == "store" { return storeDispatch(m) }
+    if sub == "cache" {
+        if m.subcommand == .Some("clean") { return finish(cacheCleanCommand()) }
+        return finish(cacheInfoCommand())
+    }
+    if sub == "doc" { return finish(docCommand(m.hasFlag("open"))) }
+    if sub == "browse" { return finish(browseCommand()) }
+    if sub == "completions" {
+        let shell = m.value(of: "shell") ?? "";
+        match cli.completionScript(for: shell) {
+            some script => { print(script); return 0 },
+            null => { error("unknown shell '\(shell)' (bash, zsh or fish)"); return 2 }
+        }
+    }
+    error("unknown command '\(sub)'");
+    2
 }
 
-/// True if `arr` contains a string equal to `value`.
-func containsString(arr arr: Array[String], value value: String) -> Bool {
-    for element in arr {
-        if element == value {
-            return true
-        }
-    }
-    false
+func storeDispatch(m: ArgumentMatches) -> Int64 {
+    guard let some sub = m.subcommand else { return finish(storeListCommand()) }
+    let s = if m.submatches.isEmpty { ArgumentMatches() } else { m.submatches(0).clone() };
+    if sub == "list" { return finish(storeListCommand()) }
+    if sub == "add" { return finish(storeAddCommand(s.value(of: "name") ?? "", s.value(of: "location") ?? "", tokenEnv: s.value(of: "token-env"))) }
+    if sub == "remove" { return finish(storeRemoveCommand(s.value(of: "name") ?? "")) }
+    error("unknown store command '\(sub)'");
+    2
 }
 
-/// Splits a string on whitespace into individual tokens.
-func splitWhitespace(s: String) -> Array[String] {
-    var result = [];
-    var start: Int64 = -1;
-    var i: Int64 = 0;
-    let len = s.bytes.count;
-
-    while i < len {
-        let b = unsafe s.bytes(unchecked: i);
-        let isSpace = b == 32 or b == 9 or b == 10 or b == 13;
-        if isSpace {
-            if start >= 0 {
-                result.append(s.asSlice().subslice(from: start, to: i).toOwned());
-                start = -1
-            }
-        } else {
-            if start < 0 {
-                start = i
-            }
-        }
-        i = i + 1
-    }
-
-    if start >= 0 {
-        result.append(s.asSlice().subslice(from: start, to: len).toOwned())
-    }
-
-    result
+func buildOptions(m: ArgumentMatches) -> BuildOptions {
+    var o = BuildOptions();
+    o.release = m.hasFlag("release");
+    o.bin = m.value(of: "bin");
+    o.offline = m.hasFlag("offline");
+    o.workspace = m.hasFlag("workspace");
+    o
 }
 
-/// Quotes a shell argument if it contains spaces.
-func quoteArg(s: String) -> String {
-    for element in s.bytes {
-        if element == 32 {
-            var q = String(); q.append("\""); q.append(s); q.append("\"");
-            return q
-        }
-    }
-    s
+func initOptions(m: ArgumentMatches) -> InitOptions {
+    var o = InitOptions();
+    o.lib = m.hasFlag("lib");
+    o.yes = m.hasFlag("yes");
+    o
 }
 
-/// Checks if a dependency name looks like a registry dep (contains a slash).
-func isRegistryDep(name name: String) -> Bool {
-    isRegistryName(name: name)
+/// 0 on success; otherwise reports the error and returns 1.
+func finish(result: () throws FlockError) -> Int64 {
+    match result {
+        .Ok(_) => 0,
+        .Err(e) => report(e)
+    }
 }
 
-/// Extracts the last component of a path.
-func lastPathComponent(path: String) -> String {
-    let len = path.bytes.count;
-    // Skip trailing slash
-    var end = len;
-    if end > 0 and unsafe path.bytes(unchecked: end - 1) == 47 {
-        end = end - 1
-    }
-
-    // Find last slash
-    var i = end - 1;
-    while i >= 0 {
-        if unsafe path.bytes(unchecked: i) == 47 { // '/'
-            return path.asSlice().subslice(from: i + 1, to: end).toOwned()
-        }
-        i = i - 1
-    }
-
-    path.asSlice().subslice(from: 0, to: end).toOwned()
+/// Prints an error with a hint where one helps, and returns 1.
+func report(e: FlockError) -> Int64 {
+    error(e.description());
+    match e {
+        .ManifestNotFound(_) => help("run `flock init` to make one, or `flock new <name>` for a new directory"),
+        .DependencyNotFound(_) => help("`flock search <name>` lists what the stores have"),
+        .IncompatibleCompiler(_) => help("`jessup update` gets the newest compiler; `jessup install <version>` a specific one"),
+        .ChecksumMismatch(_) => help("the package changed after it was locked; if you trust the new copy, `flock update <name>` re-locks it"),
+        .CompilerFailed(_) => {},
+        _ => {}
+    };
+    1
 }
 
-/// Trims leading and trailing whitespace (spaces, tabs, newlines) from a string.
-func trimWhitespace(s: String) -> String {
-    let len = s.bytes.count;
-    var start: Int64 = 0;
-    while start < len {
-        let b = unsafe s.bytes(unchecked: start);
-        if b == 32 or b == 9 or b == 10 or b == 13 {
-            start = start + 1
-        } else {
-            break
-        }
-    }
-    var end = len;
-    while end > start {
-        let b = unsafe s.bytes(unchecked: end - 1);
-        if b == 32 or b == 9 or b == 10 or b == 13 {
-            end = end - 1
-        } else {
-            break
-        }
-    }
-    s.asSlice().subslice(from: start, to: end).toOwned()
+// ============================================================================
+// COMMAND LINE
+// ============================================================================
+
+func commandLine() -> Command {
+    let release = Argument(flag: "release", about: "Build optimized (-O 2)");
+    let bin = Argument("bin", about: "Only the named binary target", placeholder: "NAME");
+    let offline = Argument(flag: "offline", about: "Use only locked, cached packages; never touch the network");
+    let workspace = Argument(flag: "workspace", about: "Every package in the workspace");
+
+    var store = Command("store", about: "List, add and remove package stores");
+    store = store.subcommand(Command("list", about: "Show the configured stores"));
+    store = store.subcommand(Command("add", about: "Add a store: a registry URL or a directory")
+        .argument(Argument(positional: "name", about: "Store name").required())
+        .argument(Argument(positional: "location", about: "https://… registry URL, or a directory").required())
+        .argument(Argument("token-env", about: "Environment variable holding the publish token", placeholder: "VAR")));
+    store = store.subcommand(Command("remove", about: "Remove a store")
+        .argument(Argument(positional: "name", about: "Store name").required()));
+
+    var cmd = Command("flock", about: "Package manager for Kestrel", version: flockVersion);
+    cmd = cmd.subcommand(Command("build", about: "Build the package's binaries")
+        .argument(release).argument(bin).argument(offline).argument(workspace));
+    cmd = cmd.subcommand(Command("run", about: "Build and run a binary; arguments after -- go to it")
+        .argument(release).argument(bin).argument(offline)
+        .argument(Argument(positional: "args", about: "Arguments for the program").optional().multiple()));
+    cmd = cmd.subcommand(Command("check", about: "Type-check without building")
+        .argument(offline).argument(workspace));
+    cmd = cmd.subcommand(Command("test", about: "Build and run the tests in tests/")
+        .argument(Argument(positional: "filter", about: "Only tests whose name contains this").optional())
+        .argument(release).argument(offline).argument(workspace));
+    cmd = cmd.subcommand(Command("add", about: "Add dependencies to flock.toml")
+        .argument(Argument(positional: "packages", about: "org/pkg, org/pkg@^1.2, pkg, or a directory").optional().multiple())
+        .argument(Argument(flag: "dev", about: "Add to [dev-dependencies]"))
+        .argument(Argument("store", about: "Take the package from this store", placeholder: "NAME"))
+        .argument(offline));
+    cmd = cmd.subcommand(Command("remove", about: "Remove dependencies from flock.toml")
+        .argument(Argument(positional: "packages", about: "Dependency names").optional().multiple())
+        .argument(Argument(flag: "dev", about: "Only from [dev-dependencies]"))
+        .argument(offline));
+    cmd = cmd.subcommand(Command("update", about: "Move locked packages to the newest versions allowed")
+        .argument(Argument(positional: "packages", about: "Only these packages").optional().multiple()));
+    cmd = cmd.subcommand(Command("tree", about: "Show the dependency tree")
+        .argument(Argument(flag: "dev", about: "Include [dev-dependencies]")));
+    cmd = cmd.subcommand(Command("outdated", about: "Show dependencies with newer versions"));
+    cmd = cmd.subcommand(Command("search", about: "Search the stores for packages")
+        .argument(Argument(positional: "query", about: "Text in a package's name or description").required())
+        .argument(Argument("store", about: "Only this store", placeholder: "NAME")));
+    cmd = cmd.subcommand(Command("info", about: "Show a package's details")
+        .argument(Argument(positional: "package", about: "org/pkg").required())
+        .argument(Argument("store", about: "Only this store", placeholder: "NAME")));
+    cmd = cmd.subcommand(Command("browse", about: "Browse, search and add packages in a terminal UI"));
+    cmd = cmd.subcommand(Command("install", about: "Build binaries and install them into ~/.flock/bin")
+        .argument(Argument(positional: "package", about: "org/pkg[@version] or a directory; omit for this package").optional())
+        .argument(bin)
+        .argument(Argument(flag: "force", about: "Overwrite an installed binary"))
+        .argument(Argument(flag: "debug", about: "Build unoptimized"))
+        .argument(offline));
+    cmd = cmd.subcommand(Command("init", about: "Make a package in the current directory")
+        .argument(Argument(flag: "lib", about: "A library (src/lib.ks) instead of a binary"))
+        .argument(Argument(flag: "yes", short: "y", about: "Use the defaults without asking")));
+    cmd = cmd.subcommand(Command("new", about: "Make a package in a new directory")
+        .argument(Argument(positional: "name", about: "Directory and package name").required())
+        .argument(Argument(flag: "lib", about: "A library (src/lib.ks) instead of a binary"))
+        .argument(Argument(flag: "yes", short: "y", about: "Use the defaults without asking")));
+    cmd = cmd.subcommand(Command("publish", about: "Publish the package to a store")
+        .argument(Argument("store", about: "Store to publish to (default: default)", placeholder: "NAME"))
+        .argument(Argument(flag: "dry-run", about: "List what would be published, upload nothing"))
+        .argument(Argument(flag: "yes", short: "y", about: "Don't ask for confirmation")));
+    cmd = cmd.subcommand(store);
+    cmd = cmd.subcommand(Command("cache", about: "Show the package cache")
+        .subcommand(Command("clean", about: "Delete every cached package")));
+    cmd = cmd.subcommand(Command("doc", about: "Generate documentation with kestrel-doc")
+        .argument(Argument(flag: "open", about: "Open it afterwards")));
+    cmd = cmd.subcommand(Command("completions", about: "Print a shell completion script")
+        .argument(Argument(positional: "shell", about: "bash, zsh or fish").required()));
+    cmd
 }

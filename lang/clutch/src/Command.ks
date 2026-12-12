@@ -350,6 +350,13 @@ public struct Command: Cloneable {
         if containsHelp(tokens) {
             throw ParseError.Message(self.helpText())
         }
+        // `--version` or `-V` first, on a command with a version, prints
+        // "name version" the same way.
+        if let .Some(v) = self._version {
+            if tokens.first == .Some("--version") or tokens.first == .Some("-V") {
+                throw ParseError.Message("\(self.name) \(v)")
+            }
+        }
 
         parseCommand(
             arguments: self.arguments,

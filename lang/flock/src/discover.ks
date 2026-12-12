@@ -128,3 +128,52 @@ public func discoverSources(rootDir rootDir: String) -> Array[String] throws Flo
     }
     .Ok(result)
 }
+
+// ============================================================================
+// TEST DISCOVERY
+// ============================================================================
+
+/// A package's tests: `tests/*.ks` files with an `@main` are test programs;
+/// the other `.ks` files there are helpers compiled into every one of them.
+public struct TestFiles: Cloneable {
+    public var entries: Array[BinTarget]
+    public var helpers: Array[String]
+
+    public init(entries entries: Array[BinTarget], helpers helpers: Array[String]) {
+        self.entries = entries;
+        self.helpers = helpers;
+    }
+
+    public func clone() -> TestFiles {
+        TestFiles(entries: self.entries.clone(), helpers: self.helpers.clone())
+    }
+}
+
+/// Finds the test programs and helpers directly under `<rootDir>/tests`.
+public func discoverTests(rootDir rootDir: String) -> TestFiles throws FlockError {
+    var entries = Array[BinTarget]();
+    var helpers = Array[String]();
+    let testsDir = joinPath(base: rootDir, rel: "tests");
+    if not Path(testsDir).isDirectory() { return .Ok(TestFiles(entries: entries, helpers: helpers)) }
+    let files = match Finder(in: Path(testsDir)).matching("*.ks").maximumDepth(1).files() {
+        .Ok(f) => f,
+        .Err(e) => throw FlockError.IoError("\(e)")
+    };
+    for file in files {
+        let text = File.readText(file) ?? "";
+        if hasMainAttribute(text) {
+            entries.append(BinTarget(name: file.stem ?? "test", entry: file.string));
+        } else {
+            helpers.append(file.string);
+        }
+    }
+    .Ok(TestFiles(entries: entries, helpers: helpers))
+}
+
+/// True if a line of `text` starts with `@main` (ignoring indentation).
+func hasMainAttribute(text: String) -> Bool {
+    for line in text.lines {
+        if line.trimmed().starts(with: "@main") { return true }
+    }
+    false
+}

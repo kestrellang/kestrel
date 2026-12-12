@@ -1,5 +1,5 @@
 // File-system helpers over std.files, replacing `mkdir -p`, `rm -rf`,
-// `rm -f`, `ln -s`, `chmod +x` and `mv` shell-outs.
+// `rm -f`, `ln -s` and `chmod +x` shell-outs.
 
 module jessup.files
 
@@ -48,30 +48,7 @@ public func replaceLink(at link: String, to target: String) -> () throws JessupE
     }
 }
 
-/// Moves the file `source` to `destination`, replacing it (`mv`). Falls
-/// back to copy-and-remove when they're on different file systems, which
-/// `rename` can't cross.
-public func moveFile(source: String, to destination: String) -> () throws JessupError {
-    match File.rename(Path(source), to: Path(destination)) {
-        .Ok(_) => return .Ok(()),
-        .Err(_) => {}
-    }
-    match copyWithPermissions(Path(source), Path(destination)) {
-        .Ok(_) => {
-            removeFile(source);
-            .Ok(())
-        },
-        .Err(e) => throw JessupError.IoError("cannot move \(source) to \(destination): \(e)")
-    }
-}
-
 func addExecuteBits(path: Path) -> Result[(), IoError] {
     let metadata = try Metadata.of(path);
     File.setPermissions(path, Permissions(metadata.permissions.mode | 73))   // 0o111
-}
-
-func copyWithPermissions(source: Path, destination: Path) -> Result[(), IoError] {
-    let _ = try File.copy(source, to: destination);
-    let metadata = try Metadata.of(source);
-    File.setPermissions(destination, metadata.permissions)
 }

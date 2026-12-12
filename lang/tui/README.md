@@ -105,6 +105,7 @@ See [`examples/browser.ks`](examples/browser.ks) for the whole program.
 | `Span`, `Line`, `Text`, `Alignment` | Styled text; string literals and interpolation with `Style` calls build them |
 | `Buffer`, `Cell` | The cell grid: `write(text:...)`, `write(line:area:row:)`, `setCell`, `setStyle`, `fill` |
 | `Block`, `BorderType` | Borders (plain, rounded, double, thick), title, padding |
+| `Clear` | Blanks an area, under a popup |
 | `Paragraph` | Text, word wrap, scrolling, alignment |
 | `ProgressBar`, `Spinner` | Eighth-cell bar with a label; time-based spinners (`dots`, `line`, `pulse`) |
 | `List`, `Table`, `ListState` | Selectable, scrolling rows; tables with column constraints and a header |

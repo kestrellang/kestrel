@@ -71,3 +71,10 @@ jobs:
         uses: ./.github/actions/build-toolchain
         with:
           profile: release
+
+      - name: flock and jessup end-to-end tests
+        shell: bash
+        run: |
+          bash lang/flock/tests/cli.sh
+          bash lang/flock/tests/publish_install.sh
+          bash lang/jessup/tests/cli.sh

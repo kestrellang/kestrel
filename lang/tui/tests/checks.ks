@@ -135,6 +135,10 @@ func checkWidgets() {
     var s = Frame(area: Rect(x: 0, y: 0, width: 5, height: 2));
     s.render(Paragraph("a\nb\nc").scrolled(by: 1), in: s.area);
     check("scroll", picture(s.buffer), "b    /c    ");
+    var popup = Frame(area: Rect(x: 0, y: 0, width: 5, height: 2));
+    popup.render(Paragraph("xxxxx\nxxxxx"), in: popup.area);
+    popup.render(Clear(), in: Rect(x: 1, y: 0, width: 3, height: 2));
+    check("clear", picture(popup.buffer), "x   x/x   x");
 
     var g = Frame(area: Rect(x: 0, y: 0, width: 10, height: 3));
     g.render(ProgressBar(ratio: 0.43), in: Rect(x: 0, y: 0, width: 10, height: 1));

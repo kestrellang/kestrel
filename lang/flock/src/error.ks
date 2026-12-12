@@ -16,6 +16,8 @@ public enum FlockError: Cloneable {
     case IoError(String)
     case RegistryError(String)
     case ChecksumMismatch(String)
+    /// A package needs a newer (or different) compiler than the one running.
+    case IncompatibleCompiler(String)
     case CacheError(String)
     /// The package defines no binary targets (no src/main.ks, src/bin/*.ks, or [[bin]]).
     case NoBinaryTargets(String)
@@ -43,6 +45,7 @@ public enum FlockError: Cloneable {
             .IoError(s) => .IoError(s.clone()),
             .RegistryError(s) => .RegistryError(s.clone()),
             .ChecksumMismatch(s) => .ChecksumMismatch(s.clone()),
+            .IncompatibleCompiler(s) => .IncompatibleCompiler(s.clone()),
             .CacheError(s) => .CacheError(s.clone()),
             .NoBinaryTargets(s) => .NoBinaryTargets(s.clone()),
             .NoLibraryTarget(s) => .NoLibraryTarget(s.clone()),
@@ -65,6 +68,7 @@ public enum FlockError: Cloneable {
             .IoError(msg) => "I/O error: \(msg)",
             .RegistryError(msg) => "registry error: \(msg)",
             .ChecksumMismatch(msg) => "checksum mismatch: \(msg)",
+            .IncompatibleCompiler(msg) => msg.clone(),
             .CacheError(msg) => "cache error: \(msg)",
             .NoBinaryTargets(pkg) => "package '\(pkg)' has no binary targets (add src/main.ks, src/bin/*.ks, or a [[bin]] entry)",
             .NoLibraryTarget(name) => "dependency '\(name)' has no library target — it only defines binaries, so it cannot be depended on",
