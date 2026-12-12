@@ -394,7 +394,10 @@ extend BitSet: ExpressibleByArrayLiteral {
     type Element = Int64
 
     public init(consuming _arrayLiteralPointer _arrayLiteralPointer: lang.ptr[Int64], consuming _arrayLiteralCount _arrayLiteralCount: lang.i64) {
-        self.init(arrayLiteral: LiteralSlice(pointer: _arrayLiteralPointer, count: _arrayLiteralCount))
+        // Release the literal's originals: the slice clones what it reads.
+        let elements = LiteralSlice(pointer: _arrayLiteralPointer, count: _arrayLiteralCount);
+        self.init(arrayLiteral: elements);
+        unsafe elements.dropElements()
     }
 
     /// Creates a bit set from a literal. Panics on a negative member.
