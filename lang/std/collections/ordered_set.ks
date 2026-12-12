@@ -476,7 +476,10 @@ extend OrderedSet[T, H]: ExpressibleByArrayLiteral where T: Hashable, H: Hasher,
     /// The compiler guarantees `_arrayLiteralPointer` covers exactly
     /// `_arrayLiteralCount` initialized elements of `T`.
     public init(consuming _arrayLiteralPointer _arrayLiteralPointer: lang.ptr[T], consuming _arrayLiteralCount _arrayLiteralCount: lang.i64) {
-        self.init(arrayLiteral: LiteralSlice(pointer: _arrayLiteralPointer, count: _arrayLiteralCount))
+        // Release the literal's originals: the slice clones what it reads.
+        let elements = LiteralSlice(pointer: _arrayLiteralPointer, count: _arrayLiteralCount);
+        self.init(arrayLiteral: elements);
+        unsafe elements.dropElements()
     }
 
     /// @name Array Literal
