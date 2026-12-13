@@ -7,7 +7,7 @@ import flock.source.(joinPath, flockHome)
 import flock.context.(Project, Location, locate, projectAt, projectsOf, currentDir, members)
 import flock.graph.(ResolveOptions)
 import flock.build.(BuildPlan, plan)
-import flock.compiler.(build, check)
+import flock.compiler.(build, check, compilerVersion)
 import flock.discover.(BinTarget, discoverTests)
 import flock.process.(runProgram)
 import flock.store.(StoreSet)
@@ -209,7 +209,11 @@ func runTest(path: String) -> (Bool, String) throws FlockError {
 public func installCommand(target: String?, options: BuildOptions, force force: Bool) -> () throws FlockError {
     let watch = Stopwatch.start();
     let project = try installProject(target, offline: options.offline);
-    let p = try plan(project, options: options.resolveOptions());
+    var resolution = options.resolveOptions();
+    if let some t = target {
+        resolution.installingRegistryPackage = isRegistryName(name: t) and not Path(t).isDirectory();
+    }
+    let p = try plan(project, options: resolution);
     if p.bins.isEmpty { throw FlockError.NoBinaryTargets(project.package.name.clone()) }
     let targets = match options.bin {
         some name => [try selectBin(p.bins, .Some(name.clone()), packageName: project.package.name.clone())],
@@ -263,7 +267,7 @@ func installProject(target: String?, offline offline: Bool) -> Project throws Fl
     guard let some version = chosen else {
         throw FlockError.DependencyNotFound("no version of \(name) matches \(req)")
     }
-    let fetched = try fetchPackage(store, name, version: version, expected: checksum, offline: offline);
+    let fetched = try fetchPackage(store, name, version: version, expected: checksum, offline: offline, direct: true, compiler: compilerVersion());
     var project = try projectAt(fetched.dir);
     // Keep the lock and build files out of the shared cache directory.
     project.lockDir = joinPath(base: flockHome(), rel: "install/\(name.replaced("/", with: "-"))");

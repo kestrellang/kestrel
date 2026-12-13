@@ -192,3 +192,25 @@ would land outside the package's cache directory.
   registry (`tests/fake_registry.py`) and a directory store.
 - `tests/publish_install.sh` publishes a package and builds a project
   against it, with no `tar` or `gzip` on `PATH`.
+
+## Download analytics
+
+When Flock downloads an archive from the official Kestrel registry it sends
+the Flock and compiler versions (major, minor, patch), the OS and architecture
+Flock was built for, whether the dependency is direct or transitive, and
+whether common CI environment variables indicate a CI run. The registry
+records country from Cloudflare, the package version and the UTC time.
+
+Flock generates a random seed at `~/.flock/analytics-seed` with owner-only
+permissions. Flock sends a hash of that seed, and the registry stores a
+second hash. This lets the registry link downloads made with the same Flock
+home across projects and over time. It does not use account or hardware IDs.
+A shared or copied home can count as one installation. A new CI runner may
+count as a new installation. The download table stores no IP address,
+username, project name or local path.
+
+Set `FLOCK_ANALYTICS=0` or `DO_NOT_TRACK=1` before running Flock to disable
+these extra fields, including country. Only the existing package version and
+timestamp are then recorded. Delete the seed file to reset the identifier
+for future downloads. Cached builds do not contact the registry for an
+archive. Flock sends no analytics header to custom stores or redirect targets.

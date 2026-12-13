@@ -21,7 +21,7 @@ import flock.publish.(PublishOptions, publish)
 import flock.cmd_build.(singleProject)
 import flock.browse.(browseCommand)
 
-let flockVersion: String = "0.3.0"
+import flock.analytics.(flockVersion)
 
 @main
 func main() -> Int64 {

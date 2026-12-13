@@ -81,6 +81,8 @@ public struct DepNode: Cloneable {
 public struct ResolveOptions: Cloneable {
     /// Include the root's `[dev-dependencies]` (for `flock test`).
     public var includeDev: Bool
+    /// The root itself was fetched by flock install org/pkg.
+    public var installingRegistryPackage: Bool
     /// Ignore the lock for every package (`flock update`).
     public var unlockAll: Bool
     /// Ignore the lock for these packages only (`flock update <pkg>`).
@@ -93,6 +95,7 @@ public struct ResolveOptions: Cloneable {
 
     public init() {
         self.includeDev = false;
+        self.installingRegistryPackage = false;
         self.unlockAll = false;
         self.unlock = [];
         self.offline = false;
@@ -102,6 +105,7 @@ public struct ResolveOptions: Cloneable {
     public func clone() -> ResolveOptions {
         var o = ResolveOptions();
         o.includeDev = self.includeDev;
+        o.installingRegistryPackage = self.installingRegistryPackage;
         o.unlockAll = self.unlockAll;
         o.unlock = self.unlock.clone();
         o.offline = self.offline;
@@ -208,7 +212,7 @@ public func resolve(root root: ResolvedPackage, stores stores: StoreSet, lock lo
                     }
                     let picked = try pick(dep, req, stores, lock, options, compiler);
                     let (store, version, expected) = picked;
-                    let fetched = try fetchPackage(store, dep.name, version: version, expected: expected, offline: options.offline);
+                    let fetched = try fetchPackage(store, dep.name, version: version, expected: expected, offline: options.offline, direct: isRoot and not options.installingRegistryPackage, compiler: compiler);
                     if fetched.downloaded {
                         status("Downloaded", "\(dep.name) \(version) (\(store.name))");
                         downloads = downloads + 1;

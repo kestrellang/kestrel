@@ -41,6 +41,7 @@ import http.content.(Bytes)
 import http.url.(percentEncode)
 import semver.(Version)
 import flock.error.(FlockError)
+import flock.analytics.(downloadAnalytics)
 import flock.source.(joinPath, flockHome)
 import flock.registry.(splitPackageName)
 
@@ -289,7 +290,7 @@ extend Store {
     }
 
     /// The archive bytes of `name@version`. The caller verifies them.
-    public func download(name: String, version version: Version) -> Array[UInt8] throws FlockError {
+    public func download(name: String, version version: Version, direct direct: Bool, compiler compiler: Version?) -> Array[UInt8] throws FlockError {
         let (org, pkg) = try splitName(name);
         match self.location {
             .Http(url) => {
@@ -301,7 +302,15 @@ extend Store {
                 let json = try jsonBody(meta, what: "\(name)@\(version)");
                 let archive = stringField(json, "archive_url") ?? "/api/v1/packages/\(org)/\(pkg)/\(version)/download";
                 let archiveUrl = if archive.starts(with: "http") { archive } else { "\(url)\(archive)" };
-                let response = try httpGet(self, archiveUrl);
+                // Never send the installation identifier to mirrors, arbitrary archive
+                // URLs or redirect targets. Retry redirects without the header.
+                let response = if url == defaultRegistryUrl and archiveUrl == "\(defaultRegistryUrl)/api/v1/packages/\(org)/\(pkg)/\(version)/download" {
+                    let client = Swoop().header("X-Flock-Analytics", downloadAnalytics(direct, compiler));
+                    let first = try request(self, client, archiveUrl);
+                    if first.status.isRedirect() { try httpGet(self, archiveUrl) } else { first }
+                } else {
+                    try httpGet(self, archiveUrl)
+                };
                 if not response.status.isSuccess() {
                     throw FlockError.RegistryError("downloading \(name)@\(version): status \(response.status.code)")
                 }
@@ -568,6 +577,10 @@ func splitName(name: String) -> (String, String) throws FlockError {
 /// GETs `url`, following redirects, with JSON accepted.
 func httpGet(store: Store, url: String) -> Response throws FlockError {
     let client = Swoop().followingRedirects(max: 5).header("Accept", "application/json");
+    request(store, client, url)
+}
+
+func request(store: Store, client: Swoop, url: String) -> Response throws FlockError {
     match client.fetch(url) {
         .Ok(r) => .Ok(r),
         .Err(e) => .Err(FlockError.RegistryError("cannot reach store \(store.name) (\(store.address)): \(e)"))

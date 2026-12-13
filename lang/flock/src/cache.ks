@@ -68,7 +68,7 @@ public struct FetchedPackage: Cloneable {
 /// `ChecksumMismatch` when the downloaded archive isn't the one expected.
 /// That means the store's copy changed after it was locked, or something
 /// between here and the store altered it.
-public func fetchPackage(store: Store, name: String, version version: Version, expected expected: String?, offline offline: Bool) -> FetchedPackage throws FlockError {
+public func fetchPackage(store: Store, name: String, version version: Version, expected expected: String?, offline offline: Bool, direct direct: Bool, compiler compiler: Version?) -> FetchedPackage throws FlockError {
     let dir = cachePath(name, version);
     let cached = cachedChecksum(dir);
     if let some have = cached {
@@ -85,7 +85,7 @@ public func fetchPackage(store: Store, name: String, version version: Version, e
         some w => w,
         null => try store.checksum(of: name, version: version)
     };
-    let archive = try store.download(name, version: version);
+    let archive = try store.download(name, version: version, direct: direct, compiler: compiler);
     let got = checksumOf(archive.asSlice());
     if got != want {
         throw FlockError.ChecksumMismatch("\(name)@\(version) from store \(store.name): expected \(want), got \(got)")
