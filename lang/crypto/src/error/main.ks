@@ -20,6 +20,20 @@ public enum CryptoError {
     /// A cost parameter is out of range: scrypt's N, r or p, or Argon2's
     /// memory or parallelism.
     case InvalidParameter
+
+    /// Encoded input is malformed: DER that isn't strictly canonical, a
+    /// PEM block with the wrong label or bad base64, or a key or
+    /// signature of the wrong length.
+    case InvalidEncoding
+
+    /// The encoded key names an algorithm or curve other than the one
+    /// the type implements.
+    case UnsupportedAlgorithm
+
+    /// The key is well-formed but not usable: a point that isn't on the
+    /// curve, an RSA modulus that is too small or even, or a key
+    /// agreement that produced the all-zero secret.
+    case InvalidKey
 }
 
 /// Conforms to `Error`, so it can be a `cause()` and print uniformly.
@@ -31,7 +45,10 @@ extend CryptoError: Error {
             .InvalidKeySize => "invalid key size",
             .InvalidLength => "invalid output length",
             .InvalidIterationCount => "invalid iteration count",
-            .InvalidParameter => "invalid cost parameter"
+            .InvalidParameter => "invalid cost parameter",
+            .InvalidEncoding => "invalid encoding",
+            .UnsupportedAlgorithm => "unsupported algorithm",
+            .InvalidKey => "invalid key"
         }
     }
 

@@ -1,9 +1,10 @@
 [package]
 name = "crypto"
 version = "0.1.0"
-description = "Hashes, HMAC, KDFs, password hashing and AEAD for Kestrel"
+description = "Hashes, HMAC, KDFs, password hashing, AEAD, signatures and key agreement for Kestrel"
 author = "jkpdino"
 license = "MIT"
 repository = "https://github.com/kestrellang/kestrel"
 
 [dependencies]
+bignum = { path = "../bignum" }

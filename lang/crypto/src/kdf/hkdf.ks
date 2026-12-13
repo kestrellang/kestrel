@@ -1,5 +1,6 @@
 module crypto.kdf
 
+import crypto.agreement.(SharedSecret)
 import crypto.digest.(Digest)
 import crypto.key.(SymmetricKey)
 import crypto.error.(CryptoError)
@@ -85,5 +86,25 @@ public struct HKDF[H] where H: Digest {
     ) -> SymmetricKey throws CryptoError {
         let prk = HKDF[H].extract(ikm, salt: salt);
         return HKDF[H].expand(prk, length: length, info: info);
+    }
+
+    /// Derives a key from a key-agreement result: extract-and-expand
+    /// with the shared secret as input key material. This is the normal
+    /// way to turn a `SharedSecret` into something a cipher can use.
+    /// Bind the key to its purpose with `info`, and derive one key per
+    /// direction or use. Throws `.InvalidLength` under the same rule as
+    /// `expand`.
+    ///
+    /// ```
+    /// let secret = try mine.sharedSecret(with: theirs);
+    /// let key = try HKDF[SHA256].deriveKey(from: secret, length: 32, info: "chat v1 a->b".asByteSlice());
+    /// ```
+    public static func deriveKey(
+        from secret: SharedSecret,
+        length length: Int64,
+        salt salt: &Slice[UInt8] = Array[UInt8](),
+        info info: &Slice[UInt8] = Array[UInt8]()
+    ) -> SymmetricKey throws CryptoError {
+        return HKDF[H].deriveKey(SymmetricKey(bytes: secret.unsafeRawBytes), length: length, salt: salt, info: info);
     }
 }

@@ -14,8 +14,8 @@ out="$(mktemp -d "${TMPDIR:-/tmp}/kestrel-crypto-tests.XXXXXX")"
 trap 'rm -rf "$out"' EXIT
 
 failed=0
-for test in core digests passwords; do
-    "$kestrel" build -O "$opt" "$here/$test.ks" $(find "$pkg/src" -name '*.ks') -o "$out/$test"
+for test in core digests passwords publickey aead modular rsa; do
+    "$kestrel" build -O "$opt" "$here/$test.ks" $(find "$pkg/src" "$pkg/../bignum/src" -name '*.ks') -o "$out/$test"
     "$out/$test" > "$out/$test.log"
     pass=$(grep -c '^PASS' "$out/$test.log" || true)
     fail=$(grep -c 'FAIL' "$out/$test.log" || true)

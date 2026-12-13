@@ -75,6 +75,12 @@ public func constantTimeEquals(a: Array[UInt8], b: Array[UInt8]) -> Bool {
     return diff == 0;
 }
 
+/// All ones when `bit` is 1 and zero when it is 0: the mask that
+/// constant-time code selects with instead of branching.
+func bitMask(bit: UInt64) -> UInt64 {
+    UInt64.zero.subtractWrapping(bit)
+}
+
 func encodeHex(bytes: Array[UInt8]) -> String {
     let digits = "0123456789abcdef".toBytes();
     var ascii: [UInt8] = [];
