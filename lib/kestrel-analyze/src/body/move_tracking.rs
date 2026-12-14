@@ -1916,7 +1916,8 @@ fn check_freeze(
 /// The carrier stays live to the end of its lexical extent, like a view
 /// closure under the freeze rule, unless it was moved away first. A binding
 /// whose own type is a reference (`let r = &x`) is skipped: that bare form is
-/// MIR's E498, which ends the borrow at the binding's last mention.
+/// MIR's E498, which ends the borrow at the binding's last mention. So is one
+/// whose type is `Static`, which cannot hold a reference at all.
 fn check_ref_carriers(
     mcx: &MoveCtx<'_>,
     state: &mut State,
@@ -1924,12 +1925,17 @@ fn check_ref_carriers(
     place: &PlaceKey,
     span: kestrel_span::Span,
 ) -> bool {
+    let cx = mcx.cx;
     let hit = state.carriers.iter().find_map(|(&carrier, places)| {
+        // A `Static` carrier (`let n = r.id`) holds no reference, whatever
+        // it was computed from.
+        let holds_no_ref = match cx.typed.local_types.get(&carrier) {
+            Some(ResolvedTy::Ref { .. }) => true,
+            Some(ty) => crate::staticness::resolved_ty_is_static(cx.query, ty, cx.entity, cx.root),
+            None => false,
+        };
         if carrier == place.root
-            || matches!(
-                mcx.cx.typed.local_types.get(&carrier),
-                Some(ResolvedTy::Ref { .. })
-            )
+            || holds_no_ref
             || state
                 .moves
                 .get(&PlaceKey::whole(carrier))

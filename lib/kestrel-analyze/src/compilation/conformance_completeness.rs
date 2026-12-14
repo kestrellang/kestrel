@@ -2232,10 +2232,16 @@ fn extension_clauses_entailed(
     .then(|| self_type_for_compare(cx, type_entity));
     // An equality clause on a concrete conformer (`extend Yieldable: Iterator
     // where Return = ()`) is decided by the conformer's actual binding, which
-    // param-to-param entailment cannot see: ask the entailment kernel.
+    // param-to-param entailment cannot see: ask the entailment kernel. Only
+    // for a non-generic conformer, since the kernel counts an undecided
+    // (param-dependent) clause as holding.
+    let ground_self = concrete_self.as_ref().filter(|_| {
+        cx.query
+            .get::<TypeParams>(type_entity)
+            .is_none_or(|tp| tp.0.is_empty())
+    });
     let concrete_equality_holds = || {
-        concrete_self
-            .as_ref()
+        ground_self
             .map(|self_ty| resolved_extension_bounds_hold(cx.query, extension, self_ty, cx.root))
     };
     ext_clauses.iter().all(|c| {
