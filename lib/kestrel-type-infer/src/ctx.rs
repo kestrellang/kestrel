@@ -1242,6 +1242,24 @@ impl<'a> InferCtx<'a> {
         }
     }
 
+    /// Set parameter `index`'s convention of the function type `tv` in place
+    /// (a named function value's declared `mutating` params). No-op unless
+    /// `tv` resolves to a function type with that parameter.
+    pub(crate) fn set_fn_param_convention(
+        &mut self,
+        tv: TyVar,
+        index: usize,
+        convention: kestrel_ast::ParamConvention,
+    ) {
+        let root = self.resolve(tv);
+        if let TySlot::Resolved(TyKind::Function { conventions, .. }) =
+            &mut self.types[root.0 as usize]
+            && let Some(c) = conventions.get_mut(index)
+        {
+            *c = convention;
+        }
+    }
+
     /// Mark parameter `index` of the function view `tv` borrowed, in place:
     /// a `(T) -> R` value filling a `some (&T) -> R` slot. Free at runtime,
     /// since a function value already takes every non-`mutating` argument

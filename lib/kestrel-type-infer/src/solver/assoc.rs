@@ -148,17 +148,6 @@ pub(crate) fn solve_associated(
         ctx.equal(result, bound, span);
         return SolveResult::Solved;
     }
-    // A closure literal's own type answers `Args` / `Result` from its
-    // signature directly: a borrowed or `mutating` parameter has no `lang`
-    // function-type extension to answer through.
-    if let TyKind::Closure { sig, .. } = &kind
-        && let Some((_, pins)) = super::lower::function_bound(ctx, sig)
-        && let Some(bound) = crate::existential::pinned_assoc(ctx, &pins, &key)
-    {
-        ctx.equal(result, bound, span);
-        return SolveResult::Solved;
-    }
-
     // A function value whose `Args` must lend an argument (`some (&T) -> R`)
     // where it takes that argument by value fills the slot as its borrowed
     // twin, `(&T) -> R`.
@@ -166,6 +155,22 @@ pub(crate) fn solve_associated(
         && borrow_view_params_for_args(ctx, resolved, &key, result)
     {
         return solve_associated(ctx, container, key, result, span);
+    }
+
+    // A function type, or a closure literal's own type, answers `Args` /
+    // `Result` from its signature directly: every function type conforms to
+    // its calling protocol built in, whatever its parameter conventions.
+    let sig = match &kind {
+        TyKind::Closure { sig, .. } => Some(sig.as_ref().clone()),
+        TyKind::Function { .. } => Some(kind.clone()),
+        _ => None,
+    };
+    if let Some(sig) = sig
+        && let Some((_, pins)) = super::lower::function_bound(ctx, &sig)
+        && let Some(bound) = crate::existential::pinned_assoc(ctx, &pins, &key)
+    {
+        ctx.equal(result, bound, span);
+        return SolveResult::Solved;
     }
 
     // A projection off a param bounded `where T: P[Args]` names the

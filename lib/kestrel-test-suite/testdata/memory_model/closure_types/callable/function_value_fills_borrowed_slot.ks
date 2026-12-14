@@ -4,7 +4,7 @@
 
 // A function value fills a `some (&T) -> R` slot, as a closure literal does:
 // a named function, a `let` view typed `(T) -> R`, and one typed `(&T) -> R`
-// all conform through std's borrowed-parameter `Callable` extensions. A
+// all conform through the built-in function-type conformance. A
 // `(T) -> R` value acts as `(&T) -> R` for that call only, so the same value
 // still fills a by-value slot (`forEach`) elsewhere.
 module Test

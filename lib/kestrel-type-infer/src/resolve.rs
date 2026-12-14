@@ -1146,42 +1146,31 @@ fn extract_protocol_type_args(
 }
 
 /// A function type's synthetic `lang` entity and its args (the params, then
-/// the result): `kind (P…) -> R` with every parameter at the default owned
-/// convention. `None` for any other function type (a `mutating` parameter,
-/// a C function), which has no extension target.
+/// the result): `kind (P…) -> R` of its kind and arity. Parameter
+/// conventions don't pick the entity: a function type conforms to its
+/// kind's calling protocol whatever they are, `solve_associated` answers
+/// `Args` from the real signature (`function_bound`), and MIR synthesizes
+/// the witness of a borrowed or `mutating` signature
+/// (`lower_function_value_witnesses`). `None` for a C function type.
 pub(crate) fn function_structural_view(
     ctx: &QueryContext<'_>,
     root: Entity,
     ty: &TyKind,
 ) -> Option<(Entity, Vec<TyVar>)> {
     let TyKind::Function {
-        kind,
-        params,
-        conventions,
-        ret,
+        kind, params, ret, ..
     } = ty
     else {
         return None;
     };
-    let lang_ty = kestrel_ast_builder::LangType::function(*kind, conventions)?;
+    let lang_ty = kestrel_ast_builder::LangType::Function {
+        kind: *kind,
+        arity: params.len(),
+    };
     let entity = kestrel_name_res::extensions::resolve_lang_type(ctx, root, lang_ty)?;
     let mut args = params.clone();
     args.push(*ret);
     Some((entity, args))
-}
-
-/// The function type a closure literal's own type conforms as: its
-/// signature read all by value. Parameter conventions don't change which
-/// calling protocol it conforms to (its synthesized witnesses take `&` /
-/// `&mutating` `Args` elements, and `solve_associated` answers `Args` from
-/// the real signature), but a function type with a borrowed or `mutating`
-/// parameter has no std extension to conform through.
-pub(crate) fn closure_conformance_sig(sig: &TyKind) -> TyKind {
-    let mut sig = sig.clone();
-    if let TyKind::Function { conventions, .. } = &mut sig {
-        conventions.fill(kestrel_ast::ParamConvention::Consuming);
-    }
-    sig
 }
 
 /// Reverse of [`WorldResolver::structural_view`]: the structural type a
@@ -1203,16 +1192,14 @@ pub(crate) fn structural_ty_kind(
     if let Some(arity) = lang_tuple_arity(ctx, entity) {
         return (args.len() == arity).then(|| TyKind::Tuple(args.to_vec()));
     }
-    if let Some((kind, conventions)) = kestrel_name_res::extensions::lang_function_type(ctx, entity)
-    {
-        let arity = conventions.len();
+    if let Some((kind, arity)) = kestrel_name_res::extensions::lang_function_type(ctx, entity) {
         if args.len() != arity + 1 {
             return None;
         }
         return Some(TyKind::Function {
             kind,
             params: args[..arity].to_vec(),
-            conventions,
+            conventions: vec![kestrel_ast::ParamConvention::Consuming; arity],
             ret: args[arity],
         });
     }
@@ -1245,7 +1232,7 @@ impl WorldResolver<'_> {
             // A closure literal's type extends like the function type it is
             // called as (its calling-protocol conformance and `Args`).
             TyKind::Closure { sig, .. } => {
-                return self.structural_view(&closure_conformance_sig(sig));
+                return self.structural_view(sig);
             },
             _ => return None,
         };

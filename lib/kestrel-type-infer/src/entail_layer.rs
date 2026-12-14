@@ -57,13 +57,9 @@ impl<'q, 'c> FrontEndLayer<'q, 'c> {
         // A function type with an extension target is its synthetic `lang`
         // entity (see `function_lang_entity`).
         if let HirTy::Function {
-            kind,
-            params,
-            param_conventions,
-            ret,
-            ..
+            kind, params, ret, ..
         } = ty
-            && let Some(entity) = self.function_lang_entity(*kind, param_conventions)
+            && let Some(entity) = self.function_lang_entity(*kind, params.len())
         {
             return ETy::Nominal {
                 entity,
@@ -113,16 +109,16 @@ impl<'q, 'c> FrontEndLayer<'q, 'c> {
         let span = Span::synthetic(0);
         // The synthetic function entity stands for the function type.
         if let ETy::Nominal { entity, args } = ty
-            && let Some((kind, conventions)) =
+            && let Some((kind, arity)) =
                 kestrel_name_res::extensions::lang_function_type(self.ctx, *entity)
-            && args.len() == conventions.len() + 1
+            && args.len() == arity + 1
         {
             let mut hir: Vec<HirTy> = args.iter().map(|a| self.ety_to_hir(a)).collect();
             let ret = hir.pop().unwrap_or(HirTy::Error(span.clone()));
             return HirTy::Function {
                 kind,
                 params: hir,
-                param_conventions: conventions,
+                param_conventions: vec![kestrel_ast::ParamConvention::Consuming; arity],
                 ret: Box::new(ret),
                 span,
             };
@@ -264,14 +260,10 @@ impl<'q, 'c> FrontEndLayer<'q, 'c> {
         }
     }
 
-    /// The synthetic `lang` entity of a `kind (P…) -> R` function type, when
-    /// no parameter is `mutating`.
-    fn function_lang_entity(
-        &self,
-        kind: kestrel_ast::FnTypeKind,
-        conventions: &[kestrel_ast::ParamConvention],
-    ) -> Option<Entity> {
-        let ty = kestrel_ast_builder::LangType::function(kind, conventions)?;
+    /// The synthetic `lang` entity of a `kind (P…) -> R` function type, whatever
+    /// its parameter conventions (see `resolve::function_structural_view`).
+    fn function_lang_entity(&self, kind: kestrel_ast::FnTypeKind, arity: usize) -> Option<Entity> {
+        let ty = kestrel_ast_builder::LangType::Function { kind, arity };
         kestrel_name_res::extensions::resolve_lang_type(self.ctx, self.root, ty)
     }
 

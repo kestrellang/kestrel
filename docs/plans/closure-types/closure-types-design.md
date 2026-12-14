@@ -103,9 +103,14 @@ extend (P0) -> R: Callable {
 }
 ```
 
-A function type with a `mutating` parameter has no extension target yet, so
-it does not conform; a closure literal for such a bound will get its own
-conformance with per-literal types (PR 3).
+A function type with a borrowed or `mutating` parameter
+(`(&P0, mutating P1) -> R`) has no extension target, so its conformance is
+built in: type inference answers `Args` / `Result` from the signature
+(`function_bound`, as for a closure literal's own type), and MIR lowering
+synthesizes one generic call witness per (kind, conventions) shape the
+module mentions (`kestrel-mir-lower/src/function_witness.rs`). Mono matches
+a function-type witness only against the same conventions, so the
+all-by-value std blocks never answer for a borrowed signature.
 
 The spelled-out protocol form stays legal, so code that needs the protocol by
 name (an explicit conformance, a `where` clause with other bounds) can use it.

@@ -1,6 +1,7 @@
 pub(crate) mod body;
 mod context;
 mod existential;
+mod function_witness;
 mod items;
 mod ref_sources;
 pub mod ty;
@@ -24,6 +25,8 @@ pub fn lower_module(world: &World, root: Entity) -> MirModule {
     items::witness_lower::lower_witnesses(&mut ctx);
     // `any P: P` for every existential box the module mentions.
     existential::lower_self_conformance_witnesses(&mut ctx);
+    // `(&A, mutating B) -> R: Callable`, which std's extensions can't spell.
+    function_witness::lower_function_value_witnesses(&mut ctx);
 
     // Phase 3: static init thunks + master init + inject into main
     items::static_lower::synthesize_static_inits(&mut ctx);

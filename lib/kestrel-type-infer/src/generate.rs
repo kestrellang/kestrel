@@ -3652,7 +3652,9 @@ fn instantiate_entity_inner(
                 let ret_hir = qctx.query(LowerCallableReturnType { entity, root });
                 let ret_tv = lower_return_ty_with_opaque(ctx, &ret_hir, entity, &subs);
 
-                ctx.function(param_tvs, ret_tv)
+                let fn_tv = ctx.function(param_tvs, ret_tv);
+                mark_declared_mutating_params(ctx, fn_tv, entity);
+                fn_tv
             } else {
                 // Callable without params (shouldn't happen for functions)
                 ctx.named(entity, fresh_type_args)
@@ -4893,5 +4895,25 @@ fn stmt_span(hir: &HirBody, id: HirStmtId) -> Span {
         HirStmt::Let { span, .. } | HirStmt::Expr { span, .. } | HirStmt::Deinit { span, .. } => {
             span.clone()
         },
+    }
+}
+
+/// A named function's value takes its `mutating` parameters by `MutBorrow`,
+/// as declared: the value's `Args` (`some (mutating T) -> R`) and the
+/// convention checks against an expected function type read them from its
+/// type. Every other parameter keeps the bare value's `Consuming` default.
+fn mark_declared_mutating_params(ctx: &mut InferCtx<'_>, fn_tv: TyVar, entity: Entity) {
+    let Some(callable) = ctx.query_ctx.get::<kestrel_ast_builder::Callable>(entity) else {
+        return;
+    };
+    let mutating: Vec<usize> = callable
+        .params
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.is_mut && !p.is_consuming)
+        .map(|(i, _)| i)
+        .collect();
+    for index in mutating {
+        ctx.set_fn_param_convention(fn_tv, index, kestrel_ast::ParamConvention::MutBorrow);
     }
 }

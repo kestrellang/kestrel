@@ -43,17 +43,7 @@ pub(crate) struct ConcreteClosure {
 impl ConcreteClosure {
     /// The calling protocol and its call requirement for this tier.
     fn requirement_tags(&self) -> (Builtin, Builtin) {
-        match self.tier {
-            FnTypeKind::Mutating => (
-                Builtin::MutatingCallableProtocol,
-                Builtin::MutatingCallableCallMethod,
-            ),
-            FnTypeKind::Consuming => (
-                Builtin::ConsumingCallableProtocol,
-                Builtin::ConsumingCallableCallMethod,
-            ),
-            _ => (Builtin::CallableProtocol, Builtin::CallableCallMethod),
-        }
+        call_requirement_tags(self.tier)
     }
 }
 
@@ -75,10 +65,7 @@ impl OssaBodyCtx<'_, '_> {
     }
 
     fn builtin_entity(&self, builtin: Builtin) -> Option<Entity> {
-        self.ctx.query.query(kestrel_name_res::ResolveBuiltin {
-            builtin,
-            root: self.ctx.root,
-        })
+        builtin_entity(self.ctx, builtin)
     }
 
     /// The conventions of the tier's call requirement: `[self, args]`. The
@@ -175,11 +162,8 @@ impl OssaBodyCtx<'_, '_> {
         }
     }
 
-    /// Register the closure type's conformance: one witness for its tier's
-    /// protocol, binding the call requirement to `func`, every other member
-    /// to its protocol-extension default, and `Args` / `Result` to the
-    /// signature. Inherited protocols are reached through this witness (the
-    /// mono selector's descendant pass), as for any refining conformance.
+    /// Register the closure type's conformance: its tier's call witness
+    /// (see [`register_call_witness`]), bound to `func`.
     pub(crate) fn register_closure_witness(
         &mut self,
         closure: &ConcreteClosure,
@@ -189,80 +173,17 @@ impl OssaBodyCtx<'_, '_> {
         args_tuple: TyId,
         ret: TyId,
     ) {
-        let (protocol_tag, method_tag) = closure.requirement_tags();
-        let (Some(protocol), Some(method)) = (
-            self.builtin_entity(protocol_tag),
-            self.builtin_entity(method_tag),
-        ) else {
-            return;
-        };
-        let members = self.ctx.query.query(kestrel_name_res::ProtocolMembers {
-            protocol,
-            root: self.ctx.root,
-        });
-        // One witness per protocol the tier refines too (`Callable` ⇒
-        // `MutatingCallable` ⇒ `ConsumingCallable`), as for any conformer:
-        // a table or projection keyed on a parent protocol (`Args` is
-        // declared on `ConsumingCallable`) finds its own witness.
-        let mut protocols = vec![protocol];
-        protocols.extend(
-            self.ctx
-                .query
-                .query(kestrel_name_res::ConformingProtocols {
-                    entity: protocol,
-                    root: self.ctx.root,
-                })
-                .iter()
-                .copied(),
+        register_call_witness(
+            self.ctx,
+            closure.requirement_tags(),
+            CallWitness {
+                implementing: env_named,
+                func,
+                func_type_args,
+                args_tuple,
+                ret,
+            },
         );
-        for owner in protocols {
-            self.ctx.register_name(owner);
-            let mut witness = WitnessDef::new(owner, env_named);
-            for (tag, ty) in [
-                (Builtin::CallableArgs, args_tuple),
-                (Builtin::CallableResult, ret),
-            ] {
-                if let Some(assoc) = self.builtin_entity(tag)
-                    && self.ctx.world.parent_of(assoc) == Some(owner)
-                {
-                    witness.add_type_binding(assoc, ty);
-                }
-            }
-            for member in members
-                .iter()
-                .filter(|m| m.extension.is_none() && m.declaring_protocol == owner)
-            {
-                let key = self.ctx.witness_method_key(member.entity);
-                if member.entity == method {
-                    witness.add_method(WitnessMethodBinding::new(
-                        key,
-                        func,
-                        func_type_args.clone(),
-                    ));
-                    continue;
-                }
-                // A weaker call binds to its protocol-extension default.
-                let Some(name) =
-                    kestrel_name_res::helpers::member_lookup_name(&self.ctx.query, member.entity)
-                else {
-                    continue;
-                };
-                let default = members
-                    .named(name)
-                    .find(|m| m.extension.is_some())
-                    .map(|m| m.entity);
-                if let Some(default) = default {
-                    self.ctx.register_name(default);
-                    witness.add_method(WitnessMethodBinding::new(key, default, Vec::new()));
-                }
-            }
-            kestrel_debug::ktrace!(
-                "closure-type",
-                "witness of {owner:?} for closure {func:?}: {} methods",
-                witness.methods.len()
-            );
-            self.ctx.module.add_witness(witness);
-        }
     }
 
     /// `MirTy` of a closure parameter list's `Args` tuple.
@@ -320,6 +241,127 @@ impl OssaBodyCtx<'_, '_> {
             ParamConvention::MutBorrow => self.ctx.module.ty_arena.ref_ty(ty, true),
             ParamConvention::Consuming => ty,
         }
+    }
+}
+
+/// The calling protocol a `tier` value conforms to, and its call requirement.
+pub(crate) fn call_requirement_tags(tier: FnTypeKind) -> (Builtin, Builtin) {
+    match tier {
+        FnTypeKind::Mutating => (
+            Builtin::MutatingCallableProtocol,
+            Builtin::MutatingCallableCallMethod,
+        ),
+        FnTypeKind::Consuming => (
+            Builtin::ConsumingCallableProtocol,
+            Builtin::ConsumingCallableCallMethod,
+        ),
+        _ => (Builtin::CallableProtocol, Builtin::CallableCallMethod),
+    }
+}
+
+/// What one calling-protocol witness binds: the conforming type, the
+/// function satisfying the call requirement (with its type args in the
+/// witness's vocabulary), and the `Args` / `Result` it answers.
+pub(crate) struct CallWitness {
+    pub implementing: TyId,
+    pub func: Entity,
+    pub func_type_args: Vec<TyId>,
+    pub args_tuple: TyId,
+    pub ret: TyId,
+}
+
+pub(crate) fn builtin_entity(ctx: &crate::LowerCtx, builtin: Builtin) -> Option<Entity> {
+    ctx.query.query(kestrel_name_res::ResolveBuiltin {
+        builtin,
+        root: ctx.root,
+    })
+}
+
+/// Register a calling-protocol conformance: one witness for the protocol
+/// in `tags` (with its call requirement), binding that requirement to
+/// `w.func`, every other member to its protocol-extension default, and
+/// `Args` / `Result` to the signature. Inherited protocols are reached
+/// through this witness (the mono selector's descendant pass), as for any
+/// refining conformance. Shared by closure literals' own types and the
+/// built-in conformance of function types (`function_witness`).
+pub(crate) fn register_call_witness(
+    ctx: &mut crate::LowerCtx,
+    tags: (Builtin, Builtin),
+    w: CallWitness,
+) {
+    let (protocol_tag, method_tag) = tags;
+    let (Some(protocol), Some(method)) = (
+        builtin_entity(ctx, protocol_tag),
+        builtin_entity(ctx, method_tag),
+    ) else {
+        return;
+    };
+    let members = ctx.query.query(kestrel_name_res::ProtocolMembers {
+        protocol,
+        root: ctx.root,
+    });
+    // One witness per protocol the tier refines too (`Callable` ⇒
+    // `MutatingCallable` ⇒ `ConsumingCallable`), as for any conformer:
+    // a table or projection keyed on a parent protocol (`Args` is
+    // declared on `ConsumingCallable`) finds its own witness.
+    let mut protocols = vec![protocol];
+    protocols.extend(
+        ctx.query
+            .query(kestrel_name_res::ConformingProtocols {
+                entity: protocol,
+                root: ctx.root,
+            })
+            .iter()
+            .copied(),
+    );
+    for owner in protocols {
+        ctx.register_name(owner);
+        let mut witness = WitnessDef::new(owner, w.implementing);
+        for (tag, ty) in [
+            (Builtin::CallableArgs, w.args_tuple),
+            (Builtin::CallableResult, w.ret),
+        ] {
+            if let Some(assoc) = builtin_entity(ctx, tag)
+                && ctx.world.parent_of(assoc) == Some(owner)
+            {
+                witness.add_type_binding(assoc, ty);
+            }
+        }
+        for member in members
+            .iter()
+            .filter(|m| m.extension.is_none() && m.declaring_protocol == owner)
+        {
+            let key = ctx.witness_method_key(member.entity);
+            if member.entity == method {
+                witness.add_method(WitnessMethodBinding::new(
+                    key,
+                    w.func,
+                    w.func_type_args.clone(),
+                ));
+                continue;
+            }
+            // A weaker call binds to its protocol-extension default.
+            let Some(name) =
+                kestrel_name_res::helpers::member_lookup_name(&ctx.query, member.entity)
+            else {
+                continue;
+            };
+            let default = members
+                .named(name)
+                .find(|m| m.extension.is_some())
+                .map(|m| m.entity);
+            if let Some(default) = default {
+                ctx.register_name(default);
+                witness.add_method(WitnessMethodBinding::new(key, default, Vec::new()));
+            }
+        }
+        kestrel_debug::ktrace!(
+            "closure-type",
+            "witness of {owner:?} for {:?}: {} methods",
+            w.func,
+            witness.methods.len()
+        );
+        ctx.module.add_witness(witness);
     }
 }
 
