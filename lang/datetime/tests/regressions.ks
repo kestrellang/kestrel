@@ -4,7 +4,7 @@ module datetime_regressions
 // with `lang/datetime/tests/run.sh`; exits non-zero if any check fails.
 
 import datetime.(Date, Time, DateTime, ZonedDateTime, Instant, Period, TimeZone, Format, FakeClock, Weekday, TimeUnit)
-import std.system.(exit)
+import std.system.(Process)
 
 struct Checker {
     var failures: Int64
@@ -379,5 +379,5 @@ func main() {
     beforeFirstTransition(c);
     zoneNameSafety(c);
     println("\(c.total - c.failures)/\(c.total) passed");
-    if c.failures > 0 { exit(1); }
+    if c.failures > 0 { Process.exit(1); }
 }

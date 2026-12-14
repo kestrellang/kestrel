@@ -31,7 +31,7 @@ func main() -> lang.i64 {
     if unsafe values(unchecked: 0) != 10 { return 2 }
     if unsafe values(unchecked: 1) != 30 { return 3 }
 
-    var single = std.iter.once(Resource(value: 99));
+    var single = std.iter.OnceIterator(Resource(value: 99));
     match single.next() {
         .Some(value) => if value.value != 99 { return 4 },
         .None => return 5

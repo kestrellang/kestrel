@@ -10,7 +10,6 @@ import std.collections.(Array, Slice)
 import std.iter.(Iterable)
 import std.ffi.(memmem)
 import std.text.(Formattable, Formatter, FormatOptions, Char, decodeUtf8, String, StringBuilder, StringSlice, BytesView, CharsView, GraphemesView, LinesView, AsciiView, WordsView, ByteIndex, CharIndex, GraphemeIndex, LineIndex, SplitView, SplitWhereView, _bytesEqual)
-import std.text.unicode as unicode
 
 // ============================================================================
 // READ-ONLY TEXT METHODS
@@ -594,10 +593,10 @@ extend StringSlice {
             if byte > 127 {
                 var result = String();
                 for c in self.chars.iter() {
-                    if unicode.hasLowercaseExpansion(c) {
-                        result.append(unicode.lowercaseExpansion(c))
+                    if c.hasLowercaseExpansion() {
+                        result.append(c.lowercaseExpansion())
                     } else {
-                        result.append(char: unicode.toLowercase(c))
+                        result.append(char: c.lowercased())
                     }
                 }
                 return result
@@ -648,10 +647,10 @@ extend StringSlice {
             if byte > 127 {
                 var result = String();
                 for c in self.chars.iter() {
-                    if unicode.hasUppercaseExpansion(c) {
-                        result.append(unicode.uppercaseExpansion(c))
+                    if c.hasUppercaseExpansion() {
+                        result.append(c.uppercaseExpansion())
                     } else {
-                        result.append(char: unicode.toUppercase(c))
+                        result.append(char: c.uppercased())
                     }
                 }
                 return result
@@ -700,17 +699,17 @@ extend StringSlice {
                 result.append(char: c);
                 atWordStart = true
             } else if atWordStart {
-                if unicode.hasTitlecaseExpansion(c) {
-                    result.append(unicode.titlecaseExpansion(c))
+                if c.hasTitlecaseExpansion() {
+                    result.append(c.titlecaseExpansion())
                 } else {
-                    result.append(char: unicode.toTitlecase(c))
+                    result.append(char: c.titlecased())
                 }
                 atWordStart = false
             } else {
-                if unicode.hasLowercaseExpansion(c) {
-                    result.append(unicode.lowercaseExpansion(c))
+                if c.hasLowercaseExpansion() {
+                    result.append(c.lowercaseExpansion())
                 } else {
-                    result.append(char: unicode.toLowercase(c))
+                    result.append(char: c.lowercased())
                 }
             }
         }
@@ -867,7 +866,7 @@ extend StringSlice {
     public func caseFolded() -> String {
         var result = String(capacity: self.bytes.count);
         for c in self.chars {
-            result.append(char: unicode.caseFold(c))
+            result.append(char: c.caseFolded())
         }
         result
     }

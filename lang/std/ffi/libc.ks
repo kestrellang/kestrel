@@ -30,7 +30,7 @@ import std.numeric.(Int64, Int32)
 /// free(buf);
 /// ```
 @extern(.C, mangleName: "malloc")
-public func malloc(consuming size: Int64) -> RawPointer
+internal func malloc(consuming size: Int64) -> RawPointer
 
 /// Wraps `calloc(3)` — allocates `count * size` bytes of zeroed memory.
 ///
@@ -50,7 +50,7 @@ public func malloc(consuming size: Int64) -> RawPointer
 /// free(buf);
 /// ```
 @extern(.C, mangleName: "calloc")
-public func calloc(consuming count: Int64, consuming size: Int64) -> RawPointer
+internal func calloc(consuming count: Int64, consuming size: Int64) -> RawPointer
 
 /// Wraps `free(3)` — releases memory previously returned by `malloc` / `realloc`.
 ///
@@ -64,7 +64,7 @@ public func calloc(consuming count: Int64, consuming size: Int64) -> RawPointer
 /// previous `malloc` / `realloc`. After `free`, the pointer is
 /// dangling — do not read, write, or free it again.
 @extern(.C, mangleName: "free")
-public func free(consuming ptr: RawPointer)
+internal func free(consuming ptr: RawPointer)
 
 /// Wraps `realloc(3)` — resizes a previously-`malloc`'d block.
 ///
@@ -88,14 +88,14 @@ public func free(consuming ptr: RawPointer)
 /// // buf is no longer valid; use bigger
 /// ```
 @extern(.C, mangleName: "realloc")
-public func realloc(consuming ptr: RawPointer, consuming size: Int64) -> RawPointer
+internal func realloc(consuming ptr: RawPointer, consuming size: Int64) -> RawPointer
 
 /// Wraps `posix_memalign(3)` — stores an allocation aligned to `alignment`
 /// in `out`. `alignment` must be a power of two and a multiple of the native
 /// pointer size. Returns zero on success and an error code otherwise.
 /// Memory returned through `out` is released with `free`.
 @extern(.C, mangleName: "posix_memalign")
-public func posixMemalign(
+internal func posixMemalign(
     consuming out: RawPointer,
     consuming alignment: Int64,
     consuming size: Int64
@@ -114,7 +114,7 @@ public func posixMemalign(
 /// `src` and `dest` must be valid for `n` bytes each, and the two
 /// regions must not overlap.
 @extern(.C, mangleName: "memcpy")
-public func memcpy(
+internal func memcpy(
     consuming dest: RawPointer,
     consuming src: RawPointer,
     consuming n: Int64
@@ -131,7 +131,7 @@ public func memcpy(
 /// `src` and `dest` must each be valid for `n` bytes. Overlap is
 /// permitted.
 @extern(.C, mangleName: "memmove")
-public func memmove(
+internal func memmove(
     consuming dest: RawPointer,
     consuming src: RawPointer,
     consuming n: Int64
@@ -147,7 +147,7 @@ public func memmove(
 ///
 /// `dest` must be valid for `n` bytes of writes.
 @extern(.C, mangleName: "memset")
-public func memset(
+internal func memset(
     consuming dest: RawPointer,
     consuming c: Int64,
     consuming n: Int64
@@ -166,7 +166,7 @@ public func memset(
 /// `haystack` must be valid for `haystackLen` bytes; `needle` must be
 /// valid for `needleLen` bytes.
 @extern(.C, mangleName: "memmem")
-public func memmem(
+internal func memmem(
     consuming haystack: RawPointer,
     consuming haystackLen: Int64,
     consuming needle: RawPointer,
@@ -183,7 +183,7 @@ public func memmem(
 ///
 /// Both `a` and `b` must be valid for `n` bytes.
 @extern(.C, mangleName: "memcmp")
-public func memcmp(
+internal func memcmp(
     consuming a: RawPointer,
     consuming b: RawPointer,
     consuming n: Int64

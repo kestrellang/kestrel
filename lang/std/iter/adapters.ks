@@ -505,7 +505,7 @@ public struct FusedIterator[I]: Iterator where I: Iterator, I: not Copyable, I: 
 // SOURCE ITERATORS
 // ============================================================================
 
-/// Iterator that yields no elements. Returned by `empty()`.
+/// Iterator that yields no elements.
 ///
 /// # Representation
 ///
@@ -514,7 +514,7 @@ public struct EmptyIterator[T]: Iterator {
     type Item = T
 
     /// @name Default
-    /// Builds an `EmptyIterator`. Prefer the free `empty()` function.
+    /// Creates an empty iterator, for example `EmptyIterator[Int64]()`.
     public init() {}
 
     /// Always `None`.
@@ -523,8 +523,7 @@ public struct EmptyIterator[T]: Iterator {
     }
 }
 
-/// Iterator that yields a single value, then nothing. Returned by
-/// `once(value:)`.
+/// Iterator that yields a single value, then nothing.
 ///
 /// # Representation
 ///
@@ -535,8 +534,8 @@ public struct OnceIterator[T]: Iterator where T: not Copyable {
     internal var value: T?
 
     /// @name From Value
-    /// Builds a `OnceIterator` carrying `value`.
-    public init(consuming value value: T) {
+    /// `OnceIterator(42)` yields 42 once without allocating an array.
+    public init(consuming value: T) {
         self.value = .Some(value);
     }
 
@@ -546,8 +545,7 @@ public struct OnceIterator[T]: Iterator where T: not Copyable {
     }
 }
 
-/// Iterator that yields the same value indefinitely. Returned by
-/// `repeatValue(value:)`.
+/// Iterator that yields the same value indefinitely.
 ///
 /// # Representation
 ///
@@ -558,8 +556,8 @@ public struct RepeatIterator[T]: Iterator where T: Copyable {
     internal var value: T
 
     /// @name From Value
-    /// Builds a `RepeatIterator` over `value`.
-    public init(consuming value value: T) {
+    /// `RepeatIterator(42)` yields 42 indefinitely.
+    public init(consuming value: T) {
         self.value = value;
     }
 
@@ -570,7 +568,6 @@ public struct RepeatIterator[T]: Iterator where T: Copyable {
 }
 
 /// Iterator that yields the same value `count` times, then stops.
-/// Returned by `repeatN(value:count:)`.
 ///
 /// # Representation
 ///
@@ -582,9 +579,8 @@ public struct RepeatNIterator[T]: Iterator where T: Copyable {
     internal var remaining: Int64
 
     /// @name From Value
-    /// Builds a `RepeatNIterator` that will yield `value` exactly
-    /// `count` times.
-    public init(consuming value value: T, count count: Int64) {
+    /// `RepeatNIterator(42, count: 3)` yields 42 three times.
+    public init(consuming value: T, count count: Int64) {
         self.value = value;
         self.remaining = count;
     }
@@ -948,32 +944,4 @@ public struct IntersperseWithIterator[I]: Iterator where I: Iterator, I: not Cop
             .None
         }
     }
-}
-
-// ============================================================================
-// CONVENIENCE FUNCTIONS
-// ============================================================================
-
-/// Returns an `EmptyIterator[T]`. Useful as a "neutral element" in
-/// iterator algebra (`a.chain(other: empty())`).
-public func empty[T]() -> EmptyIterator[T] {
-    EmptyIterator()
-}
-
-/// Returns a `OnceIterator` that yields `value` and then nothing.
-/// Equivalent to `[value].iter()` without the array allocation.
-public func once[T](consuming value: T) -> OnceIterator[T] where T: not Copyable {
-    OnceIterator(value: value)
-}
-
-/// Returns a `RepeatIterator` that yields copies of `value` forever.
-/// Combine with `take` to cap it.
-public func repeatValue[T](consuming value: T) -> RepeatIterator[T] where T: Copyable {
-    RepeatIterator(value: value)
-}
-
-/// Returns a `RepeatNIterator` that yields `count` copies of `value`,
-/// then stops.
-public func repeatN[T](consuming value: T, count: Int64) -> RepeatNIterator[T] where T: Copyable {
-    RepeatNIterator(value: value, count: count)
 }

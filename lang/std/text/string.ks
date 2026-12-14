@@ -10,7 +10,7 @@ import std.memory.(Allocator, GlobalAllocator, Layout, Pointer, RawPointer, RcBo
 import std.iter.(Iterator, Iterable)
 import std.collections.(Slice)
 import std.numeric.(UInt32)
-import std.text.(Char, decodeUtf8, encodeUtf8, BytesView, CharsView, CharsIterator, GraphemesView, LinesView, AsciiView, StringSlice, SplitView, SplitWhereView)
+import std.text.(Char, decodeUtf8, encodeUtf8Unchecked, BytesView, CharsView, CharsIterator, GraphemesView, LinesView, AsciiView, StringSlice, SplitView, SplitWhereView)
 import std.text.unicode as unicode
 import std.ffi.(memcpy, memmove, memcmp, memmem)
 
@@ -424,7 +424,7 @@ public struct String[A = GlobalAllocator]: Iterable, Equatable, Equal[String[A]]
         let s = &mutating self.storage.value.bytes;
         // Encode to buffer
         let rawPtr: lang.ptr[lang.i8] = lang.cast_ptr[_, lang.i8](s.ptr.asRaw().raw);
-        let written = encodeUtf8(c, rawPtr, at: s.len);
+        let written = encodeUtf8Unchecked(c, rawPtr, at: s.len);
         s.len = s.len + written
     }
 
@@ -461,8 +461,7 @@ public struct String[A = GlobalAllocator]: Iterable, Equatable, Equal[String[A]]
     ///
     /// Do not use for per-character slicing in a loop — each call copies
     /// `end - start` bytes, so walking the string yields O(N²) behaviour.
-    /// For iteration, use `decodeUtf8` with a running byte offset, or the
-    /// `chars()` / `bytes()` views.
+    /// For iteration, use the `chars` or `bytes` view.
     internal func substringBytes(from start: Int64, to end: Int64) -> String[A] {
         let myLen = self.len();
         if start >= end or start < 0 or end > myLen {

@@ -39,6 +39,16 @@ when allocation fails. Returned memory is uninitialised.
 
 _Defined in `lang/std/memory/allocator.ks`._
 
+#### function `allocateBuffer`
+
+```kestrel
+mutating func allocateBuffer(Layout) -> RawPointer?
+```
+
+`allocate`, or a dangling pointer for a zero-size layout.
+
+_Defined in `lang/std/memory/allocator.ks`._
+
 #### function `allocateZeroed`
 
 ```kestrel
@@ -61,6 +71,16 @@ Default `allocateZeroed`: `allocate`, then zero the bytes.
 
 _Defined in `lang/std/memory/allocator.ks`._
 
+#### function `allocateZeroedBuffer`
+
+```kestrel
+mutating func allocateZeroedBuffer(Layout) -> RawPointer?
+```
+
+`allocateZeroed`, or a dangling pointer for a zero-size layout.
+
+_Defined in `lang/std/memory/allocator.ks`._
+
 #### function `deallocate`
 
 ```kestrel
@@ -78,6 +98,16 @@ pointer from another allocator is undefined behavior.
 
 _Defined in `lang/std/memory/allocator.ks`._
 
+#### function `deallocateBuffer`
+
+```kestrel
+mutating func deallocateBuffer(RawPointer, Layout)
+```
+
+`deallocate`, skipped for a zero-size layout (its pointer is dangling).
+
+_Defined in `lang/std/memory/allocator.ks`._
+
 #### function `reallocate`
 
 ```kestrel
@@ -88,6 +118,17 @@ Resizes the allocation at `ptr` from `oldLayout` to `newLayout`.
 On failure the original allocation is left intact and `.None` is
 returned. On success the old pointer must not be reused — use the
 returned pointer instead.
+
+_Defined in `lang/std/memory/allocator.ks`._
+
+#### function `reallocateBuffer`
+
+```kestrel
+mutating func reallocateBuffer(RawPointer, Layout, Layout) -> RawPointer?
+```
+
+`reallocate`, routing either side being zero-size through the helpers
+above so a dangling pointer is never passed to the allocator.
 
 _Defined in `lang/std/memory/allocator.ks`._
 
@@ -766,7 +807,8 @@ User code rarely names this type directly: it appears in
 `ExpressibleByArrayLiteral.init(arrayLiteral:)` and friends so that
 types accepting `[a, b, c]` literals can iterate the elements without
 touching raw pointers. The slice does **not** own the storage — the
-compiler keeps the literal alive for the duration of the call.
+compiler keeps the literal alive for the duration of the call, and the
+literal bridge releases the elements once the init returns.
 
 ### Examples
 
@@ -787,6 +829,14 @@ public struct MyVec[T]: ExpressibleByArrayLiteral {
 Non-owning. The backing storage is compiler-managed and lives for the
 scope of the literal expression. Capturing a `LiteralSlice` past that
 scope is a use-after-free.
+
+Reads clone: iterating or subscripting yields an owned copy of each
+element. The originals belong to the literal bridge (the default
+`ExpressibleByArrayLiteral` / `ExpressibleByDictionaryLiteral` init),
+which destroys them with `dropElements()` after `init(arrayLiteral:)`
+returns. A type that writes its own `_ExpressibleByArrayLiteral` bridge
+must either move the elements out bitwise (as `Array` does) or call
+`dropElements()` itself.
 
 _Defined in `lang/std/memory/literal_slice.ks`._
 
@@ -856,6 +906,27 @@ public var count: Int64 { get }
 ```
 
 Number of elements in the literal.
+
+_Defined in `lang/std/memory/literal_slice.ks`._
+
+#### function `dropElements`
+
+```kestrel
+public func dropElements()
+```
+
+Runs every element's destructor in the backing buffer.
+
+The compiler moves each literal element into the buffer and hands
+ownership to the literal bridge; reading through the slice clones,
+so the bridge calls this once `init(arrayLiteral:)` (or
+`init(dictionaryLiteral:)`) returns to release the originals.
+Without it every non-trivial element leaks.
+
+##### Safety
+
+Call at most once per literal buffer, and do not read the slice
+afterwards: the elements are destroyed in place.
 
 _Defined in `lang/std/memory/literal_slice.ks`._
 

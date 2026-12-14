@@ -222,7 +222,7 @@ _Defined in `lang/std/iter/iterator.ks`._
 public struct EmptyIterator[T] { /* private fields */ }
 ```
 
-Iterator that yields no elements. Returned by `empty()`.
+Iterator that yields no elements.
 
 ### Representation
 
@@ -238,7 +238,7 @@ _Defined in `lang/std/iter/adapters.ks`._
 public init()
 ```
 
-Builds an `EmptyIterator`. Prefer the free `empty()` function.
+Creates an empty iterator, for example `EmptyIterator[Int64]()`.
 
 _Defined in `lang/std/iter/adapters.ks`._
 
@@ -2014,8 +2014,7 @@ _Defined in `lang/std/iter/adapters.ks`._
 public struct OnceIterator[T] where T: not Copyable { /* private fields */ }
 ```
 
-Iterator that yields a single value, then nothing. Returned by
-`once(value:)`.
+Iterator that yields a single value, then nothing.
 
 ### Representation
 
@@ -2028,10 +2027,10 @@ _Defined in `lang/std/iter/adapters.ks`._
 #### initializer `From Value`
 
 ```kestrel
-public init(value: consuming T)
+public init(consuming T)
 ```
 
-Builds a `OnceIterator` carrying `value`.
+`OnceIterator(42)` yields 42 once without allocating an array.
 
 _Defined in `lang/std/iter/adapters.ks`._
 
@@ -2145,8 +2144,7 @@ _Defined in `lang/std/iter/adapters.ks`._
 public struct RepeatIterator[T] where T: Copyable { /* private fields */ }
 ```
 
-Iterator that yields the same value indefinitely. Returned by
-`repeatValue(value:)`.
+Iterator that yields the same value indefinitely.
 
 ### Representation
 
@@ -2159,10 +2157,10 @@ _Defined in `lang/std/iter/adapters.ks`._
 #### initializer `From Value`
 
 ```kestrel
-public init(value: consuming T)
+public init(consuming T)
 ```
 
-Builds a `RepeatIterator` over `value`.
+`RepeatIterator(42)` yields 42 indefinitely.
 
 _Defined in `lang/std/iter/adapters.ks`._
 
@@ -2201,7 +2199,6 @@ public struct RepeatNIterator[T] where T: Copyable { /* private fields */ }
 ```
 
 Iterator that yields the same value `count` times, then stops.
-Returned by `repeatN(value:count:)`.
 
 ### Representation
 
@@ -2214,11 +2211,10 @@ _Defined in `lang/std/iter/adapters.ks`._
 #### initializer `From Value`
 
 ```kestrel
-public init(value: consuming T, count: Int64)
+public init(consuming T, count: Int64)
 ```
 
-Builds a `RepeatNIterator` that will yield `value` exactly
-`count` times.
+`RepeatNIterator(42, count: 3)` yields 42 three times.
 
 _Defined in `lang/std/iter/adapters.ks`._
 
@@ -2824,50 +2820,6 @@ public mutating func next() -> (A.Item, B.Item)?
 
 Pulls one element from each side and pairs them. `None` if either
 runs out.
-
-_Defined in `lang/std/iter/adapters.ks`._
-
-## function `empty`
-
-```kestrel
-public func empty[T]() -> EmptyIterator[T]
-```
-
-Returns an `EmptyIterator[T]`. Useful as a "neutral element" in
-iterator algebra (`a.chain(other: empty())`).
-
-_Defined in `lang/std/iter/adapters.ks`._
-
-## function `once`
-
-```kestrel
-public func once[T](consuming T) -> OnceIterator[T] where T: not Copyable
-```
-
-Returns a `OnceIterator` that yields `value` and then nothing.
-Equivalent to `[value].iter()` without the array allocation.
-
-_Defined in `lang/std/iter/adapters.ks`._
-
-## function `repeatN`
-
-```kestrel
-public func repeatN[T](consuming T, Int64) -> RepeatNIterator[T] where T: Copyable
-```
-
-Returns a `RepeatNIterator` that yields `count` copies of `value`,
-then stops.
-
-_Defined in `lang/std/iter/adapters.ks`._
-
-## function `repeatValue`
-
-```kestrel
-public func repeatValue[T](consuming T) -> RepeatIterator[T] where T: Copyable
-```
-
-Returns a `RepeatIterator` that yields copies of `value` forever.
-Combine with `take` to cap it.
 
 _Defined in `lang/std/iter/adapters.ks`._
 

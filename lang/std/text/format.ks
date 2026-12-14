@@ -353,7 +353,7 @@ public struct FormatOptions: Equatable {
 /// 1 right, 2 center; sign 0 negative-only, 1 always, 2 space; float style
 /// 0 auto, 1 fixed, 2 scientific, 3 scientific uppercase, 4 percent.
 @builtin(.FormatSpecOptions)
-public func _formatSpecOptions(hasWidth: Bool, width: Int64, hasPrecision: Bool, precision: Int64, alignment: Int64, fill: Char, radix: Int64, uppercase: Bool, sign: Int64, alternate: Bool, floatStyle: Int64, debug: Bool) -> FormatOptions {
+internal func _formatSpecOptions(hasWidth: Bool, width: Int64, hasPrecision: Bool, precision: Int64, alignment: Int64, fill: Char, radix: Int64, uppercase: Bool, sign: Int64, alternate: Bool, floatStyle: Int64, debug: Bool) -> FormatOptions {
     var opts = FormatOptions();
     if hasWidth { opts.width = .Some(width) }
     if hasPrecision { opts.precision = .Some(precision) }

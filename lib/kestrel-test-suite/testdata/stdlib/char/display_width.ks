@@ -9,8 +9,6 @@
 // grapheme; U+FE0F widens a narrow base to 2.
 module Test
 
-import std.text.unicode as unicode
-
 @main
 func main() -> lang.i64 {
     // ASCII fast path, empty, controls
@@ -22,6 +20,6 @@ func main() -> lang.i64 {
     // Hangul syllables, conjoining jamo, fullwidth A, kana + combining voicing mark, zero-width space
     println("\("\u{D55C}\u{AE00}".displayWidth) \("\u{1100}\u{1161}\u{11A8}".displayWidth) \("\u{FF21}".displayWidth) \("\u{304B}\u{3099}".displayWidth) \("a\u{200B}b".displayWidth)");
     // Per-Char: ASCII, combining mark, ideographic space, unassigned CJK plane, soft hyphen, DEL
-    println("\('a'.displayWidth) \('\u{301}'.displayWidth) \('\u{3000}'.displayWidth) \(unicode.displayWidth(of: '\u{20000}')) \('\u{AD}'.displayWidth) \('\u{7F}'.displayWidth)");
+    println("\('a'.displayWidth) \('\u{301}'.displayWidth) \('\u{3000}'.displayWidth) \('\u{20000}'.displayWidth) \('\u{AD}'.displayWidth) \('\u{7F}'.displayWidth)");
     0
 }

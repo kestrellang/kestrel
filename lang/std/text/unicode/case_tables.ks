@@ -234,7 +234,7 @@ let TITLE_EXPANSIONS: std.collections.Array[(Int32, Int32, Int32, Int32, Int32)]
 /// toUppercase('ß')           // 'S' — see uppercaseExpansion for "SS"
 /// toUppercase('1')           // '1' — no mapping
 /// ```
-public func toUppercase(c: Char) -> Char {
+internal func toUppercase(c: Char) -> Char {
     let cp = c.value();
     // ASCII fast path
     if cp >= 97 and cp <= 122 {
@@ -249,9 +249,9 @@ public func toUppercase(c: Char) -> Char {
 }
 
 /// Single-codepoint lowercase mapping for `c`. Same caveats as
-/// `toUppercase`: codepoints with multi-char lowercase forms return
+/// `Char.uppercased()`: codepoints with multi-char lowercase forms return
 /// only the first codepoint — see `lowercaseExpansion`.
-public func toLowercase(c: Char) -> Char {
+internal func toLowercase(c: Char) -> Char {
     let cp = c.value();
     // ASCII fast path
     if cp >= 65 and cp <= 90 {
@@ -266,10 +266,10 @@ public func toLowercase(c: Char) -> Char {
 }
 
 /// Single-codepoint titlecase mapping for `c`. Differs from
-/// `toUppercase` only for the codepoints (mostly Greek/Croatian
+/// `Char.uppercased()` only for the codepoints (mostly Greek/Croatian
 /// digraphs) where Unicode defines a distinct "Title" form. Multi-char
 /// expansions live in `titlecaseExpansion`.
-public func toTitlecase(c: Char) -> Char {
+internal func toTitlecase(c: Char) -> Char {
     let cp = c.value();
     // ASCII fast path (same as uppercase)
     if cp >= 97 and cp <= 122 {
@@ -287,7 +287,7 @@ public func toTitlecase(c: Char) -> Char {
 /// Linear scan over `UPPER_EXPANSIONS` (~100 entries); fine for
 /// per-character calls in normal text but quadratic if applied to a
 /// large codepoint set.
-public func hasUppercaseExpansion(c: Char) -> Bool {
+internal func hasUppercaseExpansion(c: Char) -> Bool {
     let cp = c.value();
     var i: Int64 = 0;
     while i < UPPER_EXPANSIONS_COUNT {
@@ -300,7 +300,7 @@ public func hasUppercaseExpansion(c: Char) -> Bool {
 
 /// Full Unicode uppercase expansion for `c` as a `String`. Returns the
 /// empty string when `c` has no multi-codepoint expansion — pair with
-/// `hasUppercaseExpansion` (or call `toUppercase` instead) to avoid the
+/// `hasUppercaseExpansion` (or call `Char.uppercased()` instead) to avoid the
 /// scan when you only need the single-codepoint form.
 ///
 /// # Examples
@@ -308,9 +308,9 @@ public func hasUppercaseExpansion(c: Char) -> Bool {
 /// ```
 /// uppercaseExpansion('ß')          // "SS"
 /// uppercaseExpansion('ﬁ')          // "FI"
-/// uppercaseExpansion('a')          // ""  (use toUppercase for 'A')
+/// uppercaseExpansion('a')          // ""  (use uppercased() for 'A')
 /// ```
-public func uppercaseExpansion(c: Char) -> String {
+internal func uppercaseExpansion(c: Char) -> String {
     let cp = c.value();
     var i: Int64 = 0;
     while i < UPPER_EXPANSIONS_COUNT {
@@ -329,7 +329,7 @@ public func uppercaseExpansion(c: Char) -> String {
 
 /// `true` iff lowercasing `c` produces more than one codepoint.
 /// Same scan caveats as `hasUppercaseExpansion`.
-public func hasLowercaseExpansion(c: Char) -> Bool {
+internal func hasLowercaseExpansion(c: Char) -> Bool {
     let cp = c.value();
     var i: Int64 = 0;
     while i < LOWER_EXPANSIONS_COUNT {
@@ -343,7 +343,7 @@ public func hasLowercaseExpansion(c: Char) -> Bool {
 /// Full Unicode lowercase expansion for `c`. Empty string when no
 /// multi-codepoint expansion applies — see `uppercaseExpansion` for
 /// the same shape.
-public func lowercaseExpansion(c: Char) -> String {
+internal func lowercaseExpansion(c: Char) -> String {
     let cp = c.value();
     var i: Int64 = 0;
     while i < LOWER_EXPANSIONS_COUNT {
@@ -361,7 +361,7 @@ public func lowercaseExpansion(c: Char) -> String {
 }
 
 /// `true` iff titlecasing `c` produces more than one codepoint.
-public func hasTitlecaseExpansion(c: Char) -> Bool {
+internal func hasTitlecaseExpansion(c: Char) -> Bool {
     let cp = c.value();
     var i: Int64 = 0;
     while i < TITLE_EXPANSIONS_COUNT {
@@ -374,7 +374,7 @@ public func hasTitlecaseExpansion(c: Char) -> Bool {
 
 /// Full Unicode titlecase expansion for `c`. Empty string when no
 /// multi-codepoint expansion applies.
-public func titlecaseExpansion(c: Char) -> String {
+internal func titlecaseExpansion(c: Char) -> String {
     let cp = c.value();
     var i: Int64 = 0;
     while i < TITLE_EXPANSIONS_COUNT {

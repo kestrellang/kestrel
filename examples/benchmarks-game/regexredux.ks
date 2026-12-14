@@ -1,8 +1,13 @@
 module Main
 
 import std.memory.(RawPointer, Pointer)
-import std.ffi.(malloc, memcpy)
 import std.streams.(StandardInput)
+
+@extern(.C, mangleName: "malloc")
+func malloc(consuming size: Int64) -> RawPointer
+
+@extern(.C, mangleName: "memcpy")
+func memcpy(consuming dest: RawPointer, consuming src: RawPointer, consuming n: Int64) -> RawPointer
 
 // PCRE2 with its JIT, the same engine the fastest C and Rust programs use.
 @extern(.C, mangleName: "pcre2_compile_8")

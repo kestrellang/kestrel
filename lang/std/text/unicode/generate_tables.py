@@ -346,7 +346,7 @@ def _generate_case_functions() -> list[str]:
     lines.append("/// Returns the uppercase version of a character.")
     lines.append("/// For characters with multi-char expansions, returns the first char.")
     lines.append("/// Use hasUppercaseExpansion() and uppercaseExpansion() for full support.")
-    lines.append("public func toUppercase(c: Char) -> Char {")
+    lines.append("internal func toUppercase(c: Char) -> Char {")
     lines.append("    let cp = c.value();")
     lines.append("    // ASCII fast path")
     lines.append("    if cp >= 97 and cp <= 122 {")
@@ -362,7 +362,7 @@ def _generate_case_functions() -> list[str]:
 
     # toLowercase
     lines.append("/// Returns the lowercase version of a character.")
-    lines.append("public func toLowercase(c: Char) -> Char {")
+    lines.append("internal func toLowercase(c: Char) -> Char {")
     lines.append("    let cp = c.value();")
     lines.append("    // ASCII fast path")
     lines.append("    if cp >= 65 and cp <= 90 {")
@@ -378,7 +378,7 @@ def _generate_case_functions() -> list[str]:
 
     # toTitlecase
     lines.append("/// Returns the titlecase version of a character.")
-    lines.append("public func toTitlecase(c: Char) -> Char {")
+    lines.append("internal func toTitlecase(c: Char) -> Char {")
     lines.append("    let cp = c.value();")
     lines.append("    // ASCII fast path (same as uppercase)")
     lines.append("    if cp >= 97 and cp <= 122 {")
@@ -394,7 +394,7 @@ def _generate_case_functions() -> list[str]:
 
     # hasUppercaseExpansion
     lines.append("/// Returns true if the character has a multi-character uppercase expansion.")
-    lines.append("public func hasUppercaseExpansion(c: Char) -> Bool {")
+    lines.append("internal func hasUppercaseExpansion(c: Char) -> Bool {")
     lines.append("    let cp = c.value();")
     lines.append("    var i: Int64 = 0;")
     lines.append("    while i < UPPER_EXPANSIONS_COUNT {")
@@ -409,7 +409,7 @@ def _generate_case_functions() -> list[str]:
     # uppercaseExpansion
     lines.append("/// Returns the multi-character uppercase expansion for a character.")
     lines.append("/// Returns empty string if no expansion exists.")
-    lines.append("public func uppercaseExpansion(c: Char) -> String {")
+    lines.append("internal func uppercaseExpansion(c: Char) -> String {")
     lines.append("    let cp = c.value();")
     lines.append("    var i: Int64 = 0;")
     lines.append("    while i < UPPER_EXPANSIONS_COUNT {")
@@ -429,7 +429,7 @@ def _generate_case_functions() -> list[str]:
 
     # Similar functions for lowercase and titlecase
     lines.append("/// Returns true if the character has a multi-character lowercase expansion.")
-    lines.append("public func hasLowercaseExpansion(c: Char) -> Bool {")
+    lines.append("internal func hasLowercaseExpansion(c: Char) -> Bool {")
     lines.append("    let cp = c.value();")
     lines.append("    var i: Int64 = 0;")
     lines.append("    while i < LOWER_EXPANSIONS_COUNT {")
@@ -442,7 +442,7 @@ def _generate_case_functions() -> list[str]:
     lines.append("")
 
     lines.append("/// Returns the multi-character lowercase expansion for a character.")
-    lines.append("public func lowercaseExpansion(c: Char) -> String {")
+    lines.append("internal func lowercaseExpansion(c: Char) -> String {")
     lines.append("    let cp = c.value();")
     lines.append("    var i: Int64 = 0;")
     lines.append("    while i < LOWER_EXPANSIONS_COUNT {")
@@ -461,7 +461,7 @@ def _generate_case_functions() -> list[str]:
     lines.append("")
 
     lines.append("/// Returns true if the character has a multi-character titlecase expansion.")
-    lines.append("public func hasTitlecaseExpansion(c: Char) -> Bool {")
+    lines.append("internal func hasTitlecaseExpansion(c: Char) -> Bool {")
     lines.append("    let cp = c.value();")
     lines.append("    var i: Int64 = 0;")
     lines.append("    while i < TITLE_EXPANSIONS_COUNT {")
@@ -474,7 +474,7 @@ def _generate_case_functions() -> list[str]:
     lines.append("")
 
     lines.append("/// Returns the multi-character titlecase expansion for a character.")
-    lines.append("public func titlecaseExpansion(c: Char) -> String {")
+    lines.append("internal func titlecaseExpansion(c: Char) -> String {")
     lines.append("    let cp = c.value();")
     lines.append("    var i: Int64 = 0;")
     lines.append("    while i < TITLE_EXPANSIONS_COUNT {")
@@ -549,7 +549,7 @@ def generate_case_folding(
 
     lines.append("/// Returns the case-folded version of a character (for case-insensitive comparison).")
     lines.append("/// For characters with multi-char folding, returns the first char.")
-    lines.append("public func caseFold(c: Char) -> Char {")
+    lines.append("internal func caseFold(c: Char) -> Char {")
     lines.append("    let cp = c.value();")
     lines.append("    // ASCII fast path")
     lines.append("    if cp >= 65 and cp <= 90 {")
@@ -564,7 +564,7 @@ def generate_case_folding(
     lines.append("")
 
     lines.append("/// Returns true if the character has a multi-character case fold.")
-    lines.append("public func hasCaseFoldExpansion(c: Char) -> Bool {")
+    lines.append("internal func hasCaseFoldExpansion(c: Char) -> Bool {")
     lines.append("    let cp = c.value();")
     lines.append("    var i: Int64 = 0;")
     lines.append("    while i < FOLD_EXPANSIONS_COUNT {")
@@ -577,7 +577,7 @@ def generate_case_folding(
     lines.append("")
 
     lines.append("/// Returns the multi-character case fold for a character.")
-    lines.append("public func caseFoldExpansion(c: Char) -> String {")
+    lines.append("internal func caseFoldExpansion(c: Char) -> String {")
     lines.append("    let cp = c.value();")
     lines.append("    var i: Int64 = 0;")
     lines.append("    while i < FOLD_EXPANSIONS_COUNT {")
@@ -703,7 +703,7 @@ def generate_grapheme_tables(
     lines.append("")
 
     lines.append("/// Returns the grapheme break property for a character.")
-    lines.append("public func graphemeBreakProperty(c: Char) -> GraphemeBreakProperty {")
+    lines.append("internal func graphemeBreakProperty(c: Char) -> GraphemeBreakProperty {")
     lines.append("    let cp = c.value();")
     lines.append("    if cp > 0x10FFFF { return .Other }")
     lines.append("    let blockIdx = GBP_STAGE1(unchecked: Int64(from: cp.shiftRight(by: 8)));")
@@ -734,7 +734,7 @@ def generate_grapheme_tables(
     lines.append("/// Returns true if there should be a grapheme cluster break between")
     lines.append("/// two characters with the given properties.")
     lines.append("/// Implements UAX #29 grapheme cluster boundary rules.")
-    lines.append("public func shouldBreakBetween(")
+    lines.append("internal func shouldBreakBetween(")
     lines.append("    prev: GraphemeBreakProperty,")
     lines.append("    curr: GraphemeBreakProperty,")
     lines.append("    prevPrevWasRI: Bool,")

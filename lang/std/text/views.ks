@@ -7,7 +7,7 @@ import std.numeric.(Int64, UInt8, UInt32)
 import std.result.(Optional)
 import std.iter.(Iterator, Iterable)
 import std.text.(Char, Grapheme, decodeUtf8, String, StringSlice, LineIndex, Formattable, Formatter, FormatOptions)
-import std.text.unicode.(GraphemeBreakProperty, graphemeBreakProperty, shouldBreakBetween)
+import std.text.unicode.(GraphemeBreakProperty, shouldBreakBetween)
 import std.memory.(Pointer, UnsafeSlice)
 import std.collections.(Array, SeqRange, RangeBound, Slice)
 import std.core.(Indirection)
@@ -493,8 +493,8 @@ public struct GraphemesIterator: Iterator {
 
     /// Returns the next grapheme cluster, or `None` when the source is exhausted.
     ///
-    /// Accumulates code points until `shouldBreakBetween` reports a
-    /// boundary, then returns them as a `Grapheme`. The look-ahead
+    /// Accumulates code points up to the next grapheme boundary
+    /// and returns them as a `Grapheme`. The look-ahead
     /// char that triggered the break is held back for the next call.
     public mutating func next() -> Grapheme? {
         var chars = Array[Char]();
@@ -519,7 +519,7 @@ public struct GraphemesIterator: Iterator {
         };
         chars.append(first);
 
-        var prevProp = graphemeBreakProperty(first);
+        var prevProp = first.graphemeBreakProperty;
         var prevPrevWasRI: Bool = false;
         var prevWasZWJ: Bool = prevProp == GraphemeBreakProperty.ZWJ;
 
@@ -536,7 +536,7 @@ public struct GraphemesIterator: Iterator {
                 .None => { break }
             };
 
-            let currProp = graphemeBreakProperty(next);
+            let currProp = next.graphemeBreakProperty;
 
             // Check if we should break here
             if shouldBreakBetween(prevProp, currProp, prevPrevWasRI, prevWasZWJ) {

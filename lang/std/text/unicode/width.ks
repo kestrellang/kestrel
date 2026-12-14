@@ -54,7 +54,7 @@ let WIDTH_RANGES: LiteralSlice[Int32]
 /// displayWidth(of: '\u{301}')    // 0  (combining acute accent)
 /// displayWidth(of: '\u{1F600}')  // 2  (😀)
 /// ```
-public func displayWidth(of c: Char) -> Int64 {
+internal func displayWidth(of c: Char) -> Int64 {
     let cp = Int64(from: c.value());
     if cp >= 0x20 and cp < 0x7F {
         return 1

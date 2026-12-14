@@ -682,6 +682,19 @@ Wraps a raw descriptor number.
 
 _Defined in `lang/std/streams/descriptor.ks`._
 
+#### field `isTerminal`
+
+```kestrel
+public var isTerminal: Bool { get }
+```
+
+Whether the descriptor is a terminal rather than a file, pipe or
+socket. Programs check it to decide between interactive output
+(color, progress bars) and plain text. A closed descriptor isn't
+a terminal.
+
+_Defined in `lang/std/streams/descriptor.ks`._
+
 #### field `value`
 
 ```kestrel
@@ -735,10 +748,13 @@ public struct IoError { /* private fields */ }
 ```
 
 A failed I/O call: its `kind`, the system error code when the system
-reported one, and the path when the call was about a file.
+reported one, the path when the call was about a file, and the error
+that caused it when a lower layer failed.
 
 Every `std.files` call that takes a path records it, so the error says
-which file failed.
+which file failed. A stream adapter whose inner step failed, such as a
+gzip decoder hitting a bad checksum, keeps that step's error as the
+`cause()`.
 
 ### Examples
 
@@ -803,6 +819,22 @@ public static var brokenPipe: IoError { get }
 
 _Defined in `lang/std/streams/error.ks`._
 
+#### function `caused`
+
+```kestrel
+public consuming func caused[E](by: E) -> IoError where E: Error
+```
+
+This error, recording `cause` as the lower-level error behind it.
+
+##### Examples
+
+```
+IoError(kind: .InvalidData).caused(by: DeflateError.ChecksumMismatch)
+```
+
+_Defined in `lang/std/streams/error.ks`._
+
 #### field `code`
 
 ```kestrel
@@ -821,7 +853,8 @@ public func description() -> String
 
 A short message: the kind's description, or the system's message
 for an error of kind `.Other`, followed by the path when there is
-one (`"not found: data.bin"`).
+one (`"not found: data.bin"`), then the cause when there is one
+(`"invalid data: gzip checksum mismatch"`).
 
 _Defined in `lang/std/streams/error.ks`._
 
@@ -832,6 +865,16 @@ public var errno: Optional[Int32] { get }
 ```
 
 The system error code, if the system reported this error.
+
+_Defined in `lang/std/streams/error.ks`._
+
+#### function `format`
+
+```kestrel
+public func format(into: mutating some Formatter, FormatOptions)
+```
+
+Writes `description()`.
 
 _Defined in `lang/std/streams/error.ks`._
 
@@ -926,6 +969,17 @@ public static var timedOut: IoError { get }
 
 _Defined in `lang/std/streams/error.ks`._
 
+#### field `underlying`
+
+```kestrel
+var underlying: Optional[any Error]
+```
+
+The lower-level error behind this one. `any Error` is a shared box,
+so copying an `IoError` doesn't copy its cause.
+
+_Defined in `lang/std/streams/error.ks`._
+
 #### field `unexpectedEnd`
 
 ```kestrel
@@ -956,6 +1010,18 @@ public static var wouldBlock: IoError { get }
 
 _Defined in `lang/std/streams/error.ks`._
 
+### Implements `Error`
+
+#### function `cause`
+
+```kestrel
+public func cause() -> Optional[any Error]
+```
+
+The lower-level error behind this one, if any.
+
+_Defined in `lang/std/streams/error.ks`._
+
 ### Implements `Equatable`
 
 #### function `isEqual`
@@ -964,19 +1030,8 @@ _Defined in `lang/std/streams/error.ks`._
 public func isEqual(to: IoError) -> Bool
 ```
 
-Same kind and same system error code. The path doesn't take part.
-
-_Defined in `lang/std/streams/error.ks`._
-
-### Implements `Formattable`
-
-#### function `format`
-
-```kestrel
-public func format(into: mutating some Formatter, FormatOptions)
-```
-
-Writes `description()`.
+Same kind and same system error code. The path and cause don't take
+part: a cause has no general equality.
 
 _Defined in `lang/std/streams/error.ks`._
 
@@ -1435,6 +1490,25 @@ A reader that reads this one to its end, then `next`.
 
 _Defined in `lang/std/streams/readable.ks`._
 
+#### function `copy`
+
+```kestrel
+public mutating func copy[W](to: mutating W) -> Result[Int64, IoError] where W: Writable, W: not Copyable, W: not Static
+```
+
+Reads this stream to its end and writes everything to `writer`. Returns
+the number of bytes copied. Doesn't flush `writer`.
+
+##### Examples
+
+```
+var out = Buffer();
+var input = Cursor(text: "hi");
+try input.copy(to: out);
+```
+
+_Defined in `lang/std/streams/copy.ks`._
+
 #### function `read`
 
 ```kestrel
@@ -1508,6 +1582,23 @@ public consuming func take(bytes: Int64) -> TakeReader[Self]
 A reader that stops after `bytes` bytes of this one.
 
 _Defined in `lang/std/streams/readable.ks`._
+
+#### function `transformed`
+
+```kestrel
+public consuming func transformed[T](by: consuming T) -> TransformReader[T, Self] where T: Transform, T: not Copyable, T: not Static
+```
+
+A reader that passes this one's bytes through `transform`.
+
+##### Examples
+
+```
+var body = socket.buffered().transformed(by: GzipDecoder());
+let page = try body.readText();
+```
+
+_Defined in `lang/std/streams/transform.ks`._
 
 ## struct `Repeat`
 
@@ -1729,6 +1820,17 @@ public init()
 
 _Defined in `lang/std/streams/standard.ks`._
 
+#### field `isTerminal`
+
+```kestrel
+public var isTerminal: Bool { get }
+```
+
+Whether standard error is a terminal, not redirected to a file
+or pipe.
+
+_Defined in `lang/std/streams/standard.ks`._
+
 ### Implements `Writable`
 
 #### function `flush`
@@ -1769,6 +1871,17 @@ _Defined in `lang/std/streams/standard.ks`._
 ```kestrel
 public init()
 ```
+
+_Defined in `lang/std/streams/standard.ks`._
+
+#### field `isTerminal`
+
+```kestrel
+public var isTerminal: Bool { get }
+```
+
+Whether standard input is a terminal, not redirected to a file
+or pipe.
 
 _Defined in `lang/std/streams/standard.ks`._
 
@@ -1814,6 +1927,17 @@ _Defined in `lang/std/streams/standard.ks`._
 ```kestrel
 public init()
 ```
+
+_Defined in `lang/std/streams/standard.ks`._
+
+#### field `isTerminal`
+
+```kestrel
+public var isTerminal: Bool { get }
+```
+
+Whether standard output is a terminal, not redirected to a file
+or pipe.
 
 _Defined in `lang/std/streams/standard.ks`._
 
@@ -1910,6 +2034,392 @@ Reads from the inner reader, never past the limit.
 
 _Defined in `lang/std/streams/readable.ks`._
 
+## protocol `Transform`
+
+```kestrel
+public protocol Transform
+```
+
+Turns a byte stream into another byte stream, a chunk at a time.
+
+Each `transform` call takes what input it can and writes what output fits,
+and reports both counts. A call must make progress whenever the output has
+room and the input isn't empty: consume some input, produce some output,
+or both. Input it consumes but can't act on yet, such as half a header,
+is held inside the transform.
+
+When the input is done, call `finish` until it reports `produced == 0`,
+to flush held state and write any trailer.
+
+Use one through the adapters: `reader.transformed(by:)` and
+`writer.transformed(by:)`. Decoders and encoders are separate transforms,
+such as `GzipDecoder` and `GzipEncoder`.
+
+### Examples
+
+```
+var reader = try File.open("notes.txt.gz").buffered().transformed(by: GzipDecoder());
+let text = try reader.readText();
+```
+
+_Defined in `lang/std/streams/transform.ks`._
+
+### Members
+
+#### typealias `Failure`
+
+```kestrel
+type Failure
+```
+
+What a failed step reports. It becomes the `cause()` of the `IoError`
+the adapters return.
+
+_Defined in `lang/std/streams/transform.ks`._
+
+#### function `finish`
+
+```kestrel
+mutating func finish(into: mutating Slice[UInt8]) -> Result[TransformProgress, Failure]
+```
+
+No more input is coming: flush held state and write any trailer.
+Call until it reports `produced == 0`. A decoder whose input stopped
+before its natural end fails here.
+
+_Defined in `lang/std/streams/transform.ks`._
+
+#### function `finishAll`
+
+```kestrel
+public mutating func finishAll() -> Result[Array[UInt8], Failure]
+```
+
+Calls `finish` until it's done and returns the remaining output.
+
+_Defined in `lang/std/streams/transform.ks`._
+
+#### field `isFinished`
+
+```kestrel
+var isFinished: Bool { get }
+```
+
+True once the transform has seen its natural end, such as a gzip
+trailer. Transforms with no end marker (base64, transcoding) are
+always `false`.
+
+_Defined in `lang/std/streams/transform.ks`._
+
+#### function `transform`
+
+```kestrel
+mutating func transform(&Slice[UInt8], into: mutating Slice[UInt8]) -> Result[TransformProgress, Failure]
+```
+
+Transforms as much of `input` as fits in `output`.
+
+_Defined in `lang/std/streams/transform.ks`._
+
+#### function `transformAll`
+
+```kestrel
+public mutating func transformAll(&Slice[UInt8]) -> Result[Array[UInt8], Failure]
+```
+
+Transforms all of `input` at once and returns the output, without
+calling `finish`. For one-shot and push-style use; streams go through
+`transformed(by:)` instead.
+
+_Defined in `lang/std/streams/transform.ks`._
+
+## struct `TransformProgress`
+
+```kestrel
+public struct TransformProgress { /* private fields */ }
+```
+
+How far one `Transform` step got: input bytes used, output bytes written.
+
+_Defined in `lang/std/streams/transform.ks`._
+
+### Members
+
+#### field `consumed`
+
+```kestrel
+public let consumed: Int64
+```
+
+Bytes taken from the input. The caller passes the rest again next time.
+
+_Defined in `lang/std/streams/transform.ks`._
+
+#### field `produced`
+
+```kestrel
+public let produced: Int64
+```
+
+Bytes written to the front of the output.
+
+_Defined in `lang/std/streams/transform.ks`._
+
+## struct `TransformReader`
+
+```kestrel
+public struct TransformReader[T, R]: not Copyable where T: Transform, T: not Copyable, T: not Static, R: Readable, R: not Copyable, R: not Static { /* private fields */ }
+```
+
+Reads another reader through a `Transform`, such as a decompressor.
+Built by `reader.transformed(by:)`.
+
+It reads the inner stream in 32 KiB chunks and transforms straight into
+the caller's buffer. A failed step is an `IoError` of kind `InvalidData`
+whose `cause()` is the transform's error. If the inner stream ends before
+the transform can finish, such as a truncated gzip file, the kind is
+`UnexpectedEnd`.
+
+### Examples
+
+```
+let file = try File.open("notes.txt.gz");
+var reader = file.buffered().transformed(by: GzipDecoder());
+let notes = try reader.readText();
+```
+
+_Defined in `lang/std/streams/transform.ks`._
+
+### Members
+
+#### initializer `From Reader`
+
+```kestrel
+public init(consuming R, transform: consuming T)
+```
+
+Reads `inner` through `transform`. Prefer `inner.transformed(by:)`.
+
+_Defined in `lang/std/streams/transform.ks`._
+
+#### field `done`
+
+```kestrel
+var done: Bool
+```
+
+`finish` has reported it's done; every later read is end of stream.
+
+_Defined in `lang/std/streams/transform.ks`._
+
+#### field `end`
+
+```kestrel
+var end: Int64
+```
+
+_Defined in `lang/std/streams/transform.ks`._
+
+#### function `finishInto`
+
+```kestrel
+internal mutating func finishInto(mutating Slice[UInt8]) -> Result[Int64, IoError]
+```
+
+The inner stream is done: runs `finish` into `buf`.
+
+_Defined in `lang/std/streams/transform.ks`._
+
+#### field `inner`
+
+```kestrel
+var inner: R
+```
+
+_Defined in `lang/std/streams/transform.ks`._
+
+#### field `innerDone`
+
+```kestrel
+var innerDone: Bool
+```
+
+The inner reader has reported end of stream.
+
+_Defined in `lang/std/streams/transform.ks`._
+
+#### field `input`
+
+```kestrel
+var input: Array[UInt8]
+```
+
+Unread input is `input(start..<end)`.
+
+_Defined in `lang/std/streams/transform.ks`._
+
+#### function `intoInner`
+
+```kestrel
+public consuming func intoInner() -> R
+```
+
+The inner reader. Input read ahead and not yet transformed is lost.
+
+_Defined in `lang/std/streams/transform.ks`._
+
+#### field `start`
+
+```kestrel
+var start: Int64
+```
+
+_Defined in `lang/std/streams/transform.ks`._
+
+#### field `transformer`
+
+```kestrel
+var transformer: T
+```
+
+_Defined in `lang/std/streams/transform.ks`._
+
+### Implements `Readable`
+
+#### function `read`
+
+```kestrel
+public mutating func read(into: mutating Slice[UInt8]) -> Result[Int64, IoError]
+```
+
+Transforms input into `buf`, reading more from the inner stream when
+the staged input runs out. `0` once the transform has finished.
+
+_Defined in `lang/std/streams/transform.ks`._
+
+## struct `TransformWriter`
+
+```kestrel
+public struct TransformWriter[T, W]: not Copyable where T: Transform, T: not Copyable, T: not Static, W: Writable, W: not Copyable, W: not Static { /* private fields */ }
+```
+
+Writes through a `Transform`, such as a compressor, to another writer.
+Built by `writer.transformed(by:)`.
+
+The output isn't complete until `finish()` runs the transform's `finish`
+and writes its trailer. Dropping the writer does that too, but an error
+is lost then: call `finish()` to see it. `flush()` flushes the inner
+writer only; bytes the transform holds back stay held until more input
+or `finish()`.
+
+### Examples
+
+```
+var out = TransformWriter(try File.create("app.log.gz"), transform: GzipEncoder(level: .best));
+try out.write(line: "started");
+let file = try out.finish();
+```
+
+_Defined in `lang/std/streams/transform.ks`._
+
+### Members
+
+#### initializer `From Writer`
+
+```kestrel
+public init(consuming W, transform: consuming T)
+```
+
+Writes through `transform` to `inner`. Prefer `inner.transformed(by:)`.
+
+_Defined in `lang/std/streams/transform.ks`._
+
+#### function `finish`
+
+```kestrel
+public consuming func finish() -> Result[W, IoError]
+```
+
+Runs the transform's `finish`, writes the rest of the output, flushes,
+and returns the inner writer.
+
+_Defined in `lang/std/streams/transform.ks`._
+
+#### function `finishOutput`
+
+```kestrel
+internal mutating func finishOutput() -> Result[(), IoError]
+```
+
+Calls the transform's `finish` until it's done, writing its output.
+
+_Defined in `lang/std/streams/transform.ks`._
+
+#### field `finished`
+
+```kestrel
+var finished: Bool
+```
+
+_Defined in `lang/std/streams/transform.ks`._
+
+#### field `inner`
+
+```kestrel
+var inner: Optional[W]
+```
+
+_Defined in `lang/std/streams/transform.ks`._
+
+#### field `output`
+
+```kestrel
+var output: Array[UInt8]
+```
+
+_Defined in `lang/std/streams/transform.ks`._
+
+#### field `transformer`
+
+```kestrel
+var transformer: T
+```
+
+_Defined in `lang/std/streams/transform.ks`._
+
+#### function `writeOutput`
+
+```kestrel
+internal mutating func writeOutput(Int64) -> Result[(), IoError]
+```
+
+Writes the first `count` bytes of the staging buffer.
+
+_Defined in `lang/std/streams/transform.ks`._
+
+### Implements `Writable`
+
+#### function `flush`
+
+```kestrel
+public mutating func flush() -> Result[(), IoError]
+```
+
+Flushes the inner writer. Output the transform holds back isn't
+forced out; only `finish()` does that.
+
+_Defined in `lang/std/streams/transform.ks`._
+
+#### function `write`
+
+```kestrel
+public mutating func write(from: Slice[UInt8]) -> Result[Int64, IoError]
+```
+
+Transforms all of `buf` and writes the output to the inner writer.
+
+_Defined in `lang/std/streams/transform.ks`._
+
 ## protocol `Writable`
 
 ```kestrel
@@ -1960,6 +2470,29 @@ Pushes buffered bytes to the destination. Unbuffered writers return
 `.Ok(())`. An error here can be one deferred from an earlier write.
 
 _Defined in `lang/std/streams/writable.ks`._
+
+#### function `transformed`
+
+```kestrel
+public consuming func transformed[T](by: consuming T) -> TransformWriter[T, Self] where T: Transform, T: not Copyable, T: not Static
+```
+
+A writer that passes what's written through `transform` into this
+one. Call `finish()` on it to end the output.
+
+For a type that is both `Readable` and `Writable`, such as `File`,
+`transformed(by:)` picks the reader; build the writer with
+`TransformWriter(file, transform:)` instead.
+
+##### Examples
+
+```
+var out = Buffer().transformed(by: GzipEncoder());
+try out.write(text: "hello");
+let file = try out.finish();
+```
+
+_Defined in `lang/std/streams/transform.ks`._
 
 #### function `write`
 
@@ -2025,24 +2558,6 @@ interrupted by a signal.
 `BrokenPipe` if the writer accepts zero bytes before `buf` is done.
 
 _Defined in `lang/std/streams/writable.ks`._
-
-## function `copy`
-
-```kestrel
-public func copy[R, W](from: mutating R, to: mutating W) -> Result[Int64, IoError] where R: Readable, R: not Copyable, R: not Static, W: Writable, W: not Copyable, W: not Static
-```
-
-Reads `reader` to its end and writes everything to `writer`. Returns
-the number of bytes copied. Doesn't flush `writer`.
-
-### Examples
-
-```
-var out = Buffer();
-try copy(from: Cursor(text: "hi"), to: out);
-```
-
-_Defined in `lang/std/streams/copy.ks`._
 
 ## function `eprint`
 

@@ -8,7 +8,7 @@ import std.result.(Optional)
 import std.memory.(Layout, Pointer, RawPointer)
 import std.collections.(Slice)
 import std.iter.(Iterable)
-import std.text.(Formattable, Formatter, FormatOptions, Char, Grapheme, decodeUtf8, encodeUtf8, String, StringBuilder, CharsIterator, ByteIndex, CharIndex, GraphemeIndex, _bytesEqual, _bytesCompare)
+import std.text.(Formattable, Formatter, FormatOptions, Char, Grapheme, String, StringBuilder, CharsIterator, ByteIndex, CharIndex, GraphemeIndex, _bytesEqual, _bytesCompare)
 
 // ============================================================================
 // STRING INDEX PROTOCOL

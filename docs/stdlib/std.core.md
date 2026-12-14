@@ -1379,6 +1379,65 @@ _Defined in `lang/std/core/protocols.ks`._
 
 ### Implements `NotEqual`
 
+## protocol `Error`
+
+```kestrel
+public protocol Error
+```
+
+A value describing a failure. Package error types conform so they can be
+wrapped, chained and printed the same way.
+
+An error formats as a short message. When one failure leads to another,
+such as a bad gzip checksum surfacing as an `IoError` from `read`, the
+outer error keeps the inner one as its `cause()`, so the whole chain can
+be walked and printed. Mirrors Rust's `std::error::Error` and `source()`.
+
+### Examples
+
+```
+enum ConfigError: Error {
+    case Missing(String)
+    public func format(mutating into writer: some Formatter, options: FormatOptions = FormatOptions.default()) {
+        match self { .Missing(key) => writer.pad("missing key \(key)", options) }
+    }
+}
+
+func report(error: any Error) {
+    var next: Optional[any Error] = .Some(error);
+    while let some e = next {
+        eprintln("\(e.formatted())");
+        next = e.cause();
+    }
+}
+```
+
+_Defined in `lang/std/core/failure.ks`._
+
+### Members
+
+#### function `cause`
+
+```kestrel
+func cause() -> Optional[any Error]
+```
+
+The lower-level error that caused this one, if any.
+
+_Defined in `lang/std/core/failure.ks`._
+
+#### function `cause`
+
+```kestrel
+public func cause() -> Optional[any Error]
+```
+
+Most errors have no cause.
+
+_Defined in `lang/std/core/failure.ks`._
+
+### Implements `Formattable`
+
 ## protocol `ExpressibleByArrayLiteral`
 
 ```kestrel

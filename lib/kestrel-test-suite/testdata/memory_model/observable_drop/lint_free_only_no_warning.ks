@@ -7,7 +7,12 @@
 module Test
 
 import std.memory.(RawPointer)
-import std.ffi.(malloc, free)
+
+@extern(.C, mangleName: "malloc")
+func malloc(consuming size: Int64) -> RawPointer
+
+@extern(.C, mangleName: "free")
+func free(consuming ptr: RawPointer)
 
 struct Block: Cloneable {
     var ptr: RawPointer

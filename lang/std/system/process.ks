@@ -83,7 +83,7 @@ public enum Process {
 
 /// How a child process ended.
 public enum ExitStatus: Equatable, Formattable {
-    /// It returned from `main` or called `exit` with this code.
+    /// It returned from `main` or called `Process.exit` with this code.
     case Exited(ExitCode)
     /// It was ended by a signal: `signal` is its number (9 for `SIGKILL`,
     /// 11 for `SIGSEGV`, 2 for `SIGINT`), so a crash and a kill are told
