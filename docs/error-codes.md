@@ -336,7 +336,7 @@ protocol/extension-target arguments, where-clause types).
 | E495 | returning \`&mutating\` requires a mutable root | A `&mutating` return needs a `mutating` receiver/parameter or `Pointer.mutatingValue` as its root; statics and `.value` don't qualify. |
 | E496 | cannot return a reference rooted at consuming parameter '{name}': it is destroyed when the call returns | Consuming parameters die with the call, so references into them can't escape. |
 | E497 | a reference cannot stay live across a control-flow merge in this version | A reference may not cross an `if`/`match`/loop boundary (current-version limitation). This includes an arm whose result is a reference to an unsized type (`&StringSlice`), which cannot decay, and rebinding a shared-ref `var` inside a branch or loop ("ref binding '{name}' cannot be rebound inside a branch or loop in this version"). |
-| E498 | cannot consume {value} while a reference into it is live | Destroying or moving a value would leave an outstanding reference dangling. |
+| E498 | cannot consume {value} while a reference into it is live | Destroying or moving a value would leave an outstanding reference dangling. Covers a bare named reference (`let r = &x`, live until its last mention; MIR verifier) and a reference carried inside a struct, enum or tuple value, including one returned by a call that borrowed `x` (`let w = walk(bag)`), which keeps `x` frozen until the carrier leaves scope or is moved away (move-tracking analyzer). |
 | E499 | cannot borrow a temporary value · \`&\` pattern binding would borrow a temporary | `&` needs a named place; temporaries and get/set members have no stable storage to borrow. A `let` destructure with `&` binders must destructure a named place. |
 
 ### Example — E494 (escaping reference)
@@ -374,6 +374,7 @@ These apply to non-`Copyable` types, which move instead of copy.
 | E510 | cannot consume '{name}' while the same call borrows it | One call passes a non-Copyable value both to a borrowing (or `mutating`) parameter or receiver and to a `consuming` parameter, as in `f(x, x)`. |
 | E511 | cannot move a field out of '{type}', which has a deinit | Moving a non-Copyable field out of a value would take it apart without running its type's `deinit`. Borrow or copy the field instead. |
 | E512 | passing a '{view}' to a borrowed '{owned}' parameter copies it | Warning. A borrowed parameter that names an owned type (`x: String`) converts a view argument (`&StringSlice`) through `DecaysFrom`, copying it. The callee only reads, so a `&StringSlice` parameter would borrow the view in place. |
+| E513 | cannot store a reference to '{place}' inside '{name}' itself | A reference (or a `normal`/`mutating` closure viewing a place) into a value is stored in a field of that same value (`self.r = .Some(&self.n)`). It points at the value's current storage, so moving or copying the value leaves it dangling. Store an index, or a `Pointer` into heap storage the value owns. |
 
 ### Example — E500 / E501 (use after move)
 

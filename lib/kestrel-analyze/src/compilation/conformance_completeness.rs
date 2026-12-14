@@ -55,6 +55,7 @@
 //! **Message:** "'{proto}' is not an unsafe protocol; `unsafe` here has no effect"
 //! Primary label: the conformance item.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 use crate::context::CompilationContext;
@@ -78,7 +79,7 @@ use kestrel_name_res::{
 use kestrel_type_infer::compare::{
     AssocBinding, TypeCompareEnv, TypeCompareResult, compare_hir_types,
 };
-use kestrel_type_infer::conformance::resolved_satisfies;
+use kestrel_type_infer::conformance::{resolved_extension_bounds_hold, resolved_satisfies};
 use kestrel_type_infer::entailment::constraint_entailed_by;
 use kestrel_type_infer::resolve::{WhereClause as ResolvedWhereClause, WhereSubject};
 use kestrel_type_infer::result::ResolvedTy;
@@ -361,8 +362,27 @@ fn check_protocol_requirements(
         .map(|member| member.entity)
         .collect();
 
+    // A requirement of a protocol `type_entity` only reaches through a
+    // CONDITIONAL blanket conformance (`extend Src: Named where Ret = Int64`)
+    // binds it only when that conformance holds for this type.
+    let concrete_self = matches!(
+        cx.query.get::<NodeKind>(type_entity),
+        Some(NodeKind::Struct | NodeKind::Enum)
+    )
+    .then(|| self_type_for_compare(cx, type_entity));
+    let applies_cache: RefCell<HashMap<Entity, bool>> = RefCell::new(HashMap::new());
+    let applies = |declaring: Entity| {
+        let Some(self_ty) = &concrete_self else {
+            return true;
+        };
+        declaring == protocol
+            || *applies_cache
+                .borrow_mut()
+                .entry(declaring)
+                .or_insert_with(|| resolved_satisfies(cx.query, self_ty, declaring, cx.root))
+    };
     for member in members.iter() {
-        if member.extension.is_some() {
+        if member.extension.is_some() || !applies(member.declaring_protocol) {
             continue;
         }
         let child = member.entity;
@@ -650,7 +670,7 @@ fn check_protocol_requirements(
     // Check associated type requirements, including inherited ones. Extension
     // aliases are defaults, not obligations.
     for member in &associated_types {
-        if member.extension.is_some() {
+        if member.extension.is_some() || !applies(member.declaring_protocol) {
             continue;
         }
         let child = member.entity;
@@ -2210,7 +2230,20 @@ fn extension_clauses_entailed(
         Some(NodeKind::Struct | NodeKind::Enum)
     )
     .then(|| self_type_for_compare(cx, type_entity));
+    // An equality clause on a concrete conformer (`extend Yieldable: Iterator
+    // where Return = ()`) is decided by the conformer's actual binding, which
+    // param-to-param entailment cannot see: ask the entailment kernel.
+    let concrete_equality_holds = || {
+        concrete_self
+            .as_ref()
+            .map(|self_ty| resolved_extension_bounds_hold(cx.query, extension, self_ty, cx.root))
+    };
     ext_clauses.iter().all(|c| {
+        if matches!(c, ResolvedWhereClause::Equality { .. })
+            && let Some(holds) = concrete_equality_holds()
+        {
+            return holds;
+        }
         if let (
             ResolvedWhereClause::Bound {
                 subject: WhereSubject::SelfType,

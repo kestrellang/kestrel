@@ -259,7 +259,23 @@ impl<'q, 'c> FrontEndLayer<'q, 'c> {
                         root: self.root,
                     }) && self.ctx.get::<NodeKind>(target) == Some(&NodeKind::Protocol)
                     {
-                        sources.push(Source::Refines(target));
+                        // A conditional blanket (`extend Src: Named where
+                        // Ret = Int64`) supplies P only where its clauses
+                        // hold for the receiver, on top of `Self: Parent`.
+                        let clauses = self.extension_clauses(*source);
+                        if clauses.is_empty() {
+                            sources.push(Source::Refines(target));
+                            continue;
+                        }
+                        let mut goals = vec![Goal::Conforms {
+                            ty: ETy::SelfTy,
+                            protocol: target,
+                        }];
+                        goals.extend(clauses);
+                        sources.push(Source::Extension {
+                            target_args: Vec::new(),
+                            clauses: goals,
+                        });
                         continue;
                     }
                     sources.push(Source::Extension {

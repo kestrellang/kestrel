@@ -149,6 +149,23 @@ pub(crate) fn solve_associated(
         return SolveResult::Solved;
     }
 
+    // An opaque return's associated type (`countdown() -> some Iterator`,
+    // then `.next()`'s `Item`) is hidden like the type itself: callers see
+    // the projection `(some Iterator).Item`, and mono resolves it through the
+    // concrete type's witness. The bound protocols declare the assoc but bind
+    // nothing, so the general lookup below finds no binding and poisons it.
+    if matches!(kind, TyKind::Opaque { .. })
+        && let crate::constraint::AssocKey::Entity(assoc)
+        | crate::constraint::AssocKey::Conformance { assoc, .. } = key
+        && ctx
+            .query_ctx
+            .parent_of(assoc)
+            .is_some_and(|proto| ctx.resolver.conforms_to(&kind, proto))
+    {
+        let projection = ctx.assoc_projection(container, assoc);
+        return solve_equal(ctx, projection, result, span);
+    }
+
     // A projection off a param bounded `where T: P[Args]` names the
     // conformance those args select: a type conforming to `P[A]` and `P[B]`
     // must project through the one the bound picked, not the first found.
