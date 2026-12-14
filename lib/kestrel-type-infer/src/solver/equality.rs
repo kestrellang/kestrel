@@ -608,7 +608,10 @@ pub(super) fn solve_coerce(
     // keeps its default `Consuming` convention and a `mutating`-requiring body
     // is falsely rejected with E201. Only fires once both sides resolve to
     // Functions (else it no-ops and the unify below defers, re-running coerce).
-    if ctx.closure_literal_exprs.contains(&expr)
+    // Any other function value converting to a function type (a binding,
+    // a return, a field) is checked the same way; a call argument already
+    // was, at the call (`reconcile_fn_convention`).
+    if (ctx.closure_literal_exprs.contains(&expr) || !ctx.call_arg_exprs.contains(&expr))
         && let Some(err) = reconcile_closure_conventions(ctx, from, to, &span)
     {
         ctx.errored_coerce_exprs.insert(expr);
@@ -989,8 +992,8 @@ pub(super) fn reconcile_fn_convention(
 }
 
 /// Check a closure/function value's param conventions against an expected
-/// function type: passing a `MutBorrow` closure where a non-mutating param is
-/// expected is a hard error. (A closure *literal* no longer needs an in-place
+/// function type: a `MutBorrow` param where a non-mutating one is expected,
+/// or the reverse, is a hard error. (A closure *literal* no longer needs an in-place
 /// `MutBorrow` upgrade here: `check_closure` builds it with the expected
 /// type's conventions — bidi §8. The upgrade never fired over the corpus
 /// after P3 and was removed in P4.)
@@ -1014,12 +1017,17 @@ pub(super) fn reconcile_closure_conventions(
     };
 
     // A mutating closure can't be passed where the callee promises no
-    // mutable place.
-    let mismatch = expected
+    // mutable place, nor a by-value one where the callee lends a place: a
+    // `mutating` parameter is passed by address, every other one by value,
+    // so the two never stand in for each other (wrap it in a closure).
+    let (e, _) = expected
         .iter()
         .zip(&actual)
-        .any(|(e, a)| *e != MutBorrow && *a == MutBorrow);
-    mismatch.then(|| InferError::ConventionMismatch { span: span.clone() })
+        .find(|(e, a)| (**e == MutBorrow) != (**a == MutBorrow))?;
+    Some(InferError::ConventionMismatch {
+        span: span.clone(),
+        expected_mutating: *e == MutBorrow,
+    })
 }
 
 /// Shared `Optional[&T]` → the `Optional` entity and `T`. `None` for any other

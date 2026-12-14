@@ -327,10 +327,12 @@ pub enum InferError {
     /// `and not Copyable` negative bound.
     OpaqueUnderlierNotCopyable { concrete: TyVar, span: Span },
 
-    /// A `mutating` closure was passed where a non-mutating (`Borrow`/
-    /// `Consuming`) closure parameter is expected — the callee never lends a
-    /// mutable place, so the closure's write access can't be honored (#106).
-    ConventionMismatch { span: Span },
+    /// A function value's `mutating` parameters don't line up with the
+    /// expected function type's. `expected_mutating: false`: a `mutating`
+    /// closure where the callee never lends a mutable place, so its write
+    /// access can't be honored (#106). `true`: a by-value parameter where
+    /// the callee lends a place, which the value's ABI can't take.
+    ConventionMismatch { span: Span, expected_mutating: bool },
 
     /// E624 — a closure value's kind does not pass where the expected kind is
     /// required (the directional passing table in closures.md, "Passing: What
@@ -767,10 +769,26 @@ impl InferError {
                 secondary: Vec::new(),
             },
 
-            Self::ConventionMismatch { .. } => labeled(
+            Self::ConventionMismatch {
+                expected_mutating: false,
+                ..
+            } => labeled(
                 "convention mismatch: cannot pass a mutating closure where a non-mutating parameter is expected".into(),
                 "mutating closure not allowed here".into(),
             ),
+
+            Self::ConventionMismatch {
+                expected_mutating: true,
+                ..
+            } => RenderedInferError {
+                code: self.code(),
+                message: "convention mismatch: cannot pass a function with a by-value parameter where a mutating parameter is expected".into(),
+                label: Some("takes this parameter by value".into()),
+                notes: vec![
+                    "wrap it in a closure to call it from a mutating slot: `{ (x) in f(x) }`".into(),
+                ],
+                secondary: Vec::new(),
+            },
 
             // E624: the closure passing table (closures.md "Passing: What Fits
             // Where"). ONLY the table reports here — the signature-level
@@ -957,7 +975,7 @@ impl InferError {
             | Self::RefFunctionAsValue { span }
             | Self::RefInTypeArgument { span }
             | Self::UnsizedAssign { span, .. }
-            | Self::ConventionMismatch { span }
+            | Self::ConventionMismatch { span, .. }
             | Self::KindMismatch { span, .. } => span,
         }
     }

@@ -1142,9 +1142,15 @@ pub(crate) fn describe_error(ctx: &InferCtx<'_>, err: &InferError) -> String {
             "a reference cannot be a generic type argument".into()
         },
         InferError::UnsizedAssign { .. } => "a slice cannot be assigned as a whole".into(),
-        InferError::ConventionMismatch { .. } => {
-            "cannot pass a mutating closure where a non-mutating parameter is expected".into()
-        },
+        InferError::ConventionMismatch {
+            expected_mutating: false,
+            ..
+        } => "cannot pass a mutating closure where a non-mutating parameter is expected".into(),
+        InferError::ConventionMismatch {
+            expected_mutating: true,
+            ..
+        } => "cannot pass a function with a by-value parameter where a mutating parameter is expected"
+            .into(),
         InferError::KindMismatch {
             expected, actual, ..
         } => format!(
