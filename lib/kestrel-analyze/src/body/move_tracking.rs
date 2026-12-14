@@ -121,7 +121,35 @@ static DESCRIPTORS: &[DiagnosticDescriptor] = &[
         default_severity: Severity::Error,
         category: Category::Correctness,
     },
+    // A value is moved / consumed / destroyed while a live binding CARRIES a
+    // reference into it inside a struct, enum or tuple value (`let w =
+    // Walk(bag: &bag); sink(bag)`). Shares E498 with the MIR verifier, which
+    // owns the bare named-reference form (`let r = &x; sink(x)`): it is the
+    // same fact, only the reference rides inside an aggregate, where MIR's
+    // per-value borrow tracking cannot follow it.
+    DiagnosticDescriptor {
+        id: "E498",
+        name: "consume_while_reference_carried",
+        default_severity: Severity::Error,
+        category: Category::Correctness,
+    },
+    // A reference (or view closure) into a value stored inside that same
+    // value (`self.r = .Some(&self.n)`): moving the value leaves the stored
+    // reference pointing at the old storage.
+    DiagnosticDescriptor {
+        id: "E513",
+        name: "self_referential_reference",
+        default_severity: Severity::Error,
+        category: Category::Correctness,
+    },
 ];
+
+fn descriptor(id: &str) -> &'static DiagnosticDescriptor {
+    DESCRIPTORS
+        .iter()
+        .find(|d| d.id == id)
+        .expect("descriptor id must be declared in this analyzer's DESCRIPTORS")
+}
 
 pub struct MoveTrackingAnalyzer;
 
@@ -350,6 +378,13 @@ fn analyze_block(
 
     state.depth = outer_depth;
     state.frozen = restore_frozen(entry_frozen, &state, outer_depth + 1);
+    // Bindings declared in this block die here, and with them whatever they
+    // carry: a dead carrier must not keep freezing its referents (the E498
+    // carrier rule reads `carriers` as the set of LIVE carriers).
+    let local_depth = &state.local_depth;
+    state
+        .carriers
+        .retain(|local, _| local_depth.get(local).copied().unwrap_or(0) <= outer_depth);
     state
 }
 
@@ -423,13 +458,15 @@ fn analyze_stmt(
                 // it destroys even a Copyable place, so there is no
                 // copyability gate here.
                 let place = PlaceKey::whole(*local_id);
-                check_freeze(
+                if !check_freeze(
                     &mut state,
                     diags,
                     &place,
                     span.clone(),
                     FreezeReason::Deinit,
-                );
+                ) {
+                    check_ref_carriers(mcx, &mut state, diags, &place, span.clone());
+                }
                 let existing = state
                     .moves
                     .iter()
@@ -522,6 +559,7 @@ fn analyze_expr(
             {
                 let dest_depth = state.local_depth.get(&tid).copied().unwrap_or(0);
                 check_outlives(mcx, &mut state, diags, &carried, dest_depth, *value);
+                check_self_referential_store(mcx, &mut state, diags, *target, &carried, *value);
                 let set = state.carriers.entry(tid).or_default();
                 for p in carried {
                     if !set.contains(&p) {
@@ -1742,7 +1780,9 @@ fn record_move(
 ) {
     let root = place.root;
     let span = util::expr_span(mcx.cx.hir, site);
-    if check_freeze(state, diags, &place, span, reason) {
+    if check_freeze(state, diags, &place, span.clone(), reason)
+        || check_ref_carriers(mcx, state, diags, &place, span)
+    {
         // Still record the move so downstream reads stay consistent; the
         // freeze diagnostic is the one this site earns.
         state.moves.insert(
@@ -1866,6 +1906,163 @@ fn check_freeze(
         diags.push(freeze_diagnostic(&info, span, reason));
     }
     true
+}
+
+/// E498, carried form: `place` is about to be destroyed (moved, consumed or
+/// `deinit`ed) while a live binding carries a reference into it inside an
+/// aggregate — `let w = Walk(bag: &bag); sink(bag)`. Returns true when a
+/// violation was found (one diagnostic per referent root per body).
+///
+/// The carrier stays live to the end of its lexical extent, like a view
+/// closure under the freeze rule, unless it was moved away first. A binding
+/// whose own type is a reference (`let r = &x`) is skipped: that bare form is
+/// MIR's E498, which ends the borrow at the binding's last mention. So is one
+/// whose type is `Static`, which cannot hold a reference at all.
+fn check_ref_carriers(
+    mcx: &MoveCtx<'_>,
+    state: &mut State,
+    diags: &mut Vec<AnalyzeDiagnostic>,
+    place: &PlaceKey,
+    span: kestrel_span::Span,
+) -> bool {
+    let cx = mcx.cx;
+    let hit = state.carriers.iter().find_map(|(&carrier, places)| {
+        // A `Static` carrier (`let n = r.id`) holds no reference, whatever
+        // it was computed from.
+        let holds_no_ref = match cx.typed.local_types.get(&carrier) {
+            Some(ResolvedTy::Ref { .. }) => true,
+            Some(ty) => crate::staticness::resolved_ty_is_static(cx.query, ty, cx.entity, cx.root),
+            None => false,
+        };
+        if carrier == place.root
+            || holds_no_ref
+            || state
+                .moves
+                .get(&PlaceKey::whole(carrier))
+                .is_some_and(|m| matches!(m.kind, MoveKind::Definite))
+        {
+            return None;
+        }
+        places
+            .iter()
+            .find(|p| p.is_prefix_of(place) || place.is_prefix_of(p))
+            .map(|p| (carrier, p.clone()))
+    });
+    let Some((carrier, referent)) = hit else {
+        return false;
+    };
+    if !state.freeze_reported.insert(referent.root) {
+        return true;
+    }
+    let name = place_display(mcx.cx, &referent);
+    let carrier_name = mcx.cx.hir.locals[carrier].name.clone();
+    let mut labels = vec![DiagLabel {
+        span,
+        message: "consumed here".into(),
+        is_primary: true,
+    }];
+    labels.push(DiagLabel {
+        span: mcx.cx.hir.locals[carrier].span.clone(),
+        message: format!("'{carrier_name}' carries a reference to '{name}' and is still live"),
+        is_primary: false,
+    });
+    let d = descriptor("E498");
+    diags.push(AnalyzeDiagnostic {
+        descriptor_id: d.id,
+        severity: d.default_severity,
+        message: format!("cannot consume '{name}' while a reference into it is live"),
+        labels,
+        notes: vec![format!(
+            "'{carrier_name}' holds a reference into '{name}' until the end of its scope; \
+             consuming '{name}' here would leave that reference dangling"
+        )],
+    });
+    true
+}
+
+/// E513: `value` carries a reference (or a view closure) into the storage of
+/// the very binding `target` writes into — `self.r = .Some(&self.n)`. The
+/// stored reference names the binding's CURRENT address, so the first move or
+/// copy of the binding leaves it pointing at the old storage.
+fn check_self_referential_store(
+    mcx: &MoveCtx<'_>,
+    state: &mut State,
+    diags: &mut Vec<AnalyzeDiagnostic>,
+    target: HirExprId,
+    carried: &[PlaceKey],
+    site: HirExprId,
+) {
+    let hir = mcx.cx.hir;
+    // Only a write INTO a binding (`f.r = …`) stores beside the referent; a
+    // whole reassignment `f = …` replaces it, which the freeze rule owns.
+    if matches!(hir.exprs[target], HirExpr::Local(..)) {
+        return;
+    }
+    let Some(root) = place_root(hir, target) else {
+        return;
+    };
+    let Some(referent) = carried.iter().find(|p| p.root == root) else {
+        return;
+    };
+    if !state.freeze_reported.insert(root) {
+        return;
+    }
+    let name = mcx.cx.hir.locals[root].name.clone();
+    let referent = place_display(mcx.cx, referent);
+    let d = descriptor("E513");
+    diags.push(AnalyzeDiagnostic {
+        descriptor_id: d.id,
+        severity: d.default_severity,
+        message: format!("cannot store a reference to '{referent}' inside '{name}' itself"),
+        labels: vec![DiagLabel {
+            span: util::expr_span(hir, site),
+            message: format!("this value carries a reference into '{name}'"),
+            is_primary: true,
+        }],
+        notes: vec![
+            format!(
+                "the reference points at '{name}''s current storage; moving or copying '{name}' \
+                 would leave it dangling"
+            ),
+            "store an index or a `Pointer` into heap storage the value owns instead".into(),
+        ],
+    });
+}
+
+/// The place whose STORAGE `&inner` points into. `None` when the chain reads
+/// through a reference (the referent is owned by whatever that reference
+/// borrows, not by this root). A ref-returning call or subscript
+/// (`&self.buf(0)`) is conservatively rooted at its receiver: the result may
+/// point into it.
+fn borrowed_storage_place(mcx: &MoveCtx<'_>, inner: HirExprId) -> Option<PlaceKey> {
+    let hir = mcx.cx.hir;
+    let typed = mcx.cx.typed;
+    let is_ref = |e: HirExprId| matches!(typed.expr_types.get(&e), Some(ResolvedTy::Ref { .. }));
+    // Every base along the place chain must be owned storage, not a ref.
+    let mut cur = inner;
+    loop {
+        match &hir.exprs[cur] {
+            HirExpr::Local(local, _) => {
+                if matches!(typed.local_types.get(local), Some(ResolvedTy::Ref { .. })) {
+                    return None;
+                }
+                break;
+            },
+            HirExpr::Field { base, .. } | HirExpr::TupleIndex { base, .. } => {
+                if is_ref(*base) {
+                    return None;
+                }
+                cur = *base;
+            },
+            HirExpr::Sugar { inner, .. } => cur = *inner,
+            HirExpr::Call { callee, .. } => return borrowed_storage_place(mcx, *callee),
+            HirExpr::MethodCall { receiver, .. } => {
+                return borrowed_storage_place(mcx, *receiver);
+            },
+            _ => return None,
+        }
+    }
+    place_key_of(mcx.cx.query, typed, hir, inner)
 }
 
 /// The outlives half of the rule: storing a value that CARRIES a view into a
@@ -2115,7 +2312,7 @@ fn collect_carried(mcx: &MoveCtx<'_>, state: &State, expr: HirExprId, out: &mut 
         // `&x` carries the place it refers to (checked against the
         // destination's lifetime by `check_outlives`).
         HirExpr::Borrow { inner, .. } => {
-            if let Some(place) = place_key_of(mcx.cx.query, mcx.cx.typed, hir, *inner) {
+            if let Some(place) = borrowed_storage_place(mcx, *inner) {
                 out.push(place);
             }
             collect_carried(mcx, state, *inner, out)
