@@ -45,7 +45,7 @@ func main() -> lang.i64 {
     if total != 10 { return 1 }
 
     // (2) `(escaping () -> Int64) -> Int64` — the PARAM is escaping-kind
-    let g: (any mutating () -> Int64) -> Int64 = callEscaping;
+    let g: (mutating any mutating () -> Int64) -> Int64 = callEscaping;
     let next = makeCounter(0);
     if g(next) != 1 { return 2 }
     if g(next) != 2 { return 3 }   // shared environment survived the hand-off
