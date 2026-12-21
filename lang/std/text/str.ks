@@ -10,7 +10,6 @@ import std.collections.(Array, Slice)
 import std.iter.(Iterable)
 import std.ffi.(memmem)
 import std.text.(Formattable, Formatter, FormatOptions, Char, decodeUtf8, String, StringBuilder, StringSlice, BytesView, CharsView, GraphemesView, LinesView, AsciiView, WordsView, ByteIndex, CharIndex, GraphemeIndex, LineIndex, SplitView, SplitWhereView, _bytesEqual)
-import std.text.unicode as unicode
 
 // ============================================================================
 // READ-ONLY TEXT METHODS
@@ -21,9 +20,51 @@ import std.text.unicode as unicode
 /// `&StringSlice` takes a `String` or a string literal as well.
 extend StringSlice {
 
+    /// Number of terminal columns the text occupies when printed.
+    ///
+    /// Sums `Grapheme.displayWidth` over the graphemes, so wide CJK
+    /// characters and emoji count 2, combining marks and ZWJ-joined
+    /// emoji sequences add nothing extra, and control characters
+    /// (including `\n` and `\t`) count 0. Does not interpret ANSI
+    /// escape sequences: strip them first. All-ASCII text takes a fast
+    /// byte-counting path.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// "hello".displayWidth;               // 5
+    /// "\u{65E5}\u{672C}".displayWidth;    // 4  (日本)
+    /// "e\u{0301}".displayWidth;           // 1  (é, decomposed)
+    /// ```
+    public var displayWidth: Int64 {
+        // ASCII fast path: every byte is its own one-column grapheme,
+        // except controls.
+        var width: Int64 = 0;
+        var allAscii = true;
+        for b in self.bytes {
+            if b >= 0x80 {
+                allAscii = false;
+                break
+            }
+            if b >= 0x20 and b != 0x7F {
+                width = width + 1
+            }
+        }
+        if allAscii {
+            return width
+        }
+
+        width = 0;
+        for g in self.graphemes {
+            width = width + g.displayWidth
+        }
+        width
+    }
+
     // -- Views ---------------------------------------------------------------
 
-    /// View over the raw UTF-8 bytes.
+    /// View over the raw UTF-8 bytes. Passes as a `&Slice[UInt8]`
+    /// without a copy.
     ///
     /// # Examples
     ///
@@ -103,26 +144,15 @@ extend StringSlice {
         if n == 0 {
             return buffer
         }
-        // asByteSlice() borrows the live string buffer;
+        // `bytes` borrows the live string buffer;
         // append(contentsOf:) copies out of it in a single pass.
-        buffer.append(contentsOf: self.asByteSlice());
+        buffer.append(contentsOf: self._byteSlice());
         buffer
     }
 
-    /// Returns a borrowed `Slice[UInt8]` view over this string's raw
-    /// UTF-8 bytes — no copy, no allocation. The view borrows the live
-    /// string buffer, so it can't outlive the string. O(1).
-    ///
-    /// Use this to hand the bytes to a sink (a socket, a hasher, an
-    /// FFI call) without materializing an `Array[UInt8]` via `toBytes()`.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// let bytes = "Hi".asByteSlice();
-    /// bytes.count;  // 2
-    /// ```
-    public func asByteSlice() -> &Slice[UInt8] {
+    // The raw UTF-8 bytes as a borrowed `Slice[UInt8]`: no copy. The public
+    // spelling is `bytes`, which peels to this through `Indirection`.
+    func _byteSlice() -> &Slice[UInt8] {
         unsafe Slice.lend(start: self._rawPtr(), count: self._len)
     }
 
@@ -563,10 +593,10 @@ extend StringSlice {
             if byte > 127 {
                 var result = String();
                 for c in self.chars.iter() {
-                    if unicode.hasLowercaseExpansion(c) {
-                        result.append(unicode.lowercaseExpansion(c))
+                    if c.hasLowercaseExpansion() {
+                        result.append(c.lowercaseExpansion())
                     } else {
-                        result.append(char: unicode.toLowercase(c))
+                        result.append(char: c.lowercased())
                     }
                 }
                 return result
@@ -617,10 +647,10 @@ extend StringSlice {
             if byte > 127 {
                 var result = String();
                 for c in self.chars.iter() {
-                    if unicode.hasUppercaseExpansion(c) {
-                        result.append(unicode.uppercaseExpansion(c))
+                    if c.hasUppercaseExpansion() {
+                        result.append(c.uppercaseExpansion())
                     } else {
-                        result.append(char: unicode.toUppercase(c))
+                        result.append(char: c.uppercased())
                     }
                 }
                 return result
@@ -669,17 +699,17 @@ extend StringSlice {
                 result.append(char: c);
                 atWordStart = true
             } else if atWordStart {
-                if unicode.hasTitlecaseExpansion(c) {
-                    result.append(unicode.titlecaseExpansion(c))
+                if c.hasTitlecaseExpansion() {
+                    result.append(c.titlecaseExpansion())
                 } else {
-                    result.append(char: unicode.toTitlecase(c))
+                    result.append(char: c.titlecased())
                 }
                 atWordStart = false
             } else {
-                if unicode.hasLowercaseExpansion(c) {
-                    result.append(unicode.lowercaseExpansion(c))
+                if c.hasLowercaseExpansion() {
+                    result.append(c.lowercaseExpansion())
                 } else {
-                    result.append(char: unicode.toLowercase(c))
+                    result.append(char: c.lowercased())
                 }
             }
         }
@@ -800,8 +830,8 @@ extend StringSlice {
     /// "Content-Type".equalsCaseInsensitiveAscii("Host");          // false
     /// ```
     public func equalsCaseInsensitiveAscii(other: &StringSlice) -> Bool {
-        let a = self.asByteSlice();
-        let b = other.asByteSlice();
+        let a = self._byteSlice();
+        let b = other._byteSlice();
         if a.count != b.count {
             return false
         }
@@ -836,7 +866,7 @@ extend StringSlice {
     public func caseFolded() -> String {
         var result = String(capacity: self.bytes.count);
         for c in self.chars {
-            result.append(char: unicode.caseFold(c))
+            result.append(char: c.caseFolded())
         }
         result
     }

@@ -4,6 +4,7 @@
 module perch
 
 import quill.value.(Value)
+import quill.object.(Object)
 import quill.serialize.(Serialize)
 import quill.deserialize.(Deserialize)
 import quill.json.parser.(parseJson)
@@ -164,9 +165,9 @@ extend Path[(A, B)]: FromRequest where A: PathParameter, B: PathParameter {
 // QUERY
 // ============================================================================
 
-/// The query string, decoded as `T`. Each parameter arrives as a `.Str`
-/// value in an object (`?page=2` → `{"page": "2"}`), so `T.fromValue`
-/// parses numbers itself. A decode failure is a 400.
+/// The query string, decoded as `T`. Each parameter arrives as untyped
+/// `.Text` in an object (`?page=2` → `{"page": .Text("2")}`), so an
+/// `Int64` field parses it. A decode failure is a 400.
 public struct Query[T] {
     public var value: T
 
@@ -177,9 +178,9 @@ public struct Query[T] {
 
 extend Query[T]: FromRequest where T: Deserialize {
     public static func fromRequest(request: Request) -> Query[T] throws HttpError {
-        var object: Dictionary[String, Value] = [:];
+        var object = Object();
         for (key, value) in request.queryParams {
-            object.insert(key.clone(), .Str(value.clone()));
+            object.insert(key.clone(), .Text(value.clone()));
         }
         match T.fromValue(.Obj(object)) {
             .Ok(value) => Query(value),

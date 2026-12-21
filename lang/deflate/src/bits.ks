@@ -34,8 +34,20 @@ struct BitReader {
     /// True once a read consumed bits that weren't in the input.
     var isOverrun: Bool { self.paddingBytes * 8 > self.bitCount }
 
-    /// Tops the buffer up to at least 57 bits.
+    /// Tops the buffer up to at least 56 bits.
     mutating func refill() {
+        // Fast path: as many whole bytes as fit, without per-byte bounds
+        // checks. Bits above `bitCount` must stay zero.
+        let n = (63 - self.bitCount) >> 3;
+        if self.position + n <= self.data.count and self.paddingBytes == 0 {
+            let p = self.data.pointer.offset(by: self.position);
+            var word: UInt64 = 0;
+            for k in 0..<n { word = word | unsafe (UInt64(from: p.offset(by: k).read()) << (8 * k)); }
+            self.buffer = self.buffer | (word << self.bitCount);
+            self.position = self.position + n;
+            self.bitCount = self.bitCount + 8 * n;
+            return;
+        }
         while self.bitCount <= 56 {
             var byte: UInt64 = 0;
             if self.position < self.data.count {

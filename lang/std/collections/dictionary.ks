@@ -2102,7 +2102,10 @@ extend Dictionary[K, V, H, A]: std.core._ExpressibleByDictionaryLiteral, std.cor
     /// The compiler guarantees `_dictionaryLiteralPointer` points to
     /// exactly `_dictionaryLiteralCount` initialized `(K, V)` pairs.
     public init(consuming _dictionaryLiteralPointer: lang.ptr[(K, V)], consuming _dictionaryLiteralCount: lang.i64) {
-        self.init(dictionaryLiteral: std.memory.LiteralSlice(pointer: _dictionaryLiteralPointer, count: _dictionaryLiteralCount))
+        // Release the literal's originals: the slice clones what it reads.
+        let elements = std.memory.LiteralSlice(pointer: _dictionaryLiteralPointer, count: _dictionaryLiteralCount);
+        self.init(dictionaryLiteral: elements);
+        unsafe elements.dropElements()
     }
 
     /// @name Dictionary Literal

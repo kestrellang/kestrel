@@ -113,7 +113,7 @@ _Defined in `lang/std/core/logical.ks`._
 #### function `logicalAnd`
 
 ```kestrel
-func logicalAnd(() -> Other) -> Output
+func logicalAnd(mutating mutating () -> Other) -> Output
 ```
 
 Returns `self and other()`. The closure runs only if needed.
@@ -748,16 +748,6 @@ non-positive count and so produces nothing.
 
 _Defined in `lang/std/core/range.ks`._
 
-### Implements `SliceIndex`
-
-#### typealias `SliceOutput`
-
-```kestrel
-type SliceOutput = Slice[T]
-```
-
-_Defined in `lang/std/collections/slice.ks`._
-
 ### Implements `SeqRange`
 
 #### field `endBound`
@@ -787,30 +777,6 @@ public func inclusiveBounds() -> ClosedRange[T] where T: Steppable, T: Comparabl
 ```
 
 _Defined in `lang/std/numeric/random.ks`._
-
-### Implements `ViewIndex`
-
-_Conditional: `where V: TextView`._
-
-#### typealias `Output`
-
-```kestrel
-type Output = V where V: TextView
-```
-
-_Defined in `lang/std/text/views.ks`._
-
-### Implements `ViewWrappable`
-
-_Conditional: `where V: TextView`._
-
-#### typealias `WrappedOutput`
-
-```kestrel
-type WrappedOutput = V where V: TextView
-```
-
-_Defined in `lang/std/text/views.ks`._
 
 ## protocol `ClosedRangeConstructible`
 
@@ -1412,6 +1378,65 @@ type Output = Bool
 _Defined in `lang/std/core/protocols.ks`._
 
 ### Implements `NotEqual`
+
+## protocol `Error`
+
+```kestrel
+public protocol Error
+```
+
+A value describing a failure. Package error types conform so they can be
+wrapped, chained and printed the same way.
+
+An error formats as a short message. When one failure leads to another,
+such as a bad gzip checksum surfacing as an `IoError` from `read`, the
+outer error keeps the inner one as its `cause()`, so the whole chain can
+be walked and printed. Mirrors Rust's `std::error::Error` and `source()`.
+
+### Examples
+
+```
+enum ConfigError: Error {
+    case Missing(String)
+    public func format(mutating into writer: some Formatter, options: FormatOptions = FormatOptions.default()) {
+        match self { .Missing(key) => writer.pad("missing key \(key)", options) }
+    }
+}
+
+func report(error: any Error) {
+    var next: Optional[any Error] = .Some(error);
+    while let some e = next {
+        eprintln("\(e.formatted())");
+        next = e.cause();
+    }
+}
+```
+
+_Defined in `lang/std/core/failure.ks`._
+
+### Members
+
+#### function `cause`
+
+```kestrel
+func cause() -> Optional[any Error]
+```
+
+The lower-level error that caused this one, if any.
+
+_Defined in `lang/std/core/failure.ks`._
+
+#### function `cause`
+
+```kestrel
+public func cause() -> Optional[any Error]
+```
+
+Most errors have no cause.
+
+_Defined in `lang/std/core/failure.ks`._
+
+### Implements `Formattable`
 
 ## protocol `ExpressibleByArrayLiteral`
 
@@ -2417,7 +2442,7 @@ _Defined in `lang/std/core/logical.ks`._
 #### function `logicalOr`
 
 ```kestrel
-func logicalOr(() -> Other) -> Output
+func logicalOr(mutating mutating () -> Other) -> Output
 ```
 
 Returns `self or other()`. The closure runs only if needed.
@@ -2684,16 +2709,6 @@ independent iterators — `Range` is value-typed.
 
 _Defined in `lang/std/core/range.ks`._
 
-### Implements `SliceIndex`
-
-#### typealias `SliceOutput`
-
-```kestrel
-type SliceOutput = Slice[T]
-```
-
-_Defined in `lang/std/collections/slice.ks`._
-
 ### Implements `SeqRange`
 
 #### field `endBound`
@@ -2723,30 +2738,6 @@ public func inclusiveBounds() -> ClosedRange[T] where T: Steppable, T: Comparabl
 ```
 
 _Defined in `lang/std/numeric/random.ks`._
-
-### Implements `ViewIndex`
-
-_Conditional: `where V: TextView`._
-
-#### typealias `Output`
-
-```kestrel
-type Output = V where V: TextView
-```
-
-_Defined in `lang/std/text/views.ks`._
-
-### Implements `ViewWrappable`
-
-_Conditional: `where V: TextView`._
-
-#### typealias `WrappedOutput`
-
-```kestrel
-type WrappedOutput = V where V: TextView
-```
-
-_Defined in `lang/std/text/views.ks`._
 
 ## protocol `RangeConstructible`
 
@@ -2878,16 +2869,6 @@ Returns a fresh infinite iterator starting at `start`.
 
 _Defined in `lang/std/core/range.ks`._
 
-### Implements `SliceIndex`
-
-#### typealias `SliceOutput`
-
-```kestrel
-type SliceOutput = Slice[T]
-```
-
-_Defined in `lang/std/collections/slice.ks`._
-
 ### Implements `SeqRange`
 
 #### field `endBound`
@@ -2905,30 +2886,6 @@ public var startBound: RangeBound { get }
 ```
 
 _Defined in `lang/std/collections/slice_methods.ks`._
-
-### Implements `ViewIndex`
-
-_Conditional: `where V: TextView`._
-
-#### typealias `Output`
-
-```kestrel
-type Output = V where V: TextView
-```
-
-_Defined in `lang/std/text/views.ks`._
-
-### Implements `ViewWrappable`
-
-_Conditional: `where V: TextView`._
-
-#### typealias `WrappedOutput`
-
-```kestrel
-type WrappedOutput = V where V: TextView
-```
-
-_Defined in `lang/std/text/views.ks`._
 
 ## protocol `RangeFromConstructible`
 
@@ -3181,16 +3138,6 @@ Structural equality.
 
 _Defined in `lang/std/core/range.ks`._
 
-### Implements `SliceIndex`
-
-#### typealias `SliceOutput`
-
-```kestrel
-type SliceOutput = Slice[T]
-```
-
-_Defined in `lang/std/collections/slice.ks`._
-
 ### Implements `SeqRange`
 
 #### field `endBound`
@@ -3208,30 +3155,6 @@ public var startBound: RangeBound { get }
 ```
 
 _Defined in `lang/std/collections/slice_methods.ks`._
-
-### Implements `ViewIndex`
-
-_Conditional: `where V: TextView`._
-
-#### typealias `Output`
-
-```kestrel
-type Output = V where V: TextView
-```
-
-_Defined in `lang/std/text/views.ks`._
-
-### Implements `ViewWrappable`
-
-_Conditional: `where V: TextView`._
-
-#### typealias `WrappedOutput`
-
-```kestrel
-type WrappedOutput = V where V: TextView
-```
-
-_Defined in `lang/std/text/views.ks`._
 
 ## protocol `RangeThroughConstructible`
 
@@ -3330,16 +3253,6 @@ Structural equality.
 
 _Defined in `lang/std/core/range.ks`._
 
-### Implements `SliceIndex`
-
-#### typealias `SliceOutput`
-
-```kestrel
-type SliceOutput = Slice[T]
-```
-
-_Defined in `lang/std/collections/slice.ks`._
-
 ### Implements `SeqRange`
 
 #### field `endBound`
@@ -3357,30 +3270,6 @@ public var startBound: RangeBound { get }
 ```
 
 _Defined in `lang/std/collections/slice_methods.ks`._
-
-### Implements `ViewIndex`
-
-_Conditional: `where V: TextView`._
-
-#### typealias `Output`
-
-```kestrel
-type Output = V where V: TextView
-```
-
-_Defined in `lang/std/text/views.ks`._
-
-### Implements `ViewWrappable`
-
-_Conditional: `where V: TextView`._
-
-#### typealias `WrappedOutput`
-
-```kestrel
-type WrappedOutput = V where V: TextView
-```
-
-_Defined in `lang/std/text/views.ks`._
 
 ## protocol `RangeUpToConstructible`
 

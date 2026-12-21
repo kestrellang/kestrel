@@ -1,0 +1,10 @@
+[package]
+name = "images-dds"
+version = "0.1.0"
+description = "DirectDraw Surface (DDS) decoding and encoding for the images package, with BC1-BC7"
+author = "jkpdino"
+license = "MIT"
+repository = "https://github.com/kestrellang/kestrel"
+
+[dependencies]
+images = { path = "../images" }

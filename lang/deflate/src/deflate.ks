@@ -55,6 +55,8 @@ public struct Deflater: Compressor {
     // Length (3...258) to length-symbol index, and distance to distance symbol.
     var lengthSymbols: Array[Int64];
     var distanceSymbols: Array[Int64];
+    // Output made but not yet handed out by `transform` or `finish(into:)`.
+    var outbox: Outbox;
 
     public init(level level: CompressionLevel = CompressionLevel.standard) {
         self.level = level;
@@ -64,6 +66,7 @@ public struct Deflater: Compressor {
         self.isFinished = false;
         self.lengthSymbols = makeLengthSymbolTable();
         self.distanceSymbols = makeDistanceSymbolTable();
+        self.outbox = Outbox();
     }
 
     public mutating func write(input: &Slice[UInt8]) -> Array[UInt8] {

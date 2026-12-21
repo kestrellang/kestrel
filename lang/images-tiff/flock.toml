@@ -1,0 +1,11 @@
+[package]
+name = "images-tiff"
+version = "0.1.0"
+description = "TIFF decoding and encoding for the images package"
+author = "jkpdino"
+license = "MIT"
+repository = "https://github.com/kestrellang/kestrel"
+
+[dependencies]
+images = { path = "../images" }
+deflate = { path = "../deflate" }

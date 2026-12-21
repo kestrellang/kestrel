@@ -81,7 +81,10 @@ public struct Style: ExpressibleByArrayLiteral, _ExpressibleByArrayLiteral, Clon
 
     // _ExpressibleByArrayLiteral (compiler calls this)
     public init(consuming _arrayLiteralPointer _arrayLiteralPointer: lang.ptr[StyleOption], consuming _arrayLiteralCount _arrayLiteralCount: lang.i64) {
-        self.init(arrayLiteral: LiteralSlice(pointer: _arrayLiteralPointer, count: _arrayLiteralCount));
+        // Release the literal's originals: the slice clones what it reads.
+        let elements = LiteralSlice(pointer: _arrayLiteralPointer, count: _arrayLiteralCount);
+        self.init(arrayLiteral: elements);
+        unsafe elements.dropElements()
     }
 
     // ExpressibleByArrayLiteral

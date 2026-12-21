@@ -1,0 +1,9 @@
+[package]
+name = "containers"
+version = "0.1.0"
+description = "Collections beyond the std for Kestrel: SlotMap, LruCache and BitSet"
+author = "jkpdino"
+license = "MIT"
+repository = "https://github.com/kestrellang/kestrel"
+
+[dependencies]

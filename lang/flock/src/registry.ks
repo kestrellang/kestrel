@@ -1,75 +1,7 @@
-// Registry configuration and naming utilities
+// Registry package names: `org/pkg`.
 
 module flock.registry
 
-import quill.toml.parser.(parseToml)
-import flock.error.(FlockError)
-import flock.source.(joinPath, flockHome)
-
-// ============================================================================
-// REGISTRY CONFIG
-// ============================================================================
-
-/// Configuration for connecting to a package registry.
-public struct RegistryConfig: Cloneable {
-    public var url: String
-
-    public init(url url: String) {
-        self.url = url;
-    }
-
-    public func clone() -> RegistryConfig {
-        RegistryConfig(url: self.url.clone())
-    }
-}
-
-// ============================================================================
-// URL RESOLUTION
-// ============================================================================
-
-/// Resolves the registry URL using three-tier lookup:
-/// 1. Project-level override (from flock.toml [registry] section)
-/// 2. Global config (~/.flock/config.toml)
-/// 3. Hardcoded default
-public func resolveRegistryUrl(projectUrl projectUrl: String?) -> String {
-    // 1. Project-level override
-    match projectUrl {
-        .Some(url) => return url,
-        .None => {}
-    }
-
-    // 2. Global config (~/.flock/config.toml)
-    let configPath = joinPath(base: flockHome(), rel: "config.toml");
-    if Path(configPath).exists() {
-        match File.readText(Path(configPath)) {
-            .Ok(source) => {
-                match parseToml(source) {
-                    .Ok(root) => {
-                        match root.value(for: "registry") {
-                            .Some(regVal) => {
-                                match regVal.value(for: "url") {
-                                    .Some(urlVal) => {
-                                        match urlVal.asString() {
-                                            .Some(url) => return url,
-                                            .None => {}
-                                        }
-                                    },
-                                    .None => {}
-                                }
-                            },
-                            .None => {}
-                        }
-                    },
-                    .Err(_) => {}
-                }
-            },
-            .Err(_) => {}
-        }
-    }
-
-    // 3. Hardcoded default
-    "https://registry.kestrel-lang.com"
-}
 
 // ============================================================================
 // PACKAGE NAMING

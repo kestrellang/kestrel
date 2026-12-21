@@ -3,8 +3,8 @@ module images
 import deflate.(ZlibDecoder, Decompressor, Zlib, Crc32, CompressionLevel)
 
 // PNG (ISO/IEC 15948, third edition). Decodes every color type, bit depth
-// and Adam7 interlacing; encodes 8- and 16-bit images. APNG animation
-// chunks are skipped, so animated files give their default image.
+// and Adam7 interlacing, and APNG animations frame by frame; encodes 8-
+// and 16-bit images and animations.
 
 /// The PNG format. `level` sets the zlib compression level for encoding.
 public struct PngFormat: ImageFormat {
@@ -46,6 +46,11 @@ public struct PngFormat: ImageFormat {
             return .Err(ImageError(kind: .layoutMismatch, format: "png", message: "PNG can't write \(image.layout.description) directly"));
         }
         .Ok(encodePng(image, self.level, options.keepMetadata))
+    }
+
+    /// Writes an APNG.
+    public func encode(animation animation: Animation, options options: EncodeOptions) -> Result[Array[UInt8], ImageError] {
+        encodeApng(animation, self, options)
     }
 }
 
@@ -122,6 +127,21 @@ struct PngDecoder: ImageDecoder {
     /// The whole image, for interlaced files: rows go out after the last pass.
     var canvas: Array[UInt8];
 
+    // APNG. `width` and `height` are the current frame's; the canvas
+    // size is IHDR's.
+    var animated: Bool;
+    var canvasWidth: Int64;
+    var canvasHeight: Int64;
+    var loopCount: Int64;
+    /// The fcTL for the image data that comes next, if any.
+    var pendingFrame: FrameInfo?;
+    /// Images handed to the sink so far.
+    var delivered: Int64;
+    /// True between an image's beginImage and its endImage.
+    var open: Bool;
+    /// Bytes still to skip at the start of the chunk (fdAT's sequence number).
+    var chunkPrefix: Int64;
+
     init(options options: DecodeOptions) {
         self.options = options;
         self.queue = ByteQueue();
@@ -154,6 +174,14 @@ struct PngDecoder: ImageDecoder {
         self.pass = 0;
         self.passRow = 0;
         self.canvas = [];
+        self.animated = false;
+        self.canvasWidth = 0;
+        self.canvasHeight = 0;
+        self.loopCount = 1;
+        self.pendingFrame = .None;
+        self.delivered = 0;
+        self.open = false;
+        self.chunkPrefix = 0;
     }
 
     mutating func write(input: Array[UInt8], mutating into sink: any ImageSink) -> Result[DecodeStatus, ImageError] {
@@ -197,7 +225,13 @@ struct PngDecoder: ImageDecoder {
                 if self.stage == pngDone { return .Ok(.done); }
                 if self.stage == pngChunkBody { self.stage = pngChunkHeader; }
             } else if self.stage == pngImageData {
-                if self.chunkRemaining > 0 {
+                if self.chunkPrefix > 0 {
+                    if self.queue.available < self.chunkPrefix { return .Ok(.needsInput); }
+                    let prefix = self.queue.takeBytes(self.chunkPrefix);
+                    self.crc.update(prefix);
+                    self.chunkRemaining = self.chunkRemaining - self.chunkPrefix;
+                    self.chunkPrefix = 0;
+                } else if self.chunkRemaining > 0 {
                     if self.queue.available == 0 { return .Ok(.needsInput); }
                     var n = self.queue.available;
                     if n > self.chunkRemaining { n = self.chunkRemaining; }
@@ -244,10 +278,17 @@ struct PngDecoder: ImageDecoder {
         let isFirstChunk = self.width == 0;
         if isFirstChunk and self.chunkType != "IHDR" { return .Err(corrupt("png", "first chunk must be IHDR")); }
 
-        if self.chunkType == "IDAT" {
-            if self.zlib.isFinished { return .Err(corrupt("png", "IDAT after the image data ended")); }
+        if self.chunkType == "IDAT" or self.chunkType == "fdAT" {
+            let isFrameData = self.chunkType == "fdAT";
+            if isFrameData and (not self.animated or self.chunkLength < 4) { return .Err(corrupt("png", "stray fdAT chunk")); }
+            if self.zlib.isFinished { return .Err(corrupt("png", "\(self.chunkType) after the image data ended")); }
+            if isFrameData and not self.began {
+                guard let .Some(_) = self.pendingFrame else { return .Err(corrupt("png", "fdAT without fcTL")); }
+            }
             if not self.began { try self.beginImage(into: sink); }
             self.chunkRemaining = self.chunkLength;
+            self.chunkPrefix = 0;
+            if isFrameData { self.chunkPrefix = 4; }
             self.stage = pngImageData;
             return .Ok(());
         }
@@ -287,7 +328,7 @@ struct PngDecoder: ImageDecoder {
         }
         if t == "IEND" {
             if not self.began or not self.finishedPixels { return .Err(truncated("png")); }
-            if self.deliver { sink.endImage(0, self.metadata); }
+            self.endImage(into: sink);
             self.stage = pngDone;
             return .Ok(());
         }
@@ -312,7 +353,16 @@ struct PngDecoder: ImageDecoder {
             self.keepUnknown(body);
             return .Ok(());
         }
-        if t == "acTL" or t == "fcTL" or t == "fdAT" { return .Ok(()); }
+        if t == "acTL" {
+            if body.count != 8 { return .Err(corrupt("png", "bad acTL length")); }
+            // Only before the image data; a late acTL makes a still file.
+            if not self.began and self.delivered == 0 {
+                self.animated = true;
+                self.loopCount = readUInt32BE(body, 4);
+            }
+            return .Ok(());
+        }
+        if t == "fcTL" { return self.readFrameControl(body, into: sink); }
         if t == "iCCP" {
             let name = indexOfZero(body, 0);
             if name < 0 or name + 2 > body.count { return .Err(corrupt("png", "bad iCCP chunk")); }
@@ -336,6 +386,51 @@ struct PngDecoder: ImageDecoder {
         }
         self.keepUnknown(body);
         .Ok(())
+    }
+
+    /// An fcTL ends the image before it and sets up the next.
+    mutating func readFrameControl(body: Array[UInt8], mutating into sink: any ImageSink) -> Result[(), ImageError] {
+        if not self.animated { return .Ok(()); }
+        if body.count != 26 { return .Err(corrupt("png", "bad fcTL length")); }
+        if self.began and not self.finishedPixels { return .Err(truncated("png")); }
+        let width = readUInt32BE(body, 4);
+        let height = readUInt32BE(body, 8);
+        let x = readUInt32BE(body, 12);
+        let y = readUInt32BE(body, 16);
+        if width == 0 or height == 0 or x + width > self.canvasWidth or y + height > self.canvasHeight {
+            return .Err(corrupt("png", "fcTL frame outside the canvas"));
+        }
+        let numerator = (Int64(from: body(20)) << 8) | Int64(from: body(21));
+        var denominator = (Int64(from: body(22)) << 8) | Int64(from: body(23));
+        if denominator == 0 { denominator = 100; }
+        var dispose = FrameDispose.none;
+        if body(24) == 1 { dispose = .background; }
+        if body(24) == 2 { dispose = .previous; }
+        if body(24) > 2 { return .Err(corrupt("png", "bad fcTL dispose op")); }
+        var blend = FrameBlend.source;
+        if body(25) == 1 { blend = .over; }
+        if body(25) > 1 { return .Err(corrupt("png", "bad fcTL blend op")); }
+        let milliseconds = (numerator * 1000 + denominator / 2) / denominator;
+        self.endImage(into: sink);
+        self.pendingFrame = .Some(FrameInfo(durationMilliseconds: milliseconds, region: Rect(x: x, y: y, width: width, height: height), dispose: dispose, blend: blend, canvasWidth: self.canvasWidth, canvasHeight: self.canvasHeight, loopCount: self.loopCount));
+        // The frame's data starts a fresh zlib stream and row state.
+        self.width = width;
+        self.height = height;
+        self.began = false;
+        self.finishedPixels = false;
+        self.zlib = ZlibDecoder();
+        self.scan = ByteQueue();
+        self.canvas = [];
+        self.pass = 0;
+        self.passRow = 0;
+        .Ok(())
+    }
+
+    /// Ends the open image, if any.
+    mutating func endImage(mutating into sink: any ImageSink) {
+        if not self.open { return; }
+        self.open = false;
+        sink.endImage(self.delivered - 1, self.metadata);
     }
 
     mutating func keepUnknown(body: Array[UInt8]) {
@@ -363,6 +458,8 @@ struct PngDecoder: ImageDecoder {
         if ct == 6 { ok = d == 8 or d == 16; self.channels = 4; }
         if not ok { return .Err(corrupt("png", "bad color type \(ct) with bit depth \(d)")); }
         if self.width == 0 or self.height == 0 { return .Err(corrupt("png", "zero width or height")); }
+        self.canvasWidth = self.width;
+        self.canvasHeight = self.height;
         .Ok(())
     }
 
@@ -464,13 +561,33 @@ struct PngDecoder: ImageDecoder {
         }
         var alpha = AlphaMode.none;
         if self.outLayout.channels.hasAlpha { alpha = .straight; }
+        self.began = true;
+        // In an APNG, an image without an fcTL is the default image, shown
+        // only by readers that don't animate: decode it but don't deliver it.
+        var frame: FrameInfo? = .None;
+        if self.animated {
+            guard let .Some(pending) = self.pendingFrame else {
+                self.deliver = false;
+                self.startRows();
+                return .Ok(());
+            }
+            frame = .Some(pending);
+            self.pendingFrame = .None;
+        }
         let info = ImageInfo(
             width: self.width, height: self.height,
             planes: [PlaneInfo(width: self.width, height: self.height, layout: self.outLayout)],
-            color: self.color, alpha: alpha, orientation: self.orientation, frame: .None,
+            color: self.color, alpha: alpha, orientation: self.orientation, frame: frame,
             metadata: self.metadata);
-        self.deliver = sink.beginImage(0, info) == .decode;
-        self.began = true;
+        let index = self.delivered;
+        self.delivered = self.delivered + 1;
+        self.open = true;
+        self.deliver = sink.beginImage(index, info) == .decode;
+        self.startRows();
+        .Ok(())
+    }
+
+    mutating func startRows() {
         if self.interlaced {
             self.canvas = Array[UInt8](repeating: 0, count: self.width * self.height * self.outLayout.bytesPerPixel);
             self.pass = 0;
@@ -478,7 +595,6 @@ struct PngDecoder: ImageDecoder {
         }
         self.passRow = 0;
         self.previous = Array[UInt8](repeating: 0, count: self.rowBytes(self.passWidth()));
-        .Ok(())
     }
 
     /// Bytes in one filtered row of `pixels` pixels, without the filter byte.
@@ -768,16 +884,24 @@ func isAscii(text: String) -> Bool {
 }
 
 func encodePng(image: RawImage, level: CompressionLevel, keepMetadata: Bool) -> Array[UInt8] {
+    var out = pngPreamble(image, image.width, image.height, level, keepMetadata);
+    appendDataChunks(out, compressedRows(image, level), -1);
+    let empty: [UInt8] = [];
+    appendChunk(out, "IEND", empty);
+    out
+}
+
+/// The signature, IHDR (for a `width` × `height` image in `image`'s
+/// layout) and the color and metadata chunks that go before the data.
+func pngPreamble(image: RawImage, width: Int64, height: Int64, level: CompressionLevel, keepMetadata: Bool) -> Array[UInt8] {
     let plane = image.planes(0);
     let layout = plane.layout;
     let sampleBytes = layout.sample.bytes;
-    let bpp = layout.bytesPerPixel;
-    let rowLength = image.width * bpp;
 
     var out: [UInt8] = [137, 80, 78, 71, 13, 10, 26, 10];
     var header: [UInt8] = [];
-    appendUInt32BE(header, image.width);
-    appendUInt32BE(header, image.height);
+    appendUInt32BE(header, width);
+    appendUInt32BE(header, height);
     header.append(UInt8(truncating: sampleBytes * 8));
     header.append(UInt8(truncating: pngColorType(layout)));
     header.append(0);
@@ -839,9 +963,16 @@ func encodePng(image: RawImage, level: CompressionLevel, keepMetadata: Bool) -> 
             appendChunk(out, chunk.0, chunk.1);
         }
     }
+    out
+}
 
-    // Filter each row with whichever filter gives the smallest sum of
-    // absolute values, the heuristic libpng uses.
+/// The image's rows, each filtered with whichever filter gives the
+/// smallest sum of absolute values (libpng's heuristic), zlib compressed.
+func compressedRows(image: RawImage, level: CompressionLevel) -> Array[UInt8] {
+    let plane = image.planes(0);
+    let sampleBytes = plane.layout.sample.bytes;
+    let bpp = plane.layout.bytesPerPixel;
+    let rowLength = image.width * bpp;
     var filtered: [UInt8] = [];
     var previous = Array[UInt8](repeating: 0, count: rowLength);
     var row = Array[UInt8](repeating: 0, count: rowLength);
@@ -876,21 +1007,28 @@ func encodePng(image: RawImage, level: CompressionLevel, keepMetadata: Bool) -> 
         previous = row;
         row = swap;
     }
-    let compressed = Zlib.compress(filtered, level: level);
-    // IDAT chunks of at most 1 MiB.
+    Zlib.compress(filtered, level: level)
+}
+
+/// `data` as IDAT chunks of at most 1 MiB, or as fdAT chunks numbered from
+/// `sequence` when it's 0 or more. Returns the next sequence number.
+func appendDataChunks(mutating out: Array[UInt8], data: Array[UInt8], sequence: Int64) -> Int64 {
+    var next = sequence;
     var offset: Int64 = 0;
     loop {
-        var size = compressed.count - offset;
+        var size = data.count - offset;
         if size > 1048576 { size = 1048576; }
         var body: [UInt8] = [];
-        for i in 0..<size { body.append(compressed(offset + i)); }
-        appendChunk(out, "IDAT", body);
+        if next >= 0 {
+            appendUInt32BE(body, next);
+            next = next + 1;
+        }
+        for i in 0..<size { body.append(data(offset + i)); }
+        if sequence >= 0 { appendChunk(out, "fdAT", body); } else { appendChunk(out, "IDAT", body); }
         offset = offset + size;
-        if offset >= compressed.count { break; }
+        if offset >= data.count { break; }
     }
-    let empty: [UInt8] = [];
-    appendChunk(out, "IEND", empty);
-    out
+    next
 }
 
 /// Writes `row` filtered with `filter` into `out` and returns its cost:
@@ -921,4 +1059,118 @@ func applyFilter(row: Array[UInt8], previous: Array[UInt8], filter: Int64, strid
         if v < 128 { cost = cost + v; } else { cost = cost + 256 - v; }
     }
     cost
+}
+
+// ---------------------------------------------------------------------------
+// APNG encoding
+// ---------------------------------------------------------------------------
+
+/// One layout every frame converts to: the first frame's preferred one,
+/// widened to 16 bits or alpha when another frame needs it.
+func apngLayout(frames: Array[RawImage], format: PngFormat) -> PixelLayout {
+    var wide = false;
+    var alpha = false;
+    var gray = true;
+    for frame in frames {
+        let layout = format.preferredLayout(for: frame.layout);
+        if layout.sample.bytes >= 2 { wide = true; }
+        if layout.channels.hasAlpha { alpha = true; }
+        if layout.channels != .gray and layout.channels != .grayAlpha { gray = false; }
+    }
+    // Uncovered and disposed canvas areas are transparent.
+    for frame in frames {
+        guard let .Some(info) = frame.frame else { continue; }
+        if info.dispose != .none or frame.width < info.canvasWidth or frame.height < info.canvasHeight { alpha = true; }
+    }
+    if gray {
+        if wide { if alpha { return .grayAlpha16; } else { return .gray16; } }
+        if alpha { return .grayAlpha8; }
+        return .gray8;
+    }
+    if wide { if alpha { return .rgba16; } else { return .rgb16; } }
+    if alpha { return .rgba8; }
+    .rgb8
+}
+
+/// fcTL: placement, delay (milliseconds over 1000, or hundredths when
+/// that overflows 16 bits), disposal and blending.
+func appendFrameControl(mutating out: Array[UInt8], sequence: Int64, frame: RawImage) {
+    var x: Int64 = 0;
+    var y: Int64 = 0;
+    var delay: Int64 = 0;
+    var dispose: Int64 = 0;
+    var blend: Int64 = 0;
+    if let .Some(info) = frame.frame {
+        x = info.region.x;
+        y = info.region.y;
+        delay = info.durationMilliseconds;
+        if info.dispose == .background { dispose = 1; }
+        if info.dispose == .previous { dispose = 2; }
+        if info.blend == .over { blend = 1; }
+    }
+    var denominator: Int64 = 1000;
+    if delay > 65535 {
+        delay = (delay + 5) / 10;
+        denominator = 100;
+        if delay > 65535 { delay = 65535; }
+    }
+    var body: [UInt8] = [];
+    appendUInt32BE(body, sequence);
+    appendUInt32BE(body, frame.width);
+    appendUInt32BE(body, frame.height);
+    appendUInt32BE(body, x);
+    appendUInt32BE(body, y);
+    body.append(UInt8(truncating: delay >> 8));
+    body.append(UInt8(truncating: delay));
+    body.append(UInt8(truncating: denominator >> 8));
+    body.append(UInt8(truncating: denominator));
+    body.append(UInt8(truncating: dispose));
+    body.append(UInt8(truncating: blend));
+    appendChunk(out, "fcTL", body);
+}
+
+/// The APNG writer. The first frame is the default image when it covers
+/// the canvas; otherwise the default image is the first frame composited
+/// onto a transparent canvas, and isn't part of the animation.
+func encodeApng(animation: Animation, format: PngFormat, options: EncodeOptions) -> Result[Array[UInt8], ImageError] {
+    let frames = animation.frames;
+    if frames.count == 0 { return .Err(unsupported("png", "no frames to write")); }
+    let layout = apngLayout(frames, format);
+    var converted: [RawImage] = [];
+    for frame in frames {
+        var image = try frame.converted(layout: layout, options: ConversionOptions());
+        image.frame = frame.frame;
+        converted.append(image);
+    }
+    let first = converted(0);
+    var out = pngPreamble(first, animation.width, animation.height, format.level, options.keepMetadata);
+    var control: [UInt8] = [];
+    appendUInt32BE(control, converted.count);
+    appendUInt32BE(control, animation.loopCount);
+    appendChunk(out, "acTL", control);
+    var covers = first.width == animation.width and first.height == animation.height;
+    if let .Some(info) = first.frame {
+        if info.region.x != 0 or info.region.y != 0 { covers = false; }
+    }
+    var sequence: Int64 = 0;
+    if not covers {
+        var compositor = FrameCompositor[Rgba8](width: animation.width, height: animation.height);
+        let shown = try compositor.add(frames(0));
+        let still = try shown.toRaw().converted(layout: layout, options: ConversionOptions());
+        appendDataChunks(out, compressedRows(still, format.level), -1);
+    }
+    for i in 0..<converted.count {
+        let frame = converted(i);
+        appendFrameControl(out, sequence, frame);
+        sequence = sequence + 1;
+        let data = compressedRows(frame, format.level);
+        if i == 0 and covers {
+            appendDataChunks(out, data, -1);
+        } else {
+            sequence = appendDataChunks(out, data, sequence);
+        }
+    }
+    let empty: [UInt8] = [];
+    appendChunk(out, "IEND", empty);
+    .Ok(out)
 }

@@ -8,15 +8,14 @@
 /// # Examples
 ///
 /// ```
-/// let v = Value.Obj(
-///     ["name": Value.Str("Alice"), "age": Value.Int(30)]
-/// );
+/// let v = Value.Obj(["name": Value.Str("Alice"), "age": Value.Int(30)]);
 /// v.value(for: "name");  // Some(.Str("Alice"))
 /// v.typeName();             // "object"
 /// ```
 
 module quill.value
 
+import quill.object.(Object)
 
 // ============================================================================
 // VALUE ENUM
@@ -25,7 +24,7 @@ module quill.value
 /// A format-agnostic data value used as an intermediate representation
 /// between user types and serialization formats (JSON, TOML, etc.).
 ///
-/// Every node in a serialized document maps to one of these seven
+/// Every node in a serialized document maps to one of these ten
 /// cases. `Arr` and `Obj` nest recursively, so an entire document is
 /// a single `Value` tree.
 ///
@@ -40,9 +39,15 @@ module quill.value
 ///
 /// # Representation
 ///
-/// Tagged enum. Scalar cases (`.Null`, `.Boolean`, `.Int`, `.Float`)
-/// are inline; `.Str`, `.Arr`, and `.Obj` hold heap-backed
-/// collections.
+/// Tagged enum. Scalar cases (`.Null`, `.Boolean`, `.Int`, `.UInt`,
+/// `.Float`) are inline; `.Str`, `.Text`, `.Bytes`, `.Arr`, and `.Obj` hold
+/// heap-backed collections.
+///
+/// # Guarantees
+///
+/// An integer has one canonical case: `.Int` whenever the value fits in
+/// `Int64`, and `.UInt` only above `Int64.maxValue`. Use `Value.integer(_:)`
+/// to build one from a `UInt64` so the invariant holds.
 public enum Value: Cloneable {
     /// A null/missing value. Maps to JSON `null`, TOML omission, etc.
     case Null
@@ -53,17 +58,33 @@ public enum Value: Cloneable {
     /// A 64-bit signed integer.
     case Int(Int64)
 
+    /// An unsigned integer above `Int64.maxValue`. Smaller values are `.Int`.
+    case UInt(UInt64)
+
     /// A 64-bit IEEE 754 floating-point number.
     case Float(Float64)
 
     /// A UTF-8 string.
     case Str(String)
 
+    /// Untyped text from a format that has no other scalar types (CSV,
+    /// `.env`, form bodies, query strings). It deserializes as whatever
+    /// the target asks for: `String` takes it as is, numbers and `Bool`
+    /// parse it, and an empty one is `null` for an `Optional`. Formats
+    /// write it like `.Str`. Typed formats (JSON, YAML, TOML) never
+    /// produce it, so their strings stay strings.
+    case Text(String)
+
+    /// Raw binary data. Binary formats store it natively; text formats
+    /// write it as an array of integers, so it decodes back as an
+    /// `.Arr` that `[UInt8]` deserializes from.
+    case Bytes(std.collections.Array[UInt8])
+
     /// An ordered array of values.
     case Arr(std.collections.Array[Value])
 
-    /// A string-keyed mapping of values.
-    case Obj(Dictionary[String, Value])
+    /// A string-keyed mapping of values, in insertion order.
+    case Obj(Object)
 }
 
 // ============================================================================
@@ -78,8 +99,11 @@ extend Value {
             .Null => .Null,
             .Boolean(b) => .Boolean(b),
             .Int(n) => .Int(n),
+            .UInt(n) => .UInt(n),
             .Float(f) => .Float(f),
             .Str(s) => .Str(s.clone()),
+            .Text(s) => .Text(s.clone()),
+            .Bytes(b) => .Bytes(b.clone()),
             .Arr(arr) => .Arr(arr.clone()),
             .Obj(obj) => .Obj(obj.clone())
         }
@@ -130,6 +154,50 @@ extend Value {
         }
     }
 
+    /// Builds the canonical integer value for `n`: `.Int` when it fits in
+    /// `Int64`, `.UInt` otherwise.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// Value.integer(UInt64(7));            // .Int(7)
+    /// Value.integer(UInt64.maxValue);      // .UInt(18446744073709551615)
+    /// ```
+    public static func integer(n: UInt64) -> Value {
+        match Int64(exactly: n) {
+            some signed => .Int(signed),
+            null => .UInt(n)
+        }
+    }
+
+    /// Extracts a non-negative integer payload as `UInt64`, or `None` if
+    /// this is not an integer or is negative.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// Value.Int(42).asUInt();      // Some(42)
+    /// Value.Int(-1).asUInt();      // None
+    /// ```
+    public func asUInt() -> UInt64? {
+        match self {
+            .Int(n) => UInt64(exactly: n),
+            .UInt(n) => .Some(n),
+            _ => .None
+        }
+    }
+
+    /// Extracts the bytes payload, or `None` if not a `.Bytes`.
+    ///
+    /// Text formats decode bytes as an `.Arr` of integers; read those
+    /// with `[UInt8].fromValue` instead.
+    public func asBytes() -> [UInt8]? {
+        match self {
+            .Bytes(b) => .Some(b),
+            _ => .None
+        }
+    }
+
     /// Extracts the float payload, or `None` if not a `.Float`.
     ///
     /// # Examples
@@ -145,17 +213,18 @@ extend Value {
         }
     }
 
-    /// Extracts the string payload, or `None` if not a `.Str`.
+    /// Extracts the string payload of a `.Str` or `.Text`, or `None`.
     ///
     /// # Examples
     ///
     /// ```
     /// Value.Str("hi").asString();    // Some("hi")
+    /// Value.Text("2").asString();    // Some("2")
     /// Value.Null.asString();         // None
     /// ```
     public func asString() -> String? {
         match self {
-            .Str(s) => .Some(s),
+            .Str(s) or .Text(s) => .Some(s),
             _ => .None
         }
     }
@@ -184,7 +253,7 @@ extend Value {
     /// obj.asObject();            // Some({"k": .Int(1)})
     /// Value.Null.asObject();     // None
     /// ```
-    public func asObject() -> [String: Value]? {
+    public func asObject() -> Object? {
         match self {
             .Obj(obj) => .Some(obj),
             _ => .None
@@ -226,8 +295,11 @@ extend Value {
             .Null => "null",
             .Boolean(_) => "bool",
             .Int(_) => "int",
+            .UInt(_) => "int",
             .Float(_) => "float",
             .Str(_) => "string",
+            .Text(_) => "string",
+            .Bytes(_) => "bytes",
             .Arr(_) => "array",
             .Obj(_) => "object"
         }

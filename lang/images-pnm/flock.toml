@@ -1,0 +1,10 @@
+[package]
+name = "images-pnm"
+version = "0.1.0"
+description = "Netpbm (PBM, PGM, PPM, PAM) and PFM decoding and encoding for the images package"
+author = "jkpdino"
+license = "MIT"
+repository = "https://github.com/kestrellang/kestrel"
+
+[dependencies]
+images = { path = "../images" }

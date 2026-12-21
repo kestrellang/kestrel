@@ -1,6 +1,6 @@
 /// Image decoding, encoding and processing in pure Kestrel.
 ///
-/// PNG, QOI and BMP are built in; other packages add formats through a
+/// PNG, QOI, BMP and ICO are built in; other packages add formats through a
 /// `Formats` registry. Most code uses the typed `Image[P]`; `RawImage`
 /// holds exactly what a file had, and the streaming `ImageDecoder` /
 /// `ImageSink` layer handles huge images and data that arrives in pieces.

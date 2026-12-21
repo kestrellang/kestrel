@@ -7,7 +7,7 @@ import std.collections.(Array)
 import std.text.(String)
 import std.result.(Result)
 import std.memory.(RawPointer)
-import std.streams.(IoError, copy as copyStream)
+import std.streams.(IoError, Readable)
 import std.ffi.(malloc, free)
 
 extend File {
@@ -50,7 +50,7 @@ extend File {
         var options = OpenOptions.writing;
         options.permissions = permissions;
         var output = try File.open(destination, options);
-        let n = try copyStream(from: input, to: output);
+        let n = try input.copy(to: output);
         try File.setPermissions(destination, permissions);
         .Ok(n)
     }

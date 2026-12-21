@@ -142,22 +142,9 @@ let FOLD_EXPANSIONS: std.collections.Array[(Int32, Int32, Int32, Int32, Int32)] 
 // CASE FOLDING FUNCTIONS
 // ============================================================================
 
-/// Single-codepoint case fold for `c`. Use when comparing characters
-/// case-insensitively: `caseFold(a) == caseFold(b)` is the canonical
-/// per-character equality test.
-///
-/// For codepoints whose Unicode fold is multi-codepoint (e.g. `ß → ss`),
-/// this returns only the first folded codepoint — see
-/// `caseFoldExpansion` for the full sequence.
-///
-/// # Examples
-///
-/// ```
-/// caseFold('A')                       // 'a'
-/// caseFold('İ')                       // 'i' — see caseFoldExpansion for "i\u{307}"
-/// caseFold('a') == caseFold('A')      // true
-/// ```
-public func caseFold(c: Char) -> Char {
+/// Implements `Char.caseFolded()`. Multi-character expansions live in
+/// `caseFoldExpansion` and do not appear in the single-scalar table.
+internal func caseFold(c: Char) -> Char {
     let cp = c.value();
     // ASCII fast path
     if cp >= 65 and cp <= 90 {
@@ -173,7 +160,7 @@ public func caseFold(c: Char) -> Char {
 /// `true` iff folding `c` produces more than one codepoint. Linear
 /// scan over `FOLD_EXPANSIONS` (~100 entries) — fine per-character but
 /// quadratic if applied across a large set.
-public func hasCaseFoldExpansion(c: Char) -> Bool {
+internal func hasCaseFoldExpansion(c: Char) -> Bool {
     let cp = c.value();
     var i: Int64 = 0;
     while i < FOLD_EXPANSIONS_COUNT {
@@ -186,16 +173,16 @@ public func hasCaseFoldExpansion(c: Char) -> Bool {
 
 /// Full Unicode case fold of `c` as a `String`. Returns `""` when
 /// `c` has no multi-codepoint fold — pair with `hasCaseFoldExpansion`,
-/// or fall back to `caseFold` for the single-codepoint form.
+/// or fall back to `Char.caseFolded()` for the single-codepoint form.
 ///
 /// # Examples
 ///
 /// ```
 /// caseFoldExpansion('ß')              // "ss"
 /// caseFoldExpansion('ﬃ')             // "ffi"
-/// caseFoldExpansion('a')              // ""  (no expansion; caseFold('a') == 'a')
+/// caseFoldExpansion('a')              // ""  (no expansion; 'a'.caseFolded() == 'a')
 /// ```
-public func caseFoldExpansion(c: Char) -> String {
+internal func caseFoldExpansion(c: Char) -> String {
     let cp = c.value();
     var i: Int64 = 0;
     while i < FOLD_EXPANSIONS_COUNT {

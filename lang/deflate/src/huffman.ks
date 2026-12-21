@@ -1,7 +1,7 @@
 module deflate
 
 // Codes up to this many bits decode with one table lookup.
-let fastBits: Int64 = 9
+let fastBits: Int64 = 10
 
 /// A canonical Huffman decoding table built from per-symbol code lengths.
 struct HuffmanDecoder {
@@ -71,7 +71,9 @@ struct HuffmanDecoder {
 
     /// Decodes one symbol, or returns -1 for a code the table doesn't define.
     func decode(mutating reader: BitReader) -> Int64 {
-        let entry = self.fast(Int64(truncating: reader.peek(fastBits)));
+        // `peek(fastBits)`, spelled out: this is the inflate loop's hottest line.
+        if reader.bitCount < fastBits { reader.refill(); }
+        let entry = unsafe self.fast(unchecked: Int64(truncating: reader.buffer) & ((1 << fastBits) - 1));
         if entry != 0 {
             reader.consume(entry & 15);
             return entry >> 4;

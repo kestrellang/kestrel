@@ -2,8 +2,9 @@
 ///
 /// `Format` decouples encoding/decoding logic from `Value` trees so
 /// the same `Serialize`/`Deserialize` conformances work across JSON,
-/// TOML, or any future wire format. Libraries like Swoop use
-/// `contentType()` for automatic content negotiation.
+/// TOML, or any future wire format. A format picks its own `Encoded`
+/// type: `String` for text formats, `[UInt8]` for binary ones like CBOR.
+/// `contentType()` names the MIME type for content negotiation.
 ///
 /// # Examples
 ///
@@ -24,8 +25,8 @@ import quill.error.(SerializeError, DeserializeError)
 // FORMAT PROTOCOL
 // ============================================================================
 
-/// A serialization format that can encode `Value` trees to strings and
-/// decode strings back into `Value` trees.
+/// A serialization format that encodes `Value` trees to its `Encoded`
+/// representation and decodes them back.
 ///
 /// Conforming types (e.g. `Json`, `Toml`) provide a stateless,
 /// static-only API. Each format is responsible for its own escaping,
@@ -45,19 +46,22 @@ import quill.error.(SerializeError, DeserializeError)
 /// let mime = Json.contentType();  // "application/json"
 /// ```
 public protocol Format {
-    /// Encodes a `Value` tree to a formatted string.
-    ///
-    /// Returns the serialized string on success, or a
-    /// `SerializeError` if the value contains data the format
-    /// cannot represent.
-    static func encode(value: Value) -> String throws SerializeError
+    /// What the format reads and writes: `String` for text formats,
+    /// `[UInt8]` for binary ones.
+    type Encoded
 
-    /// Decodes a formatted string back into a `Value` tree.
+    /// Encodes a `Value` tree.
+    ///
+    /// Returns the encoded document on success, or a `SerializeError`
+    /// if the value contains data the format cannot represent.
+    static func encode(value: Value) -> Encoded throws SerializeError
+
+    /// Decodes a document back into a `Value` tree.
     ///
     /// Returns the parsed `Value` on success, or a
     /// `DeserializeError` if the input is malformed or violates
     /// the format's grammar.
-    static func decode(source: String) -> Value throws DeserializeError
+    static func decode(source: Encoded) -> Value throws DeserializeError
 
     /// Returns the MIME content type for this format
     /// (e.g. `"application/json"`, `"application/toml"`).

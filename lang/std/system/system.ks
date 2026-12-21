@@ -9,7 +9,7 @@
 // let home = Environment.homeDirectory();
 // let status = try Command("git").arguments(["status", "--short"]).run();
 // if Platform.current.operatingSystem == .Darwin { ... }
-// exit(ExitCode.success)
+// Process.exit(ExitCode.success)
 // ```
 
 module std.system

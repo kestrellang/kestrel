@@ -1,0 +1,13 @@
+[package]
+name = "tui"
+version = "0.1.0"
+description = "Terminal user interfaces for Kestrel: widgets, layout, input, inline and fullscreen"
+author = "jkpdino"
+license = "MIT"
+repository = "https://github.com/kestrellang/kestrel"
+
+[dependencies]
+ansi = { path = "../ansi" }
+
+[build]
+c-sources = ["tui_term.c"]

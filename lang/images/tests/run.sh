@@ -31,6 +31,15 @@ report() {
 PNGSUITE="$here/pngsuite" "$out/pngsuite" > "$out/pngsuite.log"
 report pngsuite "$out/pngsuite.log"
 
+"$kestrel" build -O "$opt" "$here/ico.ks" "$here/common.ks" "$here/ico_expected.ks" $sources -o "$out/ico"
+ICO_FIXTURES="$here/ico" "$out/ico" > "$out/ico.log"
+report ico "$out/ico.log"
+
+mkdir "$out/apng"
+"$kestrel" build -O "$opt" "$here/apng.ks" "$here/common.ks" "$here/apng_expected.ks" $sources -o "$out/apng-tests"
+APNG_FIXTURES="$here/apng" APNG_OUT="$out/apng" "$out/apng-tests" > "$out/apng.log"
+report apng "$out/apng.log"
+
 mkdir "$out/written"
 "$kestrel" build -O "$opt" "$here/features.ks" "$here/common.ks" $sources -o "$out/features"
 IMAGES_OUT="$out/written" "$out/features" > "$out/features.log"
@@ -39,5 +48,7 @@ report features "$out/features.log"
 if command -v python3 >/dev/null 2>&1 && python3 -c 'import PIL, numpy' 2>/dev/null; then
     python3 -I "$here/check_with_python.py" "$out/written" > "$out/python.log" || true
     report "pillow interop" "$out/python.log"
+    python3 -I "$here/check_apng_with_python.py" "$out/apng" > "$out/apng-python.log" || true
+    report "pillow apng interop" "$out/apng-python.log"
 fi
 exit $failed

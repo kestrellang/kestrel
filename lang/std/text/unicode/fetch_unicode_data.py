@@ -7,6 +7,8 @@ Downloads from Unicode 15.1.0:
 - SpecialCasing.txt - 1-to-many case mappings
 - CaseFolding.txt - case folding for case-insensitive comparison
 - GraphemeBreakProperty.txt - grapheme cluster boundaries (UAX #29)
+- EastAsianWidth.txt - wide/fullwidth characters for display width (UAX #11)
+- emoji-data.txt - Emoji_Presentation for display width (UTS #51)
 
 Usage:
     python fetch_unicode_data.py
@@ -26,6 +28,8 @@ FILES = {
     "SpecialCasing.txt": f"{BASE_URL}/SpecialCasing.txt",
     "CaseFolding.txt": f"{BASE_URL}/CaseFolding.txt",
     "GraphemeBreakProperty.txt": f"{BASE_URL}/auxiliary/GraphemeBreakProperty.txt",
+    "EastAsianWidth.txt": f"{BASE_URL}/EastAsianWidth.txt",
+    "emoji-data.txt": f"{BASE_URL}/emoji/emoji-data.txt",
 }
 
 def fetch_file(name: str, url: str, output_dir: Path) -> None:

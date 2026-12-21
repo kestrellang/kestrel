@@ -18,6 +18,12 @@ public struct StandardInput: Readable {
     /// @name Default
     public init() {}
 
+    /// Whether standard input is a terminal, not redirected to a file
+    /// or pipe.
+    public var isTerminal: Bool {
+        FileDescriptor(0).isTerminal
+    }
+
     /// Reads from the shared buffer, refilling it from fd 0.
     public mutating func read(mutating into buf: Slice[UInt8]) -> Result[Int64, IoError] {
         let n = unsafe native_stdin_read(buf.pointer.asRaw(), buf.count);
@@ -64,6 +70,12 @@ public struct StandardOutput: Writable {
     /// @name Default
     public init() {}
 
+    /// Whether standard output is a terminal, not redirected to a file
+    /// or pipe.
+    public var isTerminal: Bool {
+        FileDescriptor(1).isTerminal
+    }
+
     /// Adds `buf` to the shared buffer.
     public mutating func write(from buf: Slice[UInt8]) -> Result[Int64, IoError] {
         let n = unsafe native_stdout_write(buf.pointer.asRaw(), buf.count);
@@ -88,6 +100,12 @@ public struct StandardOutput: Writable {
 public struct StandardError: Writable {
     /// @name Default
     public init() {}
+
+    /// Whether standard error is a terminal, not redirected to a file
+    /// or pipe.
+    public var isTerminal: Bool {
+        FileDescriptor(2).isTerminal
+    }
 
     /// Flushes standard output, then writes `buf` to fd 2.
     public mutating func write(from buf: Slice[UInt8]) -> Result[Int64, IoError] {

@@ -1,0 +1,10 @@
+[package]
+name = "quill-cbor"
+version = "0.1.0"
+description = "CBOR (RFC 8949) support for quill"
+author = "jkpdino"
+license = "MIT"
+repository = "https://github.com/kestrellang/kestrel"
+
+[dependencies]
+quill = { path = "../quill" }

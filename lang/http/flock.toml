@@ -7,3 +7,5 @@ license = "MIT"
 repository = "https://github.com/kestrellang/kestrel"
 
 [dependencies]
+deflate = { path = "../deflate" }
+brotli = { path = "../brotli" }

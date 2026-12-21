@@ -65,7 +65,7 @@ struct DequeStorage[T, A]: Cloneable where A: Allocator {
         }
         let layout = Layout.array[T](self.cap);
         var allocator = self.allocator;
-        let result = allocator.allocate(layout);
+        let result = allocator.allocateBuffer(layout);
         if let .Some(rawPtr) = result {
             let newPtr = rawPtr.cast[T]();
             if Bool(boolLiteral: lang.is_bitwise[T]()) {
@@ -117,7 +117,7 @@ struct DequeStorage[T, A]: Cloneable where A: Allocator {
             };
             let layout = Layout.array[T](self.cap);
             var allocator = self.allocator;
-            unsafe allocator.deallocate(self.ptr.asRaw(), layout)
+            unsafe allocator.deallocateBuffer(self.ptr.asRaw(), layout)
         }
     }
 }
@@ -333,7 +333,7 @@ public struct Deque[T, A = GlobalAllocator]: Iterable, Cloneable where A: Alloca
 
         let newLayout = Layout.array[T](newCap);
         var allocator = self.storage.value.allocator;
-        let result = allocator.allocate(newLayout);
+        let result = allocator.allocateBuffer(newLayout);
         if let .Some(rawPtr) = result {
             let newPtr = rawPtr.cast[T]();
             // Writing through `value` forks shared storage first. A move is
@@ -342,7 +342,7 @@ public struct Deque[T, A = GlobalAllocator]: Iterable, Cloneable where A: Alloca
             let s = &mutating self.storage.value;
             s.copyLinear(to: newPtr);
             if s.cap > 0 {
-                unsafe allocator.deallocate(s.ptr.asRaw(), Layout.array[T](s.cap))
+                unsafe allocator.deallocateBuffer(s.ptr.asRaw(), Layout.array[T](s.cap))
             }
             s.ptr = newPtr;
             s.cap = newCap;

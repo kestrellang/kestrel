@@ -19,3 +19,7 @@ internal func native_stdin_read(bytes: RawPointer, count: Int64) -> Int64
 
 @extern(.C, mangleName: "write")
 internal func native_stream_write(fd: Int32, bytes: RawPointer, count: Int64) -> Int64
+
+/// `1` if `fd` is a terminal, `0` otherwise.
+@extern(.C, mangleName: "isatty")
+internal func native_isatty(fd: Int32) -> Int32

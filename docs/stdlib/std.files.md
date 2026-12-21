@@ -88,6 +88,30 @@ link to a directory, the link goes and the directory stays.
 
 _Defined in `lang/std/files/directory.ks`._
 
+#### function `walk`
+
+```kestrel
+public static func walk(Path) -> DirectoryWalk
+```
+
+Walks the tree under `root`, depth first: `root` itself (at depth
+0), then each entry, each directory followed by its contents.
+Symbolic links aren't followed unless you ask with
+`followingLinks()`. See `DirectoryWalk` for the other options.
+
+##### Examples
+
+```
+for entry in Directory.walk("src").minimumDepth(1) {
+    let entry = try entry;
+    if entry.isFile and entry.path.extension == .Some("ks") {
+        println(entry.path)
+    }
+}
+```
+
+_Defined in `lang/std/files/walk.ks`._
+
 ## struct `DirectoryEntries`
 
 ```kestrel
@@ -179,6 +203,262 @@ public var path: Path
 The entry's path: the listed directory joined with `name`.
 
 _Defined in `lang/std/files/directory.ks`._
+
+## struct `DirectoryWalk`
+
+```kestrel
+public struct DirectoryWalk { /* private fields */ }
+```
+
+A depth-first walk of a directory tree, made by `Directory.walk`. Each
+item is a `Result[WalkEntry, IoError]`.
+
+A directory comes before its contents. A directory that can't be read
+yields one `.Err` and the walk goes on with its siblings. Configure the
+walk with the builder methods before iterating:
+
+```
+let walk = Directory.walk("src")
+    .depths(from: 1, to: 4)
+    .inNameOrder()
+    .skipping(where: { it.isDirectory and it.name.starts(with: ".") });
+for entry in walk {
+    let entry = try entry;
+    if entry.isFile { println(entry.path) }
+}
+```
+
+To prune while iterating, call `skipDirectory()` right after `next()`
+returns a directory: the walk then doesn't enter it.
+
+_Defined in `lang/std/files/walk.ks`._
+
+### Members
+
+#### field `byName`
+
+```kestrel
+var byName: Bool
+```
+
+_Defined in `lang/std/files/walk.ks`._
+
+#### function `depths`
+
+```kestrel
+public consuming func depths(from: Int64, to: Int64) -> DirectoryWalk
+```
+
+Yields only entries from `min` to `max` levels below the root,
+inclusive, and doesn't read below `max`. `depths(from: 1, to: 1)`
+is the root's own entries.
+
+_Defined in `lang/std/files/walk.ks`._
+
+#### function `enter`
+
+```kestrel
+mutating func enter(WalkEntry)
+```
+
+Reads `directory` and queues its entries, unless following links
+has already brought the walk here.
+
+_Defined in `lang/std/files/walk.ks`._
+
+#### field `entering`
+
+```kestrel
+var entering: Optional[WalkEntry]
+```
+
+_Defined in `lang/std/files/walk.ks`._
+
+#### field `failure`
+
+```kestrel
+var failure: Optional[IoError]
+```
+
+_Defined in `lang/std/files/walk.ks`._
+
+#### field `followLinks`
+
+```kestrel
+var followLinks: Bool
+```
+
+_Defined in `lang/std/files/walk.ks`._
+
+#### function `followingLinks`
+
+```kestrel
+public consuming func followingLinks() -> DirectoryWalk
+```
+
+Follows symbolic links: a link to a directory is walked into, and
+every entry's `kind` is what its link points to. Each directory is
+entered at most once, so a link loop doesn't walk forever.
+The root is followed in any case, if it's a link.
+
+_Defined in `lang/std/files/walk.ks`._
+
+#### function `inNameOrder`
+
+```kestrel
+public consuming func inNameOrder() -> DirectoryWalk
+```
+
+Yields each directory's entries sorted by name (byte order) rather
+than in the order the file system lists them.
+
+_Defined in `lang/std/files/walk.ks`._
+
+#### initializer `init`
+
+```kestrel
+init(Path)
+```
+
+A walk of `root`, yielding `root` itself first at depth 0.
+
+_Defined in `lang/std/files/walk.ks`._
+
+#### function `markVisited`
+
+```kestrel
+mutating func markVisited(Path) -> Bool
+```
+
+Records `path`'s directory as entered. `false` if it already was.
+
+_Defined in `lang/std/files/walk.ks`._
+
+#### field `maxDepth`
+
+```kestrel
+var maxDepth: Int64
+```
+
+_Defined in `lang/std/files/walk.ks`._
+
+#### function `maximumDepth`
+
+```kestrel
+public consuming func maximumDepth(Int64) -> DirectoryWalk
+```
+
+Doesn't read below `max` levels under the root: `maximumDepth(1)`
+is the root and its own entries.
+
+_Defined in `lang/std/files/walk.ks`._
+
+#### field `minDepth`
+
+```kestrel
+var minDepth: Int64
+```
+
+_Defined in `lang/std/files/walk.ks`._
+
+#### function `minimumDepth`
+
+```kestrel
+public consuming func minimumDepth(Int64) -> DirectoryWalk
+```
+
+Yields only entries at least `min` levels below the root:
+`minimumDepth(1)` leaves out the root itself.
+
+_Defined in `lang/std/files/walk.ks`._
+
+#### field `pending`
+
+```kestrel
+var pending: Array[WalkEntry]
+```
+
+_Defined in `lang/std/files/walk.ks`._
+
+#### function `resolveRoot`
+
+```kestrel
+mutating func resolveRoot()
+```
+
+Resolves the root's kind through a link, once following is on.
+
+_Defined in `lang/std/files/walk.ks`._
+
+#### field `skip`
+
+```kestrel
+var skip: escaping (WalkEntry) -> Bool
+```
+
+_Defined in `lang/std/files/walk.ks`._
+
+#### function `skipDirectory`
+
+```kestrel
+public mutating func skipDirectory()
+```
+
+Doesn't walk into the directory `next()` just returned. Does
+nothing if that wasn't a directory.
+
+_Defined in `lang/std/files/walk.ks`._
+
+#### function `skipping`
+
+```kestrel
+public consuming func skipping(where: escaping (WalkEntry) -> Bool) -> DirectoryWalk
+```
+
+Leaves out every entry for which `predicate` is true and, for a
+directory, everything inside it, without reading it. The root is
+never skipped.
+
+_Defined in `lang/std/files/walk.ks`._
+
+#### field `visited`
+
+```kestrel
+var visited: Set[String]
+```
+
+_Defined in `lang/std/files/walk.ks`._
+
+#### function `walkEntry`
+
+```kestrel
+func walkEntry(DirectoryEntry, Int64) -> WalkEntry
+```
+
+A walk entry for a listed `entry`, resolving a link's kind when
+following links.
+
+_Defined in `lang/std/files/walk.ks`._
+
+### Implements `Iterator`
+
+#### typealias `Item`
+
+```kestrel
+type Item = Result[WalkEntry, IoError]
+```
+
+_Defined in `lang/std/files/walk.ks`._
+
+#### function `next`
+
+```kestrel
+public mutating func next() -> Optional[Result[WalkEntry, IoError]]
+```
+
+The next entry.
+
+_Defined in `lang/std/files/walk.ks`._
 
 ## struct `File`
 
@@ -581,6 +861,319 @@ public func format(into: mutating some Formatter, FormatOptions)
 `file`, `directory`, `symbolic link` or `other`.
 
 _Defined in `lang/std/files/metadata.ks`._
+
+## struct `Glob`
+
+```kestrel
+public struct Glob { /* private fields */ }
+```
+
+A compiled glob pattern, such as `src/**/*.ks`.
+
+Patterns match whole paths, `/`-separated:
+
+| Syntax | Matches |
+|---|---|
+| `*` | any run of characters except `/` |
+| `?` | one character except `/` |
+| `**` | as a whole component, any number of components: `**/x`, `a/**/x`, `a/**` |
+| `[abc]`, `[a-z]` | one character in the set (never `/`) |
+| `[!abc]`, `[^abc]` | one character not in the set (never `/`) |
+| `{a,b,c}` | any of the alternatives, which may nest and hold patterns |
+| `\x` | `x` itself, for any metacharacter |
+
+`**` next to other characters in a component (`a**b`) is a plain `*`.
+`*` and `?` match a leading `.`, so `*` matches hidden files too. A
+path's leading `./` is ignored.
+
+### Examples
+
+```
+let sources = try Glob("src/**/*.{ks,c}");
+sources.matches("src/main.ks")           // true
+sources.matches("src/a/b/shim.c")        // true
+sources.matches("tests/main.ks")         // false
+for path in try sources.paths(in: ".") { println(path) }
+```
+
+_Defined in `lang/std/files/glob.ks`._
+
+### Members
+
+#### initializer `From Pattern`
+
+```kestrel
+public init(&StringSlice) throws GlobError
+```
+
+Compiles `pattern`, or says why it isn't a valid glob.
+
+_Defined in `lang/std/files/glob.ks`._
+
+#### initializer `init`
+
+```kestrel
+init(pattern: String, programs: Array[GlobProgram])
+```
+
+_Defined in `lang/std/files/glob.ks`._
+
+#### field `literalPrefix`
+
+```kestrel
+public var literalPrefix: Path { get }
+```
+
+The leading components that hold no metacharacter, not counting the
+last: `src/lib` for `src/lib/**/*.ks`, the empty path for `*.ks`.
+Every match lies under it, so a search can start walking there.
+
+_Defined in `lang/std/files/glob.ks`._
+
+#### function `matches`
+
+```kestrel
+public func matches(Path) -> Bool
+```
+
+`true` if `path` matches the whole pattern.
+
+_Defined in `lang/std/files/glob.ks`._
+
+#### function `matches`
+
+```kestrel
+public func matches(text: &StringSlice) -> Bool
+```
+
+`true` if the `/`-separated `text` matches the whole pattern.
+
+_Defined in `lang/std/files/glob.ks`._
+
+#### function `matches`
+
+```kestrel
+public func matches(bytes: &Slice[UInt8]) -> Bool
+```
+
+`true` if the path `bytes` match the whole pattern.
+
+_Defined in `lang/std/files/glob.ks`._
+
+#### field `maximumComponents`
+
+```kestrel
+public var maximumComponents: Optional[Int64] { get }
+```
+
+The most components a match can have, or `None` when a `**` lets it
+have any number.
+
+_Defined in `lang/std/files/glob.ks`._
+
+#### function `paths`
+
+```kestrel
+public func paths(in: Path) -> Result[Array[Path], IoError]
+```
+
+The paths under `root` that match, sorted, each joined onto `root`.
+The pattern is matched against the path below `root`, so
+`Glob("**/*.ks").paths(in: "src")` finds `src/a.ks` and
+`src/b/c.ks`. Directories match too. Walks only the pattern's
+`literalPrefix`, and no deeper than its `maximumComponents`; doesn't
+follow symbolic links.
+
+_Defined in `lang/std/files/glob.ks`._
+
+#### field `pattern`
+
+```kestrel
+public var pattern: String
+```
+
+The pattern as written.
+
+_Defined in `lang/std/files/glob.ks`._
+
+#### field `programs`
+
+```kestrel
+var programs: Array[GlobProgram]
+```
+
+_Defined in `lang/std/files/glob.ks`._
+
+### Implements `Cloneable`
+
+#### function `clone`
+
+```kestrel
+public func clone() -> Glob
+```
+
+A copy with its own buffers.
+
+_Defined in `lang/std/files/glob.ks`._
+
+### Implements `Formattable`
+
+#### function `format`
+
+```kestrel
+public func format(into: mutating some Formatter, FormatOptions)
+```
+
+The pattern as written.
+
+_Defined in `lang/std/files/glob.ks`._
+
+## struct `GlobError`
+
+```kestrel
+public struct GlobError { /* private fields */ }
+```
+
+Why a glob pattern was rejected: the pattern and a short, lowercase
+reason, formatted as `invalid glob "a[b": unclosed character class`.
+
+_Defined in `lang/std/files/glob.ks`._
+
+### Members
+
+#### function `format`
+
+```kestrel
+public func format(into: mutating some Formatter, FormatOptions)
+```
+
+`invalid glob "<pattern>": <reason>`.
+
+_Defined in `lang/std/files/glob.ks`._
+
+#### field `pattern`
+
+```kestrel
+public var pattern: String
+```
+
+The pattern as written.
+
+_Defined in `lang/std/files/glob.ks`._
+
+#### field `reason`
+
+```kestrel
+public var reason: String
+```
+
+What's wrong with it.
+
+_Defined in `lang/std/files/glob.ks`._
+
+### Implements `Error`
+
+### Implements `Cloneable`
+
+#### function `clone`
+
+```kestrel
+public func clone() -> GlobError
+```
+
+A copy with its own strings.
+
+_Defined in `lang/std/files/glob.ks`._
+
+## struct `GlobSet`
+
+```kestrel
+public struct GlobSet { /* private fields */ }
+```
+
+Several globs matched together.
+
+### Examples
+
+```
+let set = try GlobSet(["*.ks", "docs/**"]);
+set.matches("main.ks")                   // true
+set.matchingIndices("docs/a.ks")         // [1]: `*` doesn't cross `/`
+```
+
+_Defined in `lang/std/files/glob.ks`._
+
+### Members
+
+#### initializer `From Patterns`
+
+```kestrel
+public init(Array[String]) throws GlobError
+```
+
+Compiles every pattern, or fails on the first that isn't valid.
+
+_Defined in `lang/std/files/glob.ks`._
+
+#### field `globs`
+
+```kestrel
+public var globs: Array[Glob]
+```
+
+The globs, in the order given.
+
+_Defined in `lang/std/files/glob.ks`._
+
+#### initializer `init`
+
+```kestrel
+init(globs: Array[Glob])
+```
+
+_Defined in `lang/std/files/glob.ks`._
+
+#### function `matches`
+
+```kestrel
+public func matches(Path) -> Bool
+```
+
+`true` if any glob matches `path`.
+
+_Defined in `lang/std/files/glob.ks`._
+
+#### function `matches`
+
+```kestrel
+public func matches(text: &StringSlice) -> Bool
+```
+
+`true` if any glob matches the `/`-separated `text`.
+
+_Defined in `lang/std/files/glob.ks`._
+
+#### function `matchingIndices`
+
+```kestrel
+public func matchingIndices(Path) -> Array[Int64]
+```
+
+The indices of every glob that matches `path`, in order.
+
+_Defined in `lang/std/files/glob.ks`._
+
+### Implements `Cloneable`
+
+#### function `clone`
+
+```kestrel
+public func clone() -> GlobSet
+```
+
+A copy with its own buffers.
+
+_Defined in `lang/std/files/glob.ks`._
 
 ## struct `Metadata`
 
@@ -1128,6 +1721,20 @@ The path without its last component: `/a/b` → `/a`, `/a` → `/`.
 
 _Defined in `lang/std/files/path.ks`._
 
+#### function `relative`
+
+```kestrel
+public func relative(to: Path) -> Optional[Path]
+```
+
+The rest of this path below `base`, lexically: `src/a/b.ks`
+relative to `src` is `a/b.ks`. `None` unless `base` is a whole
+leading run of components; an empty `base` gives the path itself, and
+the path relative to itself is the empty path. The inverse of
+`joined(with:)`.
+
+_Defined in `lang/std/files/path.ks`._
+
 #### function `replacingExtension`
 
 ```kestrel
@@ -1359,4 +1966,102 @@ public static func read(Path) -> Result[Path, IoError]
 Where the symbolic link `path` points, as stored in the link.
 
 _Defined in `lang/std/files/operations.ks`._
+
+## struct `WalkEntry`
+
+```kestrel
+public struct WalkEntry { /* private fields */ }
+```
+
+One entry found by `Directory.walk`.
+
+_Defined in `lang/std/files/walk.ks`._
+
+### Members
+
+#### field `depth`
+
+```kestrel
+public var depth: Int64
+```
+
+How far below the root the entry is: 0 for the root, 1 for its
+entries, and so on.
+
+_Defined in `lang/std/files/walk.ks`._
+
+#### field `isDirectory`
+
+```kestrel
+public var isDirectory: Bool { get }
+```
+
+`true` for a directory (or, when following links, a link to one).
+
+_Defined in `lang/std/files/walk.ks`._
+
+#### field `isFile`
+
+```kestrel
+public var isFile: Bool { get }
+```
+
+`true` for a regular file (or, when following links, a link to one).
+
+_Defined in `lang/std/files/walk.ks`._
+
+#### field `isSymbolicLink`
+
+```kestrel
+public var isSymbolicLink: Bool
+```
+
+`true` if the entry itself is a symbolic link, followed or not.
+
+_Defined in `lang/std/files/walk.ks`._
+
+#### field `kind`
+
+```kestrel
+public var kind: FileKind
+```
+
+What the entry is. When the walk follows symbolic links, a link is
+reported as what it points to (and `isSymbolicLink` says it was a
+link); a broken link stays `.SymbolicLink`.
+
+_Defined in `lang/std/files/walk.ks`._
+
+#### field `name`
+
+```kestrel
+public var name: String
+```
+
+The entry's name within its directory. For the root, the path as
+given.
+
+_Defined in `lang/std/files/walk.ks`._
+
+#### field `path`
+
+```kestrel
+public var path: Path
+```
+
+The entry's path: the walk's root joined with every name below it.
+
+_Defined in `lang/std/files/walk.ks`._
+
+### Implements `Cloneable`
+
+#### function `clone`
+
+```kestrel
+public func clone() -> WalkEntry
+```
+
+A copy with its own path and name.
+
+_Defined in `lang/std/files/walk.ks`._
 

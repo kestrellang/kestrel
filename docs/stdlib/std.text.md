@@ -559,6 +559,10 @@ perform byte-level operations (substring searches, hashing) without
 paying the cost of UTF-8 decoding. For code-point or grapheme
 iteration, see `CharsView` / `GraphemesView`.
 
+It also passes wherever a `&Slice[UInt8]` is expected (a hasher, a
+socket, a digest), peeling to the bytes through `Indirection` without a
+copy: `SHA256.hash(s.bytes)`.
+
 ### Examples
 
 ```
@@ -862,6 +866,24 @@ O(1). This is **byte** count, not character count — see
 
 _Defined in `lang/std/text/views.ks`._
 
+### Implements `Indirection`
+
+#### typealias `Target`
+
+```kestrel
+type Target = Slice[UInt8]
+```
+
+_Defined in `lang/std/text/views.ks`._
+
+#### field `value`
+
+```kestrel
+public var value: Slice[UInt8] { ref }
+```
+
+_Defined in `lang/std/text/views.ks`._
+
 ## struct `Char`
 
 ```kestrel
@@ -874,8 +896,8 @@ A single Unicode scalar value (code point in `0..=0x10FFFF`, surrogates excluded
 graphemes (`String.graphemes`) instead returns `Grapheme` clusters
 that may comprise multiple `Char`s. The character-literal syntax
 constructs values directly: `'a'`, `'\n'`, `'\u{1F600}'`. For the
-raw byte representation, see `utf8Length()` and the free
-`encodeUtf8` / `decodeUtf8` functions.
+raw byte representation, see `utf8Length()`, `encodeUtf8(into:at:)`, and
+`Char(fromUtf8:at:)`.
 
 ### Examples
 
@@ -915,6 +937,24 @@ Char(fromDigit: 12);  // None
 
 _Defined in `lang/std/text/char.ks`._
 
+#### initializer `From UTF-8`
+
+```kestrel
+public init(fromUtf8: &Slice[UInt8], at: Int64)?
+```
+
+Decodes one Unicode scalar at a byte offset. Returns `null` for an
+out-of-range offset, a truncated sequence, or malformed UTF-8.
+Advance by the returned character's `utf8Length()` to read the next scalar.
+
+##### Examples
+
+```
+Char(fromUtf8: "hé".bytes, at: 1);  // Some('é')
+```
+
+_Defined in `lang/std/text/char.ks`._
+
 #### initializer `From Value`
 
 ```kestrel
@@ -948,6 +988,44 @@ The caller must ensure `value` is a valid Unicode scalar
 
 _Defined in `lang/std/text/char.ks`._
 
+#### function `caseFoldExpansion`
+
+```kestrel
+public func caseFoldExpansion() -> String
+```
+
+Returns the full case fold when it spans multiple Unicode scalars.
+Otherwise returns an empty string. Use `caseFolded()` for a single scalar.
+
+##### Examples
+
+```
+'ß'.caseFoldExpansion();  // "ss"
+'ﬃ'.caseFoldExpansion();  // "ffi"
+'a'.caseFoldExpansion();  // ""
+```
+
+_Defined in `lang/std/text/char.ks`._
+
+#### function `caseFolded`
+
+```kestrel
+public func caseFolded() -> Char
+```
+
+Returns the single-character Unicode case fold of this character.
+Characters that require multiple scalars, such as ß, stay unchanged.
+Use `caseFoldExpansion()` for those expansions.
+
+##### Examples
+
+```
+'A'.caseFolded();  // 'a'
+'ς'.caseFolded();  // 'σ'
+```
+
+_Defined in `lang/std/text/char.ks`._
+
 #### function `digitValue`
 
 ```kestrel
@@ -965,6 +1043,68 @@ Inverse of `fromDigit`. Non-ASCII digit characters return `None`
 '7'.digitValue();  // Some(7)
 'a'.digitValue();  // None
 ```
+
+_Defined in `lang/std/text/char.ks`._
+
+#### field `displayWidth`
+
+```kestrel
+public var displayWidth: Int64 { get }
+```
+
+Number of terminal columns this codepoint occupies on its own:
+0, 1, or 2.
+
+Wide CJK characters and most emoji take 2; combining marks,
+controls, and zero-width format characters take 0. To measure
+text, use `Str.displayWidth`, which works per grapheme.
+
+##### Examples
+
+```
+'a'.displayWidth;           // 1
+'\u{65E5}'.displayWidth;    // 2  (日)
+'\u{0301}'.displayWidth;    // 0  (combining acute accent)
+```
+
+_Defined in `lang/std/text/char.ks`._
+
+#### function `encodeUtf8`
+
+```kestrel
+public func encodeUtf8(into: mutating Slice[UInt8], at: Int64) -> Int64?
+```
+
+Writes this scalar at a byte offset and returns the number of bytes
+written (1–4). Returns `null` without writing if the offset is negative
+or the remaining space is too small.
+
+##### Examples
+
+```
+var bytes = Array[UInt8](repeating: 0, count: 4);
+'é'.encodeUtf8(into: bytes.asMutableSlice(), at: 1);  // Some(2)
+```
+
+_Defined in `lang/std/text/char.ks`._
+
+#### field `graphemeBreakProperty`
+
+```kestrel
+public var graphemeBreakProperty: unicode.GraphemeBreakProperty { get }
+```
+
+The Unicode property used to find grapheme boundaries.
+
+_Defined in `lang/std/text/char.ks`._
+
+#### function `hasCaseFoldExpansion`
+
+```kestrel
+public func hasCaseFoldExpansion() -> Bool
+```
+
+Returns true if case folding produces multiple Unicode scalars.
 
 _Defined in `lang/std/text/char.ks`._
 
@@ -1019,7 +1159,7 @@ public var isAscii: Bool { get }
 Returns true if the scalar is in the ASCII range (`< 0x80`).
 
 Cheap byte-range test; does not consult Unicode tables. For
-"alphabetic by Unicode" use `unicode.toLowercase` round-tripping
+"alphabetic by Unicode" use `lowercased()` round-tripping
 or the property tables directly.
 
 ##### Examples
@@ -1103,7 +1243,7 @@ public var isAsciiLowercase: Bool { get }
 
 Returns true for ASCII lowercase letters `a`–`z`.
 
-**ASCII-only.** Use `unicode.toLowercase` round-tripping for
+**ASCII-only.** Use `lowercased()` round-tripping for
 general Unicode case tests.
 
 ##### Examples
@@ -1123,7 +1263,7 @@ public var isAsciiUppercase: Bool { get }
 
 Returns true for ASCII uppercase letters `A`–`Z`.
 
-**ASCII-only.** Use `unicode.toUppercase` round-tripping for
+**ASCII-only.** Use `uppercased()` round-tripping for
 general Unicode case tests.
 
 ##### Examples
@@ -2976,6 +3116,30 @@ Materializes a fresh `Array[Char]` on every access.
 
 _Defined in `lang/std/text/char.ks`._
 
+#### field `displayWidth`
+
+```kestrel
+public var displayWidth: Int64 { get }
+```
+
+Number of terminal columns this cluster occupies: 0, 1, or 2.
+
+Takes the width of the first `Char`; the rest of the cluster
+(combining marks, ZWJ-joined emoji) renders in the same cell.
+A narrow base followed by U+FE0F (emoji presentation selector)
+widens to 2, as terminals render it as an emoji.
+
+##### Examples
+
+```
+var chars = Array[Char]();
+chars.append('e');
+chars.append('\u{0301}');
+Grapheme(chars: chars).displayWidth;  // 1  (é)
+```
+
+_Defined in `lang/std/text/char.ks`._
+
 #### field `firstChar`
 
 ```kestrel
@@ -3241,8 +3405,8 @@ public mutating func next() -> Grapheme?
 
 Returns the next grapheme cluster, or `None` when the source is exhausted.
 
-Accumulates code points until `shouldBreakBetween` reports a
-boundary, then returns them as a `Grapheme`. The look-ahead
+Accumulates code points up to the next grapheme boundary
+and returns them as a `Grapheme`. The look-ahead
 char that triggered the break is held back for the next call.
 
 _Defined in `lang/std/text/views.ks`._
@@ -5188,7 +5352,8 @@ public var bytes: BytesView { get }
 
 `s.bytes` — view over the raw UTF-8 bytes. O(1) byte indexing,
 byte-level iteration. Index via the view's subscripts:
-`s.bytes(i)`, `s.bytes(checked: i)`, `s.bytes(0..<n)`.
+`s.bytes(i)`, `s.bytes(checked: i)`, `s.bytes(0..<n)`. Passes as a
+`&Slice[UInt8]` without a copy: `SHA256.hash(s.bytes)`.
 
 _Defined in `lang/std/text/string.ks`._
 
@@ -5339,8 +5504,7 @@ Internal substring by byte range. Returns empty for invalid ranges.
 
 Do not use for per-character slicing in a loop — each call copies
 `end - start` bytes, so walking the string yields O(N²) behaviour.
-For iteration, use `decodeUtf8` with a running byte offset, or the
-`chars()` / `bytes()` views.
+For iteration, use the `chars` or `bytes` view.
 
 _Defined in `lang/std/text/string.ks`._
 
@@ -6000,6 +6164,14 @@ _Defined in `lang/std/text/slice.ks`._
 
 ### Members
 
+#### function `_byteSlice`
+
+```kestrel
+func _byteSlice() -> &Slice[UInt8]
+```
+
+_Defined in `lang/std/text/str.ks`._
+
 #### function `_bytes`
 
 ```kestrel
@@ -6039,28 +6211,6 @@ func _readByte(at: Int64) -> UInt8
 
 _Defined in `lang/std/text/slice.ks`._
 
-#### function `asByteSlice`
-
-```kestrel
-public func asByteSlice() -> &Slice[UInt8]
-```
-
-Returns a borrowed `Slice[UInt8]` view over this string's raw
-UTF-8 bytes — no copy, no allocation. The view borrows the live
-string buffer, so it can't outlive the string. O(1).
-
-Use this to hand the bytes to a sink (a socket, a hasher, an
-FFI call) without materializing an `Array[UInt8]` via `toBytes()`.
-
-##### Examples
-
-```
-let bytes = "Hi".asByteSlice();
-bytes.count;  // 2
-```
-
-_Defined in `lang/std/text/str.ks`._
-
 #### function `asSlice`
 
 ```kestrel
@@ -6095,7 +6245,8 @@ _Defined in `lang/std/text/str.ks`._
 public var bytes: BytesView { get }
 ```
 
-View over the raw UTF-8 bytes.
+View over the raw UTF-8 bytes. Passes as a `&Slice[UInt8]`
+without a copy.
 
 ##### Examples
 
@@ -6172,6 +6323,31 @@ Returns true if any code point matches `predicate`.
 
 ```
 "abc123".contains(where: { (c) in c.isAsciiDigit });  // true
+```
+
+_Defined in `lang/std/text/str.ks`._
+
+#### field `displayWidth`
+
+```kestrel
+public var displayWidth: Int64 { get }
+```
+
+Number of terminal columns the text occupies when printed.
+
+Sums `Grapheme.displayWidth` over the graphemes, so wide CJK
+characters and emoji count 2, combining marks and ZWJ-joined
+emoji sequences add nothing extra, and control characters
+(including `\n` and `\t`) count 0. Does not interpret ANSI
+escape sequences: strip them first. All-ASCII text takes a fast
+byte-counting path.
+
+##### Examples
+
+```
+"hello".displayWidth;               // 5
+"\u{65E5}\u{672C}".displayWidth;    // 4  (日本)
+"e\u{0301}".displayWidth;           // 1  (é, decomposed)
 ```
 
 _Defined in `lang/std/text/str.ks`._
@@ -6918,69 +7094,6 @@ public func hash[H](into: mutating H) where H: Hasher
 
 _Defined in `lang/std/text/slice.ks`._
 
-## struct `Utf8DecodeResult`
-
-```kestrel
-public struct Utf8DecodeResult { /* private fields */ }
-```
-
-The output of decoding one UTF-8 character from a byte buffer.
-
-Carries both the decoded `Char` and the number of bytes consumed,
-so the caller can advance their cursor without re-running
-`utf8Length()`. Returned as `Some` from `decodeUtf8`; `None`
-indicates an invalid or truncated sequence.
-
-### Examples
-
-```
-let r = Utf8DecodeResult(char: 'a', bytesConsumed: 1);
-r.char;           // 'a'
-r.bytesConsumed;  // 1
-```
-
-### Representation
-
-A plain pair `(char: Char, bytesConsumed: Int64)`. Both fields are
-public to keep the type cheap to inspect.
-
-_Defined in `lang/std/text/char.ks`._
-
-### Members
-
-#### initializer `From Fields`
-
-```kestrel
-public init(char: Char, bytesConsumed: Int64)
-```
-
-Constructs a decode result from an already-decoded char and byte length.
-
-Mainly used by `decodeUtf8` itself; user code rarely needs to
-build one directly.
-
-_Defined in `lang/std/text/char.ks`._
-
-#### field `bytesConsumed`
-
-```kestrel
-public var bytesConsumed: Int64
-```
-
-How many bytes the encoded form occupied (1–4).
-
-_Defined in `lang/std/text/char.ks`._
-
-#### field `char`
-
-```kestrel
-public var char: Char
-```
-
-The decoded character.
-
-_Defined in `lang/std/text/char.ks`._
-
 ## struct `WordsIterator`
 
 ```kestrel
@@ -7125,64 +7238,4 @@ public func clone() -> WordsView
 ```
 
 _Defined in `lang/std/text/views.ks`._
-
-## function `decodeUtf8`
-
-```kestrel
-public func decodeUtf8(lang.ptr[lang.i8], Int64, at: Int64) -> Utf8DecodeResult?
-```
-
-Decodes one UTF-8 character starting at `index` inside the buffer of `length` bytes pointed to by `ptr`.
-
-Returns `Some(Utf8DecodeResult)` on success, where `bytesConsumed`
-is `1`–`4`. Returns `None` for any of the malformed-input cases:
-truncated multi-byte sequence, continuation byte where a leading
-byte was expected, or invalid leading byte (`0xF8`–`0xFF`).
-**Does not** validate against overlong encodings or surrogate-range
-scalars — feed only well-formed UTF-8 if those matter.
-
-### Safety
-
-`ptr` must be valid for `length` bytes. The function bounds-checks
-`index` and any continuation bytes against `length`.
-
-### Examples
-
-```
-var result = String("hé");
-// Conceptually:
-// decodeUtf8(rawPtr, 3, at: 0)  // Some(char: 'h', bytesConsumed: 1)
-// decodeUtf8(rawPtr, 3, at: 1)  // Some(char: 'é', bytesConsumed: 2)
-// decodeUtf8(rawPtr, 3, at: 3)  // None (past the end)
-```
-
-_Defined in `lang/std/text/char.ks`._
-
-## function `encodeUtf8`
-
-```kestrel
-public func encodeUtf8(Char, lang.ptr[lang.i8], at: Int64) -> Int64
-```
-
-Encodes `c` as UTF-8 starting at `ptr + index`, returning the number of bytes written (1–4).
-
-Companion of `decodeUtf8`. `c.utf8Length()` predicts the same byte
-count without writing — call it first to ensure the buffer has
-room.
-
-### Safety
-
-`ptr + index` through `ptr + index + utf8Length() - 1` must lie
-within an allocated, writable region. No bounds checking happens
-here.
-
-### Examples
-
-```
-// Conceptually, given a buffer `buf` of length 4:
-// encodeUtf8('a',         buf, at: 0);  // 1
-// encodeUtf8('\u{1F600}', buf, at: 0);  // 4
-```
-
-_Defined in `lang/std/text/char.ks`._
 

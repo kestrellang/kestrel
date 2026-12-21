@@ -55,11 +55,16 @@ public protocol Deserialize {
 // BUILT-IN CONFORMANCES
 // ============================================================================
 
-/// Deserializes from `.Boolean`; rejects all other variants.
+/// Deserializes from `.Boolean`, or `.Text` reading `true` or `false`.
 extend Bool: Deserialize {
     public static func fromValue(value: Value) -> Bool throws DeserializeError {
         match value {
             .Boolean(b) => .Ok(b),
+            .Text(s) => {
+                if s == "true" { return .Ok(true) }
+                if s == "false" { return .Ok(false) }
+                throw unparsable(s, "bool")
+            },
             _ => throw DeserializeError.typeMismatch(expected: "bool", got: value.typeName())
         }
     }
@@ -68,40 +73,157 @@ extend Bool: Deserialize {
 /// Deserializes from `.Int`; rejects all other variants.
 extend Int64: Deserialize {
     public static func fromValue(value: Value) -> Int64 throws DeserializeError {
-        match value {
-            .Int(n) => .Ok(n),
-            _ => throw DeserializeError.typeMismatch(expected: "int", got: value.typeName())
-        }
+        signedInteger(value)
     }
 }
 
-/// Deserializes from `.Float`, or widens `.Int` to `Float64`.
+/// Deserializes from an integer in `Int8` range.
+extend Int8: Deserialize {
+    public static func fromValue(value: Value) -> Int8 throws DeserializeError {
+        let n = try signedInteger(value);
+        guard let some narrow = Int8(exactly: n) else { throw outOfRange(n, "Int8") }
+        narrow
+    }
+}
+
+/// Deserializes from an integer in `Int16` range.
+extend Int16: Deserialize {
+    public static func fromValue(value: Value) -> Int16 throws DeserializeError {
+        let n = try signedInteger(value);
+        guard let some narrow = Int16(exactly: n) else { throw outOfRange(n, "Int16") }
+        narrow
+    }
+}
+
+/// Deserializes from an integer in `Int32` range.
+extend Int32: Deserialize {
+    public static func fromValue(value: Value) -> Int32 throws DeserializeError {
+        let n = try signedInteger(value);
+        guard let some narrow = Int32(exactly: n) else { throw outOfRange(n, "Int32") }
+        narrow
+    }
+}
+
+/// Deserializes from a non-negative integer; accepts `.UInt` too.
+extend UInt64: Deserialize {
+    public static func fromValue(value: Value) -> UInt64 throws DeserializeError {
+        unsignedInteger(value)
+    }
+}
+
+/// Deserializes from an integer in `UInt8` range.
+extend UInt8: Deserialize {
+    public static func fromValue(value: Value) -> UInt8 throws DeserializeError {
+        let n = try unsignedInteger(value);
+        guard let some narrow = UInt8(exactly: n) else { throw outOfRange(n, "UInt8") }
+        narrow
+    }
+}
+
+/// Deserializes from an integer in `UInt16` range.
+extend UInt16: Deserialize {
+    public static func fromValue(value: Value) -> UInt16 throws DeserializeError {
+        let n = try unsignedInteger(value);
+        guard let some narrow = UInt16(exactly: n) else { throw outOfRange(n, "UInt16") }
+        narrow
+    }
+}
+
+/// Deserializes from an integer in `UInt32` range.
+extend UInt32: Deserialize {
+    public static func fromValue(value: Value) -> UInt32 throws DeserializeError {
+        let n = try unsignedInteger(value);
+        guard let some narrow = UInt32(exactly: n) else { throw outOfRange(n, "UInt32") }
+        narrow
+    }
+}
+
+/// Reads `.Int`, or `.Text` holding a decimal integer; a `.UInt` is by
+/// definition above `Int64.maxValue`.
+func signedInteger(value: Value) -> Int64 throws DeserializeError {
+    match value {
+        .Int(n) => .Ok(n),
+        .UInt(n) => throw outOfRange(n, "Int64"),
+        .Text(s) => {
+            if let some n = Int64(parsing: s) { return .Ok(n) }
+            if let some n = UInt64(parsing: s) { throw outOfRange(n, "Int64") }
+            throw unparsable(s, "int")
+        },
+        _ => throw DeserializeError.typeMismatch(expected: "int", got: value.typeName())
+    }
+}
+
+/// Reads a non-negative `.Int`, any `.UInt`, or `.Text` holding a
+/// decimal integer as `UInt64`.
+func unsignedInteger(value: Value) -> UInt64 throws DeserializeError {
+    match value {
+        .Text(s) => {
+            if let some n = UInt64(parsing: s) { return .Ok(n) }
+            if let some n = Int64(parsing: s) { throw outOfRange(n, "UInt64") }
+            throw unparsable(s, "int")
+        },
+        .Int(n) => {
+            guard let some wide = UInt64(exactly: n) else { throw outOfRange(n, "UInt64") }
+            wide
+        },
+        .UInt(n) => .Ok(n),
+        _ => throw DeserializeError.typeMismatch(expected: "int", got: value.typeName())
+    }
+}
+
+/// The error for `.Text` that doesn't parse as `expected`.
+func unparsable(text: String, expected: String) -> DeserializeError {
+    DeserializeError.invalidValue("expected \(expected), got '\(text)'")
+}
+
+/// The error for an integer that doesn't fit the requested type.
+func outOfRange[N](n: N, typeName: String) -> DeserializeError where N: Formattable {
+    DeserializeError.invalidValue("\(n) is out of range for \(typeName)")
+}
+
+/// Deserializes from `.Float`, widens `.Int` to `Float64`, or parses
+/// `.Text`.
 extend Float64: Deserialize {
     public static func fromValue(value: Value) -> Float64 throws DeserializeError {
         match value {
             .Float(f) => .Ok(f),
+            .Text(s) => {
+                guard let some f = Float64(parsing: s) else { throw unparsable(s, "float") }
+                f
+            },
             .Int(n) => .Ok(Float64(rounding: n)),
+            .UInt(n) => .Ok(Float64(rounding: n)),
             _ => throw DeserializeError.typeMismatch(expected: "float", got: value.typeName())
         }
     }
 }
 
-/// Deserializes from `.Str`; rejects all other variants.
+/// Deserializes like `Float64`, then rounds to the nearest `Float32`.
+extend Float32: Deserialize {
+    public static func fromValue(value: Value) -> Float32 throws DeserializeError {
+        let wide = try Float64.fromValue(value);
+        Float32(rounding: wide)
+    }
+}
+
+/// Deserializes from `.Str` or `.Text`; rejects all other variants.
 extend String: Deserialize {
     public static func fromValue(value: Value) -> String throws DeserializeError {
         match value {
-            .Str(s) => .Ok(s),
+            .Str(s) or .Text(s) => .Ok(s),
             _ => throw DeserializeError.typeMismatch(expected: "string", got: value.typeName())
         }
     }
 }
 
-/// Deserializes `.Null` as `.None`; all other variants are forwarded
-/// to the inner type's `fromValue` and wrapped in `.Some`.
+/// Deserializes `.Null` and empty `.Text` (a blank CSV field or
+/// `?page=`) as `.None`; all other variants are forwarded to the inner
+/// type's `fromValue` and wrapped in `.Some`.
 extend Optional[T]: Deserialize where T: Deserialize {
     public static func fromValue(value: Value) -> Optional[T] throws DeserializeError {
         match value {
             .Null => .Ok(.None),
+            .Text(s) if s.isEmpty => .Ok(.None),
             _ => {
                 let inner = try T.fromValue(value);
                 .Ok(.Some(inner))
@@ -116,13 +238,35 @@ extend Array[T]: Deserialize where T: Deserialize {
         match value {
             .Arr(arr) => {
                 var result = Array[T]();
-                for element in arr {
-                    result.append(try T.fromValue(element))
+                for (index, element) in arr.iter().enumerate() {
+                    match T.fromValue(element) {
+                        .Ok(item) => result.append(item),
+                        .Err(e) => throw e.prefixed(with: "\(index)")
+                    }
                 }
                 .Ok(result)
             },
             _ => throw DeserializeError.typeMismatch(expected: "array", got: value.typeName())
         }
+    }
+}
+
+/// Deserializes each entry of an `.Obj`, producing a dictionary.
+// `quill.value.Value` spelled out: inside `extend Dictionary`, a bare `Value`
+// names Dictionary's own associated type (the dictionary literal's `Value`).
+extend Dictionary[String, V, H]: Deserialize where V: Deserialize {
+    public static func fromValue(value: quill.value.Value) -> Dictionary[String, V, H] throws DeserializeError {
+        guard let some obj = value.asObject() else {
+            throw DeserializeError.typeMismatch(expected: "object", got: value.typeName())
+        }
+        var result: Dictionary[String, V, H] = [:];
+        for (key, item) in obj.iter() {
+            match V.fromValue(item) {
+                .Ok(decoded) => { let _ = result.insert(key.clone(), decoded); },
+                .Err(e) => throw e.prefixed(with: key)
+            }
+        }
+        .Ok(result)
     }
 }
 
@@ -136,6 +280,32 @@ extend Value: Deserialize {
 // ============================================================================
 // HELPER FUNCTIONS
 // ============================================================================
+
+/// Looks up a required key in an `.Obj` value and deserializes it as `T`.
+///
+/// Errors from `T` carry `key` at the front of their path, so a failure
+/// deep in a nested struct reads `server.tls.port: ...`.
+///
+/// # Examples
+///
+/// ```
+/// let obj = Value.Obj(["port": Value.Int(8080)]);
+/// let port = try extract[UInt16](from: obj, "port");  // Ok(8080)
+/// ```
+public func extract[T](from value: Value, key: String) -> T throws DeserializeError where T: Deserialize {
+    let found = try findKey(from: value, key);
+    match T.fromValue(found) {
+        .Ok(decoded) => .Ok(decoded),
+        .Err(e) => throw e.prefixed(with: key)
+    }
+}
+
+/// Like `extract`, but a missing key or `.Null` gives `null` instead of an
+/// error.
+public func extractOptional[T](from value: Value, key: String) -> T? throws DeserializeError where T: Deserialize {
+    guard let some found = try findKeyOpt(from: value, key) else { return .Ok(null) }
+    Optional[T].fromValue(found).mapErr { it.prefixed(with: key) }
+}
 
 /// Looks up a required key in an `.Obj` value.
 ///
@@ -181,7 +351,7 @@ public func findKeyOpt(from value: Value, key: String) -> Value? throws Deserial
 
 /// Extracts a `String` from an `.Obj` by key.
 ///
-/// Combines `findKey` with a `.Str` type check in one step.
+/// Shorthand for `extract` at `String`.
 ///
 /// # Examples
 ///
@@ -190,16 +360,12 @@ public func findKeyOpt(from value: Value, key: String) -> Value? throws Deserial
 /// let s = try extractString(from: obj, key: "name");  // Ok("Alice")
 /// ```
 public func extractString(from value: Value, key: String) -> String throws DeserializeError {
-    let v = try findKey(from: value, key);
-    match v {
-        .Str(s) => .Ok(s),
-        _ => throw DeserializeError.typeMismatch(expected: "string", got: v.typeName())
-    }
+    extract(from: value, key)
 }
 
 /// Extracts an `Int64` from an `.Obj` by key.
 ///
-/// Combines `findKey` with an `.Int` type check in one step.
+/// Shorthand for `extract` at `Int64`.
 ///
 /// # Examples
 ///
@@ -208,17 +374,12 @@ public func extractString(from value: Value, key: String) -> String throws Deser
 /// let n = try extractInt(from: obj, key: "age");  // Ok(30)
 /// ```
 public func extractInt(from value: Value, key: String) -> Int64 throws DeserializeError {
-    let v = try findKey(from: value, key);
-    match v {
-        .Int(n) => .Ok(n),
-        _ => throw DeserializeError.typeMismatch(expected: "int", got: v.typeName())
-    }
+    extract(from: value, key)
 }
 
 /// Extracts a `Float64` from an `.Obj` by key.
 ///
-/// Combines `findKey` with a `.Float` type check. Also accepts `.Int`
-/// values, widening them to `Float64`.
+/// Shorthand for `extract` at `Float64`, so it also widens integers.
 ///
 /// # Examples
 ///
@@ -227,17 +388,12 @@ public func extractInt(from value: Value, key: String) -> Int64 throws Deseriali
 /// let f = try extractFloat(from: obj, key: "pi");  // Ok(3.14)
 /// ```
 public func extractFloat(from value: Value, key: String) -> Float64 throws DeserializeError {
-    let v = try findKey(from: value, key);
-    match v {
-        .Float(f) => .Ok(f),
-        .Int(n) => .Ok(Float64(rounding: n)),
-        _ => throw DeserializeError.typeMismatch(expected: "float", got: v.typeName())
-    }
+    extract(from: value, key)
 }
 
 /// Extracts a `Bool` from an `.Obj` by key.
 ///
-/// Combines `findKey` with a `.Boolean` type check in one step.
+/// Shorthand for `extract` at `Bool`.
 ///
 /// # Examples
 ///
@@ -246,9 +402,5 @@ public func extractFloat(from value: Value, key: String) -> Float64 throws Deser
 /// let b = try extractBool(from: obj, key: "active");  // Ok(true)
 /// ```
 public func extractBool(from value: Value, key: String) -> Bool throws DeserializeError {
-    let v = try findKey(from: value, key);
-    match v {
-        .Boolean(b) => .Ok(b),
-        _ => throw DeserializeError.typeMismatch(expected: "bool", got: v.typeName())
-    }
+    extract(from: value, key)
 }
