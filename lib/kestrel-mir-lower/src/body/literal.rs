@@ -280,6 +280,9 @@ impl OssaBodyCtx<'_, '_> {
             // Stage 1.5: a ref element decays to an owned copy (the buffer
             // owns its elements); the copy ends the ref's borrow.
             let elem_val = self.decay_if_ref(elem_val);
+            // A borrowed value (a by-value param) is cloned, as in a tuple or
+            // struct: the raw write below would otherwise alias the caller's.
+            let elem_val = self.own_aggregate_element(elem_val);
             // An element that branches (`try`, `if`, `match`) threads the
             // buffer and stride through new blocks under new names; write
             // through the current ones, not the stranded pre-branch ids.
