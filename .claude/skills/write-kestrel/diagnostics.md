@@ -35,7 +35,7 @@ drift, so match on the code.
 | E210 | ``cannot take a `&mutating` borrow of immutable variable`` | `&mutating x` on a `let` | Make it `var` |
 | E500 | `use of moved value 'h'` | Using a `not Copyable` value after passing it `consuming` or binding it elsewhere | Use it before the move, pass it borrowed, or `clone()` it if it's `Cloneable` |
 | E503 | `cannot move non-copyable value … out of a borrow` | Returning or binding a move-only field from a borrowed param | Take the param `consuming`, return a reference, or clone |
-| E507 | `cannot consume 'h…' while a closure capturing it is live` | Moving a value that a live closure views | Finish with the closure first, or capture it with an `escaping`/`consuming` closure that owns it |
+| E507 | `cannot consume 'h…' while a closure capturing it is live` | Moving a value that a live closure views | Finish with the closure first, or capture it with an `any`/`consuming` closure that owns it |
 
 ## References and closures
 
@@ -45,8 +45,8 @@ drift, so match on the code.
 | E497 | `a reference cannot stay live across a control-flow merge` | A slice or ref result from `if`/`match` arms, or a ref crossing a loop | Bind it before the branch, or make each arm return an owned value (`String`, `Array`) |
 | E493 | `ambiguous borrow source for the returned reference` | A ref-returning function where the compiler can't tell which param the result borrows | Return from a single param on a straight line, or return an owned value |
 | E512 (warning) | `passing a 'StringSlice' to a borrowed 'String' parameter copies it` | A `String` param fed a slice | Change the param to `&StringSlice` |
-| E494 | `cannot return this closure: it captures …` | Returning or storing a normal closure that captures | Write the return type `escaping () -> T` |
-| E624 | `closure kind mismatch: expected an 'escaping' closure, found a normal closure` | Passing an already-bound normal closure where `escaping` is expected | Annotate where it's created: `let g: escaping () -> Int64 = { … }` |
+| E494 | `cannot return this closure: it captures …` | Returning or storing a normal closure that captures | Write the return type `any () -> T` (or `some () -> T`) |
+| E624 | `closure kind mismatch: expected an 'any' closure, found a normal closure` | Passing an already-bound normal closure where `any` is expected | Annotate where it's created: `let g: any () -> Int64 = { … }` |
 | E603 | `cannot assign to captured variable 'x'` | Writing a capture inside a normal closure | Expect a `mutating` closure type instead |
 | E153 | `an 'is' pattern binds a borrow…, so it cannot be 'var'` | `var s is S` | Use `s is S` and copy out if you need to mutate |
 

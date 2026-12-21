@@ -4,7 +4,7 @@
 module Test
 
 struct Provider[T] {
-    let provide: escaping () -> T
+    let provide: any () -> T
 }
 
 @main

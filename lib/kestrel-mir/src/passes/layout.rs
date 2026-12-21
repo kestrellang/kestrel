@@ -118,12 +118,10 @@ pub fn primitive_size_and_align(ty: &MirTy, target: &TargetConfig) -> Option<(u6
         MirTy::FuncThin { .. } | MirTy::FuncC { .. } => {
             Some((target.pointer_size(), target.pointer_size()))
         },
-        // View tier / bare: `{fn, env_ptr}`. Owning tier: `{fn, env_handle,
-        // retain_fn, release_fn}` — the two extra words carry the type-erased
-        // share/release operations (lockstep 9: layout ↔ both codegen `ty.rs`
-        // ↔ both `compile_apply_partial`).
-        MirTy::FuncThick { kind, .. } => Some((
-            target.pointer_size() * crate::ty::func_thick_words(*kind),
+        // `{fn, env_ptr}` (lockstep 9: layout ↔ both codegen `ty.rs` ↔ both
+        // `compile_apply_partial`).
+        MirTy::FuncThick { .. } => Some((
+            target.pointer_size() * crate::ty::FUNC_THICK_WORDS,
             target.pointer_size(),
         )),
         MirTy::Error => Some((0, 1)),

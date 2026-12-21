@@ -1,5 +1,5 @@
 // test: diagnostics
-// stdlib: false
+// stdlib: true
 
 // Plan D4 (docs/plans/closure-kinds/closure-kinds-plan.md), owning-tier
 // capture rejections: an owning environment rejects "any capture whose type
@@ -17,7 +17,7 @@
 // comes from a named ref binding — references/bindings/binding_aliases_var.ks.
 module Test
 
-func store(f: escaping () -> lang.i64) {}
+func store(f: any () -> lang.i64) {}
 
 func test() {
     var x: lang.i64 = 1;

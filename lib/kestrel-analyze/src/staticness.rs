@@ -52,6 +52,7 @@ impl StaticLayer for ResolvedStaticLayer<'_, '_> {
             ResolvedTy::Function { kind, .. } => StaticShape::Function {
                 is_view: kind.is_view(),
             },
+            ResolvedTy::Closure { owned, .. } => StaticShape::Function { is_view: !owned },
             ResolvedTy::AssocProjection { .. }
             | ResolvedTy::Opaque { .. }
             | ResolvedTy::Never

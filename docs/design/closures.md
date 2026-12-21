@@ -1,5 +1,15 @@
 # Closure Semantics
 
+> **Spelling superseded (2026-12).** `escaping (T) -> U` is now written
+> `any (T) -> U` and `consuming (T) -> U` is `any consuming (T) -> U`; the
+> capture and copy rules below still hold. Two things changed with the
+> closure-types redesign
+> ([closure-types-design.md](../plans/closure-types/closure-types-design.md)):
+> a plain `any` body is read-only (writing a capture needs `any mutating`),
+> and the owning kinds no longer have their own 4-word boxed layout. An
+> `any` closure is an ordinary existential over the calling protocols, so
+> the "Lowering" notes below about retain/release words are historical.
+
 **Status: implemented (2026-08-08).** Shipped in full — all four kinds, the
 passing table, the freeze rule, and the owning-tier lowering. The
 implementation record (decisions D1–D10, including E2b's amended
@@ -447,10 +457,10 @@ implementation.
    `memory_model/closure_kinds/mutating/two_mutating_closures_same_place_allowed.ks`.
    Revisit only if a general exclusivity rule ever lands.
 2. **`consuming` in v1?** — **resolved: SHIPPED in v1.** All four kinds landed
-   together. The container is *not* the shared box: a `consuming` closure owns
-   a unique heap environment (`@builtin(.UniqueBox)` → `std.memory.UniqueBox`),
-   the call transfers the environment to the callee, and the caller reclaims
-   the emptied block via `release_fn` after every call — the uniform rule that
+   together. A `consuming` closure owns a single-owner heap environment
+   (`@builtin(.ConsumingClosureBox)`, `Owned` today) holding `Optional[E]`:
+   the call swaps the environment out for `.None`, and the caller reclaims
+   the emptied box via `release_fn` after every call — the uniform rule that
    makes `escaping → consuming` work with no synthesized adapter. See plan D5
    (decision 2, as amended by E2b).
 3. **Generic/protocol positions** — *still open (no blocker found).* Kinds

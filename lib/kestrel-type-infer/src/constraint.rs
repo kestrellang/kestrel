@@ -153,6 +153,21 @@ pub enum Constraint {
         span: Span,
     },
 
+    /// `arg → elem` — one argument of `f(x)` called through a calling
+    /// protocol, into its slot of `f.Args`. A `&T` / `&mutating T` slot (a
+    /// `mutating` or borrowed parameter) takes a VALUE argument as the
+    /// place it borrows: the argument coerces to the pointee and is recorded
+    /// in `callable_ref_args` for MIR. A ref argument, or a non-ref slot, is a
+    /// plain Coerce. DEFERS while the slot is unresolved (it is known only
+    /// once `Args` projects).
+    CallableArg {
+        arg: TyVar,
+        elem: TyVar,
+        expr: HirExprId,
+        span: Span,
+        reason: Reason,
+    },
+
     /// `ty : Protocol` — protocol conformance.
     /// Deferred until ty is concrete.
     Conforms {

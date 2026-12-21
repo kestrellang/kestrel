@@ -114,7 +114,7 @@ public enum Optional[T]: not Copyable where T: not Static {
     /// Some(-1).isSomeAnd(where: { it > 0 });    // false
     /// None.isSomeAnd(where: { it > 0 });        // false
     /// ```
-    public func isSomeAnd(where predicate: (T) -> Bool) -> Bool {
+    public func isSomeAnd(where predicate: some (&T) -> Bool) -> Bool {
         match self {
             .Some(value) => predicate(value),
             .None => false
@@ -192,7 +192,7 @@ public enum Optional[T]: not Copyable where T: not Static {
     /// Some(42).unwrap(orElse: { expensiveDefault() });   // 42, no call
     /// None.unwrap(orElse: { expensiveDefault() });       // calls fn
     /// ```
-    public consuming func unwrap(orElse defaultFn: () -> T) -> T {
+    public consuming func unwrap(orElse defaultFn: some () -> T) -> T {
         match self {
             .Some(value) => value,
             .None => defaultFn()
@@ -213,7 +213,7 @@ public enum Optional[T]: not Copyable where T: not Static {
     /// None.map { it * 2 };              // None
     /// Some("hello").map { it.len };     // Some(5)
     /// ```
-    public consuming func map[U](transform: (T) -> U) -> Optional[U] where U: not Static {
+    public consuming func map[U](transform: some (T) -> U) -> Optional[U] where U: not Static {
         match self {
             .Some(value) => .Some(transform(value)),
             .None => .None
@@ -232,7 +232,7 @@ public enum Optional[T]: not Copyable where T: not Static {
     /// Some("abc").andThen(parse);   // None  (parse failed)
     /// None.andThen(parse);          // None
     /// ```
-    public consuming func andThen[U](transform: (T) -> Optional[U]) -> Optional[U] where U: not Static {
+    public consuming func andThen[U](transform: some (T) -> Optional[U]) -> Optional[U] where U: not Static {
         match self {
             .Some(value) => transform(value),
             .None => .None
@@ -266,7 +266,7 @@ public enum Optional[T]: not Copyable where T: not Static {
     /// Some(3).filter(where: { it % 2 == 0 });   // None
     /// None.filter(where: { it % 2 == 0 });      // None
     /// ```
-    public consuming func filter(where predicate: (T) -> Bool) -> Optional[T] {
+    public consuming func filter(where predicate: some (&T) -> Bool) -> Optional[T] {
         match self {
             .Some(value) => {
                 if predicate(value) {
@@ -290,7 +290,7 @@ public enum Optional[T]: not Copyable where T: not Static {
     ///     .inspect { print("Found: \(it.name)") }
     ///     .map { it.email };
     /// ```
-    public consuming func inspect(mutating fn: mutating (T) -> ()) -> Optional[T] {
+    public consuming func inspect(mutating fn: some mutating (&T) -> ()) -> Optional[T] {
         match self {
             .Some(value) => {
                 fn(value);
@@ -351,7 +351,7 @@ public enum Optional[T]: not Copyable where T: not Static {
     /// // For unwrapping with a default, prefer ??:
     /// let value = optionalInt ?? 0;
     /// ```
-    public consuming func orElse(alternative: () -> Optional[T]) -> Optional[T] {
+    public consuming func orElse(alternative: some () -> Optional[T]) -> Optional[T] {
         match self {
             .Some(value) => .Some(value),
             .None => alternative()
@@ -422,7 +422,7 @@ public enum Optional[T]: not Copyable where T: not Static {
     /// Some(42).okOrElse { NotFoundError() };   // Ok(42), fn not called
     /// None.okOrElse { NotFoundError() };       // Err(NotFoundError())
     /// ```
-    public consuming func okOrElse[E](error: () -> E) -> Result[T, E] {
+    public consuming func okOrElse[E](error: some () -> E) -> Result[T, E] {
         match self {
             .Some(value) => .Ok(value),
             .None => .Err(error())
@@ -484,7 +484,7 @@ public enum Optional[T]: not Copyable where T: not Static {
     /// var opt2 = Some(42);
     /// opt2.take(where: { it < 0 });   // None;     opt2 is still Some(42)
     /// ```
-    public mutating func take(where predicate: (T) -> Bool) -> Optional[T] where T: Copyable {
+    public mutating func take(where predicate: some (&T) -> Bool) -> Optional[T] where T: Copyable {
         match self {
             .Some(value) => {
                 if predicate(value) {

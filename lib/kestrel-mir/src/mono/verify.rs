@@ -145,14 +145,6 @@ fn verify_clone_impl_present(module: &MonoModule, errors: &mut Vec<MonoVerifyErr
 /// fire in a correct build; it converts a silent inconsistency (a bit-copyable
 /// type aliasing a move-only resource) into a loud verification error.
 fn verify_copyable_containment(module: &MonoModule, errors: &mut Vec<MonoVerifyError>) {
-    // Invariant 3b, closure half (plan D6): a `Bitwise` container may never
-    // hold a droppable closure environment either. A boxed (`escaping`) field
-    // must make its container `Clone(_)` (the `clone_shim.rs` overwrite) so the
-    // copy SHARES the handle; a `Bitwise` container would bit-copy the handle
-    // and skip the share — the exact old double-free class this check exists
-    // to make loud. A `NotCopyable`-kind closure field (`consuming`) must make
-    // its container `None` — a unique one-shot owner has no duplication
-    // operation at all, so neither `Bitwise` nor `Clone(_)` is legal for it.
     let child_copy = |ty: TyId| -> Option<CopyBehavior> {
         if let MirTy::Named { entity, type_args } = module.ty_arena.get(ty) {
             let key = (*entity, type_args.clone());
@@ -165,21 +157,6 @@ fn verify_copyable_containment(module: &MonoModule, errors: &mut Vec<MonoVerifyE
             None
         }
     };
-    // Closure half: a duplicable container may never own a droppable closure
-    // environment. A shared (`escaping`) field must push its container to
-    // `Clone(_)` (the `clone_shim.rs` overwrite) so a copy SHARES the handle;
-    // a `Bitwise` container would bit-copy the handle and skip the share —
-    // exactly the old double-free class. A `consuming` field is NotCopyable, so
-    // NEITHER `Bitwise` nor `Clone(_)` is legal for its container (a clone of
-    // the container would have to duplicate a unique one-shot owner);
-    // `child_copy` cannot see it because a FuncThick has no nominal entity.
-    let bad_closure_field = |container: &CopyBehavior, ty: TyId| match module.ty_arena.get(ty) {
-        MirTy::FuncThick { kind, .. } if kind.is_shared() => {
-            matches!(container, CopyBehavior::Bitwise)
-        },
-        MirTy::FuncThick { kind, .. } if kind.is_boxed() => true,
-        _ => false,
-    };
 
     for s in module.structs.values() {
         if !matches!(
@@ -189,9 +166,7 @@ fn verify_copyable_containment(module: &MonoModule, errors: &mut Vec<MonoVerifyE
             continue;
         }
         for f in &s.fields {
-            if matches!(child_copy(f.ty), Some(CopyBehavior::None))
-                || bad_closure_field(&s.type_info.copy, f.ty)
-            {
+            if matches!(child_copy(f.ty), Some(CopyBehavior::None)) {
                 errors.push(MonoVerifyError {
                     user_facing: false,
                     func_idx: 0,
@@ -215,9 +190,7 @@ fn verify_copyable_containment(module: &MonoModule, errors: &mut Vec<MonoVerifyE
         }
         for case in &e.cases {
             for f in &case.payload_fields {
-                if matches!(child_copy(f.ty), Some(CopyBehavior::None))
-                    || bad_closure_field(&e.type_info.copy, f.ty)
-                {
+                if matches!(child_copy(f.ty), Some(CopyBehavior::None)) {
                     errors.push(MonoVerifyError { user_facing: false,
                         func_idx: 0,
                         block: None,
@@ -796,62 +769,6 @@ mod tests {
         let result = verify_mono(&module);
         assert!(!result.is_ok());
         assert!(result.errors.iter().any(|e| e.message.contains("Direct")));
-    }
-
-    #[test]
-    fn verify_checks_every_apply_partial_callee() {
-        let mut module = make_module();
-        let unit = module.ty_arena.unit();
-        let ret_val = ValueId::new(0);
-        let closure_val = ValueId::new(1);
-        let mut block = BasicBlock::new();
-        block.insts.push(Instruction::new(InstKind::ApplyPartial {
-            result: closure_val,
-            callee: Callee::Resolved(MonoFuncId::new(0)),
-            captures: vec![],
-            retain: Some(Callee::Direct {
-                func: entity(99),
-                type_args: vec![],
-                self_type: None,
-            }),
-            release: Some(Callee::Thin(ret_val)),
-        }));
-        block.terminator = Terminator::new(TerminatorKind::Return(ret_val));
-        let body = OssaBody {
-            values: vec![ValueDef::owned(unit), ValueDef::owned(unit)],
-            blocks: vec![block],
-            entry: BlockId::new(0),
-            param_count: 0,
-            value_names: Default::default(),
-        };
-        module.add_function(MonoFunction {
-            name: "bad".into(),
-            source: entity(1),
-            type_args: vec![],
-            self_type: None,
-            params: vec![],
-            ret: unit,
-            body: Some(body),
-            extern_info: None,
-            is_main: false,
-            ret_borrow: false,
-            inline: None,
-        });
-
-        let result = verify_mono(&module);
-        assert!(
-            result
-                .errors
-                .iter()
-                .any(|e| e.message.contains("ApplyPartialRetain") && e.message.contains("Direct"))
-        );
-        assert!(
-            result
-                .errors
-                .iter()
-                .any(|e| e.message.contains("ApplyPartialRelease")
-                    && e.message.contains("must be resolved"))
-        );
     }
 
     #[test]

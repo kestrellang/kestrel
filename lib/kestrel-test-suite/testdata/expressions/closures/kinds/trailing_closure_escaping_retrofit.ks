@@ -20,10 +20,10 @@ module Test
 import std.numeric.(Int64)
 
 struct Holder {
-    let action: escaping () -> Int64
+    let action: any () -> Int64
 }
 
-func store(consuming action: escaping () -> Int64) -> Holder {
+func store(consuming action: any () -> Int64) -> Holder {
     Holder(action: action)
 }
 

@@ -22,7 +22,7 @@ func scope() {
     let r = Res(id: 4);
     // `r` moves into the owning environment; `f` is never called, so the drop
     // of `f` at scope exit is what destroys the Res.
-    let f: consuming () -> () = { () in let _ = r.peek(); };
+    let f: any consuming () -> () = { () in let _ = r.peek(); };
     let _ = f;
 }
 

@@ -8,6 +8,6 @@ module Test
 
 func f() -> (Int64) -> Int64 {
     let k = 3;
-    let g: escaping (Int64) -> Int64 = { (x) in x + k };
+    let g: any (Int64) -> Int64 = { (x) in x + k };
     g // ERROR(E494)
 }

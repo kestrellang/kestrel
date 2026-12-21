@@ -4,7 +4,7 @@
 module Test
 
 enum OptionalTransform[T] {
-    case Some(f: escaping (T) -> T)
+    case Some(f: any (T) -> T)
     case None
 }
 

@@ -106,6 +106,16 @@ impl DeclCheck for RestrictedSignatureAnalyzer {
                         walk.ty(subject);
                         walk.ty(protocol);
                     },
+                    WhereConstraint::CallableSignature {
+                        subject,
+                        args,
+                        result,
+                        ..
+                    } => {
+                        walk.ty(subject);
+                        walk.ty(args);
+                        walk.ty(result);
+                    },
                 }
             }
         }

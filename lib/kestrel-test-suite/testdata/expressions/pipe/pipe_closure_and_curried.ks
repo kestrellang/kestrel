@@ -6,7 +6,7 @@
 
 module Test
 
-func makeAdder(n: Int64) -> escaping (Int64) -> Int64 {
+func makeAdder(n: Int64) -> any (Int64) -> Int64 {
     { it + n }
 }
 

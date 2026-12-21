@@ -61,7 +61,13 @@ pub fn generate(ctx: &mut InferCtx<'_>, hir: &HirBody, param_types: &[TyVar], re
         if tail_is_exhaustive(hir, tail) {
             mark_return_value(ctx, hir, tail);
         }
-        if tail_is_exhaustive(hir, tail) && expectation_known(ctx, ctx.return_ty) {
+        // A closure literal returned as `some (A) -> R` is checked against
+        // the opaque return so it gets its own (owned) closure type.
+        let closure_return =
+            is_closure_literal(hir, tail) && closure_destination(ctx, ctx.return_ty).is_some();
+        if tail_is_exhaustive(hir, tail)
+            && (expectation_known(ctx, ctx.return_ty) || closure_return)
+        {
             let reason = return_reason(ctx);
             let (tail_tv, pushed) = check_expr(ctx, hir, tail, ctx.return_ty, reason);
             if !pushed {
@@ -174,7 +180,11 @@ fn check_expr(
     // ruling 2026-10-23 approved the resulting diagnostic rewording, §14
     // risk 7). A ref expectation keeps the synth path: ref decay and the
     // return-position borrow rules live in `solve_coerce`.
-    if !expectation_known(ctx, expected) || expected_is_ref(ctx, expected) {
+    // An unknown expectation is still read by a closure literal headed for
+    // a `some` holder (`closure_destination`).
+    let closure_holder =
+        is_closure_literal(hir, id) && closure_destination(ctx, expected).is_some();
+    if (!expectation_known(ctx, expected) && !closure_holder) || expected_is_ref(ctx, expected) {
         return (gen_expr(ctx, hir, id), false);
     }
     ctx.expectation = Some((expected, reason));
@@ -1225,7 +1235,23 @@ fn gen_expr(ctx: &mut InferCtx<'_>, hir: &HirBody, id: HirExprId) -> TyVar {
             // inference applies to literals only, not named function values).
             ctx.closure_literal_exprs.insert(id);
             let expected_fn = expect.map(|(e, _)| e);
-            gen_closure(ctx, hir, params, body, expected_fn)
+            match expected_fn.and_then(|e| closure_destination(ctx, e)) {
+                Some(mut dest) => {
+                    // Only a borrowed or `mutating` argument (a view arg)
+                    // is sure not to outlive the caller's frame. A literal
+                    // handed over to keep (a `consuming` parameter the
+                    // callee may store, like an iterator adapter) owns its
+                    // captures, as an `any` closure does.
+                    dest.owned |= !ctx.view_args.contains_key(&id);
+                    gen_concrete_closure(ctx, hir, id, params, body, dest)
+                },
+                None => {
+                    let tv = gen_closure(ctx, hir, params, body, expected_fn);
+                    let root = ctx.resolve(tv);
+                    ctx.closure_literal_tvs.insert(root, id);
+                    tv
+                },
+            }
         },
 
         // === Aggregates ===
@@ -2581,6 +2607,187 @@ fn gen_closure(
     fn_tv
 }
 
+/// The `some` holder an unresolved expected type stands for, if any: the
+/// body's `some (A) -> R` return, or a generic that must conform to a
+/// calling protocol (a `some (A) -> R` parameter, reached through the
+/// argument's pending coercion). See `ClosureDestination`.
+fn closure_destination(
+    ctx: &InferCtx<'_>,
+    expected: TyVar,
+) -> Option<crate::ctx::ClosureDestination> {
+    use crate::constraint::{AssocKey, Constraint};
+    let target = ctx.resolve(expected);
+    kestrel_debug::ktrace!(
+        "closure-type",
+        "destination of {expected:?} -> {target:?}: {:?}, opaque {:?}",
+        ctx.slot(target),
+        ctx.opaque_return
+            .as_ref()
+            .map(|i| (ctx.resolve(i.concrete_tv), i.callable.is_some()))
+    );
+    // Look through an Optional and a ref (`let f: (any F)? = { … }`, a
+    // `dict(k)` place), as `expected_closure_shape` does.
+    let erased = peel_ref_var(ctx, optional_payload(ctx, target).unwrap_or(target));
+    if let Some(dest) = crate::existential::erased_closure_destination(ctx, erased) {
+        return Some(dest);
+    }
+    if !matches!(ctx.slot(target), TySlot::Unresolved { literal: None }) {
+        return None;
+    }
+    if let Some(info) = &ctx.opaque_return
+        && ctx.resolve(info.concrete_tv) == target
+    {
+        return info.callable.clone();
+    }
+    // The holder is the target itself, or what its pending coercion feeds.
+    let mut holders = vec![target];
+    for c in &ctx.constraints {
+        if let Constraint::Coerce { from, to, .. } = c
+            && ctx.resolve(*from) == target
+        {
+            holders.push(ctx.resolve(*to));
+        }
+    }
+    // A pending coercion into an erased closure (an enum case's `any`
+    // payload, reached before the argument is checked against it).
+    if let Some(dest) = holders.iter().skip(1).find_map(|&h| {
+        let h = peel_ref_var(ctx, optional_payload(ctx, h).unwrap_or(h));
+        crate::existential::erased_closure_destination(ctx, h)
+    }) {
+        return Some(dest);
+    }
+    let tiers = [
+        (Builtin::CallableProtocol, kestrel_ast::FnTypeKind::Normal),
+        (
+            Builtin::MutatingCallableProtocol,
+            kestrel_ast::FnTypeKind::Mutating,
+        ),
+        (
+            Builtin::ConsumingCallableProtocol,
+            kestrel_ast::FnTypeKind::Consuming,
+        ),
+    ];
+    let tier_of = |protocol: Entity| {
+        tiers
+            .iter()
+            .find(|(tag, _)| ctx.resolver.builtin(*tag) == Some(protocol))
+            .map(|&(_, tier)| tier)
+    };
+    let holder = holders.into_iter().find_map(|h| {
+        ctx.constraints.iter().find_map(|c| match c {
+            Constraint::Conforms { ty, protocol, .. } if ctx.resolve(*ty) == h => {
+                tier_of(*protocol).map(|tier| (h, tier))
+            },
+            _ => None,
+        })
+    });
+    let (holder, tier) = holder?;
+    // A literal's own type is move-only, so a holder that must be Copyable
+    // (a written-out generic `F: Callable` keeps its implicit bound; only
+    // `some` relaxes it) takes the literal as a function view instead.
+    let copyable = ctx.resolver.builtin(Builtin::Copyable);
+    if ctx.constraints.iter().any(|c| {
+        matches!(c, Constraint::Conforms { ty, protocol, .. }
+            if ctx.resolve(*ty) == holder && Some(*protocol) == copyable)
+    }) {
+        kestrel_debug::ktrace!("closure-type", "holder {holder:?} must be Copyable: view");
+        return None;
+    }
+    // The pinned `Args` / `Result`, from the holder's pending projections.
+    let pinned = |tag: Builtin| {
+        let assoc = ctx.resolver.builtin(tag)?;
+        ctx.constraints.iter().find_map(|c| match c {
+            Constraint::Associated {
+                container,
+                key: AssocKey::Entity(e) | AssocKey::Conformance { assoc: e, .. },
+                result,
+                ..
+            } if *e == assoc && ctx.resolve(*container) == holder => Some(*result),
+            _ => None,
+        })
+    };
+    Some(crate::ctx::ClosureDestination {
+        tier,
+        // A one-shot call may move captures out, so it owns them.
+        owned: tier == kestrel_ast::FnTypeKind::Consuming,
+        args: pinned(Builtin::CallableArgs),
+        result: pinned(Builtin::CallableResult),
+    })
+}
+
+/// A closure literal headed for a `some` holder: its own closure type,
+/// called as `dest.tier`. Parameter types come from the pinned `Args`
+/// (a `&mutating T` element is a `mutating` param), so the body is checked
+/// with them known, as `check_closure` does for a function type.
+fn gen_concrete_closure(
+    ctx: &mut InferCtx<'_>,
+    hir: &HirBody,
+    id: HirExprId,
+    params: &[HirClosureParam],
+    body: &HirBlock,
+    dest: crate::ctx::ClosureDestination,
+) -> TyVar {
+    kestrel_debug::ktrace!("infer", "closure {id:?} gets its own type: {dest:?}");
+    let pinned: Vec<TyVar> = match dest.args.map(|a| ctx.slot(ctx.resolve(a)).clone()) {
+        Some(TySlot::Resolved(TyKind::Tuple(elems))) => elems,
+        _ => Vec::new(),
+    };
+    // Each pinned `Args` element as a parameter: a `&mutating T` element is
+    // a `mutating T` parameter, a `&T` one a borrowed `T`.
+    let slots: Vec<(TyVar, kestrel_ast::ParamConvention)> = pinned
+        .iter()
+        .map(|&e| match ctx.slot(ctx.resolve(e)) {
+            TySlot::Resolved(TyKind::Ref { pointee, mutating }) => (
+                *pointee,
+                if *mutating {
+                    kestrel_ast::ParamConvention::MutBorrow
+                } else {
+                    kestrel_ast::ParamConvention::Borrow
+                },
+            ),
+            _ => (e, kestrel_ast::ParamConvention::Consuming),
+        })
+        .collect();
+    let mut param_tvs = Vec::with_capacity(params.len());
+    let mut conventions = Vec::with_capacity(params.len());
+    for (i, p) in params.iter().enumerate() {
+        let (expected, convention) = match slots.get(i) {
+            Some(&(e, convention)) => (Some(e), convention),
+            None => (None, kestrel_ast::ParamConvention::Consuming),
+        };
+        let tv = match (&p.ty, expected) {
+            (Some(ty), Some(e)) => {
+                let lowered = lower_hir_ty(ctx, ty);
+                ctx.equal(e, lowered, hir_ty_span(ty));
+                lowered
+            },
+            (Some(ty), None) => lower_hir_ty(ctx, ty),
+            (None, Some(e)) => e,
+            (None, None) => ctx.fresh(),
+        };
+        ctx.local_types.insert(p.local, tv);
+        param_tvs.push(tv);
+        conventions.push(if p.is_mut {
+            kestrel_ast::ParamConvention::MutBorrow
+        } else {
+            convention
+        });
+    }
+    // `{ … }` names none of the arguments it is called with.
+    if params.is_empty() {
+        (param_tvs, conventions) = slots.into_iter().unzip();
+    }
+    let ret = dest.result.unwrap_or_else(|| ctx.fresh());
+    gen_closure_body(ctx, hir, body, ret);
+    let sig = TyKind::Function {
+        kind: dest.tier,
+        params: param_tvs,
+        conventions,
+        ret,
+    };
+    ctx.closure_type(ctx.owner, id, sig, dest.owned)
+}
+
 /// Is `base` a type-level reference (`T.staticProp`, `B.Item.x`)?
 fn is_type_level(ctx: &InferCtx<'_>, hir: &HirBody, base: HirExprId) -> bool {
     match &hir.exprs[base] {
@@ -3074,7 +3281,20 @@ fn gen_call_args_phased(
                 postponed.push((placeholder, arg.value));
                 placeholder
             } else {
-                gen_expr(ctx, hir, arg.value)
+                let ty = gen_expr(ctx, hir, arg.value);
+                // A tuple-index / field argument is typed by its own
+                // constraint, which may solve after the call's: its coercion
+                // into the parameter waits for it, so a `&T` element (`f(a.0)`
+                // on `a: (&T,)`) decays instead of being pinned to `T`.
+                // (Operator calls keep coercing eagerly: `-1` must take the
+                // parameter's type before literals default.)
+                if matches!(
+                    hir.exprs[arg.value],
+                    HirExpr::TupleIndex { .. } | HirExpr::Field { .. }
+                ) {
+                    mark_synth_pending(ctx, hir, arg.value, ty);
+                }
+                ty
             };
             CallArg {
                 label: arg.label.clone(),
@@ -3434,7 +3654,9 @@ fn instantiate_entity_inner(
                 let ret_hir = qctx.query(LowerCallableReturnType { entity, root });
                 let ret_tv = lower_return_ty_with_opaque(ctx, &ret_hir, entity, &subs);
 
-                ctx.function(param_tvs, ret_tv)
+                let fn_tv = ctx.function(param_tvs, ret_tv);
+                mark_declared_mutating_params(ctx, fn_tv, entity);
+                fn_tv
             } else {
                 // Callable without params (shouldn't happen for functions)
                 ctx.named(entity, fresh_type_args)
@@ -4087,15 +4309,12 @@ fn lower_opaque_to_tyvar(
     subs: &[(Entity, TyVar)],
 ) -> TyVar {
     let mut opaque_bounds = Vec::new();
+    let mut bindings = Vec::new();
     for bound in bounds {
         let bound_tv = lower_hir_ty_with_subs(ctx, bound, subs);
-        let resolved = ctx.resolve(bound_tv);
-        if let crate::ty::TySlot::Resolved(crate::ty::TyKind::Protocol {
-            entity: proto,
-            args,
-        }) = &ctx.types[resolved.0 as usize]
-        {
-            opaque_bounds.push((*proto, args.clone()));
+        if let Some((protocol, pins)) = crate::solver::lower::opaque_bound(ctx, bound_tv) {
+            opaque_bounds.push(protocol);
+            bindings.extend(pins);
         }
     }
 
@@ -4106,6 +4325,7 @@ fn lower_opaque_to_tyvar(
     ctx.types[resolved.0 as usize] = crate::ty::TySlot::Resolved(crate::ty::TyKind::Opaque {
         origin: callee,
         bounds: opaque_bounds,
+        bindings,
         origin_args,
         index: 0,
         not_copyable,
@@ -4677,5 +4897,25 @@ fn stmt_span(hir: &HirBody, id: HirStmtId) -> Span {
         HirStmt::Let { span, .. } | HirStmt::Expr { span, .. } | HirStmt::Deinit { span, .. } => {
             span.clone()
         },
+    }
+}
+
+/// A named function's value takes its `mutating` parameters by `MutBorrow`,
+/// as declared: the value's `Args` (`some (mutating T) -> R`) and the
+/// convention checks against an expected function type read them from its
+/// type. Every other parameter keeps the bare value's `Consuming` default.
+fn mark_declared_mutating_params(ctx: &mut InferCtx<'_>, fn_tv: TyVar, entity: Entity) {
+    let Some(callable) = ctx.query_ctx.get::<kestrel_ast_builder::Callable>(entity) else {
+        return;
+    };
+    let mutating: Vec<usize> = callable
+        .params
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.is_mut && !p.is_consuming)
+        .map(|(i, _)| i)
+        .collect();
+    for index in mutating {
+        ctx.set_fn_param_convention(fn_tv, index, kestrel_ast::ParamConvention::MutBorrow);
     }
 }

@@ -19,7 +19,7 @@ struct Res: not Copyable {
 
 func transfer(consuming r: Res) { }
 
-func onDone(consuming f: consuming () -> ()) { f(); }
+func onDone(consuming f: any consuming () -> ()) { f(); }
 
 @main
 func main() -> lang.i64 {

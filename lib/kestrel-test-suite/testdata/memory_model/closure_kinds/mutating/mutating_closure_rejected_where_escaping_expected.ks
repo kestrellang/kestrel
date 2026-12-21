@@ -1,5 +1,5 @@
 // test: diagnostics
-// stdlib: false
+// stdlib: true
 
 // docs/design/closures.md passing table, row `mutating` → `escaping`: ✗
 // "frame-bound". Nothing frame-bound ever flows into an `escaping` slot — a
@@ -7,7 +7,7 @@
 // kind mismatch (E624) at the argument, not an escape (E494) at a return.
 module Test
 
-func store(f: escaping () -> ()) { }
+func store(f: any () -> ()) { }
 
 func test() {
     var total = 0;

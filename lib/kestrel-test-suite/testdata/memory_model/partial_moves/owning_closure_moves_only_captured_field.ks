@@ -17,12 +17,12 @@ struct R: not Copyable {
 }
 struct H: not Copyable { var r: R; var s: R; var n: Int64 }
 
-func run(f: escaping () -> Int64) -> Int64 { f() }
-func once(consuming f: consuming () -> Int64) -> Int64 { f() }
+func run(f: any () -> Int64) -> Int64 { f() }
+func once(consuming f: any consuming () -> Int64) -> Int64 { f() }
 
 func escapingField() -> Int64 {
     let h = H(r: R(id: 1), s: R(id: 10), n: 5);
-    let f: escaping () -> Int64 = { h.r.id + h.n };
+    let f: any () -> Int64 = { h.r.id + h.n };
     let a = run(f);
     a + h.s.id
 }
