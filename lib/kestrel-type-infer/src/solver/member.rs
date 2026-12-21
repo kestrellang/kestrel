@@ -1568,6 +1568,7 @@ pub(super) fn solve_member(
         // A BARE callable, like a named free function: capture-free, so it
         // adopts whatever kind it's checked against (`escaping` included).
         let fn_tv = ctx.function(params, ret);
+        crate::generate::mark_declared_mutating_params(ctx, fn_tv, resolution.entity);
         ctx.equal(result, fn_tv, span);
         return SolveResult::Solved;
     }

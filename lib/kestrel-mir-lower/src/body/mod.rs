@@ -2911,7 +2911,7 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
     /// param escapes into storage, e.g. `Headers.add` doing
     /// `self.entries.append((name, value))`.) Non-Copyable borrows are left
     /// alone: cloning them is illegal and the frontend rejects such escapes.
-    fn own_aggregate_element(&mut self, v: ValueId) -> ValueId {
+    pub(super) fn own_aggregate_element(&mut self, v: ValueId) -> ValueId {
         // Resolve any element value renamed by a block-boundary rebind since it
         // was prepared. When a *later* aggregate element expression splits the
         // current block (a `try`/`if`/`match` field), the values of the earlier

@@ -986,12 +986,13 @@ impl OssaBodyCtx<'_, '_> {
             let callee = match self.ctx.is_protocol_method(method) {
                 Some(protocol) => {
                     self.ctx.register_name(protocol);
-                    Callee::Witness {
+                    let target = Callee::Witness {
                         protocol,
                         method: self.ctx.witness_method_key(method),
                         self_type,
                         method_type_args,
-                    }
+                    };
+                    self.witness_value_closure(target, value_ty)
                 },
                 None => {
                     let type_args = self.prepend_receiver_type_args(self_type, method_type_args);
@@ -1138,7 +1139,21 @@ impl OssaBodyCtx<'_, '_> {
                     // the partial application to the correct instance (same as the
                     // `function_ref` path below).
                     let type_args = self.resolve_type_args(expr_id);
-                    let callee = Callee::direct_with_args(entity, type_args, None);
+                    // `Self.make` in a protocol extension collapses to a bare
+                    // `Def(requirement)`: dispatch it through `Self`'s witness.
+                    let callee = match self.ctx.is_protocol_method(entity) {
+                        Some(protocol) => {
+                            self.ctx.register_name(protocol);
+                            let target = Callee::Witness {
+                                protocol,
+                                method: self.ctx.witness_method_key(entity),
+                                self_type: crate::ty::build_self_type(self.ctx, protocol),
+                                method_type_args: type_args,
+                            };
+                            self.witness_value_closure(target, inferred_ty)
+                        },
+                        None => Callee::direct_with_args(entity, type_args, None),
+                    };
                     return self.emit_apply_partial(callee, vec![], inferred_ty);
                 }
                 let type_args = self.resolve_type_args(expr_id);

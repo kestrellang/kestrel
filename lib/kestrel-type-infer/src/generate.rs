@@ -4904,7 +4904,7 @@ fn stmt_span(hir: &HirBody, id: HirStmtId) -> Span {
 /// as declared: the value's `Args` (`some (mutating T) -> R`) and the
 /// convention checks against an expected function type read them from its
 /// type. Every other parameter keeps the bare value's `Consuming` default.
-fn mark_declared_mutating_params(ctx: &mut InferCtx<'_>, fn_tv: TyVar, entity: Entity) {
+pub(crate) fn mark_declared_mutating_params(ctx: &mut InferCtx<'_>, fn_tv: TyVar, entity: Entity) {
     let Some(callable) = ctx.query_ctx.get::<kestrel_ast_builder::Callable>(entity) else {
         return;
     };

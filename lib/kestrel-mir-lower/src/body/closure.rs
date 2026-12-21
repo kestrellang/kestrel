@@ -38,9 +38,11 @@ use kestrel_hir::body::{HirBlock, HirClosureParam, HirExpr, HirExprId};
 use kestrel_hir::res::LocalId as HirLocalId;
 use kestrel_mir::body::OssaBody;
 use kestrel_mir::callee::Callee;
+use kestrel_mir::inst::{CallArg, InstKind, Instruction};
 use kestrel_mir::item::TypeParamDef;
 use kestrel_mir::item::function::{FunctionDef, FunctionKind, ParamDef};
 use kestrel_mir::item::struct_def::{FieldDef, StructDef};
+use kestrel_mir::terminator::{Terminator, TerminatorKind};
 use kestrel_mir::value::{Ownership, RootProvenance, ValueDef};
 use kestrel_mir::{FieldIdx, Immediate, MirTy, Op, ParamConvention, TyId, ValueId};
 use kestrel_type_infer::captures::{CaptureKind, CapturedPlace};
@@ -93,6 +95,100 @@ struct SavedState {
 }
 
 impl OssaBodyCtx<'_, '_> {
+    /// The closure a static requirement used as a value stands for: `T.make`
+    /// becomes `{ args in T.make(args) }`, and the result names that closure.
+    ///
+    /// Partially applying the witness itself is a miscompile: the requirement
+    /// has no function for the thunk pass to wrap, so mono would bind the bare
+    /// method and a thick call would pass it the environment as its first
+    /// argument. The closure takes this function's type params, so the witness
+    /// callee means the same thing inside it.
+    pub(super) fn witness_value_closure(&mut self, target: Callee, value_ty: TyId) -> Callee {
+        let Callee::Witness {
+            protocol, method, ..
+        } = &target
+        else {
+            return target;
+        };
+        let conventions = self.collect_witness_conventions(*protocol, method);
+        let (params, ret) = match self.ctx.module.ty_arena.get(value_ty) {
+            MirTy::FuncThick { params, ret, .. } | MirTy::FuncThin { params, ret } => {
+                (params.clone(), *ret)
+            },
+            _ => return target,
+        };
+        let parent = self.ctx.module.functions.get(&self.func_entity);
+        let type_params = parent.map(|f| f.type_params.clone()).unwrap_or_default();
+        let name = format!(
+            "{}.{}.value.{}",
+            parent.map(|f| f.name.as_str()).unwrap_or_default(),
+            method.name,
+            self.ctx.module.functions.len()
+        );
+        let unit = self.ctx.module.ty_arena.unit();
+        let env_ty = self.ctx.module.ty_arena.pointer(unit);
+
+        let entity = self.ctx.next_synthetic_entity();
+        self.ctx.module.register_name(entity, &name);
+        let mut def = FunctionDef::new(entity, &name, ret);
+        def.kind = FunctionKind::Closure {
+            parent_func: self.func_entity,
+        };
+
+        let mut body = OssaBody::new();
+        let entry = body.alloc_block();
+        body.entry = entry;
+        let env = body.alloc_value(ValueDef::owned(env_ty).with_root(RootProvenance::Param(0)));
+        def.params.push(ParamDef::env("env", env, env_ty));
+        let mut args = Vec::new();
+        for (i, ((ty, _), convention)) in params.into_iter().zip(conventions).enumerate() {
+            let ownership = if convention == ParamConvention::Consuming {
+                Ownership::Owned
+            } else {
+                Ownership::Guaranteed
+            };
+            let value = body.alloc_value(ValueDef {
+                ty,
+                ownership,
+                borrow_source: None,
+                root: RootProvenance::Param((i + 1) as u32),
+                span: None,
+            });
+            def.params
+                .push(ParamDef::new(format!("arg{i}"), value, ty, convention));
+            args.push(CallArg { value, convention });
+        }
+        body.param_count = def.params.len();
+
+        // A unit call has no result: return a unit literal instead.
+        let result = body.alloc_value(ValueDef::owned(ret));
+        let block = body.block_mut(entry);
+        block
+            .insts
+            .push(Instruction::new(InstKind::DestroyValue { operand: env }));
+        block.insts.push(Instruction::new(InstKind::Call {
+            result: (ret != unit).then_some(result),
+            callee: target,
+            args,
+        }));
+        if ret == unit {
+            block.insts.push(Instruction::new(InstKind::Literal {
+                result,
+                value: Immediate::unit(),
+            }));
+        }
+        block.terminator = Terminator::new(TerminatorKind::Return(result));
+        def.body = Some(body);
+
+        let type_args = type_params
+            .iter()
+            .map(|tp| self.ctx.intern(MirTy::TypeParam(tp.entity)))
+            .collect();
+        def.type_params = type_params;
+        self.ctx.module.add_function(def);
+        Callee::direct_with_args(entity, type_args, None)
+    }
+
     pub fn lower_closure_expr(
         &mut self,
         expr_id: HirExprId,
