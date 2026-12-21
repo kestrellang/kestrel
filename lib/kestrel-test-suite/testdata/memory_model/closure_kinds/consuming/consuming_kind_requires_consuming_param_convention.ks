@@ -14,6 +14,6 @@ module Test
 
 import std.numeric.Int64
 
-func onDoneBorrowing(f: consuming () -> ()) { f(); } // ERROR(E625)
+func onDoneBorrowing(f: any consuming () -> ()) { f(); } // ERROR(E625)
 
 func main() -> lang.i64 { 0 }

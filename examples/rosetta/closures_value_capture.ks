@@ -4,7 +4,7 @@ module Main
 
 @main
 func main() {
-    var funcs = Array[escaping () -> Int64]();
+    var funcs = Array[any () -> Int64]();
     for i in 0..<10 {
         // Each escaping closure snapshots the current `i`.
         funcs.append({ () in i * i });

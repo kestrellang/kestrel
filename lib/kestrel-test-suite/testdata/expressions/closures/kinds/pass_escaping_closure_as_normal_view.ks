@@ -12,16 +12,16 @@ module Test
 
 import std.numeric.(Int64)
 
-func makeCounter(start: Int64) -> escaping () -> Int64 {
+func makeCounter(start: Int64) -> any mutating () -> Int64 {
     var count = start;
     { count = count + 1; count }
 }
 
-func callNormal(f: () -> Int64) -> Int64 { f() }
+func callNormal(mutating f: mutating () -> Int64) -> Int64 { f() }
 
 @main
 func main() -> lang.i64 {
-    let e = makeCounter(0);
+    var e = makeCounter(0);
 
     if callNormal(e) != 1 { return 1 }
     // The view neither consumed nor forked the environment.

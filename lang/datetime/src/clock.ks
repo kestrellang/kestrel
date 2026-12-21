@@ -31,11 +31,11 @@ public struct FakeClock: Clock, Cloneable {
     }
 
     public func advance(by duration: Duration) {
-        self.current.mutatingValue = self.current.value.advanced(by: duration);
+        self.current.sharedMutRef() = self.current.value.advanced(by: duration);
     }
 
     public func setTo(instant: Instant) {
-        self.current.mutatingValue = instant;
+        self.current.sharedMutRef() = instant;
     }
 
     public func now() -> Instant {

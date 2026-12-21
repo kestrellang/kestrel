@@ -67,7 +67,7 @@ public struct Delete: Endpoint {
 struct RouteEntry: Cloneable {
     var method: HttpMethod
     var segments: Array[String]
-    var handler: escaping (Request) -> Response
+    var handler: any (Request) -> Response
 
     func clone() -> RouteEntry =
         RouteEntry(method: self.method, segments: self.segments.clone(), handler: self.handler)
@@ -138,7 +138,7 @@ public struct Group[Ctx]: Cloneable {
     var prefix: String
     /// Builds this group's context for a request: the app context, run
     /// through every middleware the group was derived with.
-    var resolve: escaping (Request) -> MiddlewareResult[Ctx]
+    var resolve: any (Request) -> MiddlewareResult[Ctx]
 
     public func clone() -> Group[Ctx] =
         Group[Ctx](table: self.table.clone(), prefix: self.prefix.clone(), resolve: self.resolve)
@@ -150,7 +150,7 @@ public struct Group[Ctx]: Cloneable {
     /// A group whose handlers run behind `middleware` and see its `Output`.
     public func using[M](middleware: M) -> Group[M.Output] where M: Middleware[Ctx] {
         let parent = self.resolve;
-        let next: escaping (Request) -> MiddlewareResult[M.Output] = { (request: Request) in
+        let next: any (Request) -> MiddlewareResult[M.Output] = { (request: Request) in
             match parent(request) {
                 .Continue(ctx) => middleware.handle(request, ctx),
                 .Respond(response) => .Respond(response)
@@ -162,11 +162,11 @@ public struct Group[Ctx]: Cloneable {
     /// Registers `handler` for `endpoint`. Perch builds the context, then
     /// the input `I` from the request; a failure at either step is the
     /// response and the handler doesn't run.
-    public func on[E, I, R](endpoint: E, handler: escaping (Ctx, I) -> R throws HttpError)
+    public func on[E, I, R](endpoint: E, handler: any (Ctx, I) -> R throws HttpError)
         where E: Endpoint, I: FromRequest, R: IntoResponse
     {
         let resolve = self.resolve;
-        let erased: escaping (Request) -> Response = { (request: Request) in
+        let erased: any (Request) -> Response = { (request: Request) in
             let ctx = match resolve(request) {
                 .Continue(ctx) => ctx,
                 .Respond(response) => return response
@@ -213,7 +213,7 @@ public struct App[Ctx]: Cloneable {
 
     /// Creates an app with no routes whose handlers start from `context`.
     public init(context: Ctx) where Ctx: Cloneable {
-        let resolve: escaping (Request) -> MiddlewareResult[Ctx] =
+        let resolve: any (Request) -> MiddlewareResult[Ctx] =
             { (request: Request) in .Continue(context.clone()) };
         self.root = Group[Ctx](
             table: RcBox(RouteTable(routes: [])),
@@ -249,7 +249,7 @@ public struct App[Ctx]: Cloneable {
     public func group(prefix: String) -> Group[Ctx] = self.root.group(prefix)
 
     /// Registers `handler` for `endpoint` at the app root.
-    public func on[E, I, R](endpoint: E, handler: escaping (Ctx, I) -> R throws HttpError)
+    public func on[E, I, R](endpoint: E, handler: any (Ctx, I) -> R throws HttpError)
         where E: Endpoint, I: FromRequest, R: IntoResponse
     {
         self.root.on(endpoint, handler)

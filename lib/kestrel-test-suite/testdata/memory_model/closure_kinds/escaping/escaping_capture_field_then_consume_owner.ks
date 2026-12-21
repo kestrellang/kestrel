@@ -18,7 +18,7 @@ func eat(consuming r: Res) -> Int64 { r.id }
 @main
 func main() -> lang.i64 {
     let r = Res(id: 8);
-    let f: escaping () -> Int64 = { r.id };
+    let f: any () -> Int64 = { r.id };
     let eaten = eat(r);
     if eaten != 8 { return 1; }
     if f() != 8 { return 2; }

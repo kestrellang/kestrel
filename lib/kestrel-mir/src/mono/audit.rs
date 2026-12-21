@@ -304,12 +304,6 @@ fn consume_sites(body: &OssaBody) -> HashMap<ValueId, Vec<String>> {
             let loc = format!("bb{bi}:{ii}");
             match &inst.kind {
                 InstKind::MoveValue { operand, .. } => push(&mut sites, *operand, &loc, "move"),
-                InstKind::CoerceFnKind {
-                    operand,
-                    from: crate::FnKind::Escaping,
-                    to: crate::FnKind::Consuming,
-                    ..
-                } => push(&mut sites, *operand, &loc, "fn-kind-coerce"),
                 InstKind::DestroyValue { operand } => push(&mut sites, *operand, &loc, "destroy"),
                 InstKind::StoreInit { value, .. } | InstKind::StoreAssign { value, .. } => {
                     push(&mut sites, *value, &loc, "store")
@@ -447,10 +441,6 @@ fn mono_needs_drop(module: &MonoModule, ty: TyId) -> bool {
                 })
                 .unwrap_or(false)
         },
-        // A boxed (owning) closure holds a heap-environment handle: a bitwise
-        // duplicate is an uncounted alias (escaping) or an outright duplicate
-        // owner (consuming) — lockstep 1 twin of `expand::ty_needs_drop`.
-        MirTy::FuncThick { kind, .. } => kind.is_boxed(),
         _ => false,
     }
 }

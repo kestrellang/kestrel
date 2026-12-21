@@ -9,11 +9,11 @@ module Test
 
 import std.numeric.Int64
 
-func callIt(consuming f: consuming () -> Int64) -> Int64 { f() }
+func callIt(consuming f: any consuming () -> Int64) -> Int64 { f() }
 
 func main() -> lang.i64 {
     let n: Int64 = 1;
-    let g: consuming () -> Int64 = { n };
+    let g: any consuming () -> Int64 = { n };
     let first = g;
     let second = g; // ERROR(E500)
     let _ = callIt(first);

@@ -8,7 +8,7 @@ struct Box[T] {
 }
 
 struct Container[T] {
-    let make: escaping () -> Box[T]
+    let make: any () -> Box[T]
 }
 
 @main

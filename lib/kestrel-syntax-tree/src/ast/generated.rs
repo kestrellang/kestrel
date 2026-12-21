@@ -2141,6 +2141,9 @@ impl TypeBound {
     pub fn type_argument_lists(&self) -> AstChildren<TypeArgumentList> {
         support::children(&self.syntax)
     }
+    pub fn types(&self) -> AstChildren<Ty> {
+        support::children(&self.syntax)
+    }
     pub fn and_token(&self) -> Option<SyntaxToken> {
         support::token(&self.syntax, SyntaxKind::And)
     }
@@ -2387,14 +2390,14 @@ impl TyFunction {
     pub fn attribute(&self) -> Option<Attribute> {
         support::child(&self.syntax)
     }
+    pub fn identifier_token(&self) -> Option<SyntaxToken> {
+        support::token(&self.syntax, SyntaxKind::Identifier)
+    }
     pub fn mutating_token(&self) -> Option<SyntaxToken> {
         support::token(&self.syntax, SyntaxKind::Mutating)
     }
     pub fn consuming_token(&self) -> Option<SyntaxToken> {
         support::token(&self.syntax, SyntaxKind::Consuming)
-    }
-    pub fn identifier_token(&self) -> Option<SyntaxToken> {
-        support::token(&self.syntax, SyntaxKind::Identifier)
     }
     pub fn ty_list(&self) -> Option<TyList> {
         support::child(&self.syntax)

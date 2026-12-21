@@ -63,8 +63,7 @@ pub fn compile_inst(
             }
         },
 
-        // Thick-function layouts are prefix-compatible: view kinds are the
-        // first two words of the four-word owning layout.
+        // Both view tiers share the 2-word layout.
         InstKind::CoerceFnKind {
             result, operand, ..
         } => {
@@ -412,11 +411,8 @@ pub fn compile_inst(
             result,
             callee,
             captures,
-            retain,
-            release,
         } => {
-            let val =
-                compile_apply_partial(fc, builder, *result, callee, captures, retain, release)?;
+            let val = compile_apply_partial(fc, builder, callee, captures)?;
             fc.map_value(builder, *result, val);
         },
 
@@ -657,7 +653,7 @@ fn compile_op1(
         // word is a plain pointer-sized load at `i * ptr_size`.
         // A fat (data, table) value is addressed like a closure value; a
         // table word is the same load. Cranelift pointers are integers.
-        Op::ClosureWord(i) | Op::FatWord(i) | Op::WordInt(i) => {
+        Op::FatWord(i) | Op::WordInt(i) => {
             let off = (i as u64 * fc.ctx.ptr_size) as i32;
             builder
                 .ins()
@@ -1296,11 +1292,8 @@ fn compile_array(
 fn compile_apply_partial(
     fc: &mut FuncCompiler<'_, '_>,
     builder: &mut FunctionBuilder,
-    result: ValueId,
     callee: &Callee,
     captures: &[ValueId],
-    retain: &Option<Callee>,
-    release: &Option<Callee>,
 ) -> Result<Value, CodegenError> {
     let ptr_ty = fc.ctx.ptr_ty;
     let ptr_size = fc.ctx.ptr_size;
@@ -1310,33 +1303,6 @@ fn compile_apply_partial(
     // for the first function whose `source` matches the generic entity) is what
     // keeps each instantiation bound to *its own* thunk.
     let func_addr = resolve_func_addr(fc, builder, callee)?;
-
-    // Owning tier (lockstep 9): the closure value is 4 words and its
-    // environment is ALREADY boxed — `captures[0]` IS the handle, packed
-    // verbatim into word 1; no stack environment is allocated. `retain`/
-    // `release` are the type-erased share/release shims in words 2/3.
-    if let (Some(retain), Some(release)) = (retain.as_ref(), release.as_ref()) {
-        let handle = match captures.first() {
-            Some(&h) => fc.resolve_scalar(builder, h),
-            None => builder.ins().iconst(ptr_ty, 0),
-        };
-        let retain_addr = resolve_func_addr(fc, builder, retain)?;
-        let release_addr = resolve_func_addr(fc, builder, release)?;
-        let thick = mem::alloc_stack_slot(builder, ptr_size * 4, ptr_size, ptr_ty);
-        for (i, w) in [func_addr, handle, retain_addr, release_addr]
-            .into_iter()
-            .enumerate()
-        {
-            builder.ins().store(
-                MemFlags::new(),
-                w,
-                thick,
-                Offset32::new((i as u64 * ptr_size) as i32),
-            );
-        }
-        return Ok(thick);
-    }
-    let _ = result;
 
     let mut env_size = 0u64;
     let mut env_align = 1u64;
@@ -2066,7 +2032,7 @@ fn compile_thick_call(
     sig.params.push(AbiParam::new(ptr_ty)); // env_ptr
     for (ty, convention) in &param_tys {
         let repr = fc.ctx.tc.repr(*ty, arena, fc.ctx.module);
-        match abi::param_pass_mode(*convention, repr) {
+        match abi::thick_param_pass_mode(*convention, repr) {
             PassMode::ByVal(t) => sig.params.push(AbiParam::new(t)),
             PassMode::ByRef => sig.params.push(AbiParam::new(ptr_ty)),
             PassMode::Zst => {},
@@ -2094,7 +2060,7 @@ fn compile_thick_call(
         }
         let (ty, convention) = &param_tys[i];
         let repr = fc.ctx.tc.repr(*ty, arena, fc.ctx.module);
-        let pass = abi::param_pass_mode(*convention, repr);
+        let pass = abi::thick_param_pass_mode(*convention, repr);
         let val = fc.get_value(builder, call_arg.value);
         let arg_is_guaranteed = fc.body.values[call_arg.value.index()].ownership
             == kestrel_mir::value::Ownership::Guaranteed;

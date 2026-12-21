@@ -152,7 +152,7 @@ func getCachedStmt(
             if prepResult != ffi.SQLITE_OK() {
                 throw SqliteError.Error(errorMessage(db));
             }
-            let _ = cache.mutatingValue.insert(template, stmtRaw);
+            let _ = cache.sharedMutRef().insert(template, stmtRaw);
             .Ok(stmtRaw)
         }
     }

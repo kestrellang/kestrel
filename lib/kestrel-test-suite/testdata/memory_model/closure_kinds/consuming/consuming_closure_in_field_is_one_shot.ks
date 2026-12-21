@@ -14,7 +14,7 @@ module Test
 import std.numeric.Int64
 
 struct Holder: not Copyable {
-    var f: consuming () -> Int64
+    var f: any consuming () -> Int64
 }
 
 @main

@@ -14,7 +14,7 @@ This file is the core. Go deeper in the side files:
 | Need | Read |
 |---|---|
 | `&T`, `&Slice[T]`, `&StringSlice`, views, `Indirection`, decay | [references.md](references.md) |
-| Closure kinds (`mutating` / `consuming` / `escaping`), captures, E624/E507 | [closures.md](closures.md) |
+| Closure kinds (`mutating` / `consuming` / `any`, generic `some` closures), captures, E624/E507 | [closures.md](closures.md) |
 | Primitives, sugar, strings, existentials, `not Copyable` / `not Static` / `not Sized`, extensions, derive | [types.md](types.md) |
 | Which std module has what, common call shapes (files, processes, time, collections) | [stdlib.md](stdlib.md) |
 | Copy vs clone vs move, `consuming`, partial moves, `deinit`, move-only generics | [ownership.md](ownership.md) |
@@ -288,7 +288,7 @@ The std's naming rules; match them so your APIs read like the std:
 - `let _ = expr;` needs its `;` even as the only statement in a body.
 - A closure stored in a field is called with parens outside the type: `(h.action)()`.
 - Normal closures that capture can't be returned or stored (E494). Write an
-  `escaping` (or `consuming`) function type where the closure is expected.
+  `any` or `some` (or `any consuming`) function type where the closure is expected.
 - A reference to a slice can't cross an `if`/`match` merge (E497). Bind it
   before the branch, or make each arm produce an owned value.
 - `F.Type` metatypes and `async` don't exist yet.

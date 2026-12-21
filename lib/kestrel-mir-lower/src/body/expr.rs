@@ -20,7 +20,6 @@ use kestrel_mir::callee::Callee;
 use kestrel_mir::inst::CallArg;
 use kestrel_mir::item::witness::WitnessMethodKey;
 use kestrel_mir::op::Op;
-use kestrel_mir::value::RootProvenance;
 use kestrel_mir::{FieldIdx, Immediate, MirTy, ParamConvention, ValueId};
 
 use super::place::{Access, FieldViews, PlaceRepr};
@@ -161,12 +160,16 @@ impl OssaBodyCtx<'_, '_> {
         let Some(typed) = self.typed.as_ref() else {
             return value;
         };
-        // An existential conversion at this check leaf (never alongside a
-        // promotion: an existential target isn't `FromValue`).
-        if let Some(conv) = typed.existential_conversions.get(&expr_id).cloned() {
-            return self.apply_existential_conversion(&conv, value);
-        }
-        let Some(promotion) = typed.promotions.get(&expr_id).cloned() else {
+        // An existential conversion at this check leaf. An existential
+        // target isn't `FromValue`, but an Optional of one is: the value is
+        // converted to the payload first, then promoted (`(any P)? = w`).
+        let conversion = typed.existential_conversions.get(&expr_id).cloned();
+        let promotion = typed.promotions.get(&expr_id).cloned();
+        let value = match conversion {
+            Some(conv) => self.apply_existential_conversion(&conv, value),
+            None => value,
+        };
+        let Some(promotion) = promotion else {
             return value;
         };
         // The `FromValue.from` requirement, dispatched through the target's
@@ -271,22 +274,6 @@ impl OssaBodyCtx<'_, '_> {
         };
         let from = crate::ty::to_mir_fn_kind(from);
         let to = crate::ty::to_mir_fn_kind(to);
-        let value = if matches!(
-            (from, to),
-            (
-                kestrel_mir::FnKind::Escaping,
-                kestrel_mir::FnKind::Consuming
-            )
-        ) && self.body.value(value).ownership
-            == kestrel_mir::value::Ownership::Guaranteed
-        {
-            // A borrowed escaping parameter still owns its handle in the
-            // caller. Retain one independent owner before transferring it to
-            // the consuming representation.
-            self.emit_copy_value(value)
-        } else {
-            value
-        };
         let (actual, params, ret) = match self.ctx.module.ty_arena.get(self.body.value(value).ty) {
             MirTy::FuncThick { kind, params, ret } => (*kind, params.clone(), *ret),
             _ => return value,
@@ -302,24 +289,14 @@ impl OssaBodyCtx<'_, '_> {
             "recorded closure-kind source drifted before MIR"
         );
 
+        // A view relabel reads its operand, which stays the backing owner.
         let result_ty = self.ctx.intern(MirTy::FuncThick {
             kind: to,
             params,
             ret,
         });
         let result = self.alloc_value(result_ty, kestrel_mir::value::Ownership::Owned);
-        let root = if matches!(
-            (from, to),
-            (kestrel_mir::FnKind::Escaping, kestrel_mir::FnKind::Normal)
-        ) {
-            // A truncated view owns no retain: it lives only as long as the
-            // box `value` holds. Root it at `value` even when the source is
-            // `Static` (an owning closure with no frame borrows) or a
-            // borrowed parameter owned by the caller, so it cannot escape.
-            RootProvenance::Local(value)
-        } else {
-            self.body.value(value).root
-        };
+        let root = self.body.value(value).root;
         self.stamp_root(result, root);
         self.push_inst(kestrel_mir::inst::InstKind::CoerceFnKind {
             result,
@@ -327,15 +304,6 @@ impl OssaBodyCtx<'_, '_> {
             from,
             to,
         });
-        if matches!(
-            (from, to),
-            (
-                kestrel_mir::FnKind::Escaping,
-                kestrel_mir::FnKind::Consuming
-            )
-        ) {
-            self.consume(value);
-        }
         self.track_owned(result);
         result
     }

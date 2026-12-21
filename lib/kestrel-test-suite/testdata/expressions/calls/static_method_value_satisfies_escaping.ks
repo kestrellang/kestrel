@@ -13,8 +13,8 @@ module Test
 struct H { static func twice(x: Int64) -> Int64 { x * 2 } }
 func twiceFree(x: Int64) -> Int64 { x * 2 }
 
-struct Store { var f: escaping (Int64) -> Int64 }
-func store(f: escaping (Int64) -> Int64) -> Store { Store(f: f) }
+struct Store { var f: any (Int64) -> Int64 }
+func store(f: any (Int64) -> Int64) -> Store { Store(f: f) }
 
 @main
 func main() -> Int64 {

@@ -39,6 +39,9 @@ pub fn lower_witnesses(ctx: &mut LowerCtx) {
     }
 
     for (entity, type_params) in entities {
+        if super::is_one_shot_signature(ctx, entity) {
+            continue;
+        }
         let type_args: Vec<TyId> = type_params
             .iter()
             .map(|tp| ctx.module.ty_arena.intern(MirTy::TypeParam(tp.entity)))

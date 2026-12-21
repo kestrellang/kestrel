@@ -19,7 +19,7 @@ struct Res: not Copyable {
     deinit { drops = drops + 1; }
 }
 
-func makeReader() -> escaping () -> Int64 {
+func makeReader() -> any () -> Int64 {
     let r = Res(id: 7);
     { r.value() }        // method call widens the capture to `r`: moved into the env
 }

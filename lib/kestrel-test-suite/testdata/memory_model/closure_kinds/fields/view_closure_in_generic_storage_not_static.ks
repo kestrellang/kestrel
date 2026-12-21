@@ -14,7 +14,7 @@ func viewElements() -> Int64 {
 
 func owningElements() -> Int64 {
     let k: Int64 = 5;
-    var hs: [escaping (Int64) -> Int64] = [];
+    var hs: [any (Int64) -> Int64] = [];
     hs.append({ it + k });
     hs(0)(1)
 }

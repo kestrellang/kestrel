@@ -78,6 +78,26 @@ fn write_ty(world: &World, ty: &ResolvedTy, out: &mut String) {
             out.push_str(") -> ");
             write_ty(world, ret, out);
         },
+        // A closure literal's own type reads as the `some` it is held as.
+        ResolvedTy::Closure { sig, .. } => {
+            let ResolvedTy::Function {
+                kind, params, ret, ..
+            } = sig.as_ref()
+            else {
+                out.push_str("some ?");
+                return;
+            };
+            out.push_str(kind.some_prefix());
+            out.push('(');
+            for (i, p) in params.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                write_ty(world, p, out);
+            }
+            out.push_str(") -> ");
+            write_ty(world, ret, out);
+        },
         ResolvedTy::AssocProjection { base, assoc } => {
             write_ty(world, base, out);
             out.push('.');

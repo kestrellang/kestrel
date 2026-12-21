@@ -8,7 +8,7 @@
 
 module Test
 
-func gen[T](x: T) -> escaping () -> T where T: Cloneable {
+func gen[T](x: T) -> any () -> T where T: Cloneable {
     { x.clone() }
 }
 

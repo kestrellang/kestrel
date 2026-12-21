@@ -283,12 +283,13 @@ pub fn set_where_clause(
         .where_constraints()
         .filter_map(|c| match c {
             ast::WhereConstraint::TypeBound(b) => type_bound(&b, file_id),
-            ast::WhereConstraint::TypeEquality(e) => Some(WhereConstraint::Equality {
+            ast::WhereConstraint::TypeEquality(e) => Some(vec![WhereConstraint::Equality {
                 lhs: assoc_target_to_ast_type(&e.associated_type_target()?, file_id)?,
                 rhs: lower_opt_type(e.ty(), file_id)?,
                 node: SyntaxNodePtr::new(e.syntax()),
-            }),
+            }]),
         })
+        .flatten()
         .collect();
     if !constraints.is_empty() {
         world.set(entity, WhereClause(constraints));
@@ -297,8 +298,10 @@ pub fn set_where_clause(
 
 /// `T: P and Q[A]` or `T: not P`. The subject is a `Name` (`T`) or an
 /// `AssociatedTypeTarget` path (`T.Item`); each bound is a `Path` with an
-/// optional `TypeArgumentList` after it, applied to its last segment.
-fn type_bound(bound: &ast::TypeBound, file_id: usize) -> Option<WhereConstraint> {
+/// optional `TypeArgumentList` after it, applied to its last segment, or a
+/// function type (`T: (A) -> R`), which desugars to the calling protocols
+/// like `some (A) -> R` does (`split_fn_bounds`).
+fn type_bound(bound: &ast::TypeBound, file_id: usize) -> Option<Vec<WhereConstraint>> {
     let subject = match bound.associated_type_target() {
         Some(target) => assoc_target_to_ast_type(&target, file_id)?,
         None => name_to_ast_type(&bound.name()?, file_id)?,
@@ -306,16 +309,20 @@ fn type_bound(bound: &ast::TypeBound, file_id: usize) -> Option<WhereConstraint>
     let node = SyntaxNodePtr::new(bound.syntax());
     if let Some(neg) = bound.negative_conformance() {
         let protocol = path_with_args(&neg.path()?, neg.type_argument_list(), file_id)?;
-        return Some(WhereConstraint::NegativeBound {
+        return Some(vec![WhereConstraint::NegativeBound {
             subject,
             protocol,
             node,
-        });
+        }]);
     }
     // Pair each Path with the TypeArgumentList right after it, if any.
     let mut protocols = Vec::new();
     let mut children = bound.syntax().children().peekable();
     while let Some(child) = children.next() {
+        if let Some(fn_ty) = ast::Ty::cast(child.clone()) {
+            protocols.extend(crate::ast_type::lower_type(&fn_ty, file_id));
+            continue;
+        }
         let Some(path) = ast::Path::cast(child) else {
             continue;
         };
@@ -327,11 +334,14 @@ fn type_bound(bound: &ast::TypeBound, file_id: usize) -> Option<WhereConstraint>
     if protocols.is_empty() {
         return None;
     }
-    Some(WhereConstraint::Bound {
+    let (protocols, extra) = super::function::split_fn_bounds(&subject, &protocols, node);
+    let mut out = vec![WhereConstraint::Bound {
         subject,
         protocols,
         node,
-    })
+    }];
+    out.extend(extra);
+    Some(out)
 }
 
 /// A path type whose last segment takes `args`.

@@ -183,7 +183,7 @@ fn describe_type(cx: &BodyContext<'_>, ty: &ResolvedTy) -> String {
         },
         ResolvedTy::Param { .. } => "type parameter".into(),
         ResolvedTy::SelfType { .. } => "Self".into(),
-        ResolvedTy::Function { .. } => "function type".into(),
+        ResolvedTy::Function { .. } | ResolvedTy::Closure { .. } => "function type".into(),
         ResolvedTy::AssocProjection { .. } => "associated type".into(),
         ResolvedTy::RawExistential { .. } => "existential payload".into(),
         ResolvedTy::Opaque { bounds, .. } => {

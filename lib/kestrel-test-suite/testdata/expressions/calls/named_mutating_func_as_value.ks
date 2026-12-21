@@ -3,10 +3,8 @@
 // expect-exit: 0
 
 // `let f = bump` keeps `bump`'s `mutating` parameter, so `f(n)` passes `n` by
-// reference. Today the unannotated value's type forgets the mode (every
-// parameter of a named function gets the default convention), the call passes
-// `n` by value, and `bump` dereferences it: a segfault. Annotating the binding
-// as `(mutating Int64) -> ()` works.
+// reference with no annotation. The value's type once forgot the mode, and
+// `bump` dereferenced a by-value argument.
 module Test
 
 func bump(mutating n: Int64) { n += 5; }

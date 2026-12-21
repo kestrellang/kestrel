@@ -19,7 +19,7 @@ use crate::context::LowerCtx;
 /// MIR convention. The two enums are structurally identical; this is the
 /// crate boundary where the conversion happens (mir keeps its own enum so
 /// codegen can depend on mir without an ast edge).
-fn to_mir_convention(c: kestrel_ast::ParamConvention) -> ParamConvention {
+pub(crate) fn to_mir_convention(c: kestrel_ast::ParamConvention) -> ParamConvention {
     match c {
         kestrel_ast::ParamConvention::Borrow => ParamConvention::Borrow,
         kestrel_ast::ParamConvention::MutBorrow => ParamConvention::MutBorrow,
@@ -27,15 +27,18 @@ fn to_mir_convention(c: kestrel_ast::ParamConvention) -> ParamConvention {
     }
 }
 
-/// The closure kind rides the type from parse through inference into MIR: the
-/// view tiers (`Normal`/`Mutating`) lower captures as frame addresses, the
-/// owning tiers own their environment. Single mapping point.
+/// The tier of a function-type value: a frame view (`Normal` / `Mutating`),
+/// whose captures are frame addresses. Single mapping point. An erased
+/// closure is a boxed existential, and a literal headed for a `consuming`
+/// holder has its own type, so a `Consuming` function type reaching MIR is an
+/// ICE.
 pub(crate) fn to_mir_fn_kind(k: kestrel_ast::FnTypeKind) -> FnKind {
     match k {
         kestrel_ast::FnTypeKind::Normal => FnKind::Normal,
         kestrel_ast::FnTypeKind::Mutating => FnKind::Mutating,
-        kestrel_ast::FnTypeKind::Consuming => FnKind::Consuming,
-        kestrel_ast::FnTypeKind::Escaping => FnKind::Escaping,
+        kestrel_ast::FnTypeKind::Consuming => {
+            unreachable!("ICE: a `consuming` function type is never a value type")
+        },
         kestrel_ast::FnTypeKind::C => unreachable!("C function types lower to MirTy::FuncC"),
     }
 }
@@ -256,6 +259,45 @@ pub fn lower_type(ctx: &mut LowerCtx, ty: &HirTy) -> TyId {
 /// tuple elements, field types — stage 2b ref-bearing aggregates) are
 /// honest types and survive: `Optional[&T]` must never collapse to
 /// `Optional[T]` (distinct mono instances, distinct drop/clone shims).
+/// The type parameters a closure literal's own type (and its call witness)
+/// is generic over: everything in scope at its owner — the owner's and its
+/// parents' declared params (`origin_type_params`), the params an enclosing
+/// `extend Box[T]` binds, and `Self` (the protocol's entity) inside a
+/// protocol or a protocol extension. The single list both the type's
+/// lowering and the environment struct use, so the witness binds them all.
+pub(crate) fn closure_type_params(ctx: &LowerCtx, owner: Entity) -> Vec<Entity> {
+    let mut params = origin_type_params(&ctx.query, owner);
+    let push = |params: &mut Vec<Entity>, e: Entity| {
+        if !params.contains(&e) {
+            params.push(e);
+        }
+    };
+    let mut cur = ctx.query.parent_of(owner);
+    while let Some(entity) = cur {
+        match ctx.query.get::<NodeKind>(entity) {
+            Some(NodeKind::Protocol) => push(&mut params, entity),
+            Some(NodeKind::Extension) => {
+                for (_, p) in ctx.query.query(kestrel_name_res::ExtensionLhsParams {
+                    extension: entity,
+                    root: ctx.root,
+                }) {
+                    push(&mut params, p);
+                }
+                if let Some(target) = ctx.query.query(kestrel_name_res::ExtensionTargetEntity {
+                    extension: entity,
+                    root: ctx.root,
+                }) && ctx.query.get::<NodeKind>(target) == Some(&NodeKind::Protocol)
+                {
+                    push(&mut params, target);
+                }
+            },
+            _ => {},
+        }
+        cur = ctx.query.parent_of(entity);
+    }
+    params
+}
+
 pub fn lower_resolved_ty(ctx: &mut LowerCtx, ty: &ResolvedTy) -> TyId {
     let id = lower_resolved_ty_preserving(ctx, ty);
     ctx.module.ty_arena.peel_ref(id)
@@ -322,6 +364,21 @@ pub fn lower_resolved_ty_preserving(ctx: &mut LowerCtx, ty: &ResolvedTy) -> TyId
                 .collect();
             let lowered_ret = lower_resolved_ty_preserving(ctx, ret);
             intern_fn_ty(ctx, *kind, lowered_params, lowered_ret)
+        },
+        // A closure literal's own type is its environment struct, generic
+        // over its owner's params in `closure_type_params` order.
+        ResolvedTy::Closure {
+            owner, expr, args, ..
+        } => {
+            let entity = ctx.closure_type_entity(*owner, *expr);
+            let type_args: Vec<TyId> = closure_type_params(ctx, *owner)
+                .into_iter()
+                .map(|param| match args.iter().find(|(p, _)| *p == param) {
+                    Some((_, arg)) => lower_resolved_ty_preserving(ctx, arg),
+                    None => ctx.intern(MirTy::TypeParam(param)),
+                })
+                .collect();
+            ctx.module.ty_arena.named(entity, type_args)
         },
         ResolvedTy::Opaque {
             origin,
@@ -476,6 +533,20 @@ fn try_lang_primitive(ctx: &mut LowerCtx, entity: Entity, type_args: &[TyId]) ->
         // are the type args.
         LangType::Tuple(arity) if type_args.len() == arity => arena.tuple(type_args.to_vec()),
         LangType::Tuple(_) => return None,
+        // Synthetic function-type extension targets: the params (owned, the
+        // default convention) then the result.
+        LangType::Function { kind, arity } if type_args.len() == arity + 1 => {
+            let params = type_args[..arity]
+                .iter()
+                .map(|&t| (t, ParamConvention::Consuming))
+                .collect();
+            arena.intern(MirTy::FuncThick {
+                kind: to_mir_fn_kind(kind),
+                params,
+                ret: type_args[arity],
+            })
+        },
+        LangType::Function { .. } => return None,
     })
 }
 
@@ -705,6 +776,7 @@ mod tests {
                 origin_args: vec![ResolvedTy::Param { entity: param }],
                 index: 3,
                 not_copyable: true,
+                bindings: Vec::new(),
             },
             &params,
             &args,

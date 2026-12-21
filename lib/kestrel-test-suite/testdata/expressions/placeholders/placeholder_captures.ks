@@ -8,7 +8,7 @@ module Test
 
 func add(a: Int64, b: Int64) -> Int64 { a + b }
 
-func makeShift(by n: Int64) -> escaping (Int64) -> Int64 {
+func makeShift(by n: Int64) -> any (Int64) -> Int64 {
     add(_, n)
 }
 

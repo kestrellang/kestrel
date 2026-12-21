@@ -327,10 +327,12 @@ pub enum InferError {
     /// `and not Copyable` negative bound.
     OpaqueUnderlierNotCopyable { concrete: TyVar, span: Span },
 
-    /// A `mutating` closure was passed where a non-mutating (`Borrow`/
-    /// `Consuming`) closure parameter is expected — the callee never lends a
-    /// mutable place, so the closure's write access can't be honored (#106).
-    ConventionMismatch { span: Span },
+    /// A function value's `mutating` parameters don't line up with the
+    /// expected function type's. `expected_mutating: false`: a `mutating`
+    /// closure where the callee never lends a mutable place, so its write
+    /// access can't be honored (#106). `true`: a by-value parameter where
+    /// the callee lends a place, which the value's ABI can't take.
+    ConventionMismatch { span: Span, expected_mutating: bool },
 
     /// E624 — a closure value's kind does not pass where the expected kind is
     /// required (the directional passing table in closures.md, "Passing: What
@@ -338,22 +340,25 @@ pub enum InferError {
     /// kind/convention pairing is E625 (a DeclCheck) and calling a
     /// `mutating`-kind closure non-exclusively is the E203 mutability family.
     KindMismatch {
-        expected: kestrel_ast::FnTypeKind,
-        actual: kestrel_ast::FnTypeKind,
+        expected: kestrel_ast::ClosureForm,
+        actual: kestrel_ast::ClosureForm,
         span: Span,
     },
 }
 
-/// Human wording for a closure kind in a diagnostic — "a normal closure",
-/// "a 'mutating' closure". Single source of truth for E624's message and its
-/// four mirrors.
-pub fn describe_fn_kind(kind: kestrel_ast::FnTypeKind) -> String {
-    match kind {
-        kestrel_ast::FnTypeKind::Normal => "a normal closure".into(),
-        kestrel_ast::FnTypeKind::Escaping => "an 'escaping' closure".into(),
-        kestrel_ast::FnTypeKind::C => "a C function".into(),
-        // `keyword()` is the single source of truth for the spelling.
-        other => format!("a '{}' closure", other.keyword().unwrap_or("")),
+/// Human wording for a closure form in a diagnostic — "a normal closure",
+/// "a 'mutating' closure", "an 'any mutating' closure". Single source of
+/// truth for E624's message and its mirrors.
+pub fn describe_fn_kind(form: kestrel_ast::ClosureForm) -> String {
+    use kestrel_ast::FnTypeKind::*;
+    match (form.tier, form.erased) {
+        (C, _) => "a C function".into(),
+        (Normal, true) => "an 'any' closure".into(),
+        (Mutating, true) => "an 'any mutating' closure".into(),
+        (Consuming, true) => "an 'any consuming' closure".into(),
+        (Normal, false) => "a normal closure".into(),
+        (Mutating, false) => "a 'mutating' closure".into(),
+        (Consuming, false) => "a 'some consuming' closure".into(),
     }
 }
 
@@ -361,42 +366,44 @@ pub fn describe_fn_kind(kind: kestrel_ast::FnTypeKind) -> String {
 /// expected slot needs and the source cannot supply. Mirrors the rejected
 /// cells of the passing table in docs/design/closures.md.
 fn kind_mismatch_note(
-    expected: kestrel_ast::FnTypeKind,
-    actual: kestrel_ast::FnTypeKind,
+    expected: kestrel_ast::ClosureForm,
+    actual: kestrel_ast::ClosureForm,
 ) -> String {
     use kestrel_ast::FnTypeKind::*;
-    match (actual, expected) {
-        // Frame views are not owned environments and cannot leave the frame.
-        (Normal | Mutating, Consuming) => {
-            "a frame-view closure does not own its captures; a 'consuming' slot needs an owned \
-             environment"
-                .into()
-        },
-        (Normal | Mutating, Escaping) => {
-            "a frame-view closure is frame-bound and can never flow into an 'escaping' slot".into()
-        },
-        // Exclusive-call values do not weaken to shared calls.
-        (Mutating, Normal) => {
-            "a 'mutating' closure's calls are exclusive, so it cannot be used where shared calls \
-             are allowed"
-                .into()
-        },
-        // One-shot values fit nothing else.
-        (Consuming, _) => {
-            "a 'consuming' closure runs exactly once and is uniquely owned; it fits only a \
-             'consuming' slot"
-                .into()
-        },
-        // Shared handles are not exclusive.
-        (Escaping, Mutating) => {
-            "an 'escaping' closure is shared (aliases may exist), so its calls are not exclusive"
-                .into()
-        },
-        // Only a named `@export(.C)` / `@extern(.C)` function has a C address.
-        (_, C) => "a closure has no C address; name an '@export(.C)' function instead".into(),
-        (C, _) => "a C function can't be used as a Kestrel closure yet".into(),
-        _ => "see the closure passing table in the language reference".into(),
+    let view = |f: kestrel_ast::ClosureForm| !f.erased && matches!(f.tier, Normal | Mutating);
+    // Only a named `@export(.C)` / `@extern(.C)` function has a C address.
+    if expected.tier == C {
+        return "a closure has no C address; name an '@export(.C)' function instead".into();
     }
+    if actual.tier == C {
+        return "a C function can't be used as a Kestrel closure yet".into();
+    }
+    // Frame views are not owned environments and cannot leave the frame.
+    if view(actual) && expected.erased && expected.tier == Consuming {
+        return "a frame-view closure does not own its captures; an 'any consuming' slot needs \
+                an owned environment"
+            .into();
+    }
+    if view(actual) && expected.erased {
+        return "a frame-view closure is frame-bound and can never be boxed into an 'any' slot"
+            .into();
+    }
+    // One-shot values fit nothing else.
+    if actual.tier == Consuming {
+        return "a one-shot closure runs exactly once and is uniquely owned; it fits only a \
+                one-shot slot"
+            .into();
+    }
+    // Exclusive-call values do not weaken to shared calls.
+    if actual.tier == Mutating && expected.tier != Mutating {
+        return format!(
+            "{}'s calls are exclusive, so it cannot be used where shared calls are allowed",
+            describe_fn_kind(actual)
+                .trim_start_matches("a ")
+                .trim_start_matches("an ")
+        );
+    }
+    "see the closure passing table in the language reference".into()
 }
 
 /// The user-facing rendering of an `InferError`: its code, headline message,
@@ -752,10 +759,26 @@ impl InferError {
                 secondary: Vec::new(),
             },
 
-            Self::ConventionMismatch { .. } => labeled(
+            Self::ConventionMismatch {
+                expected_mutating: false,
+                ..
+            } => labeled(
                 "convention mismatch: cannot pass a mutating closure where a non-mutating parameter is expected".into(),
                 "mutating closure not allowed here".into(),
             ),
+
+            Self::ConventionMismatch {
+                expected_mutating: true,
+                ..
+            } => RenderedInferError {
+                code: self.code(),
+                message: "convention mismatch: cannot pass a function with a by-value parameter where a mutating parameter is expected".into(),
+                label: Some("takes this parameter by value".into()),
+                notes: vec![
+                    "wrap it in a closure to call it from a mutating slot: `{ (x) in f(x) }`".into(),
+                ],
+                secondary: Vec::new(),
+            },
 
             // E624: the closure passing table (closures.md "Passing: What Fits
             // Where"). ONLY the table reports here — the signature-level
@@ -942,7 +965,7 @@ impl InferError {
             | Self::RefFunctionAsValue { span }
             | Self::RefInTypeArgument { span }
             | Self::UnsizedAssign { span, .. }
-            | Self::ConventionMismatch { span }
+            | Self::ConventionMismatch { span, .. }
             | Self::KindMismatch { span, .. } => span,
         }
     }

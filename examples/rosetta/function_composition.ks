@@ -2,7 +2,7 @@
 // https://rosettacode.org/wiki/Function_composition
 module Main
 
-func compose[A, B, C](f: escaping (B) -> C, g: escaping (A) -> B) -> escaping (A) -> C {
+func compose[A, B, C](f: any (B) -> C, g: any (A) -> B) -> any (A) -> C {
     { (x: A) in f(g(x)) }
 }
 

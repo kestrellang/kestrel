@@ -2,7 +2,7 @@
 // https://rosettacode.org/wiki/Currying
 module Main
 
-func add(a: Int64) -> escaping (Int64) -> Int64 {
+func add(a: Int64) -> any (Int64) -> Int64 {
     { (b: Int64) in a + b }
 }
 

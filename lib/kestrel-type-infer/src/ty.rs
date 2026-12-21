@@ -70,6 +70,21 @@ pub enum TyKind {
         ret: TyVar,
     },
 
+    /// A closure literal's own concrete type (closure-types design,
+    /// "Closure literal types"): each literal is a distinct type, named by
+    /// its site (`owner` body + `expr`). `sig` is the `TyKind::Function` it
+    /// is called as (inline, so the resolver can read its shape), whose
+    /// `kind` is the calling tier its holder asked for (`Normal`, `Mutating`
+    /// or `Consuming`). `owned`: the environment holds its captures by value
+    /// (a `some` return, a `some consuming` param) instead of viewing the
+    /// frame. Only a `some` destination creates one.
+    Closure {
+        owner: Entity,
+        expr: kestrel_hir::body::HirExprId,
+        sig: Box<TyKind>,
+        owned: bool,
+    },
+
     /// Type parameter from a generic declaration.
     Param { entity: Entity },
 
@@ -99,6 +114,10 @@ pub enum TyKind {
     Opaque {
         origin: Entity,
         bounds: Vec<(Entity, Vec<TyVar>)>,
+        /// Associated types the annotation pins, as for `RawExistential`:
+        /// `some (A) -> R` is `some Callable` with `Args = (A,)`,
+        /// `Result = R`, so callers can type `f(x)`.
+        bindings: Vec<(Entity, TyVar)>,
         origin_args: Vec<TyVar>,
         index: u32,
         not_copyable: bool,
@@ -126,6 +145,15 @@ impl TyKind {
             | TyKind::Protocol { entity, .. }
             | TyKind::TypeAlias { entity, .. } => Some(*entity),
             TyKind::Param { entity } | TyKind::SelfType { entity } => Some(*entity),
+            _ => None,
+        }
+    }
+
+    /// The params and result of a `Function`, or of a `Closure`'s signature.
+    pub fn fn_parts(&self) -> Option<(&[TyVar], TyVar)> {
+        match self {
+            TyKind::Function { params, ret, .. } => Some((params, *ret)),
+            TyKind::Closure { sig, .. } => sig.fn_parts(),
             _ => None,
         }
     }

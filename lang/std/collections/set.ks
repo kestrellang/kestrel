@@ -429,7 +429,7 @@ public struct Set[T, H = DefaultHasher, A = GlobalAllocator]: Iterable, Cloneabl
     /// var set: Set = [1, 2, 3, 4, 5];
     /// set.retain { (x) in x % 2 == 0 };  // {2, 4}
     /// ```
-    public mutating func retain(where predicate: (T) -> Bool) {
+    public mutating func retain(where predicate: some (&T) -> Bool) {
         var toRemove: Array[T] = [];
         var iter = self.iter();
         while let .Some(elem) = iter.next() {
@@ -452,7 +452,7 @@ public struct Set[T, H = DefaultHasher, A = GlobalAllocator]: Iterable, Cloneabl
     /// var set: Set = [1, 2, 3, 4, 5];
     /// set.removeAll { (x) in x % 2 == 0 };  // {1, 3, 5}
     /// ```
-    public mutating func removeAll(where predicate: (T) -> Bool) {
+    public mutating func removeAll(where predicate: some (&T) -> Bool) {
         var toRemove: Array[T] = [];
         var iter = self.iter();
         while let .Some(elem) = iter.next() {
@@ -803,7 +803,7 @@ public struct Set[T, H = DefaultHasher, A = GlobalAllocator]: Iterable, Cloneabl
     /// Set([1, 2, 3]).contains { (x) in x > 2 };  // true
     /// Set([1, 2, 3]).contains { (x) in x > 5 };  // false
     /// ```
-    public func contains(where predicate: (T) -> Bool) -> Bool {
+    public func contains(where predicate: some (&T) -> Bool) -> Bool {
         var iter = self.iter();
         while let .Some(elem) = iter.next() {
             if predicate(elem) {
@@ -826,7 +826,7 @@ public struct Set[T, H = DefaultHasher, A = GlobalAllocator]: Iterable, Cloneabl
     /// set.find { (x) in x > 3 };   // Some(4) or Some(5)
     /// set.find { (x) in x > 99 };  // None
     /// ```
-    public func find(where predicate: (T) -> Bool) -> Optional[&T] {
+    public func find(where predicate: some (&T) -> Bool) -> Optional[&T] {
         for slot in 0..<self.dict.slotCount {
             if let .Some(elem) = self.dict.keyAt(slot) {
                 if predicate(elem) { return self.dict.keyAt(slot); }
@@ -848,7 +848,7 @@ public struct Set[T, H = DefaultHasher, A = GlobalAllocator]: Iterable, Cloneabl
     /// Set([1, 2, 4]).all { (x) in x % 2 == 0 };  // false
     /// Set[Int64]().all { (x) in false };           // true (vacuous)
     /// ```
-    public func all(where predicate: (T) -> Bool) -> Bool {
+    public func all(where predicate: some (&T) -> Bool) -> Bool {
         var iter = self.iter();
         while let .Some(elem) = iter.next() {
             if not predicate(elem) {
@@ -870,7 +870,7 @@ public struct Set[T, H = DefaultHasher, A = GlobalAllocator]: Iterable, Cloneabl
     /// Set([1, 2, 3]).any { (x) in x > 2 };  // true
     /// Set[Int64]().any { (x) in true };     // false (empty)
     /// ```
-    public func any(where predicate: (T) -> Bool) -> Bool {
+    public func any(where predicate: some (&T) -> Bool) -> Bool {
         self.contains(where: predicate)
     }
 
@@ -886,7 +886,7 @@ public struct Set[T, H = DefaultHasher, A = GlobalAllocator]: Iterable, Cloneabl
     /// Set([1, 2, 3, 4, 5]).countItems { (x) in x % 2 == 0 };  // 2
     /// Set[Int64]().countItems { (x) in true };                // 0
     /// ```
-    public func countItems(where predicate: (T) -> Bool) -> Int64 {
+    public func countItems(where predicate: some (&T) -> Bool) -> Int64 {
         var count: Int64 = 0;
         var iter = self.iter();
         while let .Some(elem) = iter.next() {
@@ -914,7 +914,7 @@ public struct Set[T, H = DefaultHasher, A = GlobalAllocator]: Iterable, Cloneabl
     /// let set: Set = [1, 2, 3, 4, 5];
     /// let evens = set.filter { (x) in x % 2 == 0 };  // {2, 4}
     /// ```
-    public func filter(where predicate: (T) -> Bool) -> Set[T, H, A] {
+    public func filter(where predicate: some (&T) -> Bool) -> Set[T, H, A] {
         var result = Set[T, H, A](allocator: self.allocator);
         var iter = self.iter();
         while let .Some(elem) = iter.next() {
@@ -1379,7 +1379,7 @@ extend Set[T, H, A] where T: Hashable, T: Comparable, H: Hasher, H: Defaultable 
 
     /// The slot of the element that `better` prefers over every other
     /// (first occurrence on ties), or `-1` for an empty set.
-    private func bestSlot(better: (T, T) -> Bool) -> Int64 {
+    private func bestSlot(better: some (&T, &T) -> Bool) -> Int64 {
         var best = -1;
         for slot in 0..<self.dict.slotCount {
             if let .Some(elem) = self.dict.keyAt(slot) {

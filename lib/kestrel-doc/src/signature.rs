@@ -309,6 +309,10 @@ fn name_of(world: &World, entity: Entity) -> String {
 struct OpaqueBounds {
     bounds: Vec<AstType>,
     negatives: Vec<AstType>,
+    /// Function-type bounds as written (`some (A) -> R`). Their desugared
+    /// calling-protocol bound and `not Static` are compiler-built
+    /// (`AstType::Builtin`) and not shown.
+    functions: Vec<AstType>,
 }
 
 type OpaqueMap = HashMap<String, OpaqueBounds>;
@@ -351,6 +355,15 @@ fn collect_opaque_resugar(world: &World, entity: Entity) -> OpaqueMap {
                         info.negatives.push(protocol.clone());
                     }
                 },
+                WhereConstraint::CallableSignature {
+                    subject, written, ..
+                } => {
+                    if let Some(n) = single_segment_name(subject)
+                        && let Some(info) = map.get_mut(n)
+                    {
+                        info.functions.push(written.clone());
+                    }
+                },
                 WhereConstraint::Equality { .. } => {},
             }
         }
@@ -375,6 +388,7 @@ fn constrains_opaque(c: &WhereConstraint, opaque: &OpaqueMap) -> bool {
     let subject = match c {
         WhereConstraint::Bound { subject, .. } => subject,
         WhereConstraint::NegativeBound { subject, .. } => subject,
+        WhereConstraint::CallableSignature { subject, .. } => subject,
         WhereConstraint::Equality { lhs, .. } => lhs,
     };
     single_segment_name(subject).is_some_and(|n| opaque.contains_key(n))
@@ -472,7 +486,13 @@ fn push_accessors(s: &mut String, world: &World, entity: Entity) {
 /// reference back to its `some P [and not C]` surface form.
 fn param_ty(t: &AstType, opaque: &OpaqueMap) -> String {
     if let Some(info) = single_segment_name(t).and_then(|n| opaque.get(n)) {
-        let b: Vec<_> = info.bounds.iter().map(ty).collect();
+        let written = |t: &&AstType| !matches!(t, AstType::Builtin(..));
+        let b: Vec<_> = info
+            .functions
+            .iter()
+            .chain(info.bounds.iter().filter(written))
+            .map(ty)
+            .collect();
         let head = if b.is_empty() {
             "_".into()
         } else {
@@ -481,6 +501,7 @@ fn param_ty(t: &AstType, opaque: &OpaqueMap) -> String {
         let negs: String = info
             .negatives
             .iter()
+            .filter(written)
             .map(|n| format!(" and not {}", ty(n)))
             .collect();
         return format!("some {head}{negs}");
@@ -542,6 +563,9 @@ fn where_clause_str_filtered(world: &World, entity: Entity, opaque: &OpaqueMap) 
                 WhereConstraint::NegativeBound {
                     subject, protocol, ..
                 } => format!("{}: not {}", ty(subject), ty(protocol)),
+                WhereConstraint::CallableSignature {
+                    subject, written, ..
+                } => format!("{}: {}", ty(subject), ty(written)),
             })
             .collect();
     if parts.is_empty() {

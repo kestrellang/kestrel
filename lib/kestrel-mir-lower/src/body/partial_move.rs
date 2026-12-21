@@ -94,11 +94,7 @@ impl OssaBodyCtx<'_, '_> {
             .collect();
         let mut out = Vec::new();
         for closure in closures {
-            let ty = self.resolve_expr_type(closure);
-            if !matches!(
-                self.ctx.module.ty_arena.get(ty),
-                MirTy::FuncThick { kind, .. } if kind.is_boxed()
-            ) {
+            if !self.concrete_closure(closure).is_some_and(|c| c.owned) {
                 continue;
             }
             let caps = self.captures.get(closure).to_vec();

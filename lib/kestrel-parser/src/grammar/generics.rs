@@ -190,8 +190,13 @@ pub(super) fn wpath(p: &mut Parser<'_>) {
     m.complete(p, K::Path);
 }
 
-/// A where-clause bound: `Path` followed by optional `[args]`.
+/// A where-clause bound: `Path` followed by optional `[args]`, or a
+/// function-type bound (`(A) -> R`).
 fn wbound(p: &mut Parser<'_>) {
+    if super::types::at_fn_bound(p) {
+        super::types::fn_bound(p);
+        return;
+    }
     wpath(p);
     if p.at(K::LBracket) {
         wtype_args(p);

@@ -12,7 +12,7 @@ import std.numeric.Int64
 
 @main
 func main() -> lang.i64 {
-    var fns = Array[escaping () -> Int64]();
+    var fns = Array[any () -> Int64]();
     for i in 1..=3 {
         fns.append({ i * 10 });   // element type supplies the escaping kind
     }

@@ -137,7 +137,7 @@ pub fn mutating_operands(
         // mutable place is the closure's own environment (E625's pairing).
         let closure_value = matches!(
             typed.expr_types.get(&arg.value),
-            Some(ResolvedTy::Function { .. })
+            Some(ResolvedTy::Function { .. } | ResolvedTy::Closure { .. })
         );
         if param.is_mut && !param.is_consuming && !closure_value {
             out.push((arg.value, MutatingOperand::Arg));

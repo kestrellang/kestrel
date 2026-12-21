@@ -1,10 +1,10 @@
 // test: diagnostics
-// stdlib: false
+// stdlib: true
 
 module Main
 
 struct Handler[T] {
-    let handle: escaping (T) -> T
+    let handle: any (T) -> T
 }
 
 func test() -> lang.i64 {

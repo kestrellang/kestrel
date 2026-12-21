@@ -225,13 +225,18 @@ pub struct AstParam {
     /// the pointee and the ref kind set the access mode, so it passes like
     /// `x: T` / `mutating x: T`. Only such a param may take an unsized `T`.
     pub by_ref: bool,
+    /// Typed by a generic with a function-type bound (`f: some (T) -> U`,
+    /// or `f: F` with `where F: (T) -> U`). Set by the declaration builder
+    /// once the where clause is final.
+    pub closure_bound: bool,
 }
 
 impl AstParam {
-    /// Declared with a function type (`f: (T) -> U`), so an unlabeled
-    /// trailing closure may fill it (see `arg_binding`).
+    /// Declared with a function type (`f: (T) -> U`) or a generic bounded
+    /// by one, so an unlabeled trailing closure may fill it (see
+    /// `arg_binding`).
     pub fn takes_closure(&self) -> bool {
-        matches!(self.ty, Some(AstType::Function { .. }))
+        self.closure_bound || matches!(self.ty, Some(AstType::Function { .. }))
     }
 
     /// A borrowed param (`x: T`, `x: &T`) is `Some(false)`, a mutably
@@ -302,6 +307,7 @@ impl AstParam {
             is_mut: is_consuming || SETTER_NEW_VALUE_MODE == ReceiverKind::Mutating,
             is_consuming,
             by_ref: false,
+            closure_bound: false,
         }
     }
 }
@@ -567,6 +573,12 @@ impl FieldClass {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct TypeParams(pub Vec<Entity>);
 
+/// Marker: a type parameter desugared from a `some P` parameter. It is not
+/// written in the declaration's `[...]`, so explicit type arguments at a
+/// call site (`r.orElse[Int64](...)`) skip it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct OpaqueTypeParam;
+
 /// Where clause constraints on generic parameters.
 #[derive(Clone, Debug)]
 pub struct WhereClause(pub Vec<WhereConstraint>);
@@ -590,6 +602,20 @@ pub enum WhereConstraint {
     NegativeBound {
         subject: AstType,
         protocol: AstType,
+        node: SyntaxNodePtr,
+    },
+    /// The signature half of a function-type bound (`some (A) -> R`): pins
+    /// the subject's calling-protocol associated types, `T.Args = args` and
+    /// `T.Result = result`. Desugared from the bound alongside a plain
+    /// `Bound` on the calling protocol; it is an equality whose left sides
+    /// are named by `@builtin` tag (`CallableArgs` / `CallableResult`), not
+    /// by spelling.
+    CallableSignature {
+        subject: AstType,
+        args: AstType,
+        result: AstType,
+        /// The function-type bound as written, for rendering it back.
+        written: AstType,
         node: SyntaxNodePtr,
     },
 }
@@ -726,6 +752,14 @@ pub enum LangType {
     },
     /// Synthetic `(A, B, …)` extension target of this arity (≥ 2).
     Tuple(usize),
+    /// Synthetic function-type extension target: `kind (P0, …) -> R` of this
+    /// arity, every parameter at the default (owned) convention. Type params
+    /// are the parameters then the result, so `extend (A) -> R: Callable`
+    /// binds `A` and `R` positionally.
+    Function {
+        kind: kestrel_ast::FnTypeKind,
+        arity: usize,
+    },
 }
 
 impl LangType {
@@ -748,6 +782,9 @@ impl LangType {
             LangType::Ref { mutating: false } => "&",
             LangType::Ref { mutating: true } => "&mutating",
             LangType::Tuple(arity) => return crate::lang_module::lang_tuple_name(arity),
+            LangType::Function { kind, arity } => {
+                return crate::lang_module::lang_function_name(kind, arity);
+            },
         };
         fixed.to_string()
     }

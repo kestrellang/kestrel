@@ -10,7 +10,7 @@ module Test
 @main
 func main() -> lang.i64 {
     let s = "abcd";
-    var list: [escaping (&String) -> Int64] = [{ it.bytes.count }];
+    var list: [any (&String) -> Int64] = [{ it.bytes.count }];
     list(0) = { it.bytes.count + 3 };
     if list(0)(s) != 7 { return 1 }
     0

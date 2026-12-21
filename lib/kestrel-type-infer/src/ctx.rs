@@ -272,6 +272,20 @@ pub struct InferCtx<'a> {
     /// Surfaced on `TypedBody.direct_iterators`.
     pub(crate) direct_iterators: HashSet<HirExprId>,
 
+    /// Calls `f(x)` dispatched through a calling protocol, with the tagged
+    /// requirement called. Surfaced on `TypedBody.callable_calls`.
+    pub(crate) callable_calls: HashMap<HirExprId, Entity>,
+
+    /// Arguments of a calling-protocol call that fill a `&T` / `&mutating T`
+    /// `Args` slot by borrowing their place (`true` = mutably). Surfaced on
+    /// `TypedBody.callable_ref_args`.
+    pub(crate) callable_ref_args: HashMap<HirExprId, bool>,
+
+    /// Reference arguments of a calling-protocol call that fill a `&T` /
+    /// `&mutating T` `Args` slot as is. Surfaced on
+    /// `TypedBody.callable_ref_passthrough`.
+    pub(crate) callable_ref_passthrough: HashSet<HirExprId>,
+
     /// Place reads typed `&mutating T` (see `mutating_place_reads`).
     /// Surfaced on `TypedBody.mutating_lends`.
     pub(crate) mutating_lends: HashSet<HirExprId>,
@@ -461,6 +475,10 @@ pub struct InferCtx<'a> {
     /// convention upgrade to literals only — a named function value's
     /// conventions reflect its real ABI and must not be rewritten.
     pub(crate) closure_literal_exprs: HashSet<HirExprId>,
+    /// The closure literal each view-typed literal TyVar was generated for,
+    /// so a later coercion into an erased closure can retype the literal as
+    /// its own owning closure type (`retype_literal_as_closure`).
+    pub(crate) closure_literal_tvs: HashMap<TyVar, HirExprId>,
     /// Collection-literal arguments generated as a placeholder and checked
     /// against the param's type later (`gen_call_args_phased`). Their
     /// coercion is what hands them that type, so it never waits.
@@ -541,6 +559,11 @@ pub struct InferCtx<'a> {
     /// wins. Keyed structurally, not by TyVar, because the duplicate sites
     /// form independent TyVar trees for the same concrete type.
     pub(crate) reported_typearg_conformance: HashSet<(String, Entity)>,
+
+    /// `(type, protocol)` conformances that failed while solving. A failed
+    /// `T: P` is the one diagnostic for it: a projection `T.Assoc` of one of
+    /// `P`'s associated types is then poisoned, not a second E102.
+    pub(crate) failed_conformances: Vec<(TyVar, Entity)>,
 }
 
 /// Info about a promotion inserted at a Coerce site.
@@ -568,6 +591,24 @@ pub(crate) struct OpaqueReturnInfo {
     /// so the post-solve Copyable check on `concrete_tv` is skipped.
     pub not_copyable: bool,
     pub span: Span,
+    /// A function-type bound (`-> some mutating (A) -> R`): its calling tier
+    /// and pinned `Args` / `Result`, so a closure literal returned here gets
+    /// its own owned closure type.
+    pub callable: Option<ClosureDestination>,
+}
+
+/// A `some` holder a closure literal is headed for: a `some (A) -> R`
+/// parameter's generic or a `some` closure return. The literal gets its own
+/// closure type (`TyKind::Closure`) instead of a function view.
+#[derive(Clone, Debug)]
+pub(crate) struct ClosureDestination {
+    /// The calling tier the holder needs (`Normal`, `Mutating`, `Consuming`).
+    pub tier: kestrel_ast::FnTypeKind,
+    /// Captures by value (a return, or a one-shot `some consuming`).
+    pub owned: bool,
+    /// The pinned `Args` tuple and `Result`, when known.
+    pub args: Option<TyVar>,
+    pub result: Option<TyVar>,
 }
 
 impl<'a> InferCtx<'a> {
@@ -617,6 +658,9 @@ impl<'a> InferCtx<'a> {
             compound_place_calls: HashSet::default(),
             for_loop_iter_calls: HashSet::default(),
             direct_iterators: HashSet::default(),
+            callable_calls: HashMap::default(),
+            callable_ref_args: HashMap::default(),
+            callable_ref_passthrough: HashSet::default(),
             mutating_lends: HashSet::default(),
             optional_ref_decays: HashSet::default(),
             call_return_tvs: HashMap::default(),
@@ -656,6 +700,7 @@ impl<'a> InferCtx<'a> {
             type_tests: HashMap::default(),
             literal_pats: HashMap::default(),
             closure_literal_exprs: HashSet::default(),
+            closure_literal_tvs: HashMap::default(),
             postponed_literal_args: HashSet::default(),
             never_fallback_targets: HashSet::default(),
             expectation: None,
@@ -668,6 +713,7 @@ impl<'a> InferCtx<'a> {
             type_param_defaults: Vec::new(),
             ref_admitting_vars: Vec::new(),
             reported_typearg_conformance: HashSet::default(),
+            failed_conformances: Vec::new(),
         }
     }
 
@@ -1080,6 +1126,24 @@ impl<'a> InferCtx<'a> {
     }
 
     /// Allocate a TyVar bound to a Tuple type.
+    /// A closure literal's own type (see `TyKind::Closure`).
+    pub(crate) fn closure_type(
+        &mut self,
+        owner: Entity,
+        expr: kestrel_hir::body::HirExprId,
+        sig: TyKind,
+        owned: bool,
+    ) -> TyVar {
+        let tv = TyVar(self.types.len() as u32);
+        self.types.push(TySlot::Resolved(TyKind::Closure {
+            owner,
+            expr,
+            sig: Box::new(sig),
+            owned,
+        }));
+        tv
+    }
+
     pub fn tuple(&mut self, elements: Vec<TyVar>) -> TyVar {
         let idx = self.types.len() as u32;
         self.types.push(TySlot::Resolved(TyKind::Tuple(elements)));
@@ -1124,6 +1188,48 @@ impl<'a> InferCtx<'a> {
         TyVar(idx)
     }
 
+    /// A view-typed closure literal reached an erased closure only after its
+    /// body was generated (an enum case's `any` payload): retype it in place
+    /// as its own closure type, called at `tier` and owning its captures, as
+    /// if the destination had been known. `false` when `tv` is not such a
+    /// literal, or `at` (the expression being converted) is not the literal
+    /// itself.
+    pub(crate) fn retype_literal_as_closure(
+        &mut self,
+        tv: TyVar,
+        at: HirExprId,
+        tier: kestrel_ast::FnTypeKind,
+    ) -> bool {
+        let root = self.resolve(tv);
+        let Some(&expr) = self.closure_literal_tvs.get(&root) else {
+            return false;
+        };
+        if expr != at {
+            return false;
+        }
+        let TySlot::Resolved(TyKind::Function {
+            params,
+            conventions,
+            ret,
+            ..
+        }) = self.types[root.0 as usize].clone()
+        else {
+            return false;
+        };
+        self.types[root.0 as usize] = TySlot::Resolved(TyKind::Closure {
+            owner: self.owner,
+            expr,
+            sig: Box::new(TyKind::Function {
+                kind: tier,
+                params,
+                conventions,
+                ret,
+            }),
+            owned: true,
+        });
+        true
+    }
+
     /// Overwrite the resolved `TyKind::Function` *kind* of `tv` in place — the
     /// closure-literal retrofit (`{ … }` is always built at `Normal`; the
     /// expected type selects the real kind) and the `kind_flex` adoption.
@@ -1133,6 +1239,49 @@ impl<'a> InferCtx<'a> {
         if let TySlot::Resolved(TyKind::Function { kind: k, .. }) = &mut self.types[root.0 as usize]
         {
             *k = kind;
+        }
+    }
+
+    /// Set parameter `index`'s convention of the function type `tv` in place
+    /// (a named function value's declared `mutating` params). No-op unless
+    /// `tv` resolves to a function type with that parameter.
+    pub(crate) fn set_fn_param_convention(
+        &mut self,
+        tv: TyVar,
+        index: usize,
+        convention: kestrel_ast::ParamConvention,
+    ) {
+        let root = self.resolve(tv);
+        if let TySlot::Resolved(TyKind::Function { conventions, .. }) =
+            &mut self.types[root.0 as usize]
+            && let Some(c) = conventions.get_mut(index)
+        {
+            *c = convention;
+        }
+    }
+
+    /// Mark parameter `index` of the function view `tv` borrowed, in place:
+    /// a `(T) -> R` value filling a `some (&T) -> R` slot. Free at runtime,
+    /// since a function value already takes every non-`mutating` argument
+    /// by borrow; only the `Args` it answers changes. `false` (no change)
+    /// unless `tv` is a view whose parameter `index` is by value.
+    pub(crate) fn borrow_fn_param(&mut self, tv: TyVar, index: usize) -> bool {
+        let root = self.resolve(tv);
+        let TySlot::Resolved(TyKind::Function {
+            kind, conventions, ..
+        }) = &mut self.types[root.0 as usize]
+        else {
+            return false;
+        };
+        if !kind.is_view() {
+            return false;
+        }
+        match conventions.get_mut(index) {
+            Some(c @ kestrel_ast::ParamConvention::Consuming) => {
+                *c = kestrel_ast::ParamConvention::Borrow;
+                true
+            },
+            _ => false,
         }
     }
 
@@ -1264,6 +1413,10 @@ impl<'a> InferCtx<'a> {
                 .collect(),
             TyKind::Ref { pointee, .. } => vec![*pointee],
             TyKind::AssocProjection { base, .. } => vec![*base],
+            closure @ TyKind::Closure { .. } => {
+                let (params, ret) = closure.fn_parts().expect("closure sig is a function");
+                params.iter().copied().chain(std::iter::once(ret)).collect()
+            },
             _ => Vec::new(),
         };
         children
@@ -1404,6 +1557,25 @@ impl<'a> InferCtx<'a> {
             target,
             expr,
             span,
+        });
+    }
+
+    /// One argument of a calling-protocol call into its `Args` slot — see
+    /// `Constraint::CallableArg`.
+    pub(crate) fn callable_arg(
+        &mut self,
+        arg: TyVar,
+        elem: TyVar,
+        expr: HirExprId,
+        span: Span,
+        reason: crate::constraint::Reason,
+    ) {
+        self.emit(Constraint::CallableArg {
+            arg,
+            elem,
+            expr,
+            span,
+            reason,
         });
     }
 

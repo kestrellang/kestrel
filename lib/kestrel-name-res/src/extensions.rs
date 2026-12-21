@@ -67,6 +67,26 @@ impl QueryFn for ExtensionTargetEntity {
             kestrel_ast::AstType::Tuple(elems, _) if elems.len() >= 2 => {
                 return resolve_lang_type(ctx, self.root, LangType::Tuple(elems.len()));
             },
+            // `kind (P…) -> R` → the synthetic function entity of that kind
+            // and arity. Only the default (owned) parameter convention has one.
+            kestrel_ast::AstType::Function {
+                kind,
+                params,
+                param_conventions,
+                ..
+            } => {
+                if param_conventions
+                    .iter()
+                    .any(|c| *c != kestrel_ast::ParamConvention::Consuming)
+                {
+                    return None;
+                }
+                let ty = LangType::Function {
+                    kind: *kind,
+                    arity: params.len(),
+                };
+                return resolve_lang_type(ctx, self.root, ty);
+            },
             // Type sugar names its standard type: `extend [T]` is
             // `extend Array[T]` (and likewise `T?`, `[K: V]`).
             kestrel_ast::AstType::Array(..)
@@ -289,12 +309,27 @@ fn structural_target_elements(
     extension: Entity,
     target: Entity,
 ) -> Option<Vec<kestrel_ast::AstType>> {
-    if lang_ref_mutability(ctx, target).is_none() && lang_tuple_arity(ctx, target).is_none() {
+    if lang_ref_mutability(ctx, target).is_none()
+        && lang_tuple_arity(ctx, target).is_none()
+        && lang_function_type(ctx, target).is_none()
+    {
         return None;
     }
     match &ctx.get::<ExtensionTarget>(extension)?.0 {
         kestrel_ast::AstType::Ref { inner, .. } => Some(vec![inner.as_ref().clone()]),
         kestrel_ast::AstType::Tuple(elems, _) => Some(elems.clone()),
+        // A function type's params, then its result.
+        kestrel_ast::AstType::Function {
+            params,
+            return_type,
+            ..
+        } => Some(
+            params
+                .iter()
+                .cloned()
+                .chain(std::iter::once(return_type.as_ref().clone()))
+                .collect(),
+        ),
         _ => None,
     }
 }
@@ -324,6 +359,19 @@ fn nominal_target_args(ctx: &QueryContext<'_>, extension: Entity) -> Vec<kestrel
 pub fn lang_tuple_arity(ctx: &QueryContext<'_>, entity: Entity) -> Option<usize> {
     match ctx.get::<LangType>(entity)? {
         LangType::Tuple(arity) => Some(*arity),
+        _ => None,
+    }
+}
+
+/// Reverse detector for the synthetic function-type entities: the kind and
+/// arity of a `lang` function entity, `None` otherwise. THE check for every
+/// Entity-keyed site that must map the entity back to a function type.
+pub fn lang_function_type(
+    ctx: &QueryContext<'_>,
+    entity: Entity,
+) -> Option<(kestrel_ast::FnTypeKind, usize)> {
+    match ctx.get::<LangType>(entity)? {
+        LangType::Function { kind, arity } => Some((*kind, *arity)),
         _ => None,
     }
 }

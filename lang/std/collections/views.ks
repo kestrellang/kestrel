@@ -328,7 +328,7 @@ public struct ArraySplitWhereView[T]: Iterable {
     type TargetIterator = ArraySplitWhereIterator[T]
 
     fileprivate let slice: &Slice[T]
-    fileprivate var predicate: escaping (T) -> Bool
+    fileprivate var predicate: any (T) -> Bool
 
 
     public var count: Int64 {
@@ -362,7 +362,7 @@ public struct ArraySplitWhereIterator[T]: Iterator {
 
     fileprivate let slice: &Slice[T]
     fileprivate var offset: Int64
-    fileprivate var predicate: escaping (T) -> Bool
+    fileprivate var predicate: any (T) -> Bool
     fileprivate var done: Bool
 
 
@@ -437,7 +437,7 @@ extend Slice[T] where T: Copyable {
 
     /// Multi-pass lazy view over the segments between elements matching
     /// `predicate`. The matching elements are dropped.
-    public func split(consuming where predicate: escaping (T) -> Bool) -> ArraySplitWhereView[T] {
+    public func split(consuming where predicate: any (T) -> Bool) -> ArraySplitWhereView[T] {
         let s = &self;
         ArraySplitWhereView(slice: s, predicate: predicate)
     }
@@ -464,7 +464,7 @@ extend Array[T, A] {
     /// See `Slice.reversed`.
     public var reversed: ReversedView[T] { self.asSlice().reversed }
     /// See `Slice.split(where:)`.
-    public func split(consuming where predicate: escaping (T) -> Bool) -> ArraySplitWhereView[T] {
+    public func split(consuming where predicate: any (T) -> Bool) -> ArraySplitWhereView[T] {
         let s = &self.asSlice();
         ArraySplitWhereView(slice: s, predicate: predicate)
     }
