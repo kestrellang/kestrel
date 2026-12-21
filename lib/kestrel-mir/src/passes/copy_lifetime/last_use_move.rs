@@ -195,6 +195,7 @@ fn move_in_function(mono: &MonoModule, body: &mut OssaBody, facts: &mut TypeFact
     // Borrows of a slot (and the params they are forwarded through) end with
     // `end_borrow`: that end is a read, since the borrow was live until then.
     let mut borrow_slot: FxHashMap<usize, usize> = FxHashMap::default();
+    let mut packed: FxHashSet<usize> = FxHashSet::default();
     for block in &body.blocks {
         for inst in &block.insts {
             if let InstKind::BeginBorrowAddr {
@@ -208,6 +209,30 @@ fn move_in_function(mono: &MonoModule, body: &mut OssaBody, facts: &mut TypeFact
                 if let Some(&s) = slot_of.get(&root) {
                     let b = names.find(result);
                     borrow_slot.insert(b, s);
+                }
+            }
+        }
+    }
+
+    // A borrow of the slot packed into an aggregate or stored somewhere is a
+    // reference CARRIED past its `end_borrow` (`let h = Holder(r: &s)`): the
+    // aggregate still points at the slot, so its "last read" is unknowable
+    // here and moving the value out would leave that reference dangling.
+    for block in &body.blocks {
+        for inst in &block.insts {
+            let carried: Vec<ValueId> = match &inst.kind {
+                InstKind::Struct { .. }
+                | InstKind::Tuple { .. }
+                | InstKind::Enum { .. }
+                | InstKind::Array { .. } => inst.kind.operands().to_vec(),
+                InstKind::StoreInit { value, .. } | InstKind::StoreAssign { value, .. } => {
+                    vec![*value]
+                },
+                _ => continue,
+            };
+            for op in carried {
+                if let Some(&s) = borrow_slot.get(&names.find(op)) {
+                    packed.insert(s);
                 }
             }
         }
@@ -357,6 +382,9 @@ fn move_in_function(mono: &MonoModule, body: &mut OssaBody, facts: &mut TypeFact
         if bad.contains(&root) {
             slots[s].escapes = true;
         }
+    }
+    for s in packed {
+        slots[s].escapes = true;
     }
 
     for slot in &mut slots {
