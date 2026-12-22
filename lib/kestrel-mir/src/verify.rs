@@ -1750,6 +1750,21 @@ impl<'a> FlowVerifier<'a> {
         );
     }
 
+    /// `mono::expand` finds the old value's drop through the address's
+    /// pointee type, so a store through any other type would silently leak it.
+    fn require_pointer(&mut self, addr: ValueId, inst: Option<u32>) {
+        let ty = self.body.value(addr).ty;
+        if !matches!(
+            self._module.ty_arena().get(ty),
+            crate::ty::MirTy::Pointer(_)
+        ) {
+            self.err(
+                inst,
+                format!("store_assign through {addr:?}, which is not a pointer: the old value would leak"),
+            );
+        }
+    }
+
     /// StoreAssign drops the old value, so the place must be wholly init.
     fn addr_store_assign(&mut self, addr: ValueId, inst: Option<u32>) {
         self.slot_op(
@@ -1928,6 +1943,7 @@ impl<'a> FlowVerifier<'a> {
                 self.addr_store_init(*address, idx);
             },
             InstKind::StoreAssign { address, value } => {
+                self.require_pointer(*address, idx);
                 self.try_consume(*value, idx);
                 self.addr_store_assign(*address, idx);
             },

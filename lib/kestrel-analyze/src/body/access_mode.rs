@@ -119,7 +119,9 @@ impl BodyCheck for AccessModeAnalyzer {
                     check_mutating_kind_call(cx, *callee, &mut diags);
                     check_mutating_operands(cx, expr_id, "subscript", &mut diags);
                 },
-                HirExpr::MethodCall { .. } | HirExpr::ProtocolCall { .. } => {
+                HirExpr::MethodCall { .. }
+                | HirExpr::ProtocolCall { .. }
+                | HirExpr::ImplicitMember { .. } => {
                     check_mutating_operands(cx, expr_id, "", &mut diags);
                 },
                 HirExpr::Borrow {

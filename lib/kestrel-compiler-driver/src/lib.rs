@@ -12,7 +12,7 @@ use std::panic::AssertUnwindSafe;
 
 use kestrel_ast_builder::{Name, NodeKind, Valued};
 use kestrel_compiler::diagnostic::{SourceOrder, WorldFiles, source_order};
-use kestrel_compiler::{Compiler, InferWithDiagnostics};
+use kestrel_compiler::{CheckDeclTypesWithDiagnostics, Compiler, InferWithDiagnostics};
 use kestrel_hecs::Entity;
 use kestrel_type_infer::error::InferError;
 
@@ -56,7 +56,8 @@ impl<'a> CompilerDriver<'a> {
         }
     }
 
-    /// Run type inference on every entity with a body (a `Valued` component).
+    /// Run type inference on every entity with a body (a `Valued` component),
+    /// and check the types every other declaration writes.
     ///
     /// Each body is queried through `InferWithDiagnostics`, so per-body
     /// results are memoized by the query cache. The outer scan is not
@@ -153,6 +154,15 @@ impl<'a> CompilerDriver<'a> {
                         .push(format!("{}: {}", entity_path, msg));
                 },
             }
+        }
+
+        // Declarations without a body form types too (fields, enum cases,
+        // aliases, requirements, conformances).
+        for (entity, _) in world.iter_component::<NodeKind>() {
+            summary.errors += ctx
+                .query(CheckDeclTypesWithDiagnostics { entity, root })
+                .errors
+                .len();
         }
 
         summary

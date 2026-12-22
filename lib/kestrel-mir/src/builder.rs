@@ -359,9 +359,9 @@ impl OssaBuilder {
         result
     }
 
-    pub fn emit_global_ref(&mut self, entity: Entity) -> ValueId {
-        let i64_ty = self.i64();
-        let result = self.new_value(i64_ty, Ownership::Owned);
+    pub fn emit_global_ref(&mut self, entity: Entity, ty: TyId) -> ValueId {
+        let ptr_ty = self.module.ty_arena.pointer(ty);
+        let result = self.new_value(ptr_ty, Ownership::Owned);
         // Parity with lowering: globals are Static-rooted (escape-legal).
         self.set_root(result, RootProvenance::Static);
         self.emit(InstKind::GlobalRef { result, entity });

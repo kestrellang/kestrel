@@ -662,9 +662,8 @@ impl Recorder<'_> {
             HirExpr::ImplicitMember {
                 args: Some(args), ..
             } => {
-                for arg in args {
-                    self.walk_expr(arg.value, force_whole);
-                }
+                let operands: Vec<HirExprId> = args.iter().map(|a| a.value).collect();
+                self.walk_operands(expr_id, &operands, force_whole);
             },
             HirExpr::Sugar { inner, .. } => self.walk_expr(*inner, force_whole),
             // `&place` reads the place; `&mutating place` writes through it,

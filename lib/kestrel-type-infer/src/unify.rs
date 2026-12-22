@@ -445,12 +445,16 @@ fn unify_concrete(
             Ok(())
         },
 
-        // Opaque types: same origin + same index → pairwise unify bound args
+        // Opaque types: same origin + same index → pairwise unify the
+        // origin's args and the bound args. The hidden type is a function of
+        // the origin's args (`wrap[T](x: T) -> some P`), so `wrap(Sq())` and
+        // `wrap(Ci())` are different types with the same bounds.
         (
             TyKind::Opaque {
                 origin: oa,
                 bounds: ba,
                 bindings: pa,
+                origin_args: aa,
                 index: ia,
                 ..
             },
@@ -458,12 +462,26 @@ fn unify_concrete(
                 origin: ob,
                 bounds: bb,
                 bindings: pb,
+                origin_args: ab,
                 index: ib,
                 ..
             },
         ) => {
-            if oa != ob || ia != ib || ba.len() != bb.len() || pa.len() != pb.len() {
+            if oa != ob
+                || ia != ib
+                || ba.len() != bb.len()
+                || pa.len() != pb.len()
+                || aa.len() != ab.len()
+            {
                 return Err(UnifyError::Mismatch);
+            }
+            for (a, b) in aa
+                .iter()
+                .copied()
+                .zip(ab.iter().copied())
+                .collect::<Vec<_>>()
+            {
+                unify(ctx, a, b)?;
             }
             let pins: Vec<(TyVar, TyVar)> = pa.iter().zip(pb).map(|(a, b)| (a.1, b.1)).collect();
             for (a, b) in pins {

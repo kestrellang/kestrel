@@ -22,7 +22,7 @@ use kestrel_mir::item::witness::WitnessMethodKey;
 use kestrel_mir::op::Op;
 use kestrel_mir::{FieldIdx, Immediate, MirTy, ParamConvention, ValueId};
 
-use super::place::{Access, FieldViews, PlaceRepr};
+use super::place::{Access, FieldViews, Place, PlaceRepr};
 use super::{OssaBodyCtx, expr_span};
 use crate::ty::lower_resolved_ty;
 use kestrel_type_infer::result::IndirectionPeel;
@@ -448,6 +448,9 @@ impl OssaBodyCtx<'_, '_> {
 
             HirExpr::TupleIndex { base, index, .. } => {
                 if let Some(v) = self.lower_captured_place_read(expr_id) {
+                    return v;
+                }
+                if let Some(v) = self.read_stored_projection(expr_id) {
                     return v;
                 }
                 let base_val = self.lower_expr_for_borrow(*base);
@@ -981,6 +984,9 @@ impl OssaBodyCtx<'_, '_> {
         {
             let method = resolved.unwrap();
             self.ctx.register_name(method);
+            if !self.check_function_value_params(method, value_ty) {
+                return self.emit_literal(Immediate::error());
+            }
             let self_type = self.type_from_type_ref(base);
             let method_type_args = self.resolve_type_args(expr_id);
             let callee = match self.ctx.is_protocol_method(method) {
@@ -1036,8 +1042,8 @@ impl OssaBodyCtx<'_, '_> {
         if is_static {
             let static_entity = resolved.unwrap();
             self.ctx.register_name(static_entity);
-            let addr = self.emit_global_ref(static_entity);
             let ty = self.resolve_expr_type(expr_id);
+            let addr = self.emit_global_ref(static_entity, ty);
             // Clone (not raw load): the global retains ownership. A bitwise
             // load would yield an @owned value that, when dropped after use,
             // decrements a COW global's refcount it never bumped → frees the
@@ -1045,7 +1051,12 @@ impl OssaBodyCtx<'_, '_> {
             return self.emit_copy_addr(addr, ty);
         }
 
-        // Stored field → StructExtract (borrow-based when base is @owned)
+        // Stored field, read in place. A var-rooted one is a snapshot (`let v
+        // = self.x; self.x = self.x + 1` must see the old value).
+        if let Some(v) = self.read_stored_projection(expr_id) {
+            return v;
+        }
+
         let base_ty = self.resolve_expr_type(base);
         let result_ty = self.resolve_expr_type(expr_id);
 
@@ -1065,41 +1076,17 @@ impl OssaBodyCtx<'_, '_> {
                 FieldIdx::new(0)
             });
 
-        // Place-resolved read (the resolver owns BOTH special routes that
-        // used to live here):
-        // - a ref-slot field comes back as a View — the loaded ref,
-        //   registered for per-use decay (reading the slot as pointee bits
-        //   was the corruption class);
-        // - a var-rooted chain comes back as an Addr and reads via
-        //   `read_place`'s snapshot rule: clone for a Copyable field (the
-        //   `let v = self.x; self.x = self.x + 1` old-value guarantee),
-        //   in-place @guaranteed view for a non-Copyable one (the fallback
-        //   below would load the WHOLE struct — an illegal copy, e.g.
-        //   `IntersperseIterator.next` reading `self.separator`).
-        // Field-over-View bases resolve None under Forbid and take the
-        // extraction fallback below.
-        if let Some(p) = self.lower_place(expr_id, FieldViews::Forbid, Access::Read) {
-            return match p.repr {
-                PlaceRepr::View(v) => v,
-                PlaceRepr::Addr(_) => self.read_place(&p),
-            };
-        }
-
-        let base_val = self.lower_expr_for_borrow(base);
-        let result = self.emit_struct_extract(base_val, field_idx, result_ty);
-        // Stage-1 single-use ref: a Copyable field COPY-OUT through a ref
-        // (`arr.at(index: i).tag`) is the ref's one use — end its borrow
-        // here, or it leaks into the next terminator (false E497 inside an
-        // `if` condition). A non-Copyable field instead keeps a @guaranteed
-        // view alive; ending that view (call-arg machinery) ends the ref.
-        // Named bindings stay live for later reads (`r.field` twice).
-        if self.ref_results.contains(&base_val)
-            && !self.ref_binding_vals.contains_key(&base_val)
-            && self.body.value(result).ownership == kestrel_mir::value::Ownership::Owned
+        // Ref-slot field: the loaded ref, registered for per-use decay
+        // (reading the slot as pointee bits was the corruption class).
+        if let Some(Place {
+            repr: PlaceRepr::View(v),
+            ..
+        }) = self.lower_place(expr_id, FieldViews::Forbid, Access::Read)
         {
-            self.end_ref(base_val);
+            return v;
         }
-        result
+        let base_val = self.lower_expr_for_borrow(base);
+        self.emit_struct_extract(base_val, field_idx, result_ty)
     }
 
     // ================================================================
@@ -1135,6 +1122,9 @@ impl OssaBodyCtx<'_, '_> {
                     self.ctx.module.ty_arena.get(inferred_ty),
                     MirTy::FuncThick { .. }
                 ) {
+                    if !self.check_function_value_params(entity, inferred_ty) {
+                        return self.emit_literal(Immediate::error());
+                    }
                     // Carry the entity's type args so monomorphization can resolve
                     // the partial application to the correct instance (same as the
                     // `function_ref` path below).
@@ -1217,8 +1207,8 @@ impl OssaBodyCtx<'_, '_> {
                     // Static stored field → global ref + clone. Clone (not raw
                     // load) so the global keeps ownership; otherwise the @owned
                     // result's drop frees a COW global's storage (use-after-free).
-                    let addr = self.emit_global_ref(entity);
                     let ty = self.resolve_expr_type(expr_id);
+                    let addr = self.emit_global_ref(entity, ty);
                     self.emit_copy_addr(addr, ty)
                 }
             },
@@ -1251,10 +1241,6 @@ impl OssaBodyCtx<'_, '_> {
 
         if is_enum_case {
             // Enum case with optional payload
-            let payload: Vec<ValueId> = args
-                .map(|a| a.iter().map(|arg| self.lower_expr(arg.value)).collect())
-                .unwrap_or_default();
-
             let enum_entity = match self.ctx.module.ty_arena.get(result_ty) {
                 MirTy::Named { entity, .. } => *entity,
                 other => panic!(
@@ -1272,7 +1258,7 @@ impl OssaBodyCtx<'_, '_> {
                     )
                 });
 
-            self.emit_enum_variant(result_ty, variant_idx, payload)
+            self.emit_enum_construct(result_ty, variant_idx, args.unwrap_or_default())
         } else {
             // Static method call (e.g., .fromResidual)
             // Determine callee + conventions BEFORE lowering args so that
@@ -1595,7 +1581,8 @@ impl OssaBodyCtx<'_, '_> {
                 // forward-referenced global, #140).
                 if self.is_stored_global_def(entity) {
                     self.ctx.register_name(entity);
-                    let addr = self.emit_global_ref(entity);
+                    let ty = self.resolve_expr_type(target);
+                    let addr = self.emit_global_ref(entity, ty);
                     self.emit_store_assign(addr, rhs);
                 }
             },

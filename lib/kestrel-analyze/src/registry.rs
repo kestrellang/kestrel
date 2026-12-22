@@ -80,10 +80,6 @@ pub(crate) const RESERVED_UNEMITTED: &[(&str, &str)] = &[
          where no E306 exists (see exhaustiveness.rs)",
     ),
     (
-        "E446",
-        "associated_type_constraint_not_satisfied — check not written yet",
-    ),
-    (
         "E448",
         "type_alias_contains_infer — reserved with the type-alias plan",
     ),

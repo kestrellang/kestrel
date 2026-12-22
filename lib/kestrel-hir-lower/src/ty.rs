@@ -56,7 +56,12 @@ pub fn lower_ast_type(ctx: &QueryContext<'_>, owner: Entity, root: Entity, ty: &
 /// qualified `P.Item`): lowered like
 /// a named type, but a protocol is exactly what is wanted, so there is no
 /// E144.
-fn lower_bound_type(ctx: &QueryContext<'_>, owner: Entity, root: Entity, ty: &AstType) -> HirTy {
+pub fn lower_bound_type(
+    ctx: &QueryContext<'_>,
+    owner: Entity,
+    root: Entity,
+    ty: &AstType,
+) -> HirTy {
     match ty {
         AstType::Named { segments, span } => lower_named_type(ctx, owner, root, segments, span),
         // `some consuming (A) -> R`: the bound names a calling tier, not an
