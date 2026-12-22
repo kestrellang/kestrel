@@ -278,21 +278,25 @@ impl OssaBodyCtx<'_, '_> {
             .map(|f| f.type_params.clone())
             .unwrap_or_default();
         // A concrete closure's type is generic over everything in scope at
-        // its owner (`closure_type_params`), `Self` of a protocol extension
+        // its owner (`origin_type_params`), `Self` of a protocol extension
         // included, so its witness binds them all.
         let env_tps: Vec<TypeParamDef> = match &concrete {
-            Some(_) => crate::ty::closure_type_params(self.ctx, self.func_entity)
-                .into_iter()
-                .map(|e| {
-                    // Not a declared param of the owner (an extension's
-                    // `Self`): name it for dumps only.
-                    parent_tps
-                        .iter()
-                        .find(|tp| tp.entity == e)
-                        .cloned()
-                        .unwrap_or_else(|| TypeParamDef::new(e, "Self"))
-                })
-                .collect(),
+            Some(_) => kestrel_type_infer::origin_type_params(
+                &self.ctx.query,
+                self.func_entity,
+                self.ctx.root,
+            )
+            .into_iter()
+            .map(|e| {
+                // Not a declared param of the owner (an extension's
+                // `Self`): name it for dumps only.
+                parent_tps
+                    .iter()
+                    .find(|tp| tp.entity == e)
+                    .cloned()
+                    .unwrap_or_else(|| TypeParamDef::new(e, "Self"))
+            })
+            .collect(),
             None => parent_tps,
         };
         // A concrete closure always has an environment: it is the value.

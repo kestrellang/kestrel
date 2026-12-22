@@ -262,32 +262,47 @@ impl OssaBodyCtx<'_, '_> {
             return None;
         };
 
-        let ptr_ty = self.ctx.module.ty_arena.pointer(element_ty);
-        let i64_ty = self.ctx.module.ty_arena.i64();
-
-        // StackAlloc: allocate buffer for `elements.len()` items
-        let count = self.emit_literal(Immediate::i64(elements.len() as i128));
-        let ptr = self.emit_op1(Op::StackAlloc(element_ty), count, ptr_ty);
-
-        // Element stride (bytes per element)
-        let unit_val = self.emit_literal(Immediate::unit());
-        let stride = self.emit_op1(Op::SizeOf(element_ty), unit_val, i64_ty);
-
-        // Write each element into the buffer
-        let unit_ty = self.ctx.module.ty_arena.unit();
-        for (i, &elem_expr) in elements.iter().enumerate() {
+        let mut values = Vec::with_capacity(elements.len());
+        for &elem_expr in elements {
             let elem_val = self.lower_expr(elem_expr);
             // Stage 1.5: a ref element decays to an owned copy (the buffer
             // owns its elements); the copy ends the ref's borrow.
             let elem_val = self.decay_if_ref(elem_val);
             // A borrowed value (a by-value param) is cloned, as in a tuple or
-            // struct: the raw write below would otherwise alias the caller's.
-            let elem_val = self.own_aggregate_element(elem_val);
-            // An element that branches (`try`, `if`, `match`) threads the
-            // buffer and stride through new blocks under new names; write
-            // through the current ones, not the stranded pre-branch ids.
-            let ptr = self.resolve_value(ptr);
-            let stride = self.resolve_value(stride);
+            // struct: the raw write would otherwise alias the caller's.
+            values.push(self.own_aggregate_element(elem_val));
+        }
+        Some(self.emit_buffer_init(&init, element_ty, values, result_ty))
+    }
+
+    /// Move `values` into a stack buffer and call the literal's
+    /// `init(ptr, count)` on it.
+    ///
+    /// Every element is lowered before the first one is written: the drop
+    /// tracker can't see values behind the raw buffer, so an element that
+    /// leaves the literal (`try`, `return`, `break`) would leak the ones
+    /// already written. Until then each is an ordinary owned value.
+    fn emit_buffer_init(
+        &mut self,
+        init: &LiteralInit,
+        element_ty: TyId,
+        values: Vec<ValueId>,
+        result_ty: TyId,
+    ) -> ValueId {
+        let ptr_ty = self.ctx.module.ty_arena.pointer(element_ty);
+        let i64_ty = self.ctx.module.ty_arena.i64();
+        let unit_ty = self.ctx.module.ty_arena.unit();
+
+        let count = self.emit_literal(Immediate::i64(values.len() as i128));
+        let ptr = self.emit_op1(Op::StackAlloc(element_ty), count, ptr_ty);
+        // Element stride (bytes per element)
+        let unit_val = self.emit_literal(Immediate::unit());
+        let stride = self.emit_op1(Op::SizeOf(element_ty), unit_val, i64_ty);
+
+        for (i, value) in values.into_iter().enumerate() {
+            // A later element that branched renamed the values threaded
+            // through its blocks.
+            let value = self.resolve_value(value);
             let elem_ptr = if i == 0 {
                 ptr
             } else {
@@ -301,17 +316,17 @@ impl OssaBodyCtx<'_, '_> {
                 );
                 self.emit_op2(Op::PtrOffset, ptr, byte_offset, ptr_ty)
             };
-            // PtrWrite: store element at the computed pointer (consumes elem_val)
-            self.emit_op2(Op::PtrWrite(element_ty), elem_ptr, elem_val, unit_ty);
-            self.consume(elem_val);
+            // PtrWrite: store element at the computed pointer (consumes value)
+            self.emit_op2(Op::PtrWrite(element_ty), elem_ptr, value, unit_ty);
+            self.consume(value);
         }
 
         // Call init(&mut self, ptr, count) — StackAlloc (not Uninit) since
         // the opaque init call can't satisfy Uninit's sub-field tracking.
-        let callee = self.literal_init_callee(&init, result_ty);
-        let ptr_ty = self.ctx.module.ty_arena.pointer(result_ty);
+        let callee = self.literal_init_callee(init, result_ty);
+        let self_ptr_ty = self.ctx.module.ty_arena.pointer(result_ty);
         let one = self.emit_literal(Immediate::i64(1));
-        let self_val = self.emit_op1(Op::StackAlloc(result_ty), one, ptr_ty);
+        let self_val = self.emit_op1(Op::StackAlloc(result_ty), one, self_ptr_ty);
         let call_args = vec![
             CallArg {
                 value: self_val,
@@ -327,11 +342,10 @@ impl OssaBodyCtx<'_, '_> {
             },
         ];
         self.emit_call_void(callee, call_args);
-        let ownership = self.ownership_for(result_ty);
-        if ownership == Ownership::Owned {
-            Some(self.emit_take(self_val, result_ty))
+        if self.ownership_for(result_ty) == Ownership::Owned {
+            self.emit_take(self_val, result_ty)
         } else {
-            Some(self.emit_load(self_val, result_ty))
+            self.emit_load(self_val, result_ty)
         }
     }
 
@@ -374,77 +388,17 @@ impl OssaBodyCtx<'_, '_> {
             return None;
         }
 
-        let ptr_ty = self.ctx.module.ty_arena.pointer(pair_ty);
-        let i64_ty = self.ctx.module.ty_arena.i64();
-
-        // StackAlloc: buffer for `entries.len()` pair tuples
-        let count = self.emit_literal(Immediate::i64(entries.len() as i128));
-        let ptr = self.emit_op1(Op::StackAlloc(pair_ty), count, ptr_ty);
-
-        // Pair stride
-        let unit_val = self.emit_literal(Immediate::unit());
-        let stride = self.emit_op1(Op::SizeOf(pair_ty), unit_val, i64_ty);
-
-        let unit_ty = self.ctx.module.ty_arena.unit();
-        for (i, entry) in entries.iter().enumerate() {
+        let mut pairs = Vec::with_capacity(entries.len());
+        for entry in entries {
             let key = self.lower_expr(entry.key);
             // Stage 1.5: ref entries decay to owned copies (the dict owns
             // its keys and values).
             let key = self.decay_if_ref(key);
             let val = self.lower_expr(entry.value);
             let val = self.decay_if_ref(val);
-
-            // Build (key, val) tuple
-            let pair = self.emit_tuple(pair_ty, vec![key, val]);
-
-            // As for arrays: a branching entry renames the buffer and stride.
-            let ptr = self.resolve_value(ptr);
-            let stride = self.resolve_value(stride);
-            let elem_ptr = if i == 0 {
-                ptr
-            } else {
-                let idx = self.emit_literal(Immediate::i64(i as i128));
-                let byte_offset = self.emit_op2(
-                    Op::Mul(IntBits::I64, Signedness::Signed),
-                    idx,
-                    stride,
-                    i64_ty,
-                );
-                self.emit_op2(Op::PtrOffset, ptr, byte_offset, ptr_ty)
-            };
-
-            // PtrWrite: store pair tuple at the computed pointer (consumes pair)
-            self.emit_op2(Op::PtrWrite(pair_ty), elem_ptr, pair, unit_ty);
-            self.consume(pair);
+            pairs.push(self.emit_tuple(pair_ty, vec![key, val]));
         }
-
-        // Call init(&mut self, ptr, count) — StackAlloc (not Uninit) since
-        // the opaque init call can't satisfy Uninit's sub-field tracking.
-        let callee = self.literal_init_callee(&init, result_ty);
-        let ptr_ty = self.ctx.module.ty_arena.pointer(result_ty);
-        let one = self.emit_literal(Immediate::i64(1));
-        let self_val = self.emit_op1(Op::StackAlloc(result_ty), one, ptr_ty);
-        let call_args = vec![
-            CallArg {
-                value: self_val,
-                convention: ParamConvention::MutBorrow,
-            },
-            CallArg {
-                value: ptr,
-                convention: ParamConvention::Consuming,
-            },
-            CallArg {
-                value: count,
-                convention: ParamConvention::Consuming,
-            },
-        ];
-        self.emit_call_void(callee, call_args);
-        let ownership = self.ownership_for(result_ty);
-        if ownership == Ownership::Owned {
-            Some(self.emit_take(self_val, result_ty))
-        } else {
-            Some(self.emit_load(self_val, result_ty))
-        }
+        Some(self.emit_buffer_init(&init, pair_ty, pairs, result_ty))
     }
 
     // ================================================================

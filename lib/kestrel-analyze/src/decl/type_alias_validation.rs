@@ -76,17 +76,6 @@
 //!   - Message: "use a qualified binding to disambiguate"
 //!
 //! **Notes:** (none)
-//!
-//! ### E446 -- `associated_type_constraint_not_satisfied` (Error, Correctness)
-//!
-//! **Message:** "type '{bound_type}' does not satisfy constraint '{protocol}' on associated type '{name}'"
-//!
-//! **Labels:**
-//! - Primary: the type alias binding
-//!   - Span source: `util::entity_span` on the type alias entity
-//!   - Message: "constraint not satisfied"
-//!
-//! **Notes:** (none)
 
 use crate::context::DeclContext;
 use crate::diagnostic::*;
@@ -125,12 +114,6 @@ static DESCRIPTORS: &[DiagnosticDescriptor] = &[
     DiagnosticDescriptor {
         id: "E445",
         name: "ambiguous_associated_type",
-        default_severity: Severity::Error,
-        category: Category::Correctness,
-    },
-    DiagnosticDescriptor {
-        id: "E446",
-        name: "associated_type_constraint_not_satisfied",
         default_severity: Severity::Error,
         category: Category::Correctness,
     },

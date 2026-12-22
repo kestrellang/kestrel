@@ -15,6 +15,7 @@ pub mod compare;
 pub mod conformance;
 pub mod constraint;
 pub mod ctx;
+pub mod decl_types;
 mod entail_layer;
 pub mod entailment;
 pub mod error;
@@ -177,39 +178,12 @@ fn create_param_types(
 
     let mut param_tvs = Vec::new();
 
-    // If method has a receiver, create self type
     if callable.receiver.is_some() {
-        // Self type = the parent type entity with fresh TyVars for type params.
-        // For methods in extensions, resolve to the extension's target type.
-        // Setters are children of Field/Subscript — skip one more hop to the
+        // Setters are children of Field/Subscript: skip one more hop to the
         // actual enclosing type (Struct/Enum/Extension/Protocol/Module).
-        let self_tv = if let Some(parent) = accessor_enclosing_container(query_ctx, entity) {
-            let parent_kind = query_ctx.get::<NodeKind>(parent);
-            if parent_kind == Some(&NodeKind::Extension) {
-                create_extension_self_type(ctx, query_ctx, parent)
-            } else {
-                let fresh_args = fresh_type_args(ctx, query_ctx, parent);
-                let self_tv = ctx.named(parent, fresh_args.clone());
-                // Methods defined directly inside a struct/enum body must see
-                // the container's where clauses — e.g. `struct ChainIterator
-                // [A,B] ... where B.Item = A.Item` — exactly as extension
-                // methods see the extension's. Without this the equality is
-                // invisible in `next()` and `self.second.next(): B.Item` fails
-                // to unify with the `A.Item` return type (adapters.ks).
-                if parent_kind == Some(&NodeKind::Struct) || parent_kind == Some(&NodeKind::Enum) {
-                    emit_container_where_clauses(
-                        ctx,
-                        query_ctx,
-                        parent,
-                        parent,
-                        &fresh_args,
-                        self_tv,
-                    );
-                }
-                self_tv
-            }
-        } else {
-            ctx.fresh()
+        let self_tv = match accessor_enclosing_container(query_ctx, entity) {
+            Some(parent) => create_self_type(ctx, query_ctx, parent),
+            None => ctx.fresh(),
         };
         param_tvs.push(self_tv);
     }
@@ -236,6 +210,32 @@ fn create_param_types(
     emit_method_where_clauses(ctx, query_ctx, entity);
 
     param_tvs
+}
+
+/// The type of `self` inside `container`, with the container's where clauses
+/// emitted: the type itself with its own params as args, or an extension's
+/// target type.
+fn create_self_type(
+    ctx: &mut InferCtx<'_>,
+    query_ctx: &QueryContext<'_>,
+    container: Entity,
+) -> ty::TyVar {
+    let kind = query_ctx.get::<NodeKind>(container);
+    if kind == Some(&NodeKind::Extension) {
+        return create_extension_self_type(ctx, query_ctx, container);
+    }
+    let fresh_args = fresh_type_args(ctx, query_ctx, container);
+    let self_tv = ctx.named(container, fresh_args.clone());
+    // Methods defined directly inside a struct/enum body must see the
+    // container's where clauses (`struct ChainIterator[A,B] ... where
+    // B.Item = A.Item`) exactly as extension methods see the extension's.
+    // Without this the equality is invisible in `next()` and
+    // `self.second.next(): B.Item` fails to unify with the `A.Item` return
+    // type (adapters.ks).
+    if matches!(kind, Some(NodeKind::Struct | NodeKind::Enum)) {
+        emit_container_where_clauses(ctx, query_ctx, container, container, &fresh_args, self_tv);
+    }
+    self_tv
 }
 
 /// Build the `self` TyVar for a method declared inside an `extend` block:
@@ -919,23 +919,43 @@ fn emit_container_where_clauses(
                     ctx.push_assoc_sub(Some(subject_tv), assoc, rhs_tv);
                 },
                 Some(resolve::EqualityLhs::Direct(param)) => {
-                    // Direct type param equality: V = Array[E]
-                    // Overwrite the param's TyVar slot with the concrete RHS type.
-                    if let Some(idx) = target_type_params.iter().position(|&p| p == param) {
-                        let param_tv = fresh_args[idx];
-                        // Build subs so RHS type param references resolve correctly
-                        let mut rhs_subs: Vec<(Entity, ty::TyVar)> = target_type_params
-                            .iter()
-                            .zip(fresh_args.iter())
-                            .map(|(&e, &tv)| (e, tv))
-                            .collect();
-                        for (&e, &tv) in &assoc_type_tvs {
-                            rhs_subs.push((e, tv));
-                        }
-                        let rhs_tv = generate::lower_hir_ty_with_subs(ctx, &rhs, &rhs_subs);
-                        // Overwrite the Param slot → the param IS the RHS type in this scope
-                        ctx.types[param_tv.0 as usize] = ty::TySlot::Redirect(rhs_tv);
+                    // `V = Array[E]`, or `Item = Int64` on an associated type.
+                    let is_param = target_type_params.contains(&param);
+                    if !is_param && query_ctx.get::<NodeKind>(param) != Some(&NodeKind::TypeAlias) {
+                        continue;
                     }
+                    let subject_tv = get_or_create_subject_tv(
+                        ctx,
+                        &target_type_params,
+                        fresh_args,
+                        &mut assoc_type_tvs,
+                        param,
+                        self_tv,
+                        query_ctx,
+                    );
+                    // Build subs so RHS type param references resolve correctly
+                    let mut rhs_subs: Vec<(Entity, ty::TyVar)> = target_type_params
+                        .iter()
+                        .zip(fresh_args.iter())
+                        .map(|(&e, &tv)| (e, tv))
+                        .collect();
+                    for (&e, &tv) in &assoc_type_tvs {
+                        rhs_subs.push((e, tv));
+                    }
+                    let rhs_tv = generate::lower_hir_ty_with_subs(ctx, &rhs, &rhs_subs);
+                    if is_param {
+                        // Overwrite the Param slot → the param IS the RHS type in this scope
+                        ctx.types[subject_tv.0 as usize] = ty::TySlot::Redirect(rhs_tv);
+                        continue;
+                    }
+                    // `Self.Item` is the RHS type in this scope. Recorded for
+                    // the receiver, and baseless for a bare `Item` in a
+                    // signature, before the equality is decided.
+                    let written = ctx.param(param);
+                    ctx.types[written.0 as usize] = ty::TySlot::Redirect(rhs_tv);
+                    ctx.push_assoc_sub(Some(self_tv), param, rhs_tv);
+                    ctx.push_assoc_sub(None, param, rhs_tv);
+                    ctx.equal(subject_tv, rhs_tv, Span::synthetic(0));
                 },
                 None => {},
             },
