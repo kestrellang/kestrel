@@ -21,7 +21,7 @@ use crate::error::InferError;
 use crate::generate;
 use crate::resolve::{WhereClause, WhereSubject, WorldResolver};
 use crate::solver;
-use crate::ty::TyVar;
+use crate::ty::{TyKind, TySlot, TyVar};
 use crate::where_clauses::{ExplicitWhereClauses, WhereClausesOf};
 
 /// What [`CheckDeclTypes`] found: parallel lists, as in `TypedBody`.
@@ -89,11 +89,39 @@ impl QueryFn for CheckDeclTypes {
         }
         solver::fixpoint(&mut ctx);
         solver::report_unsolved(&mut ctx);
-        Arc::new(DeclTypeErrors {
-            errors: ctx.errors,
-            details: ctx.error_details,
-        })
+        let left_to_conformer: Vec<bool> = ctx
+            .errors
+            .iter()
+            .map(|e| is_requirement(qctx, entity) && breaks_abstract_bound(&ctx, e))
+            .collect();
+        let (errors, details) = std::mem::take(&mut ctx.errors)
+            .into_iter()
+            .zip(std::mem::take(&mut ctx.error_details))
+            .zip(left_to_conformer)
+            .filter_map(|(found, skip)| (!skip).then_some(found))
+            .unzip();
+        Arc::new(DeclTypeErrors { errors, details })
     }
+}
+
+fn is_requirement(qctx: &QueryContext<'_>, entity: Entity) -> bool {
+    let parent = qctx.parent_of(entity);
+    parent.is_some_and(|p| qctx.get::<NodeKind>(p) == Some(&NodeKind::Protocol))
+}
+
+/// Is `error` a bound that only the types a conformer picks can meet or break
+/// (`func all() -> [Self]` needs `Self: Copyable`)? A protocol requirement
+/// leaves it to them: each conformer's own signature is checked.
+fn breaks_abstract_bound(ctx: &InferCtx<'_>, error: &InferError) -> bool {
+    let InferError::DoesNotConform { ty, .. } = error else {
+        return false;
+    };
+    matches!(
+        ctx.slot(ctx.resolve(*ty)),
+        TySlot::Resolved(
+            TyKind::Param { .. } | TyKind::SelfType { .. } | TyKind::AssocProjection { .. }
+        )
+    )
 }
 
 /// Check the args of a written conformance `P[A, B]`, and each arg against
