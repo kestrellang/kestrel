@@ -450,8 +450,9 @@ impl<'a> Walk<'a> {
             },
 
             HirExpr::MethodCall { receiver, args, .. } if self.is_self(*receiver) => {
+                // An unresolved call is an error already; say no more about it.
                 let delegates =
-                    self.typed.resolutions.get(&id).is_some_and(|m| {
+                    self.typed.resolutions.get(&id).is_none_or(|m| {
                         self.ctx.get::<NodeKind>(*m) == Some(&NodeKind::Initializer)
                     });
                 if delegates {
