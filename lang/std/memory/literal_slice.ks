@@ -50,7 +50,8 @@ public struct LiteralSliceIterator[T]: Iterator {
 /// `ExpressibleByArrayLiteral.init(arrayLiteral:)` and friends so that
 /// types accepting `[a, b, c]` literals can iterate the elements without
 /// touching raw pointers. The slice does **not** own the storage — the
-/// compiler keeps the literal alive for the duration of the call.
+/// compiler keeps the literal alive for the duration of the call, and the
+/// literal bridge releases the elements once the init returns.
 ///
 /// # Examples
 ///
@@ -71,6 +72,14 @@ public struct LiteralSliceIterator[T]: Iterator {
 /// Non-owning. The backing storage is compiler-managed and lives for the
 /// scope of the literal expression. Capturing a `LiteralSlice` past that
 /// scope is a use-after-free.
+///
+/// Reads clone: iterating or subscripting yields an owned copy of each
+/// element. The originals belong to the literal bridge (the default
+/// `ExpressibleByArrayLiteral` / `ExpressibleByDictionaryLiteral` init),
+/// which destroys them with `dropElements()` after `init(arrayLiteral:)`
+/// returns. A type that writes its own `_ExpressibleByArrayLiteral` bridge
+/// must either move the elements out bitwise (as `Array` does) or call
+/// `dropElements()` itself.
 public struct LiteralSlice[T]: Iterable {
     type Item = T
     type TargetIterator = LiteralSliceIterator[T]
@@ -94,6 +103,26 @@ public struct LiteralSlice[T]: Iterable {
     /// Iterator over the elements in source order.
     public func iter() -> LiteralSliceIterator[T] {
         LiteralSliceIterator(ptr: self.ptr, remaining: self.len)
+    }
+
+    /// Runs every element's destructor in the backing buffer.
+    ///
+    /// The compiler moves each literal element into the buffer and hands
+    /// ownership to the literal bridge; reading through the slice clones,
+    /// so the bridge calls this once `init(arrayLiteral:)` (or
+    /// `init(dictionaryLiteral:)`) returns to release the originals.
+    /// Without it every non-trivial element leaks.
+    ///
+    /// # Safety
+    ///
+    /// Call at most once per literal buffer, and do not read the slice
+    /// afterwards: the elements are destroyed in place.
+    public unsafe func dropElements() {
+        var i: Int64 = 0;
+        while i < self.len {
+            unsafe self.ptr.offset(by: i).dropInPlace();
+            i = i + 1
+        }
     }
 
     /// @name Indexed

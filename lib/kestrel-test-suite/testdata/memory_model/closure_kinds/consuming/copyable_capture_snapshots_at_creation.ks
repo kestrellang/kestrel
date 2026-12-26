@@ -10,13 +10,13 @@ module Test
 
 import std.numeric.Int64
 
-func callOnce(consuming f: consuming () -> Int64) -> Int64 { f() }
+func callOnce(consuming f: any consuming () -> Int64) -> Int64 { f() }
 
 @main
 func main() -> lang.i64 {
     var x: Int64 = 10;
     // The `let` annotation supplies the kind; the literal is built owning.
-    let g: consuming () -> Int64 = { x };
+    let g: any consuming () -> Int64 = { x };
     x = 20;
     if callOnce(g) != 10 { return 1; }
     if x != 20 { return 2; }

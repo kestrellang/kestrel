@@ -90,6 +90,7 @@ public func generateHelp(
             buf.append(arg.name);
             buf.append("]");
         }
+        if arg.isMultiple { buf.append("..."); }
     }
 
     if subcommandNames.count > 0 {

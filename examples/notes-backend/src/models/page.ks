@@ -1,6 +1,7 @@
 module notes.models
 
 import quill.value.(Value)
+import quill.object.(Object)
 import quill.serialize.(Serialize)
 import quill.error.(SerializeError)
 import notes.requests.(Pagination)
@@ -19,7 +20,7 @@ public struct Page[T]: Serialize where T: Serialize {
 
     public func toValue() -> Result[Value, SerializeError] {
         // quill's Value isn't dictionary-literal expressible; build the object.
-        var obj: Dictionary[String, Value] = [:];
+        var obj = Object();
         obj.insert("data", try self.items.toValue());
         obj.insert("page", .Int(self.pagination.page));
         obj.insert("perPage", .Int(self.pagination.perPage));

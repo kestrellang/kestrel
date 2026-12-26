@@ -175,6 +175,26 @@ public struct ArgumentMatches: Cloneable {
         count
     }
 
+    /// Returns every positional value parsed for `name`, in order:
+    /// all the tokens a `multiple()` positional collected, or the one
+    /// value of an ordinary positional.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// // Given: mycli add a b c
+    /// matches.allPositionals(of: "packages");  // ["a", "b", "c"]
+    /// ```
+    public func allPositionals(of name: String) -> Array[String] {
+        var result = [];
+        for i in 0..<self.positionalNames.count {
+            if unsafe self.positionalNames(unchecked: i) == name {
+                result.append(unsafe self.positionals(unchecked: i));
+            }
+        }
+        result
+    }
+
     /// Returns all values for a multi-valued option.
     ///
     /// When the same `--key value` option appears more than once, each

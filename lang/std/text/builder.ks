@@ -5,7 +5,7 @@ module std.text
 import std.core.(Bool, Cloneable, Defaultable, fatalError)
 import std.numeric.(Int64, UInt8)
 import std.memory.(Allocator, GlobalAllocator, Layout, Pointer, RawPointer, RcBox, CowBox)
-import std.text.(Char, encodeUtf8, Formatter, String, StringSlice, StringStorage, _textAlloc, _textDealloc, _memcpyBytes)
+import std.text.(Char, encodeUtf8Unchecked, Formatter, String, StringSlice, StringStorage, _textAlloc, _textDealloc, _memcpyBytes)
 
 /// Write-only buffer for efficient string construction. No COW, no
 /// RcBox, no `isUnique` checks — every append writes directly.
@@ -97,7 +97,7 @@ public struct StringBuilder[A = GlobalAllocator]: Cloneable, Formatter where A: 
         let utf8Len = c.utf8Length();
         self.grow(self.len + utf8Len);
         let rawPtr: lang.ptr[lang.i8] = lang.cast_ptr[_, lang.i8](self.ptr.asRaw().raw);
-        let written = encodeUtf8(c, rawPtr, at: self.len);
+        let written = encodeUtf8Unchecked(c, rawPtr, at: self.len);
         self.len = self.len + written
     }
 

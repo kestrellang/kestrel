@@ -246,11 +246,20 @@ pub struct SelfConformance {
     pub needs_consuming: bool,
 }
 
-/// [`SelfConformance`] of `protocol` for an existential that pins the
-/// associated types in `bound`.
+/// [`SelfConformance`] of `protocol` for an existential with `bounds` that
+/// pins the associated types in `bound`.
+///
+/// A requirement that a refining protocol in the existential's closure
+/// supplies by an extension default ([`refined_default`]) needs nothing of
+/// the table: the default runs with the box as `Self`. What it calls is that
+/// refining protocol's members, so their needs join in instead. This is how
+/// `any Callable` (a shared box) satisfies `ConsumingCallable.callOnce`:
+/// `extend MutatingCallable`'s default calls `callMutating`, whose `extend
+/// Callable` default calls `call` through the table with shared access.
 pub fn self_conformance(
     ctx: &QueryContext<'_>,
     protocol: Entity,
+    bounds: &[Entity],
     bound: &[Entity],
     root: Entity,
 ) -> SelfConformance {
@@ -260,11 +269,22 @@ pub fn self_conformance(
         needs_mutable: false,
         needs_consuming: false,
     };
+    let suppliers = bound_closure(ctx, bounds, root);
     // Declared parents only: a protocol added by a blanket extension is
     // satisfied by that extension's members, not through the table.
-    for p in bound_closure(ctx, &[protocol], root) {
+    let mut pending = bound_closure(ctx, &[protocol], root);
+    let mut seen: Vec<Entity> = Vec::new();
+    while let Some(p) = pending.pop() {
+        if seen.contains(&p) {
+            continue;
+        }
+        seen.push(p);
         let layout = ctx.query(ExistentialLayout { protocol: p, root });
         for (requirement, dispatch) in &layout.requirements {
+            if let Some((supplier, _)) = refined_default(ctx, &suppliers, p, *requirement, root) {
+                pending.extend(bound_closure(ctx, &[supplier], root));
+                continue;
+            }
             if !dispatch.allowed(bound) && existential_default(ctx, p, *requirement, root).is_none()
             {
                 out.blocker.get_or_insert(*requirement);
@@ -280,6 +300,37 @@ pub fn self_conformance(
         }
     }
     out
+}
+
+/// The extension default that a protocol in `suppliers` refining `protocol`
+/// gives for `requirement` (`extend MutatingCallable { consuming func
+/// callOnce }` for `ConsumingCallable.callOnce`), with that protocol. An
+/// existential whose closure holds the refining protocol uses it in place of
+/// the table, as a concrete conformer would.
+pub fn refined_default(
+    ctx: &QueryContext<'_>,
+    suppliers: &[Entity],
+    protocol: Entity,
+    requirement: Entity,
+    root: Entity,
+) -> Option<(Entity, Entity)> {
+    use kestrel_name_res::helpers::member_lookup_name;
+    let name = member_lookup_name(ctx, requirement)?;
+    let labels = labels_of(ctx, requirement);
+    suppliers
+        .iter()
+        .filter(|&&q| q != protocol && bound_closure(ctx, &[q], root).contains(&protocol))
+        .find_map(|&q| {
+            ctx.query(ProtocolMembers { protocol: q, root })
+                .named(name)
+                .filter(|m| m.extension.is_some() && m.declaring_protocol == q)
+                .map(|m| m.entity)
+                .find(|&d| {
+                    !kestrel_ast_builder::attrs::attrs_of(ctx, d).is_existential_only()
+                        && labels_of(ctx, d) == labels
+                })
+                .map(|d| (q, d))
+        })
 }
 
 /// The `@existentialOnly` default in `extend protocol` that stands in for

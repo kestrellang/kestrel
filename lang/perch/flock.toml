@@ -10,3 +10,4 @@ repository = "https://github.com/kestrellang/kestrel"
 http = { path = "../http" }
 quill = { path = "../quill" }
 quill-json = { path = "../quill-json" }
+deflate = { path = "../deflate" }

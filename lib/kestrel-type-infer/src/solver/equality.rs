@@ -64,8 +64,8 @@ pub(super) fn solve_equal(ctx: &mut InferCtx<'_>, a: TyVar, b: TyVar, span: Span
         // closure tier — E624, not a generic "type mismatch".
         Err(UnifyError::KindMismatch { expected, actual }) => {
             SolveResult::Error(InferError::KindMismatch {
-                expected,
-                actual,
+                expected: expected.into(),
+                actual: actual.into(),
                 span,
             })
         },
@@ -284,6 +284,57 @@ pub(super) fn solve_equal_decayed(
 /// resolved non-ref (or literal-kinded) target is a plain Coerce; an
 /// unresolved target WAITS for whatever owns its type (a deferred
 /// ImplicitPat's payload, an annotation).
+/// One argument of `f(x)` called through a calling protocol, into its
+/// `Args` slot (see `Constraint::CallableArg`). A value argument for a
+/// `&T` / `&mutating T` slot is the place the call borrows, so it coerces
+/// to the pointee and MIR is told to borrow it.
+pub(super) fn solve_callable_arg(
+    ctx: &mut InferCtx<'_>,
+    arg: TyVar,
+    elem: TyVar,
+    expr: kestrel_hir::body::HirExprId,
+    span: Span,
+    reason: &crate::constraint::Reason,
+) -> SolveResult {
+    let deferred = || {
+        SolveResult::Deferred(Constraint::CallableArg {
+            arg,
+            elem,
+            expr,
+            span: span.clone(),
+            reason: reason.clone(),
+        })
+    };
+    kestrel_debug::ktrace!(
+        "infer",
+        "callable arg {expr:?}: {:?} into slot {:?}",
+        ctx.slot(ctx.resolve(arg)),
+        ctx.slot(ctx.resolve(elem))
+    );
+    let TySlot::Resolved(elem_kind) = ctx.slot(ctx.resolve(elem)) else {
+        return deferred();
+    };
+    let TyKind::Ref { pointee, mutating } = *elem_kind else {
+        return solve_coerce(ctx, arg, elem, expr, span);
+    };
+    match ctx.slot(ctx.resolve(arg)) {
+        // Already a reference (`let r = &p; f(r)`): it fills the slot as is.
+        TySlot::Resolved(TyKind::Ref { .. }) => {
+            ctx.callable_ref_passthrough.insert(expr);
+            solve_coerce(ctx, arg, elem, expr, span)
+        },
+        TySlot::Resolved(_) | TySlot::Unresolved { literal: Some(_) } => {
+            kestrel_debug::ktrace!(
+                "infer",
+                "callable arg {expr:?} borrows its place (mutating: {mutating})"
+            );
+            ctx.callable_ref_args.insert(expr, mutating);
+            solve_coerce(ctx, arg, pointee, expr, span)
+        },
+        TySlot::Unresolved { .. } | TySlot::Redirect(_) => deferred(),
+    }
+}
+
 pub(super) fn solve_assign_target(
     ctx: &mut InferCtx<'_>,
     value: TyVar,
@@ -557,11 +608,36 @@ pub(super) fn solve_coerce(
     // keeps its default `Consuming` convention and a `mutating`-requiring body
     // is falsely rejected with E201. Only fires once both sides resolve to
     // Functions (else it no-ops and the unify below defers, re-running coerce).
-    if ctx.closure_literal_exprs.contains(&expr)
+    // Any other function value converting to a function type (a binding,
+    // a return, a field) is checked the same way; a call argument already
+    // was, at the call (`reconcile_fn_convention`).
+    if (ctx.closure_literal_exprs.contains(&expr) || !ctx.call_arg_exprs.contains(&expr))
         && let Some(err) = reconcile_closure_conventions(ctx, from, to, &span)
     {
         ctx.errored_coerce_exprs.insert(expr);
         return SolveResult::Error(err);
+    }
+
+    // A function value passed into an open parameter (a `some` closure's
+    // `F`) fills it with a copy of its type, not the value's own type var:
+    // the copy may still borrow its params for that call's `Args`
+    // (`borrow_fn_param`) without retyping the value's other uses.
+    if ctx.call_arg_exprs.contains(&expr)
+        && !ctx.closure_literal_exprs.contains(&expr)
+        && matches!(ctx.slot(tr), TySlot::Unresolved { literal: None })
+        && let TySlot::Resolved(TyKind::Function {
+            kind,
+            params,
+            conventions,
+            ret,
+        }) = ctx.slot(fr).clone()
+        && kind.is_view()
+    {
+        let copy = ctx.function_conv(kind, params, conventions, ret);
+        return match unify::unify(ctx, to, copy) {
+            Ok(()) => SolveResult::Solved,
+            Err(_) => SolveResult::Error(mismatch_error(ctx, to, from, span)),
+        };
     }
 
     // Try unification first (handles the common case)
@@ -597,8 +673,8 @@ pub(super) fn solve_coerce(
         Err(UnifyError::KindMismatch { expected, actual }) => {
             ctx.errored_coerce_exprs.insert(expr);
             return SolveResult::Error(InferError::KindMismatch {
-                expected,
-                actual,
+                expected: expected.into(),
+                actual: actual.into(),
                 span,
             });
         },
@@ -636,9 +712,20 @@ pub(super) fn solve_coerce(
     // check leaf, before promotion: an existential target is never
     // `FromValue`.
     if let Some(result) = crate::existential::try_convert(ctx, from, to, expr, &span) {
+        if let SolveResult::Error(err) = &result {
+            ctx.errored_coerce_exprs.insert(expr);
+            // A closure-kind mismatch leaves the closure well-typed: each
+            // other use that can't take it reports its own E624.
+            if !matches!(err, InferError::KindMismatch { .. }) {
+                ctx.poison(from);
+            }
+        }
+        return result;
+    }
+
+    if let Some(result) = crate::existential::try_view(ctx, from, to, expr, &span) {
         if matches!(result, SolveResult::Error(_)) {
             ctx.errored_coerce_exprs.insert(expr);
-            ctx.poison(from);
         }
         return result;
     }
@@ -660,7 +747,15 @@ pub(super) fn solve_coerce(
                 protocol,
                 &[output],
             );
-            if pinned.is_err() || unify::unify(ctx, from, output).is_err() {
+            // An existential payload (`(any P)?`, `(any (A) -> R)?`) takes
+            // the source by its own conversion first (Box / Unsize / Upcast).
+            let payload_ok = pinned.is_ok()
+                && (unify::unify(ctx, from, output).is_ok()
+                    || matches!(
+                        crate::existential::try_convert(ctx, from, output, expr, &span),
+                        Some(SolveResult::Solved)
+                    ));
+            if !payload_ok {
                 ctx.errored_coerce_exprs.insert(expr);
                 return SolveResult::Error(InferError::TypeMismatch {
                     expected: output,
@@ -734,10 +829,7 @@ pub(super) fn solve_coerce(
 /// The diagonal is handled by the caller (equal kinds never reach here).
 pub(super) fn kind_passes(from: kestrel_ast::FnTypeKind, to: kestrel_ast::FnTypeKind) -> bool {
     use kestrel_ast::FnTypeKind::*;
-    matches!(
-        (from, to),
-        (Normal, Mutating) | (Escaping, Normal) | (Escaping, Consuming)
-    )
+    matches!((from, to), (Normal, Mutating))
 }
 
 /// Reconcile a closure/function value's KIND against an expected function type.
@@ -794,8 +886,8 @@ pub(super) fn reconcile_fn_kinds(
             // Report the literal as what it is, a closure, even when its
             // kind was already taken from the expected type.
             return Some(SolveResult::Error(InferError::KindMismatch {
-                expected: to_kind,
-                actual: kestrel_ast::FnTypeKind::Normal,
+                expected: to_kind.into(),
+                actual: kestrel_ast::FnTypeKind::Normal.into(),
                 span: span.clone(),
             }));
         }
@@ -828,8 +920,8 @@ pub(super) fn reconcile_fn_kinds(
     if !kind_passes(from_kind, to_kind) {
         ctx.errored_coerce_exprs.insert(expr);
         return Some(SolveResult::Error(InferError::KindMismatch {
-            expected: to_kind,
-            actual: from_kind,
+            expected: to_kind.into(),
+            actual: from_kind.into(),
             span: span.clone(),
         }));
     }
@@ -900,8 +992,8 @@ pub(super) fn reconcile_fn_convention(
 }
 
 /// Check a closure/function value's param conventions against an expected
-/// function type: passing a `MutBorrow` closure where a non-mutating param is
-/// expected is a hard error. (A closure *literal* no longer needs an in-place
+/// function type: a `MutBorrow` param where a non-mutating one is expected,
+/// or the reverse, is a hard error. (A closure *literal* no longer needs an in-place
 /// `MutBorrow` upgrade here: `check_closure` builds it with the expected
 /// type's conventions — bidi §8. The upgrade never fired over the corpus
 /// after P3 and was removed in P4.)
@@ -925,12 +1017,17 @@ pub(super) fn reconcile_closure_conventions(
     };
 
     // A mutating closure can't be passed where the callee promises no
-    // mutable place.
-    let mismatch = expected
+    // mutable place, nor a by-value one where the callee lends a place: a
+    // `mutating` parameter is passed by address, every other one by value,
+    // so the two never stand in for each other (wrap it in a closure).
+    let (e, _) = expected
         .iter()
         .zip(&actual)
-        .any(|(e, a)| *e != MutBorrow && *a == MutBorrow);
-    mismatch.then(|| InferError::ConventionMismatch { span: span.clone() })
+        .find(|(e, a)| (**e == MutBorrow) != (**a == MutBorrow))?;
+    Some(InferError::ConventionMismatch {
+        span: span.clone(),
+        expected_mutating: *e == MutBorrow,
+    })
 }
 
 /// Shared `Optional[&T]` → the `Optional` entity and `T`. `None` for any other

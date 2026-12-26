@@ -17,6 +17,6 @@ module Test
 
 import std.numeric.Int64
 
-func take(f: escaping () -> Int64) -> () -> Int64 {
+func take(f: any () -> Int64) -> () -> Int64 {
     f // ERROR(E494)
 }

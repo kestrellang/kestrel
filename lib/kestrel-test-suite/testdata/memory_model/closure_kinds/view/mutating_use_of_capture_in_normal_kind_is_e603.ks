@@ -5,7 +5,7 @@
 // one is E603, not only `=`: compound assignment, a `mutating` method, a
 // `mutating` argument, and a write inside a nested `mutating` closure (it
 // writes through the outer view). These used to compile and write straight
-// through to the caller's variables. A nested `escaping` closure writes its
+// through to the caller's variables. A nested `any mutating` closure writes its
 // own copy, so it is fine.
 module Test
 
@@ -14,7 +14,7 @@ struct Counter { var n: Int64 }
 func bump(mutating n: Int64) { n = n + 1; }
 func runNormal(f: () -> ()) { f(); }
 func runMutating(mutating f: mutating () -> ()) { f(); }
-func keep(f: escaping () -> ()) { f(); }
+func keep(mutating f: any mutating () -> ()) { f(); }
 
 func normalClosureWrites() {
     var a: Int64 = 0;

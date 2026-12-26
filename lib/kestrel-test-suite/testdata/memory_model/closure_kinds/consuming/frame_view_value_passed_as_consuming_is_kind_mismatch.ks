@@ -9,7 +9,7 @@ module Test
 
 import std.numeric.Int64
 
-func onDone(consuming f: consuming () -> ()) { f(); }
+func onDone(consuming f: any consuming () -> ()) { f(); }
 
 func main() -> lang.i64 {
     var x: Int64 = 1;

@@ -3,6 +3,7 @@ module notes.models
 import talon.sqlite.row.(Row, FromRow)
 import talon.sqlite.error.(SqliteError)
 import quill.value.(Value)
+import quill.object.(Object)
 import quill.serialize.(Serialize)
 import quill.error.(SerializeError)
 
@@ -24,7 +25,7 @@ public struct User: FromRow, Serialize, Cloneable {
     }
 
     public func toValue() -> Result[Value, SerializeError] {
-        var obj = Dictionary[String, Value]();
+        var obj = Object();
         obj.insert("id", Value.Int(self.id));
         obj.insert("firstName", Value.Str(self.firstName));
         obj.insert("lastName", Value.Str(self.lastName));
@@ -56,7 +57,7 @@ public struct AuthToken: FromRow, Serialize, Cloneable {
     }
 
     public func toValue() -> Result[Value, SerializeError] {
-        var obj = Dictionary[String, Value]();
+        var obj = Object();
         obj.insert("token", Value.Str(self.token));
         .Ok(Value.Obj(obj))
     }

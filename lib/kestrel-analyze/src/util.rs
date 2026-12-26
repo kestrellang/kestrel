@@ -31,8 +31,13 @@ pub fn is_mut_borrow_param(cx: &BodyContext<'_>, local: LocalId) -> bool {
         let Some(j) = params.iter().position(|p| p.local == local) else {
             continue;
         };
+        // A literal with its own type is called as its `sig`.
+        let sig = match cx.typed.expr_types.get(&id) {
+            Some(ResolvedTy::Closure { sig, .. }) => Some(sig.as_ref()),
+            other => other,
+        };
         return matches!(
-            cx.typed.expr_types.get(&id),
+            sig,
             Some(ResolvedTy::Function { conventions, .. })
                 if conventions.get(j) == Some(&kestrel_ast::ParamConvention::MutBorrow)
         );

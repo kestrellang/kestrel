@@ -12,19 +12,19 @@ module Test
 import std.numeric.(Int64)
 
 protocol Runner {
-    func runOnce(consuming f: consuming () -> Int64) -> Int64
+    func runOnce(consuming f: any consuming () -> Int64) -> Int64
     func runEach(mutating f: mutating (Int64) -> ())
-    func store(f: escaping () -> Int64) -> Int64
+    func store(f: any () -> Int64) -> Int64
 }
 
 struct Simple: Runner {
     let tag: Int64
 
-    func runOnce(consuming f: consuming () -> Int64) -> Int64 { f() }
+    func runOnce(consuming f: any consuming () -> Int64) -> Int64 { f() }
 
     func runEach(mutating f: mutating (Int64) -> ()) { f(1); f(2); }
 
-    func store(f: escaping () -> Int64) -> Int64 {
+    func store(f: any () -> Int64) -> Int64 {
         let held = f;
         held()
     }

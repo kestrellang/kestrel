@@ -1,7 +1,7 @@
 [package]
 name = "jessup"
-version = "0.2.2"
-description = "Kestrel version manager"
+version = "0.3.0"
+description = "Kestrel toolchain manager"
 author = "jkpdino"
 license = "MIT"
 repository = "https://github.com/kestrellang/kestrel"
@@ -13,3 +13,10 @@ quill-toml = { path = "../quill-toml" }
 quill-json = { path = "../quill-json" }
 swoop = { path = "../swoop" }
 http = { path = "../http" }
+semver = { path = "../semver" }
+ansi = { path = "../ansi" }
+tui = { path = "../tui" }
+crypto = { path = "../crypto" }
+datetime = { path = "../datetime" }
+deflate = { path = "../deflate" }
+tar = { path = "../tar" }

@@ -171,23 +171,10 @@ pub enum Op {
     AlignOf(TyId),
     StackAlloc(TyId),
 
-    /// Project one machine word out of a `FuncThick` value: `0` = code
-    /// pointer, `1` = environment handle, `2` = retain shim, `3` = release
-    /// shim (the last two exist only at the owning kinds, whose layout is 4
-    /// words — see `passes/layout.rs`).
-    ///
-    /// The ONLY consumer is the post-mono type-erased retain/release dispatch
-    /// in `mono/expand.rs`: a value of type `escaping (…) -> …` does not name
-    /// its environment type, so copy/destroy load the shim pointer out of the
-    /// value and call it indirectly. Codegen is a GEP + load — never pointer
-    /// arithmetic on an address (kestrel-codegen-llvm/AGENTS.md).
-    ClosureWord(u32),
-
     // -- Two-word (data, table) values: existentials plan Phase 9 --
     /// Pointer-sized word `i` at an address, as a raw pointer: a fat value's
     /// data (0) or table (1) word, or a function / sub-table word of a table.
-    /// Word-indexed so lowering needs no pointer width. Codegen shares
-    /// `ClosureWord`'s lowering.
+    /// Word-indexed so lowering needs no pointer width.
     FatWord(u32),
     /// Like [`Op::FatWord`], read as a pointer-sized integer (a table's size
     /// or align word).

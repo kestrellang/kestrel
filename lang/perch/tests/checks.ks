@@ -8,6 +8,7 @@ import perch.(App, Get, Post, Put, Delete, Request, Response, HttpError, Json, P
 import http.method.(HttpMethod)
 import http.headers.(Headers)
 import quill.value.(Value)
+import quill.object.(Object)
 import quill.serialize.(Serialize)
 import quill.deserialize.(Deserialize, extractString, extractInt)
 import quill.error.(SerializeError, DeserializeError)
@@ -57,7 +58,7 @@ struct Note: Serialize {
     var owner: Int64
 
     func toValue() -> Value throws SerializeError {
-        var object: Dictionary[String, Value] = [:];
+        var object = Object();
         object.insert("id", .Int(self.id));
         object.insert("title", .Str(self.title.clone()));
         object.insert("owner", .Int(self.owner));
@@ -69,7 +70,7 @@ struct Token: Serialize {
     var token: String
 
     func toValue() -> Value throws SerializeError {
-        var object: Dictionary[String, Value] = [:];
+        var object = Object();
         object.insert("token", .Str(self.token.clone()));
         .Obj(object)
     }
@@ -86,7 +87,7 @@ struct NewNote: Deserialize {
 struct Page: Deserialize {
     var page: Int64
     static func fromValue(value: Value) -> Page throws DeserializeError {
-        guard let .Some(.Str(raw)) = value.value(for: "page") else { return Page(page: 1) }
+        guard let some raw = value.value(for: "page")?.asString() else { return Page(page: 1) }
         Page(page: Int64(parsing: raw) ?? 1)
     }
 }
@@ -223,7 +224,7 @@ func main() -> Int64 {
     checkJson("Json body + Created", send(app, .Put, "/notes", user, "{\"title\":\"new\"}"), 201,
         ["\"id\":1", "\"owner\":7", "\"title\":\"new\""]);
     check("invalid JSON is 400", send(app, .Put, "/notes", user, "{"), 400,
-        "{\"error\":\"Invalid JSON: JSON parse error at offset 1: unexpected end of input in object\"}");
+        "{\"error\":\"Invalid JSON: line 1, column 2: unexpected end of input in object\"}");
     checkJson("tuple input", send(app, .Post, "/notes/9", user, "{\"title\":\"t\"}"), 200,
         ["\"id\":9", "\"owner\":7", "\"title\":\"t\""]);
     check("JSON of the wrong shape is 422", send(app, .Put, "/notes", user, "{\"name\":\"x\"}"), 422,

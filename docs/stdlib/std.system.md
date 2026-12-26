@@ -866,7 +866,7 @@ _Defined in `lang/std/system/exitable.ks`._
 public init(UInt8)
 ```
 
-Builds an exit code from a byte. `exit(-1)`-style codes are spelled
+Builds an exit code from a byte. `Process.exit(-1)`-style codes are spelled
 `ExitCode(255)`.
 
 _Defined in `lang/std/system/exitable.ks`._
@@ -941,7 +941,7 @@ _Defined in `lang/std/system/process.ks`._
 case Exited(ExitCode)
 ```
 
-It returned from `main` or called `exit` with this code.
+It returned from `main` or called `Process.exit` with this code.
 
 _Defined in `lang/std/system/process.ks`._
 
@@ -1387,6 +1387,18 @@ _Defined in `lang/std/system/process.ks`._
 
 ### Members
 
+#### function `abort`
+
+```kestrel
+public static func abort() -> !
+```
+
+Ends the process immediately with `SIGABRT`, without running `atexit`
+handlers or flushing anything. For states where continuing, or even
+cleaning up, could do harm. Use `Process.exit` for ordinary failures.
+
+_Defined in `lang/std/system/exit.ks`._
+
 #### function `arguments`
 
 ```kestrel
@@ -1411,6 +1423,29 @@ The absolute path of the running executable, with symbolic links
 resolved on Linux.
 
 _Defined in `lang/std/system/process.ks`._
+
+#### function `exit`
+
+```kestrel
+public static func exit(ExitCode) -> !
+```
+
+Ends the process with `code`, the same type `@main` returns.
+
+Runs `atexit` handlers, which flush C stdio buffers and std.streams'
+standard output buffer. Kestrel values still in scope are **not**
+deinitialized, so flush any other buffered writers first.
+
+##### Examples
+
+```
+if not configFound {
+    eprintln("no config file");
+    Process.exit(2)
+}
+```
+
+_Defined in `lang/std/system/exit.ks`._
 
 #### field `id`
 
@@ -1533,39 +1568,4 @@ func nativeMode() -> Int32
 ```
 
 _Defined in `lang/std/system/process.ks`._
-
-## function `abort`
-
-```kestrel
-public func abort() -> !
-```
-
-Ends the process immediately with `SIGABRT`, without running `atexit`
-handlers or flushing anything. For states where continuing, or even
-cleaning up, could do harm. Use `exit` for ordinary failures.
-
-_Defined in `lang/std/system/exit.ks`._
-
-## function `exit`
-
-```kestrel
-public func exit(ExitCode) -> !
-```
-
-Ends the process with `code`, the same type `@main` returns.
-
-Runs `atexit` handlers, which flush C stdio buffers and std.streams'
-standard output buffer. Kestrel values still in scope are **not**
-deinitialized, so flush any other buffered writers first.
-
-### Examples
-
-```
-if not configFound {
-    eprintln("no config file");
-    exit(2)
-}
-```
-
-_Defined in `lang/std/system/exit.ks`._
 

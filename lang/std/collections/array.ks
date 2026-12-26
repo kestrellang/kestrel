@@ -151,7 +151,7 @@ struct ArrayStorage[T, A]: Cloneable where A: Allocator {
         }
         let layout = Layout.array[T](self.cap);
         var allocator = self.allocator;
-        let result = allocator.allocate(layout);
+        let result = allocator.allocateBuffer(layout);
         if let .Some(rawPtr) = result {
             let newPtr = rawPtr.cast[T]();
             for i in 0..<self.len {
@@ -186,7 +186,7 @@ struct ArrayStorage[T, A]: Cloneable where A: Allocator {
             };
             let layout = Layout.array[T](self.cap);
             var allocator = self.allocator;
-            unsafe allocator.deallocate(self.ptr.asRaw(), layout)
+            unsafe allocator.deallocateBuffer(self.ptr.asRaw(), layout)
         }
     }
 }
@@ -344,7 +344,7 @@ public struct Array[T, A = GlobalAllocator]: Iterable, Cloneable where A: Alloca
             // big block without touching its pages.
             let zero = Bool(boolLiteral: lang.is_bitwise[T]()) and
                 bytesAreZero(Pointer[T](raw: lang.ptr_to(value)).asRaw(), Layout.of[T]().size);
-            let result = if zero { alloc.allocateZeroed(layout) } else { alloc.allocate(layout) };
+            let result = if zero { alloc.allocateZeroedBuffer(layout) } else { alloc.allocateBuffer(layout) };
             if let .Some(rawPtr) = result {
                 let newPtr = rawPtr.cast[T]();
                 if not zero {
@@ -523,7 +523,7 @@ public struct Array[T, A = GlobalAllocator]: Iterable, Cloneable where A: Alloca
         }
         if s.cap > 0 {
             var allocator = s.allocator;
-            unsafe allocator.deallocate(s.ptr.asRaw(), Layout.array[T](s.cap))
+            unsafe allocator.deallocateBuffer(s.ptr.asRaw(), Layout.array[T](s.cap))
         }
         s.ptr = newPtr;
         s.cap = cap
@@ -562,7 +562,7 @@ public struct Array[T, A = GlobalAllocator]: Iterable, Cloneable where A: Alloca
             // can (`realloc`, or an arena's newest block). A move is a bit
             // copy, so the bytes it carries over are valid for any `T`.
             let s = &mutating self.storage.value;
-            let grown = unsafe allocator.reallocate(s.ptr.asRaw(), Layout.array[T](myCap), newLayout);
+            let grown = unsafe allocator.reallocateBuffer(s.ptr.asRaw(), Layout.array[T](myCap), newLayout);
             if let .Some(rawPtr) = grown {
                 s.ptr = rawPtr.cast[T]();
                 s.cap = newCap;
@@ -570,7 +570,7 @@ public struct Array[T, A = GlobalAllocator]: Iterable, Cloneable where A: Alloca
             }
             fatalError("Array grow failed")
         }
-        let result = allocator.allocate(newLayout);
+        let result = allocator.allocateBuffer(newLayout);
         let newPtr = if let .Some(rawPtr) = result {
             rawPtr.cast[T]()
         } else {
@@ -904,7 +904,7 @@ public struct Array[T, A = GlobalAllocator]: Iterable, Cloneable where A: Alloca
     /// var arr = [1, 2, 3, 4, 5];
     /// arr.retain(where: { (x) in x % 2 == 0 });  // [2, 4]
     /// ```
-    public mutating func retain(where predicate: (T) -> Bool) {
+    public mutating func retain(where predicate: some (&T) -> Bool) {
         self.makeUnique();
         let s = &mutating self.storage.value;
         var writeIdx: Int64 = 0;
@@ -937,7 +937,7 @@ public struct Array[T, A = GlobalAllocator]: Iterable, Cloneable where A: Alloca
     /// var names = ["Alice", "", "Bob", ""];
     /// names.removeAll(where: { (s) in s.isEmpty });  // ["Alice", "Bob"]
     /// ```
-    public mutating func removeAll(consuming where predicate: (T) -> Bool) {
+    public mutating func removeAll(consuming where predicate: some (&T) -> Bool) {
         self.retain(where: { (x) in predicate(x) == false })
     }
 
@@ -1190,7 +1190,7 @@ public struct Array[T, A = GlobalAllocator]: Iterable, Cloneable where A: Alloca
                 let s = &mutating self.storage.value;
                 let layout = Layout.array[T](myCap);
                 var allocator = s.allocator;
-                unsafe allocator.deallocate(s.ptr.asRaw(), layout);
+                unsafe allocator.deallocateBuffer(s.ptr.asRaw(), layout);
                 s.ptr = Pointer[T].nullPointer();
                 s.cap = 0
             }
@@ -1202,7 +1202,7 @@ public struct Array[T, A = GlobalAllocator]: Iterable, Cloneable where A: Alloca
         // Reallocate to exact size
         let newLayout = Layout.array[T](myLen);
         var allocator = self.storage.value.allocator;
-        let result = allocator.allocate(newLayout);
+        let result = allocator.allocateBuffer(newLayout);
         if let .Some(rawPtr) = result {
             self.moveStorage(to: rawPtr.cast[T](), cap: myLen)
         }
@@ -1259,7 +1259,7 @@ public struct Array[T, A = GlobalAllocator]: Iterable, Cloneable where A: Alloca
     /// // arr might be [2, 4, 3, 1, 5] (or another valid permutation)
     /// // pivot == 2 — first two elements satisfy the predicate
     /// ```
-    public mutating func partition(by predicate: (T) -> Bool) -> Int64 {
+    public mutating func partition(by predicate: some (&T) -> Bool) -> Int64 {
         self.asMutableSlice().partition(by: predicate)
     }
 
@@ -1277,7 +1277,7 @@ public struct Array[T, A = GlobalAllocator]: Iterable, Cloneable where A: Alloca
     /// // evens = [2, 4]
     /// // odds  = [1, 3, 5]
     /// ```
-    public func partitioned(by predicate: (T) -> Bool) -> (Array[T], Array[T]) where T: Copyable {
+    public func partitioned(by predicate: some (&T) -> Bool) -> (Array[T], Array[T]) where T: Copyable {
         var matching = Array[T]();
         var notMatching = Array[T]();
         let myLen = self.len();
@@ -1369,7 +1369,7 @@ extend Array[T, A]: ExpressibleByArrayLiteral, _ExpressibleByArrayLiteral, Defau
         if capacity > 0 {
             let layout = Layout.array[T](capacity);
             var allocator = A();
-            let result = allocator.allocate(layout);
+            let result = allocator.allocateBuffer(layout);
             if let .Some(rawPtr) = result {
                 self.storage = CowBox(ArrayStorage(
                     ptr: rawPtr.cast[T](),
@@ -1420,7 +1420,7 @@ extend Array[T, A]: ExpressibleByArrayLiteral, _ExpressibleByArrayLiteral, Defau
         if count > 0 {
             let layout = Layout.array[T](count);
             var allocator = A();
-            if let .Some(rawPtr) = allocator.allocate(layout) {
+            if let .Some(rawPtr) = allocator.allocateBuffer(layout) {
                 let newPtr = rawPtr.cast[T]();
                 let stride = Int64(intLiteral: lang.sizeof[T]());
                  unsafe memcpy(newPtr.asRaw(), Pointer[T](raw: _arrayLiteralPointer).asRaw(), count * stride);
@@ -1458,7 +1458,7 @@ extend Array[T, A]: ExpressibleByArrayLiteral, _ExpressibleByArrayLiteral, Defau
         if elementCount > 0 {
             let layout = Layout.array[T](elementCount);
             var allocator = A();
-            let result = allocator.allocate(layout);
+            let result = allocator.allocateBuffer(layout);
             if let .Some(rawPtr) = result {
                 let newPtr = rawPtr.cast[T]();
                 var currentLen: Int64 = 0;
@@ -1551,7 +1551,7 @@ extend Array[T, A]: ExpressibleByArrayLiteral, _ExpressibleByArrayLiteral, Defau
         } else {
             let layout = Layout.array[T](count);
             var allocator = A();
-            let result = allocator.allocate(layout);
+            let result = allocator.allocateBuffer(layout);
             if let .Some(rawPtr) = result {
                 let newPtr = rawPtr.cast[T]();
                 for i in 0..<count {
@@ -1794,7 +1794,7 @@ extend Array[T, A] {
     /// var arr = [1, 5, 3, 2, 4];
     /// arr.sort(by: { (a, b) in a > b });  // [5, 4, 3, 2, 1] descending
     /// ```
-    public mutating func sort(by comparator: (T, T) -> Bool) {
+    public mutating func sort(by comparator: some (&T, &T) -> Bool) {
         self.asMutableSlice().sort(by: comparator)
     }
 
@@ -1808,7 +1808,7 @@ extend Array[T, A] {
     /// let arr = [3, 1, 2];
     /// let desc = arr.sorted(by: { (a, b) in a > b });  // [3, 2, 1]
     /// ```
-    public func sorted(by comparator: (T, T) -> Bool) -> Array[T, A] {
+    public func sorted(by comparator: some (&T, &T) -> Bool) -> Array[T, A] {
         var result = self.clone();
         result.sort(by: comparator);
         result

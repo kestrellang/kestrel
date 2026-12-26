@@ -177,6 +177,11 @@ impl OssaBodyCtx<'_, '_> {
         use kestrel_type_infer::result::ConversionKind;
         let from_ty = crate::ty::lower_resolved_ty(self.ctx, &conv.from);
         let to_ty = crate::ty::lower_resolved_ty(self.ctx, &conv.to);
+        if conv.kind == ConversionKind::View {
+            return self
+                .emit_erased_view(value, from_ty, to_ty)
+                .unwrap_or(value);
+        }
         let MirTy::Named {
             entity: boxed,
             type_args,
@@ -200,6 +205,7 @@ impl OssaBodyCtx<'_, '_> {
                 };
                 self.emit_unsize(made, boxed_ty, to_ty, boxed, &bounds, from_ty)
             },
+            ConversionKind::View => value,
             ConversionKind::Unsize => {
                 let payload = match self.ctx.module.ty_arena.get(from_ty) {
                     MirTy::Named { type_args, .. } => type_args.first().copied(),
@@ -241,7 +247,7 @@ impl OssaBodyCtx<'_, '_> {
     /// `init(consuming value: Target)`.
     fn emit_box_init(&mut self, boxed_ty: TyId, value: ValueId) -> Option<ValueId> {
         let protocol = self.ctx.query.query(kestrel_name_res::ResolveBuiltin {
-            builtin: kestrel_hir::Builtin::ExistentialBox,
+            builtin: kestrel_hir::Builtin::Box,
             root: self.ctx.root,
         })?;
         let init = self
@@ -448,7 +454,7 @@ impl OssaBodyCtx<'_, '_> {
             .ctx
             .query
             .query(kestrel_name_res::ResolveBuiltin {
-                builtin: kestrel_hir::Builtin::ConsumingIndirectionConsumePointee,
+                builtin: kestrel_hir::Builtin::ConsumingIndirectionConsumeValue,
                 root: self.ctx.root,
             })
             .filter(|&r| self.ctx.world.parent_of(r) == Some(protocol))
@@ -471,7 +477,7 @@ impl OssaBodyCtx<'_, '_> {
             closure_ty,
         );
         let borrow_body = self.emit_begin_borrow(body);
-        self.emit_call_returning(
+        self.emit_call_void(
             Callee::Witness {
                 protocol,
                 method: key,
@@ -488,7 +494,6 @@ impl OssaBodyCtx<'_, '_> {
                     convention: ParamConvention::Borrow,
                 },
             ],
-            unit,
         );
         self.emit_end_borrow(borrow_body);
         self.emit_destroy_value(body);
@@ -622,7 +627,7 @@ impl OssaBodyCtx<'_, '_> {
             root: self.ctx.root,
         });
         let requirement = self.ctx.query.query(kestrel_name_res::ResolveBuiltin {
-            builtin: kestrel_hir::Builtin::ConsumingIndirectionConsumePointee,
+            builtin: kestrel_hir::Builtin::ConsumingIndirectionConsumeValue,
             root: self.ctx.root,
         });
         let (Some(raw), Some(protocol), Some(requirement)) = (raw, protocol, requirement) else {

@@ -1,0 +1,10 @@
+[package]
+name = "images-webp"
+version = "0.1.0"
+description = "WebP decoding (lossy, lossless, alpha, animation) and lossless encoding for the images package"
+author = "jkpdino"
+license = "MIT"
+repository = "https://github.com/kestrellang/kestrel"
+
+[dependencies]
+images = { path = "../images" }

@@ -5,6 +5,7 @@ import swoop.response.(Response)
 import swoop.error.(SwoopError)
 import swoop.content.(JsonBody)
 import quill.value.(Value)
+import quill.object.(Object)
 
 func baseUrl() -> String { "http://localhost:8080" }
 
@@ -20,14 +21,14 @@ func client(token: String) -> Swoop {
 // --- Auth ---
 
 public func apiLogin(email: String, password: String) -> Result[Response, SwoopError] {
-    var obj = Dictionary[String, Value]();
+    var obj = Object();
     obj.insert("email", Value.Str(email));
     obj.insert("password", Value.Str(password));
     Swoop(baseUrl: baseUrl()).post("/auth/login", JsonBody(fromRaw: Value.Obj(obj)))
 }
 
 public func apiRegister(email: String, firstName: String, lastName: String, password: String) -> Result[Response, SwoopError] {
-    var obj = Dictionary[String, Value]();
+    var obj = Object();
     obj.insert("email", Value.Str(email));
     obj.insert("firstName", Value.Str(firstName));
     obj.insert("lastName", Value.Str(lastName));
@@ -46,7 +47,7 @@ public func apiGetNote(token: String, id: Int64) -> Result[Response, SwoopError]
 }
 
 public func apiCreateNote(token: String, title: String, body: String, folderId: Int64?) -> Result[Response, SwoopError] {
-    var obj = Dictionary[String, Value]();
+    var obj = Object();
     obj.insert("title", Value.Str(title));
     obj.insert("body", Value.Str(body));
     match folderId {
@@ -57,7 +58,7 @@ public func apiCreateNote(token: String, title: String, body: String, folderId: 
 }
 
 public func apiUpdateNote(token: String, id: Int64, title: String, body: String) -> Result[Response, SwoopError] {
-    var obj = Dictionary[String, Value]();
+    var obj = Object();
     obj.insert("title", Value.Str(title));
     obj.insert("body", Value.Str(body));
     client(token).post("/notes/\(id)", JsonBody(fromRaw: Value.Obj(obj)))
@@ -68,7 +69,7 @@ public func apiDeleteNote(token: String, id: Int64) -> Result[Response, SwoopErr
 }
 
 public func apiMoveNote(token: String, id: Int64, folderId: Int64?) -> Result[Response, SwoopError] {
-    var obj = Dictionary[String, Value]();
+    var obj = Object();
     match folderId {
         .Some(fid) => obj.insert("folderId", Value.Int(fid)),
         .None => obj.insert("folderId", Value.Null),
@@ -83,13 +84,13 @@ public func apiListFolders(token: String) -> Result[Response, SwoopError] {
 }
 
 public func apiCreateFolder(token: String, name: String) -> Result[Response, SwoopError] {
-    var obj = Dictionary[String, Value]();
+    var obj = Object();
     obj.insert("name", Value.Str(name));
     client(token).put("/folders", JsonBody(fromRaw: Value.Obj(obj)))
 }
 
 public func apiUpdateFolder(token: String, id: Int64, name: String) -> Result[Response, SwoopError] {
-    var obj = Dictionary[String, Value]();
+    var obj = Object();
     obj.insert("name", Value.Str(name));
     client(token).post("/folders/\(id)", JsonBody(fromRaw: Value.Obj(obj)))
 }

@@ -11,11 +11,11 @@ module Test
 
 import std.numeric.(Int64)
 
-func callEscaping(f: escaping () -> Int64) -> Int64 { f() }
+func callEscaping(f: any () -> Int64) -> Int64 { f() }
 
 func callMutatingTwice(mutating f: mutating () -> ()) { f(); f(); }
 
-func callConsuming(consuming f: consuming () -> Int64) -> Int64 { f() }
+func callConsuming(consuming f: any consuming () -> Int64) -> Int64 { f() }
 
 @main
 func main() -> lang.i64 {

@@ -115,7 +115,8 @@ fn retarget_param_extension(
     for constraint in &mut clause.0 {
         let subject = match constraint {
             WhereConstraint::Bound { subject, .. }
-            | WhereConstraint::NegativeBound { subject, .. } => subject,
+            | WhereConstraint::NegativeBound { subject, .. }
+            | WhereConstraint::CallableSignature { subject, .. } => subject,
             WhereConstraint::Equality { lhs, .. } => lhs,
         };
         rename_head(subject, &name, "Self");
@@ -206,11 +207,20 @@ fn introduce_pattern_candidates(
 }
 
 /// The target's type-argument positions: `Box[T]`'s args, the sugar
-/// spellings' elements, a ref's pointee, a tuple's elements.
+/// spellings' elements, a ref's pointee, a tuple's elements, a function
+/// type's parameters and result (`extend (A) -> R: Callable[(A,), R]`).
 fn target_args(target: &AstType) -> Vec<&AstType> {
     match target {
         AstType::Ref { inner, .. } => vec![inner.as_ref()],
         AstType::Tuple(elems, _) => elems.iter().collect(),
+        AstType::Function {
+            params,
+            return_type,
+            ..
+        } => params
+            .iter()
+            .chain(std::iter::once(return_type.as_ref()))
+            .collect(),
         AstType::Named { segments, .. } => match segments.last() {
             Some(last) => last.type_args.iter().collect(),
             None => Vec::new(),

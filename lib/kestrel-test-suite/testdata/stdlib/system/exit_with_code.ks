@@ -2,12 +2,12 @@
 // stdlib: true
 // expect-exit: 3
 
-// exit takes an ExitCode, and an integer literal is one.
+// Process.exit takes an ExitCode, and an integer literal is one.
 
 module Test
 
 func fail() -> ! {
-    std.system.exit(3)
+    std.system.Process.exit(3)
 }
 
 @main

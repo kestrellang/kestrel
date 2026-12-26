@@ -85,6 +85,22 @@ pub struct TypedBody {
     /// by inference; the move checker and MIR lowering both read it.
     pub direct_iterators: HashSet<HirExprId>,
 
+    /// Calls `f(x)` on a value whose type conforms to a calling protocol
+    /// (`Callable` / `MutatingCallable` / `ConsumingCallable`): the tagged
+    /// requirement to call. MIR lowering packs the arguments into the `Args`
+    /// tuple and calls it as a witness.
+    pub callable_calls: HashMap<HirExprId, Entity>,
+
+    /// Arguments of a `callable_calls` call that fill a `&T` /
+    /// `&mutating T` `Args` slot (a borrowed or `mutating` parameter): MIR
+    /// borrows the argument's place into the tuple, mutably when `true`.
+    pub callable_ref_args: HashMap<HirExprId, bool>,
+
+    /// Arguments of a `callable_calls` call that are already references
+    /// and fill a `&T` / `&mutating T` `Args` slot: MIR passes the borrow
+    /// into the tuple instead of decaying it to a copy.
+    pub callable_ref_passthrough: HashSet<HirExprId>,
+
     /// Subscript / computed-property reads that lend a MUTABLE place: a
     /// value returned as `&mutating T` (`func f(mutating xs: [T]) ->
     /// &mutating T { xs(0) }`). Inference types them `&mutating T`; MIR
@@ -170,6 +186,10 @@ pub enum ConversionKind {
     /// `B[rawany Q]` becomes `B[rawany P]` for a `P` that `Q` implies; the
     /// table pointer moves to the parent table.
     Upcast,
+    /// An erased closure (`any (A) -> R`) lent as a frame view `(A) -> R`:
+    /// a view closure whose one capture borrows the handle and calls
+    /// through it. Here `to` is the function type, not an existential.
+    View,
 }
 
 /// One accepted existential conversion, fully resolved.
@@ -225,6 +245,9 @@ impl Hash for TypedBody {
             kind_coercions,
             field_callee_types,
             direct_iterators,
+            callable_calls,
+            callable_ref_args,
+            callable_ref_passthrough,
             mutating_lends,
             optional_ref_decays,
             ref_return_calls,
@@ -246,6 +269,11 @@ impl Hash for TypedBody {
         hash_sorted(arg_indirection_peels, state);
         hash_sorted(kind_coercions, state);
         hash_sorted(field_callee_types, state);
+        hash_sorted(callable_calls, state);
+        hash_sorted(callable_ref_args, state);
+        let mut passthrough: Vec<_> = callable_ref_passthrough.iter().map(|e| e.raw()).collect();
+        passthrough.sort_unstable();
+        passthrough.hash(state);
         let mut direct: Vec<_> = direct_iterators.iter().map(|e| e.raw()).collect();
         direct.sort_unstable();
         direct.hash(state);
@@ -310,6 +338,16 @@ pub enum ResolvedTy {
         conventions: Vec<kestrel_ast::ParamConvention>,
         ret: Box<ResolvedTy>,
     },
+    /// A closure literal's own type (see `TyKind::Closure`). `sig` is a
+    /// `Function`; `args` are the owner's generic params as seen here (the
+    /// identity inside the owner, substituted through an opaque return).
+    Closure {
+        owner: Entity,
+        expr: kestrel_hir::body::HirExprId,
+        sig: Box<ResolvedTy>,
+        owned: bool,
+        args: Vec<(Entity, ResolvedTy)>,
+    },
     /// The raw existential `any P and Q` — a box's payload type. Bounds in
     /// canonical order with their type args; `bindings` pins associated types.
     RawExistential {
@@ -324,6 +362,8 @@ pub enum ResolvedTy {
     Opaque {
         origin: Entity,
         bounds: Vec<(Entity, Vec<ResolvedTy>)>,
+        /// Pinned associated types (`some (A) -> R` pins `Args` / `Result`).
+        bindings: Vec<(Entity, ResolvedTy)>,
         origin_args: Vec<ResolvedTy>,
         index: u32,
         not_copyable: bool,
@@ -392,6 +432,23 @@ fn resolve_to_concrete(ctx: &InferCtx<'_>, tv: TyVar) -> ResolvedTy {
 /// reduce/resolve it — those surface as Error so consumers don't see ambiguous types.
 fn kind_to_resolved(ctx: &InferCtx<'_>, kind: &TyKind) -> ResolvedTy {
     match kind {
+        TyKind::Closure {
+            owner,
+            expr,
+            sig,
+            owned,
+        } => ResolvedTy::Closure {
+            owner: *owner,
+            expr: *expr,
+            sig: Box::new(kind_to_resolved(ctx, sig)),
+            owned: *owned,
+            // Inside its owner the closure is generic over the owner's own
+            // params; an opaque return substitutes them for each caller.
+            args: crate::opaque::origin_type_params(ctx.query_ctx, *owner)
+                .into_iter()
+                .map(|entity| (entity, ResolvedTy::Param { entity }))
+                .collect(),
+        },
         TyKind::Struct { entity, args }
         | TyKind::Enum { entity, args }
         | TyKind::Protocol { entity, args } => ResolvedTy::Named {
@@ -437,12 +494,17 @@ fn kind_to_resolved(ctx: &InferCtx<'_>, kind: &TyKind) -> ResolvedTy {
         TyKind::Opaque {
             origin,
             bounds,
+            bindings,
             origin_args,
             index,
             not_copyable,
         } => ResolvedTy::Opaque {
             origin: *origin,
             not_copyable: *not_copyable,
+            bindings: bindings
+                .iter()
+                .map(|&(e, tv)| (e, resolve_to_concrete(ctx, tv)))
+                .collect(),
             bounds: bounds
                 .iter()
                 .map(|(e, args)| {
@@ -569,6 +631,9 @@ pub fn build_result(ctx: &InferCtx<'_>) -> TypedBody {
         arg_indirection_peels: resolve_peels(ctx, &ctx.arg_indirection_peels),
         kind_coercions: ctx.kind_coercions.clone(),
         direct_iterators: ctx.direct_iterators.clone(),
+        callable_calls: ctx.callable_calls.clone(),
+        callable_ref_args: ctx.callable_ref_args.clone(),
+        callable_ref_passthrough: ctx.callable_ref_passthrough.clone(),
         mutating_lends: ctx.mutating_lends.clone(),
         optional_ref_decays: ctx.optional_ref_decays.clone(),
         ref_return_calls: ctx
@@ -639,6 +704,22 @@ fn describe_tykind(ctx: &InferCtx<'_>, kind: &TyKind) -> String {
         return existential;
     }
     match kind {
+        // Named by what it is called as: `some (Int64) -> Int64`.
+        TyKind::Closure { sig, .. } => {
+            let TyKind::Function {
+                kind, params, ret, ..
+            } = sig.as_ref()
+            else {
+                return "some ?".into();
+            };
+            let p: Vec<_> = params.iter().map(|&tv| describe_tyvar(ctx, tv)).collect();
+            format!(
+                "{}({}) -> {}",
+                kind.some_prefix(),
+                p.join(", "),
+                describe_tyvar(ctx, *ret)
+            )
+        },
         TyKind::Struct { entity, args }
         | TyKind::Enum { entity, args }
         | TyKind::Protocol { entity, args }
@@ -756,7 +837,7 @@ fn describe_existential(ctx: &InferCtx<'_>, kind: &TyKind) -> Option<String> {
         return None;
     };
     let bounds = describe_existential_bounds(ctx, bounds, bindings);
-    if ctx.resolver.builtin(kestrel_hir::Builtin::DefaultBoxType) == Some(*entity) {
+    if ctx.resolver.builtin(kestrel_hir::Builtin::AnyBox) == Some(*entity) {
         return Some(format!("any {bounds}"));
     }
     let name = ctx
@@ -1061,9 +1142,15 @@ pub(crate) fn describe_error(ctx: &InferCtx<'_>, err: &InferError) -> String {
             "a reference cannot be a generic type argument".into()
         },
         InferError::UnsizedAssign { .. } => "a slice cannot be assigned as a whole".into(),
-        InferError::ConventionMismatch { .. } => {
-            "cannot pass a mutating closure where a non-mutating parameter is expected".into()
-        },
+        InferError::ConventionMismatch {
+            expected_mutating: false,
+            ..
+        } => "cannot pass a mutating closure where a non-mutating parameter is expected".into(),
+        InferError::ConventionMismatch {
+            expected_mutating: true,
+            ..
+        } => "cannot pass a function with a by-value parameter where a mutating parameter is expected"
+            .into(),
         InferError::KindMismatch {
             expected, actual, ..
         } => format!(
@@ -1294,6 +1381,9 @@ mod tests {
             kind_coercions: HashMap::default(),
             field_callee_types: HashMap::default(),
             direct_iterators: HashSet::default(),
+            callable_calls: HashMap::default(),
+            callable_ref_args: HashMap::default(),
+            callable_ref_passthrough: HashSet::default(),
             mutating_lends: HashSet::default(),
             optional_ref_decays: HashSet::default(),
             ref_return_calls: HashMap::default(),

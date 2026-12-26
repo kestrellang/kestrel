@@ -14,9 +14,9 @@ import std.numeric.(Int64)
 @align(32)
 struct Wide { var a: Int64; var b: Int64 }
 
-func runOnce(consuming f: consuming () -> Int64) -> Int64 { f() }
+func runOnce(consuming f: any consuming () -> Int64) -> Int64 { f() }
 
-func makeReader(w: Wide) -> escaping () -> Int64 {
+func makeReader(w: Wide) -> any () -> Int64 {
     { w.a + w.b }
 }
 
@@ -24,7 +24,7 @@ func makeReader(w: Wide) -> escaping () -> Int64 {
 func main() -> lang.i64 {
     let w = Wide(a: 40, b: 2);
     let tag = 7;
-    let once: consuming () -> Int64 = { tag + w.a + w.b };
+    let once: any consuming () -> Int64 = { tag + w.a + w.b };
     if runOnce(once) != 49 { return 1 }
 
     let read = makeReader(Wide(a: 30, b: 3));

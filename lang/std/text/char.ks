@@ -22,8 +22,8 @@ import std.text.unicode as unicode
 /// graphemes (`String.graphemes`) instead returns `Grapheme` clusters
 /// that may comprise multiple `Char`s. The character-literal syntax
 /// constructs values directly: `'a'`, `'\n'`, `'\u{1F600}'`. For the
-/// raw byte representation, see `utf8Length()` and the free
-/// `encodeUtf8` / `decodeUtf8` functions.
+/// raw byte representation, see `utf8Length()`, `encodeUtf8(into:at:)`, and
+/// `Char(fromUtf8:at:)`.
 ///
 /// # Examples
 ///
@@ -60,6 +60,22 @@ public struct Char: Equatable, Comparable, Matchable, ExpressibleByCharLiteral, 
         if value > UInt32(intLiteral: 0x10FFFF) { return null }
         if value >= UInt32(intLiteral: 0xD800) and value <= UInt32(intLiteral: 0xDFFF) { return null }
         self._value = value;
+    }
+
+    /// @name From UTF-8
+    /// Decodes one Unicode scalar at a byte offset. Returns `null` for an
+    /// out-of-range offset, a truncated sequence, or malformed UTF-8.
+    /// Advance by the returned character's `utf8Length()` to read the next scalar.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// Char(fromUtf8: "hé".bytes, at: 1);  // Some('é')
+    /// ```
+    public init(fromUtf8 bytes: &Slice[UInt8], at index: Int64 = 0)? {
+        let ptr = lang.cast_ptr[_, lang.i8](bytes.asUnsafeSlice().pointer.asRaw().raw);
+        guard let .Some(decoded) = decodeUtf8(ptr, bytes.count, at: index) else { return null }
+        self._value = decoded.char.value();
     }
 
     /// @name Unchecked
@@ -109,10 +125,15 @@ public struct Char: Equatable, Comparable, Matchable, ExpressibleByCharLiteral, 
     // CHARACTER CLASSIFICATION
     // ========================================================================
 
+    /// The Unicode property used to find grapheme boundaries.
+    public var graphemeBreakProperty: unicode.GraphemeBreakProperty {
+        unicode.graphemeBreakProperty(self)
+    }
+
     /// Returns true if the scalar is in the ASCII range (`< 0x80`).
     ///
     /// Cheap byte-range test; does not consult Unicode tables. For
-    /// "alphabetic by Unicode" use `unicode.toLowercase` round-tripping
+    /// "alphabetic by Unicode" use `lowercased()` round-tripping
     /// or the property tables directly.
     ///
     /// # Examples
@@ -123,6 +144,24 @@ public struct Char: Equatable, Comparable, Matchable, ExpressibleByCharLiteral, 
     /// ```
     public var isAscii: Bool {
         self < '\u{80}'
+    }
+
+    /// Number of terminal columns this codepoint occupies on its own:
+    /// 0, 1, or 2.
+    ///
+    /// Wide CJK characters and most emoji take 2; combining marks,
+    /// controls, and zero-width format characters take 0. To measure
+    /// text, use `Str.displayWidth`, which works per grapheme.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// 'a'.displayWidth;           // 1
+    /// '\u{65E5}'.displayWidth;    // 2  (日)
+    /// '\u{0301}'.displayWidth;    // 0  (combining acute accent)
+    /// ```
+    public var displayWidth: Int64 {
+        unicode.displayWidth(of: self)
     }
 
     /// Returns true for ASCII letters `A`–`Z` / `a`–`z`.
@@ -210,7 +249,7 @@ public struct Char: Equatable, Comparable, Matchable, ExpressibleByCharLiteral, 
 
     /// Returns true for ASCII uppercase letters `A`–`Z`.
     ///
-    /// **ASCII-only.** Use `unicode.toUppercase` round-tripping for
+    /// **ASCII-only.** Use `uppercased()` round-tripping for
     /// general Unicode case tests.
     ///
     /// # Examples
@@ -226,7 +265,7 @@ public struct Char: Equatable, Comparable, Matchable, ExpressibleByCharLiteral, 
 
     /// Returns true for ASCII lowercase letters `a`–`z`.
     ///
-    /// **ASCII-only.** Use `unicode.toLowercase` round-tripping for
+    /// **ASCII-only.** Use `lowercased()` round-tripping for
     /// general Unicode case tests.
     ///
     /// # Examples
@@ -274,6 +313,20 @@ public struct Char: Equatable, Comparable, Matchable, ExpressibleByCharLiteral, 
     /// ```
     public func lowercased() -> Char {
         unicode.toLowercase(self)
+    }
+
+    /// Returns the single-character Unicode case fold of this character.
+    /// Characters that require multiple scalars, such as ß, stay unchanged.
+    /// Use `caseFoldExpansion()` for those expansions.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// 'A'.caseFolded();  // 'a'
+    /// 'ς'.caseFolded();  // 'σ'
+    /// ```
+    public func caseFolded() -> Char {
+        unicode.caseFold(self)
     }
 
     /// Returns the titlecase form, using full Unicode case-mapping tables.
@@ -347,9 +400,44 @@ public struct Char: Equatable, Comparable, Matchable, ExpressibleByCharLiteral, 
         unicode.titlecaseExpansion(self)
     }
 
+    /// Returns true if case folding produces multiple Unicode scalars.
+    public func hasCaseFoldExpansion() -> Bool {
+        unicode.hasCaseFoldExpansion(self)
+    }
+
+    /// Returns the full case fold when it spans multiple Unicode scalars.
+    /// Otherwise returns an empty string. Use `caseFolded()` for a single scalar.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// 'ß'.caseFoldExpansion();  // "ss"
+    /// 'ﬃ'.caseFoldExpansion();  // "ffi"
+    /// 'a'.caseFoldExpansion();  // ""
+    /// ```
+    public func caseFoldExpansion() -> String {
+        unicode.caseFoldExpansion(self)
+    }
+
     // ========================================================================
     // UTF-8 ENCODING
     // ========================================================================
+
+    /// Writes this scalar at a byte offset and returns the number of bytes
+    /// written (1–4). Returns `null` without writing if the offset is negative
+    /// or the remaining space is too small.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// var bytes = Array[UInt8](repeating: 0, count: 4);
+    /// 'é'.encodeUtf8(into: bytes.asMutableSlice(), at: 1);  // Some(2)
+    /// ```
+    public func encodeUtf8(mutating into buffer: Slice[UInt8], at index: Int64 = 0) -> Int64? {
+        if index < 0 or index > buffer.count - self.utf8Length() { return .None }
+        let ptr = lang.cast_ptr[_, lang.i8](buffer.asUnsafeSlice().pointer.asRaw().raw);
+        .Some(encodeUtf8Unchecked(self, ptr, at: index))
+    }
 
     /// Returns how many UTF-8 bytes are required to encode this character (1–4).
     ///
@@ -636,6 +724,36 @@ public struct Grapheme: Equatable, Cloneable {
         }
     }
 
+    /// Number of terminal columns this cluster occupies: 0, 1, or 2.
+    ///
+    /// Takes the width of the first `Char`; the rest of the cluster
+    /// (combining marks, ZWJ-joined emoji) renders in the same cell.
+    /// A narrow base followed by U+FE0F (emoji presentation selector)
+    /// widens to 2, as terminals render it as an emoji.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// var chars = Array[Char]();
+    /// chars.append('e');
+    /// chars.append('\u{0301}');
+    /// Grapheme(chars: chars).displayWidth;  // 1  (é)
+    /// ```
+    public var displayWidth: Int64 {
+        let base = self._first.displayWidth;
+        if base != 1 {
+            return base
+        }
+        if let .Some(r) = self._rest {
+            for c in r {
+                if c == '\u{FE0F}' {
+                    return 2
+                }
+            }
+        }
+        base
+    }
+
     /// Returns the total UTF-8 byte length of all constituent `Char`s.
     ///
     /// Sum of each `Char.utf8Length()`. Use this to size a buffer
@@ -737,38 +855,12 @@ extend Grapheme: Formattable {
 // UTF-8 DECODING RESULT
 // ============================================================================
 
-/// The output of decoding one UTF-8 character from a byte buffer.
-///
-/// Carries both the decoded `Char` and the number of bytes consumed,
-/// so the caller can advance their cursor without re-running
-/// `utf8Length()`. Returned as `Some` from `decodeUtf8`; `None`
-/// indicates an invalid or truncated sequence.
-///
-/// # Examples
-///
-/// ```
-/// let r = Utf8DecodeResult(char: 'a', bytesConsumed: 1);
-/// r.char;           // 'a'
-/// r.bytesConsumed;  // 1
-/// ```
-///
-/// # Representation
-///
-/// A plain pair `(char: Char, bytesConsumed: Int64)`. Both fields are
-/// public to keep the type cheap to inspect.
-public struct Utf8DecodeResult {
-    /// The decoded character.
-    public var char: Char
+// Internal iterators advance without recomputing the scalar's encoded length.
+internal struct Utf8DecodeResult {
+    var char: Char
+    var bytesConsumed: Int64
 
-    /// How many bytes the encoded form occupied (1–4).
-    public var bytesConsumed: Int64
-
-    /// @name From Fields
-    /// Constructs a decode result from an already-decoded char and byte length.
-    ///
-    /// Mainly used by `decodeUtf8` itself; user code rarely needs to
-    /// build one directly.
-    public init(char char: Char, bytesConsumed bytesConsumed: Int64) {
+    init(char char: Char, bytesConsumed bytesConsumed: Int64) {
         self.char = char;
         self.bytesConsumed = bytesConsumed;
     }
@@ -811,31 +903,9 @@ func writeByteAt(ptr: lang.ptr[lang.i8], offset: Int64, byte: lang.i8) {
     unsafe lang.ptr_write(bytePtr, byte)
 }
 
-/// Decodes one UTF-8 character starting at `index` inside the buffer of `length` bytes pointed to by `ptr`.
-///
-/// Returns `Some(Utf8DecodeResult)` on success, where `bytesConsumed`
-/// is `1`–`4`. Returns `None` for any of the malformed-input cases:
-/// truncated multi-byte sequence, continuation byte where a leading
-/// byte was expected, or invalid leading byte (`0xF8`–`0xFF`).
-/// **Does not** validate against overlong encodings or surrogate-range
-/// scalars — feed only well-formed UTF-8 if those matter.
-///
-/// # Safety
-///
-/// `ptr` must be valid for `length` bytes. The function bounds-checks
-/// `index` and any continuation bytes against `length`.
-///
-/// # Examples
-///
-/// ```
-/// var result = String("hé");
-/// // Conceptually:
-/// // decodeUtf8(rawPtr, 3, at: 0)  // Some(char: 'h', bytesConsumed: 1)
-/// // decodeUtf8(rawPtr, 3, at: 1)  // Some(char: 'é', bytesConsumed: 2)
-/// // decodeUtf8(rawPtr, 3, at: 3)  // None (past the end)
-/// ```
-public func decodeUtf8(ptr: lang.ptr[lang.i8], length: Int64, at index: Int64) -> Utf8DecodeResult? {
-    if index >= length {
+/// Decodes a scalar from a pointer valid for `length` bytes.
+internal func decodeUtf8(ptr: lang.ptr[lang.i8], length: Int64, at index: Int64) -> Utf8DecodeResult? {
+    if index < 0 or index >= length {
         return .None
     }
 
@@ -845,8 +915,8 @@ public func decodeUtf8(ptr: lang.ptr[lang.i8], length: Int64, at index: Int64) -
         // Single byte (ASCII): 0xxxxxxx
         let c = Char(unchecked: UInt32(raw: firstU));
         return .Some(Utf8DecodeResult(char: c, bytesConsumed: 1))
-    } else if lang.i32_unsigned_lt(firstU, 0xC0) {
-        // Continuation byte as start - invalid
+    } else if lang.i32_unsigned_lt(firstU, 0xC2) {
+        // Continuation bytes and overlong two-byte prefixes.
         return .None
     } else if lang.i32_unsigned_lt(firstU, 0xE0) {
         // Two bytes: 110xxxxx 10xxxxxx
@@ -876,9 +946,11 @@ public func decodeUtf8(ptr: lang.ptr[lang.i8], length: Int64, at index: Int64) -
             ),
             lang.i32_and(third, 0x3F)
         );
-        let c = Char(unchecked: UInt32(raw: v));
+        let scalar = UInt32(raw: v);
+        if scalar < 0x800 or (scalar >= 0xD800 and scalar <= 0xDFFF) { return .None }
+        let c = Char(unchecked: scalar);
         return .Some(Utf8DecodeResult(char: c, bytesConsumed: 3))
-    } else if lang.i32_unsigned_lt(firstU, 0xF8) {
+    } else if lang.i32_unsigned_lt(firstU, 0xF5) {
         // Four bytes: 11110xxx 10xxxxxx 10xxxxxx 10xxxxxx
         let idx1 = index + 1;
         let idx2 = index + 2;
@@ -900,7 +972,9 @@ public func decodeUtf8(ptr: lang.ptr[lang.i8], length: Int64, at index: Int64) -
             ),
             lang.i32_and(fourth, 0x3F)
         );
-        let c = Char(unchecked: UInt32(raw: v));
+        let scalar = UInt32(raw: v);
+        if scalar < 0x10000 or scalar > 0x10FFFF { return .None }
+        let c = Char(unchecked: scalar);
         return .Some(Utf8DecodeResult(char: c, bytesConsumed: 4))
     } else {
         // Invalid start byte
@@ -908,26 +982,8 @@ public func decodeUtf8(ptr: lang.ptr[lang.i8], length: Int64, at index: Int64) -
     }
 }
 
-/// Encodes `c` as UTF-8 starting at `ptr + index`, returning the number of bytes written (1–4).
-///
-/// Companion of `decodeUtf8`. `c.utf8Length()` predicts the same byte
-/// count without writing — call it first to ensure the buffer has
-/// room.
-///
-/// # Safety
-///
-/// `ptr + index` through `ptr + index + utf8Length() - 1` must lie
-/// within an allocated, writable region. No bounds checking happens
-/// here.
-///
-/// # Examples
-///
-/// ```
-/// // Conceptually, given a buffer `buf` of length 4:
-/// // encodeUtf8('a',         buf, at: 0);  // 1
-/// // encodeUtf8('\u{1F600}', buf, at: 0);  // 4
-/// ```
-public func encodeUtf8(c: Char, ptr: lang.ptr[lang.i8], at index: Int64) -> Int64 {
+/// Caller provides writable space for `c.utf8Length()` bytes at `index`.
+internal func encodeUtf8Unchecked(c: Char, ptr: lang.ptr[lang.i8], at index: Int64) -> Int64 {
     let v: lang.i32 = c.value().raw;
 
     if lang.i32_unsigned_lt(v, 0x80) {

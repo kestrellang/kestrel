@@ -1,0 +1,10 @@
+[package]
+name = "quill-form"
+version = "0.1.0"
+description = "application/x-www-form-urlencoded support for quill"
+author = "jkpdino"
+license = "MIT"
+repository = "https://github.com/kestrellang/kestrel"
+
+[dependencies]
+quill = { path = "../quill" }

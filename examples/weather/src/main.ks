@@ -34,7 +34,7 @@ struct Ctx: Cloneable {
 
 /// The query parameter `key` of a decoded query string, or `.None`.
 func queryParam(value: Value, key: String) -> String? {
-    guard let some .Str(raw) = value.value(for: key) else { return .None }
+    guard let some raw = value.value(for: key)?.asString() else { return .None }
     .Some(raw)
 }
 

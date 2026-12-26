@@ -15,7 +15,7 @@ import std.numeric.(Int64)
 func main() -> lang.i64 {
     // escaping: owning capture — snapshots `base` at creation time.
     var base = 10;
-    let snapshot: escaping () -> Int64 = { base };
+    let snapshot: any () -> Int64 = { base };
     base = 20;
     if snapshot() != 10 { return 1 }
 
@@ -29,7 +29,7 @@ func main() -> lang.i64 {
 
     // consuming: owns its captures; the single call consumes the closure.
     let seed = 7;
-    let once: consuming () -> Int64 = { seed };
+    let once: any consuming () -> Int64 = { seed };
     if once() != 7 { return 3 }
 
     0
