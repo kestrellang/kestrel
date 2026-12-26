@@ -22,7 +22,7 @@ use kestrel_hir::res::LocalId as HirLocalId;
 use kestrel_mir::block::BlockParam;
 use kestrel_mir::body::OssaBody;
 use kestrel_mir::callee::Callee;
-use kestrel_mir::inst::{CallArg, InstKind, Instruction};
+use kestrel_mir::inst::{CallArg, DestroyWhy, InstKind, Instruction};
 use kestrel_mir::terminator::{SwitchArm, Terminator, TerminatorKind};
 use kestrel_mir::value::{Ownership, RootProvenance, ValueDef};
 use kestrel_mir::{
@@ -32,6 +32,7 @@ use kestrel_mir::{
 use kestrel_reporting::{Diagnostic, Label};
 use kestrel_span::Span;
 use kestrel_type_infer::captures::{ClosureCaptureMap, PlaceKey};
+use kestrel_type_infer::init_flow::{AssignKind, InitFlowMap};
 use kestrel_type_infer::result::TypedBody;
 
 use crate::context::LowerCtx;
@@ -236,12 +237,6 @@ pub(crate) struct ScopeSnapshot {
     pub scopes: Vec<Vec<ScopeEntry>>,
     pub local_map: HashMap<HirLocalId, LocalBinding>,
     pub tracker: LiveTracker,
-    /// Init-body `self`-field definite-init states (see `field_inits`). Saved/
-    /// restored with the scope so each branch arm re-derives from the pre-branch
-    /// state; the merge then joins the arms via `fold_field_inits`. Without this
-    /// a then-arm's `DefInit` would leak into the else-arm and turn its first
-    /// `store_init` into a `store_assign` over uninitialized memory (#154).
-    pub field_inits: Vec<(FieldIdx, VarInit)>,
 }
 
 /// Tracks a fixed set of @owned values across control flow merges.
@@ -338,6 +333,16 @@ impl LiveTracker {
     }
 }
 
+/// A droppable part of an initializer's `self`: a stored field, or the whole
+/// value when `self` has none to track one by one (an enum, a protocol
+/// extension's `Self`).
+#[derive(Clone, Copy)]
+pub(crate) struct InitSelfSlot {
+    field: Option<FieldIdx>,
+    ty: TyId,
+    flag: ValueId,
+}
+
 /// Exit state of one branch/arm that reaches a merge. `slots[i]` is the
 /// `(current value, alive)` of the i-th pre-branch live value at the exit —
 /// `alive == false` means the value was moved/consumed on this edge. Shared by
@@ -349,9 +354,6 @@ pub(crate) struct ArmExit {
     /// Static init-state of each in-scope `var` (by HIR local) at this arm's exit,
     /// for drop-flag reconciliation at the merge.
     pub var_inits: Vec<(HirLocalId, VarState)>,
-    /// Static init-state of each tracked `self` field (init bodies only) at this
-    /// arm's exit, joined by `fold_field_inits` at the merge (#154).
-    pub field_inits: Vec<(FieldIdx, VarInit)>,
 }
 
 pub(crate) struct OssaBodyCtx<'a, 'w> {
@@ -380,6 +382,10 @@ pub(crate) struct OssaBodyCtx<'a, 'w> {
     /// `HirExprId`. Computed once (post-inference) and consumed by
     /// `lower_closure_expr`. Arc-shared with the query memo cache.
     pub(crate) captures: Arc<ClosureCaptureMap>,
+    /// Which assignments fill an empty place and which overwrite it
+    /// (`kestrel_type_infer::init_flow`). A local that is not a first fill
+    /// goes by its [`VarInit`] instead: a move empties one again.
+    pub(crate) init_flow: Arc<InitFlowMap>,
     /// Which field paths of which locals this body moves out on their own
     /// (`plan_partial_moves`), computed once at `lower_body` entry.
     pub(crate) partial: Arc<partial_move::PartialMovePlan>,
@@ -403,22 +409,11 @@ pub(crate) struct OssaBodyCtx<'a, 'w> {
     /// While lowering a match that moves only its bound parts: the
     /// scrutinee's root local and each moving binding's full field path.
     pub(crate) active_match_moves: Option<(HirLocalId, Vec<(HirLocalId, Vec<FieldIdx>)>)>,
-    /// Per-droppable-`self`-field drop-flag tracking in an init body: one entry
-    /// per droppable stored field, as `(field index, substituted field type,
-    /// drop-flag pointer)`. Populated for EVERY init with droppable fields (see
-    /// `setup_init_field_flags`). The flag is set `true` when `self.f = v` runs;
-    /// it is consulted both to flag-guard-drop the field at a failable-init
-    /// failure `return` AND to drop the old value on a `MaybeUninit`
-    /// reassignment. Empty in non-init bodies.
-    pub(crate) init_field_flags: Vec<(FieldIdx, TyId, ValueId)>,
-    /// Compile-time definite-initialization state of each droppable `self` field
-    /// in an init body (the `VarInit` lattice, mirroring `var` slots): `DefUninit`
-    /// until first assigned, `DefInit` after a definite assignment, `MaybeUninit`
-    /// where reaching edges disagree (joined by `fold_field_inits` at merges).
-    /// Drives the `self.f = v` store: `DefUninit` → `store_init`; `DefInit` →
-    /// `store_assign` (drops the old value, #154); `MaybeUninit` → flag-guarded
-    /// drop + `store_init`. Empty outside init bodies / for non-droppable fields.
-    pub(crate) field_inits: Vec<(FieldIdx, VarInit)>,
+    /// One drop flag per droppable part of `self` in an init body, `true`
+    /// while the part holds a value. A flag settles what the body's paths
+    /// disagree on: the old value under an assignment that `init_flow` says
+    /// depends on the path, and what a failure `return` leaves to drop.
+    pub(crate) init_self_slots: Vec<InitSelfSlot>,
     /// Maps an original ValueId to its current SSA representative after a
     /// block-boundary rebind. A call-argument value materialized *before* a
     /// control-flow sibling arg (`if`/`try`/`match`) is threaded through the
@@ -577,6 +572,7 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
             hir: HirRef::Borrowed(hir),
             typed: typed.map(TypedRef::Borrowed),
             captures,
+            init_flow: Arc::default(),
             partial: Arc::default(),
             place_capture_map: HashMap::new(),
             view_captured_locals: HashSet::new(),
@@ -599,8 +595,7 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
             current_span: None,
             local_use_counts: HashMap::new(),
             local_read_counts: HashMap::new(),
-            init_field_flags: Vec::new(),
-            field_inits: Vec::new(),
+            init_self_slots: Vec::new(),
             value_forwarding: HashMap::new(),
             ret_borrow: false,
             return_tail: false,
@@ -815,7 +810,7 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
         // Failable-init partial drop: allocate drop flags for `self`'s droppable
         // stored fields in the entry block (so they dominate every failure
         // `return`). Must run after the param loop established `self_addr`.
-        self.setup_init_field_flags();
+        self.setup_init_self_slots();
         self.init_field_defaults();
 
         // Consuming params stay as SSA @owned values — no var_local
@@ -1555,72 +1550,43 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
 
     // ----------------------------------------------------------------
     // Failable-init partial drop (drop already-initialized self fields
-    // on a `return null` / `throw` exit). See `init_field_flags`.
+    // on a `return null` / `throw` exit). See `init_self_slots`.
     // ----------------------------------------------------------------
 
-    /// In an init body, allocate a `false`-initialized drop flag in the entry
-    /// block for each droppable stored field of `self`, record
-    /// `(field_idx, substituted field type, flag)` in `init_field_flags`, and
-    /// seed its `field_inits` state to `DefUninit`. The flag serves two roles:
-    /// flag-guarded partial-drop at a failable-init failure `return`, and
-    /// dropping the old value on a `MaybeUninit` reassignment (#154). No-op for
-    /// every non-init body (no `init_self_addr`), so both vecs stay empty.
-    fn setup_init_field_flags(&mut self) {
+    /// In an init body, give each droppable part of `self` a drop flag in the
+    /// entry block, so it dominates every later use. No-op elsewhere.
+    fn setup_init_self_slots(&mut self) {
         let Some(self_addr) = self.body_context.init_self_addr() else {
             return;
         };
         let self_ty = self.body.value(self_addr).ty;
-        let (entity, type_args) = match self.ctx.module.ty_arena.get(self_ty) {
-            MirTy::Named { entity, type_args } => (*entity, type_args.clone()),
-            _ => return,
+        let is_struct = matches!(self.ctx.module.ty_arena.get(self_ty), MirTy::Named { entity, .. }
+            if self.ctx.module.structs.contains_key(entity));
+        let field_tys = if is_struct {
+            self.struct_field_tys(self_ty)
+        } else {
+            Vec::new()
         };
-        // Snapshot (field_idx, raw field type) + generic params, then release the
-        // module borrow before mutating the arena (substitute) / allocating flags.
-        let (raw_fields, type_params): (Vec<(FieldIdx, TyId)>, Vec<Entity>) = {
-            let Some(def) = self.ctx.module.structs.get(&entity) else {
-                return;
-            };
-            let fields = (0..def.fields.len())
-                .map(FieldIdx::new)
-                .filter_map(|idx| self.ctx.resolve_field_ty(entity, idx).map(|ft| (idx, ft)))
-                .collect();
-            let params = def.type_params.iter().map(|tp| tp.entity).collect();
-            (fields, params)
+        let parts: Vec<(Option<FieldIdx>, TyId)> = if field_tys.is_empty() {
+            vec![(None, self_ty)]
+        } else {
+            let fields = field_tys.into_iter().enumerate();
+            fields.map(|(i, ty)| (Some(FieldIdx::new(i)), ty)).collect()
         };
-        for (field_idx, raw_ft) in raw_fields {
-            // Substitute generic params (identity for non-generic self), exactly
-            // as `emit_field_addr` does, so the recorded type matches the
-            // `field_addr`'s pointee at the failure-return site.
-            let field_ty = if type_args.is_empty() {
-                raw_ft
-            } else {
-                let mut subst = kestrel_mir::SubstMap::new();
-                for (&tp, &ta) in type_params.iter().zip(type_args.iter()) {
-                    subst.type_params.insert(tp, ta);
-                }
-                kestrel_mir::substitute(&mut self.ctx.module.ty_arena, raw_ft, &subst)
-            };
-            // `needs_drop` reads `type_info.drop`, which `lower_items` now
-            // finalizes with `fix_drop_behaviors` BEFORE any body is lowered —
-            // so it already answers `true` for a struct droppable only through
-            // a field (audit G1; before that ordering fix this arm was blind to
-            // exactly that case and leaked). The `is_non_copyable` disjunct is
-            // kept as defense in depth, not as coverage for the ordering: a
-            // `Cloneable` or default-`Copyable` wrapper is droppable yet
-            // reports copyable, so it never covered the bug. A trivial
-            // `destroy_addr` (e.g. an Int64 field) would no-op in expand anyway,
-            // but skipping them avoids a useless flag + guard diamond.
-            let droppable = kestrel_mir::ty_query::needs_drop(
-                &self.ctx.module.ty_arena,
-                &self.ctx.module,
-                field_ty,
-            ) || self.is_non_copyable(field_ty);
-            if droppable {
+        for (field, ty) in parts {
+            if self.may_need_drop(ty) {
                 let flag = self.alloc_drop_flag(false);
-                self.init_field_flags.push((field_idx, field_ty, flag));
-                self.field_inits.push((field_idx, VarInit::DefUninit));
+                self.init_self_slots.push(InitSelfSlot { field, ty, flag });
             }
         }
+    }
+
+    /// Might a slot of type `ty` have to drop its value? `lower_items` runs
+    /// `fix_drop_behaviors` before any body lowers, so this sees a struct
+    /// droppable only through a field.
+    pub(crate) fn may_need_drop(&self, ty: TyId) -> bool {
+        kestrel_mir::ty_query::needs_drop(&self.ctx.module.ty_arena, &self.ctx.module, ty)
+            || self.is_non_copyable(ty)
     }
 
     /// Before an initializer's body runs, store what every init owes `self`
@@ -1638,7 +1604,7 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
         stores.extend(self.field_default_values(self_ty));
         for (idx, value) in stores {
             let field_addr = self.emit_field_addr(self_addr, self_ty, idx);
-            self.store_init_self_field(idx, field_addr, value);
+            self.store_init_self_field(AssignKind::Fill, idx, field_addr, value);
         }
     }
 
@@ -1735,125 +1701,127 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
         out
     }
 
-    /// Compile-time init state of a droppable `self` field in an init body, or
-    /// `None` for a non-droppable / untracked field (→ plain `store_init`).
-    pub fn field_init(&self, field: FieldIdx) -> Option<VarInit> {
-        self.field_inits
+    /// `self.field = rhs` in an init body, where `kind` says whether the field
+    /// already holds a value to drop.
+    fn store_init_self_field(
+        &mut self,
+        kind: AssignKind,
+        field: FieldIdx,
+        field_addr: ValueId,
+        rhs: ValueId,
+    ) {
+        let slot = self
+            .init_self_slots
             .iter()
-            .find(|(idx, _)| *idx == field)
-            .map(|(_, state)| *state)
-    }
-
-    /// Set the compile-time init state of a tracked `self` field (no-op if the
-    /// field isn't tracked).
-    pub fn set_field_init(&mut self, field: FieldIdx, new_state: VarInit) {
-        if let Some((_, state)) = self.field_inits.iter_mut().find(|(idx, _)| *idx == field) {
-            *state = new_state;
-        }
-    }
-
-    /// Snapshot the current `field_inits` (for save/restore around loops).
-    pub fn snapshot_field_inits(&self) -> Vec<(FieldIdx, VarInit)> {
-        self.field_inits.clone()
-    }
-
-    /// Store `rhs` into a `self` field inside an init body, dropping the old
-    /// value when the field is already initialized (definite-initialization
-    /// driven, mirroring `var`-slot assignment — #154):
-    /// - untracked / non-droppable → plain `store_init`;
-    /// - `DefUninit` → `store_init` (first assignment, nothing to drop);
-    /// - `DefInit` → `store_assign` (straight-line reassignment drops the old
-    ///   value via expand — no runtime flag needed);
-    /// - `MaybeUninit` → flag-guarded drop + `store_init` (reaching edges
-    ///   disagree, or inside a loop where the store re-executes).
-    ///
-    /// Afterwards the field is `DefInit` and its drop flag is set.
-    fn store_init_self_field(&mut self, field_idx: FieldIdx, field_addr: ValueId, rhs: ValueId) {
-        let Some(state) = self.field_init(field_idx) else {
-            // Non-droppable / untracked field: no prior value to drop.
-            self.emit_store_init(field_addr, rhs);
-            return;
-        };
-        // Inside a loop, a `DefUninit` field's store re-executes on later
-        // iterations where the field IS initialized — promote to the
-        // flag-guarded path so the prior iteration's value is dropped, sound
-        // regardless of trip count. `DefInit`/`MaybeUninit` already drop.
-        let effective = if state == VarInit::DefUninit && !self.loop_stack.is_empty() {
-            VarInit::MaybeUninit
-        } else {
-            state
-        };
-        match effective {
-            VarInit::DefUninit => self.emit_store_init(field_addr, rhs),
-            VarInit::DefInit => self.emit_store_assign(field_addr, rhs),
-            VarInit::MaybeUninit => {
-                let (field_ty, flag) = self
-                    .init_field_flags
-                    .iter()
-                    .find(|(idx, _, _)| *idx == field_idx)
-                    .map(|(_, ty, f)| (*ty, *f))
-                    .expect("tracked field has a drop flag");
-                // Guard threads `rhs` + `field_addr` through the diamond.
-                let remapped =
-                    self.emit_guarded_destroy(flag, field_addr, field_ty, &[rhs, field_addr]);
-                self.emit_store_init(remapped[1], remapped[0]);
+            .find(|s| s.field == Some(field))
+            .copied();
+        match (kind, slot) {
+            (AssignKind::Overwrite, _) => self.emit_store_assign(field_addr, rhs),
+            (AssignKind::Depends, Some(slot)) => {
+                // Both held values are renamed by the guard's merge.
+                let held =
+                    self.emit_guarded_destroy(slot.flag, field_addr, slot.ty, &[rhs, field_addr]);
+                self.emit_store_init(held[1], held[0]);
             },
+            // Empty, or nothing to drop.
+            _ => self.emit_store_init(field_addr, rhs),
         }
-        self.set_field_init(field_idx, VarInit::DefInit);
-        if let Some(flag) = self.init_field_flag(field_idx) {
-            self.store_drop_flag(flag, true);
+        if let Some(slot) = slot {
+            self.store_drop_flag(slot.flag, true);
         }
     }
 
-    /// True if `local` is the receiver of the current init body and `self` is
-    /// still FULLY uninitialized — no tracked droppable field has been stored.
-    /// A whole-self store (`self = expr`) at this point is the first
-    /// initialization of `self` and must lower to `StoreInit`: a `StoreAssign`
-    /// would drop the uninitialized `self` (garbage field pointers → heap
-    /// corruption → SIGBUS on the next read). Init `self` is bound as a
-    /// `LocalBinding::Var` but deliberately not enrolled in `var_init` tracking
-    /// (its fields are tracked individually), so the whole-self store path would
-    /// otherwise fall to the `StoreAssign` arm.
-    pub fn is_uninit_whole_self(&self, local: HirLocalId) -> bool {
+    /// `self.field = value` in an init body, where the field is an empty
+    /// reference slot: store the address of the place `value` lends.
+    fn fill_init_ref_field(
+        &mut self,
+        field_addr: ValueId,
+        ref_ty: TyId,
+        value: HirExprId,
+    ) -> ValueId {
+        let view = self.lower_slot_value(value, Some(ref_ty));
+        let address = self.emit_place_addr_of(view);
+        // The pointer outlives this frame inside `self`, so the escape check
+        // needs to know what it points at.
+        self.stamp_root(address, self.body.value(view).root);
+        let ptr_ty = self.body.value(address).ty;
+        let slot_ptr = self.ctx.module.ty_arena.pointer(ptr_ty);
+        let slot = self.emit_op1(Op::PtrCast(ptr_ty), field_addr, slot_ptr);
+        self.stamp_root(slot, self.body.value(field_addr).root);
+        self.emit_store_init(slot, address);
+        self.end_ref_if_single_use(view);
+        self.emit_literal(Immediate::unit())
+    }
+
+    /// Is `local` the `self` of the init body being lowered?
+    pub(crate) fn is_init_self(&self, local: HirLocalId) -> bool {
+        self.body_context.init_self_addr().is_some_and(|self_addr| {
+            self.local_map.get(&local).map(|b| b.value()) == Some(self_addr)
+        })
+    }
+
+    /// Drop what `assign`, an assignment of an init body's whole `self`, is
+    /// about to replace, leaving `self` empty. `held` values are threaded
+    /// through the guards and returned under their new names.
+    pub(crate) fn empty_init_self(&mut self, assign: HirExprId, held: &[ValueId]) -> Vec<ValueId> {
+        let mut held = held.to_vec();
         let Some(self_addr) = self.body_context.init_self_addr() else {
-            return false;
+            return held;
         };
-        if self.local_map.get(&local).map(|b| b.value()) != Some(self_addr) {
-            return false;
+        let self_ty = self.body.value(self_addr).ty;
+        let flow = Arc::clone(&self.init_flow);
+        let kind = flow.kind(assign);
+        if kind == AssignKind::Fill {
+            return held;
         }
-        self.field_inits
-            .iter()
-            .all(|(_, s)| *s == VarInit::DefUninit)
-    }
-
-    /// Mark every tracked `self` field initialized after a whole-self store
-    /// (`self = expr` initializes them all at once): set `field_inits` to
-    /// `DefInit` and raise each drop flag, so a later field reassignment drops
-    /// the old value and a failable-init failure return drops the now-live
-    /// fields. Mirrors the per-field bookkeeping in `store_init_self_field`.
-    pub fn mark_whole_self_init(&mut self) {
-        let fields: Vec<FieldIdx> = self.field_inits.iter().map(|(idx, _)| *idx).collect();
-        for idx in fields {
-            self.set_field_init(idx, VarInit::DefInit);
-            if let Some(flag) = self.init_field_flag(idx) {
-                self.store_drop_flag(flag, true);
+        if kind == AssignKind::Overwrite {
+            let addr = self.whole_slot_addr(self_addr);
+            self.emit_destroy_addr(addr, self_ty);
+        }
+        if kind == AssignKind::Depends {
+            let fields: Vec<(FieldIdx, AssignKind)> = flow
+                .self_fields(assign)
+                .iter()
+                .filter_map(|&(field, kind)| Some((self.ctx.field_idx_of(field)?, kind)))
+                .collect();
+            for slot in self.init_self_slots.clone().into_iter().rev() {
+                let kind = fields
+                    .iter()
+                    .find(|(idx, _)| Some(*idx) == slot.field)
+                    .map_or(kind, |(_, kind)| *kind);
+                if kind != AssignKind::Fill {
+                    held = self.drop_init_self_slot(slot, &held);
+                }
             }
         }
+        self.mark_init_self(false);
+        held
     }
 
-    /// The drop flag for a stored `self` field, if this is a failable init and
-    /// the field is droppable. Used by field-assign to mark the field live.
-    pub fn init_field_flag(&self, field: FieldIdx) -> Option<ValueId> {
-        self.init_field_flags
-            .iter()
-            .find(|(idx, _, _)| *idx == field)
-            .map(|(_, _, flag)| *flag)
+    /// Record in every drop flag whether the whole `self` holds a value.
+    pub(crate) fn mark_init_self(&mut self, filled: bool) {
+        for slot in self.init_self_slots.clone() {
+            self.store_drop_flag(slot.flag, filled);
+        }
+    }
+
+    /// Drop one part of an init body's `self` if it holds a value.
+    fn drop_init_self_slot(&mut self, slot: InitSelfSlot, held: &[ValueId]) -> Vec<ValueId> {
+        let self_addr = self
+            .body_context
+            .init_self_addr()
+            .expect("only init bodies have self slots");
+        let addr = match slot.field {
+            Some(field) => self.emit_field_addr(self_addr, self.body.value(self_addr).ty, field),
+            None => self.whole_slot_addr(self_addr),
+        };
+        self.emit_guarded_destroy(slot.flag, addr, slot.ty, held)
     }
 
     /// Is the current body a failable/throwing init (one that can fail partway
     /// and abandon a partially-initialized `self`)? Only such inits run the
     /// failure-return partial-drop. Distinguishes them from plain inits now that
-    /// `init_field_flags` is populated for ALL inits (reassignment tracking) —
+    /// `init_self_slots` is populated for ALL inits (reassignment tracking) —
     /// without this gate a plain init's `return ()` would be misclassified as a
     /// failure and wrongly drop its initialized fields (double-free).
     pub fn is_failable_init(&self) -> bool {
@@ -1891,14 +1859,8 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
     /// initialized `self` field (reverse declaration order). Threads `ret_val`
     /// through the guard diamonds; returns its continuation-block value.
     pub fn emit_init_partial_drops(&mut self, mut ret_val: ValueId) -> ValueId {
-        let Some(self_addr) = self.body_context.init_self_addr() else {
-            return ret_val;
-        };
-        let self_ty = self.body.value(self_addr).ty;
-        for (field_idx, field_ty, flag) in self.init_field_flags.clone().into_iter().rev() {
-            let field_addr = self.emit_field_addr(self_addr, self_ty, field_idx);
-            let remapped = self.emit_guarded_destroy(flag, field_addr, field_ty, &[ret_val]);
-            ret_val = remapped[0];
+        for slot in self.init_self_slots.clone().into_iter().rev() {
+            ret_val = self.drop_init_self_slot(slot, &[ret_val])[0];
         }
         ret_val
     }
@@ -1907,7 +1869,7 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
         self.push_inst(InstKind::DestroyAddr {
             address,
             ty,
-            user_deinit: false,
+            why: DestroyWhy::Cleanup,
         });
     }
 
@@ -1938,7 +1900,11 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
 
         // then arm: run the deinit on the slot, then forward the live set.
         self.switch_to(then_block);
-        self.emit_destroy_addr(slot, ty);
+        self.push_inst(InstKind::DestroyAddr {
+            address: slot,
+            ty,
+            why: DestroyWhy::Guarded,
+        });
         self.emit_jump(merge_block, then_params.clone());
 
         // else arm: forward unchanged.
@@ -2217,7 +2183,7 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
                         self.push_inst(InstKind::DestroyAddr {
                             address: *addr,
                             ty: *ty,
-                            user_deinit: false,
+                            why: DestroyWhy::Cleanup,
                         });
                     },
                     _ => {},
@@ -2292,7 +2258,7 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
                     self.push_inst(InstKind::DestroyAddr {
                         address: *addr,
                         ty: *ty,
-                        user_deinit: false,
+                        why: DestroyWhy::Cleanup,
                     });
                 },
                 _ => {},
@@ -2342,7 +2308,6 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
             scopes: self.scope_stack.iter().map(|s| s.entries.clone()).collect(),
             local_map: self.local_map.clone(),
             tracker: self.tracker.clone(),
-            field_inits: self.field_inits.clone(),
         }
     }
 
@@ -2366,7 +2331,6 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
         }
         self.local_map = snapshot.local_map.clone();
         self.tracker = snapshot.tracker.clone();
-        self.field_inits = snapshot.field_inits.clone();
     }
 
     /// Replace scope-tracked values when entering a new block.
@@ -2540,7 +2504,6 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
             result,
             slots: self.tracker.slot_states(),
             var_inits: self.scope_var_inits(),
-            field_inits: self.field_inits.clone(),
         })
     }
 
@@ -3528,7 +3491,7 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
     /// taken now — for COW storage a refcount bump, so the write that follows
     /// copies instead. Types whose copy is unknowable before mono (a bare
     /// type parameter) or impossible (`not Copyable`) keep the alias.
-    fn snapshot_overlapping_borrows(&mut self, args: &mut [CallArg]) {
+    pub(crate) fn snapshot_overlapping_borrows(&mut self, args: &mut [CallArg]) {
         let mut_roots: Vec<ValueId> = args
             .iter()
             .filter(|a| a.convention == ParamConvention::MutBorrow)
@@ -3586,6 +3549,44 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
             return None;
         }
         Some(self.addr_anchors.get(&cur).copied().unwrap_or(cur))
+    }
+
+    /// The root of an owned call result of type `ty` that CARRIES refs (a
+    /// ref-bearing aggregate, e.g. `-> Optional[&T]`): the join of the
+    /// borrowable args — the callee can only have rooted its refs at its
+    /// params (mirror of the ret_borrow source rule). No candidate args ⇒ the
+    /// callee used statics/pointers — inherit the unverified pointer
+    /// contract. `None` when `ty` carries no refs.
+    pub(crate) fn carried_root(&mut self, args: &[CallArg], ty: TyId) -> Option<RootProvenance> {
+        if !self.ctx.module.escape_carry(ty).any() {
+            return None;
+        }
+        let convs = self.current_param_convs();
+        let mut joined: Option<RootProvenance> = None;
+        let arg_tys: Vec<TyId> = args.iter().map(|a| self.body.value(a.value).ty).collect();
+        let sources = kestrel_semantics::ref_source_mask(
+            &mut crate::ref_sources::MirRefSources(&mut self.ctx.module),
+            &ty,
+            &arg_tys,
+        );
+        for (i, a) in args.iter().enumerate() {
+            let (a_root, a_guaranteed, a_ty) = {
+                let d = self.body.value(a.value);
+                (d.root, d.ownership == Ownership::Guaranteed, d.ty)
+            };
+            let candidate = a_guaranteed
+                || (a.convention == ParamConvention::Consuming
+                    && self.ctx.module.escape_carry(a_ty).any());
+            // Skip args that can't hold what the result points
+            // at: `xs.slice(0)` doesn't borrow the `0` temporary.
+            if candidate && sources[i] {
+                joined = Some(match joined {
+                    None => a_root,
+                    Some(j) => j.join(a_root, &convs),
+                });
+            }
+        }
+        Some(joined.unwrap_or(RootProvenance::PointerDerived { mutable: false }))
     }
 
     /// A callee may store any view-closure-carrying argument into a
@@ -3931,40 +3932,7 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
             } else {
                 let ownership = self.ownership_for(ty);
                 let v = self.alloc_value(ty, ownership);
-                // Stage 2b: an owned result that CARRIES refs (a ref-bearing
-                // aggregate, e.g. `-> Optional[&T]`) roots at the join of
-                // the borrowable args — the callee can only have rooted its
-                // refs at its params (mirror of the ret_borrow source rule).
-                // No candidate args ⇒ the callee used statics/pointers —
-                // inherit the unverified pointer contract.
-                if self.ctx.module.escape_carry(ty).any() {
-                    let convs = self.current_param_convs();
-                    let mut joined: Option<RootProvenance> = None;
-                    let arg_tys: Vec<TyId> =
-                        args.iter().map(|a| self.body.value(a.value).ty).collect();
-                    let sources = kestrel_semantics::ref_source_mask(
-                        &mut crate::ref_sources::MirRefSources(&mut self.ctx.module),
-                        &ty,
-                        &arg_tys,
-                    );
-                    for (i, a) in args.iter().enumerate() {
-                        let (a_root, a_guaranteed, a_ty) = {
-                            let d = self.body.value(a.value);
-                            (d.root, d.ownership == Ownership::Guaranteed, d.ty)
-                        };
-                        let candidate = a_guaranteed
-                            || (a.convention == ParamConvention::Consuming
-                                && self.ctx.module.escape_carry(a_ty).any());
-                        // Skip args that can't hold what the result points
-                        // at: `xs.slice(0)` doesn't borrow the `0` temporary.
-                        if candidate && sources[i] {
-                            joined = Some(match joined {
-                                None => a_root,
-                                Some(j) => j.join(a_root, &convs),
-                            });
-                        }
-                    }
-                    let root = joined.unwrap_or(RootProvenance::PointerDerived { mutable: false });
+                if let Some(root) = self.carried_root(&args, ty) {
                     self.stamp_root(v, root);
                 }
                 v
@@ -6325,7 +6293,7 @@ pub(crate) fn expr_span(hir: &HirBody, id: HirExprId) -> Span {
 pub(crate) fn lower_function_body(ctx: &mut LowerCtx, hir_entity: Entity, func_entity: Entity) {
     use kestrel_hir_lower::LowerBody;
     use kestrel_name_res::ExtensionTargetEntity;
-    use kestrel_type_infer::{ClosureCaptures, InferBody};
+    use kestrel_type_infer::{ClosureCaptures, InferBody, InitFlow};
 
     let Some(hir) = ctx.query.query(LowerBody {
         entity: hir_entity,
@@ -6342,6 +6310,11 @@ pub(crate) fn lower_function_body(ctx: &mut LowerCtx, hir_entity: Entity, func_e
     // Place-based closure capture plan (single source of truth — see
     // kestrel-type-infer/src/captures.rs). Consumed by lower_closure_expr.
     let captures = ctx.query.query(ClosureCaptures {
+        entity: hir_entity,
+        root: ctx.root,
+    });
+
+    let init_flow = ctx.query.query(InitFlow {
         entity: hir_entity,
         root: ctx.root,
     });
@@ -6372,6 +6345,7 @@ pub(crate) fn lower_function_body(ctx: &mut LowerCtx, hir_entity: Entity, func_e
         func_entity,
         in_protocol_extension,
     );
+    bctx.init_flow = init_flow;
     bctx.lower_body();
     let ossa_body = bctx.body;
 

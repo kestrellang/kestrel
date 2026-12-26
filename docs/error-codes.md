@@ -16,7 +16,7 @@ the type checker, and the code is assigned in one place,
 
 - [E001–E012 — Control flow & definite initialization](#e001e012--control-flow--definite-initialization)
 - [E100–E141 — Type checking, names, parameters & literals](#e100e141--type-checking-names-parameters--literals)
-- [E200–E213 — Mutability, access modes & assignment](#e200e213--mutability-access-modes--assignment)
+- [E200–E215 — Mutability, access modes & assignment](#e200e215--mutability-access-modes--assignment)
 - [E300–E321 — Patterns & exhaustiveness](#e300e321--patterns--exhaustiveness)
 - [E400–E409, E411–E479 — Declarations, generics & protocol conformance](#e400e409-e411e479--declarations-generics--protocol-conformance)
 - [E480–E499 — References & escape checking](#e480e499--references--escape-checking)
@@ -128,7 +128,7 @@ let tiny: Int8 = 200  // error[E121]: integer literal out of range for `Int8`
                       // Int8 holds -128...127
 ```
 
-## E200–E213 — Mutability, access modes & assignment
+## E200–E215 — Mutability, access modes & assignment
 
 | Code | Message | Explanation |
 |---|---|---|
@@ -146,6 +146,7 @@ let tiny: Int8 = 200  // error[E121]: integer literal out of range for `Int8`
 | E211 | *(retired)* | Was "\`&\` pattern bindings are not supported in this position". `&` binders are now allowed in every pattern position; a `let` destructure of a temporary is rejected as E499 instead. |
 | E214 | cannot assign to failable/throwing place '{name}' | A failable (`var first?: T`, `subscript(...)? -> T`) or throwing (`-> T throws E`) property or subscript can't be assigned: the place may not exist. Write through its `mutating ref` with a `&mutating` payload binder. A failable member that declares `set` accepts plain `=` (its `newValue` is `Optional[T]`, so `dict(k) = null` removes); compound assignment (`dict(k) += 1`) is still E214, since it needs the current value. |
 | E213 | left-hand side of compound assignment is not assignable | `a op= b` needs a place (variable, field, subscript) on the left. |
+| E215 | cannot tell whether this sets reference field '{name}' or writes through it | In an `init`, the first assignment to a reference field sets what it refers to and every later one writes through it. Here the field is set on only some of the paths that arrive (one `if` branch, or an earlier pass of a loop). Set it on every path or on none before this line. |
 | E212 | *(retired)* | Was "closure cannot capture non-Static binding '{name}'". Retired with closure kinds (docs/design/closures.md): a view-kind closure's environment is frame-bound, so it may capture ref bindings and non-`Static` values freely. The owning tier keeps the rejection under E624. |
 
 ## E300–E321 — Patterns & exhaustiveness

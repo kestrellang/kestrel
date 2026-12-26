@@ -4,7 +4,7 @@ use crate::block::BlockParam;
 use crate::body::OssaBody;
 use crate::callee::Callee;
 use crate::immediate::Immediate;
-use crate::inst::{CallArg, InstKind, Instruction};
+use crate::inst::{CallArg, DestroyWhy, InstKind, Instruction};
 use crate::item::enum_def::EnumDef;
 use crate::item::protocol::ProtocolDef;
 use crate::item::struct_def::StructDef;
@@ -305,7 +305,7 @@ impl OssaBuilder {
         self.emit(InstKind::DestroyAddr {
             address,
             ty,
-            user_deinit: false,
+            why: DestroyWhy::Cleanup,
         });
     }
 

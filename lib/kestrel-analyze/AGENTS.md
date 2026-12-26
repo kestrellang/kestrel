@@ -116,10 +116,9 @@ functions — reversing it lets inference overrule the structural `Loop` verdict
 the same hazard G8 removed.
 
 **What still stays local:** a fact that needs analyzer-specific state carried
-*alongside* the walk. `initializer.rs`'s `loop_break_stack` collects an
-`InitState` at each reachable break — reachability-aware, strictly stronger
-than the syntactic predicate, and meaningless to any other analyzer. It keeps
-its own stack and shares only the `label_selects_loop` predicate.
+*alongside* the walk, such as `move_tracking`'s move states. "Is this place set
+yet?" is not one of these: it is `kestrel_type_infer::InitFlow`, which the
+E004 to E009, E205, E208 and E215 checks and MIR lowering all read.
 `control_flow.rs` is for shared *facts*, not a dumping ground for walks.
 
 `util.rs` is unchanged and unrelated: **span extraction and entity info

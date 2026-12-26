@@ -45,6 +45,42 @@ pub fn is_mut_borrow_param(cx: &BodyContext<'_>, local: LocalId) -> bool {
     false
 }
 
+/// Which assignments of this body fill an empty place, and what needs a place
+/// filled before it is (`kestrel_type_infer::init_flow`).
+pub fn init_flow(cx: &BodyContext<'_>) -> std::sync::Arc<kestrel_type_infer::InitFlowMap> {
+    cx.query.query(kestrel_type_infer::InitFlow {
+        entity: cx.entity,
+        root: cx.root,
+    })
+}
+
+/// The stored field `expr` names on `self`, in an initializer (`self.x`).
+pub fn init_self_field(cx: &BodyContext<'_>, expr: HirExprId) -> Option<Entity> {
+    if cx.query.get::<NodeKind>(cx.entity) != Some(&NodeKind::Initializer) {
+        return None;
+    }
+    let HirExpr::Field { base, .. } = &cx.hir.exprs[expr] else {
+        return None;
+    };
+    let on_self = matches!(&cx.hir.exprs[*base], HirExpr::Local(l, _)
+        if cx.hir.params.first() == Some(l));
+    let field = *cx.typed.resolutions.get(&expr)?;
+    let stored = cx
+        .query
+        .get::<kestrel_ast_builder::FieldClass>(field)
+        .is_some_and(|c| c.is_stored_instance());
+    (on_self && stored).then_some(field)
+}
+
+/// Whether `assign` points an initializer's still-empty reference field at its
+/// value, which it then borrows rather than moves. A later assignment writes
+/// through the reference.
+pub fn sets_ref_field(cx: &BodyContext<'_>, assign: HirExprId, target: HirExprId) -> bool {
+    init_self_field(cx, target).is_some()
+        && ref_place(cx, target).is_some()
+        && init_flow(cx).kind(assign) == kestrel_type_infer::AssignKind::Fill
+}
+
 /// Stage-1 references: is this expression a reference-typed PLACE, and is it
 /// mutable? `Some(true)` = `&mutating T`, `Some(false)` = shared `&T`,
 /// `None` = not a ref. Single source of truth for the ref-place fact shared

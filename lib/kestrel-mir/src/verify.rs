@@ -28,7 +28,7 @@ use kestrel_span::Span;
 
 use crate::body::OssaBody;
 use crate::callee::Callee;
-use crate::inst::InstKind;
+use crate::inst::{DestroyWhy, InstKind};
 use crate::terminator::TerminatorKind;
 use crate::ty::{ParamConvention, TyArena};
 use crate::value::Ownership;
@@ -1949,11 +1949,20 @@ impl<'a> FlowVerifier<'a> {
             },
             InstKind::DestroyAddr {
                 address,
-                user_deinit,
+                why: DestroyWhy::Guarded,
                 ..
-            } => {
+            } => self.slot_op(
+                *address,
+                idx,
+                |s| match s {
+                    SlotSummary::Partial => Some("is partially moved (a field is uninit)"),
+                    _ => None,
+                },
+                Some(InitState::Uninit),
+            ),
+            InstKind::DestroyAddr { address, why, .. } => {
                 self.addr_require_init(*address, idx);
-                if *user_deinit {
+                if *why == DestroyWhy::User {
                     self.check_destroy_while_ref_live(*address, idx);
                 }
                 self.addr_set_uninit(*address, idx);
@@ -2546,7 +2555,7 @@ pub fn verify_mono_flow(module: &crate::mono::types::MonoModule) -> Vec<VerifyEr
 /// Errors carry `diag: Some(..)` — they are user diagnostics (E494-E496),
 /// not ICEs.
 pub fn check_escapes(module: &MirModule) -> Vec<VerifyError> {
-    use crate::item::function::{RetConvention, ret_convention};
+    use crate::item::function::{FunctionKind, RetConvention, ret_convention};
     use crate::value::RootProvenance;
 
     // Two checked return shapes share the root rule:
@@ -2665,6 +2674,9 @@ pub fn check_escapes(module: &MirModule) -> Vec<VerifyError> {
         }
         let convs: Vec<ParamConvention> = func.params.iter().map(|p| p.convention).collect();
         let merged = merged_roots(body, &convs);
+        if matches!(func.kind, FunctionKind::Initializer { .. }) {
+            check_init_self_stores(module, func, body, &merged, &mut errors);
+        }
         let mode = match ret_convention(&module.ty_arena, func.ret) {
             RetConvention::RefBorrow { mutating } => EscapeMode::RefBorrow { mutating },
             _ => {
@@ -2909,6 +2921,135 @@ pub fn check_escapes(module: &MirModule) -> Vec<VerifyError> {
         }
     }
     errors
+}
+
+/// An initializer hands back the references it stores in `self`, so each must
+/// outlive the call, as a returned one must: not rooted at a local (E494) or
+/// at a consuming parameter (E496).
+fn check_init_self_stores(
+    module: &MirModule,
+    func: &crate::item::function::FunctionDef,
+    body: &crate::body::OssaBody,
+    roots: &FxHashMap<ValueId, crate::value::RootProvenance>,
+    errors: &mut Vec<VerifyError>,
+) {
+    use crate::value::RootProvenance;
+
+    let slots = init_self_slots(module, body);
+    for (block_idx, block) in body.blocks.iter().enumerate() {
+        for (inst_idx, inst) in block.insts.iter().enumerate() {
+            let (InstKind::StoreInit { address, value } | InstKind::StoreAssign { address, value }) =
+                inst.kind
+            else {
+                continue;
+            };
+            let holds_ref = |slot: &TyId| module.escape_carry(*slot).any_ref;
+            if !slots.get(&address).is_some_and(holds_ref) {
+                continue;
+            }
+            let def = body.value(value);
+            let root = roots.get(&value).copied().unwrap_or(def.root);
+            let (code, message, secondary) = match root {
+                // Its own root: it carries no reference.
+                RootProvenance::Local(v) if v == value || root.is_derived_placeholder() => continue,
+                RootProvenance::Local(v) => {
+                    let name = body.value_names.get(&v);
+                    let subject =
+                        name.map_or_else(|| "a temporary".into(), |n| format!("local `{n}`"));
+                    let label = name.map_or_else(
+                        || "this temporary is created here".into(),
+                        |n| format!("the borrowed local `{n}` is defined here"),
+                    );
+                    (
+                        "E494",
+                        format!(
+                            "cannot keep a reference to {subject} in `self`: it does not \
+                             outlive the initializer"
+                        ),
+                        body.value(v).span.clone().map(|s| (s, label)),
+                    )
+                },
+                RootProvenance::Param(i)
+                    if func.params.get(i as usize).map(|p| p.convention)
+                        == Some(ParamConvention::Consuming) =>
+                {
+                    (
+                        "E496",
+                        format!(
+                            "cannot keep a reference to consuming parameter `{}` in `self`: it \
+                             is destroyed when the initializer returns",
+                            func.params[i as usize].name
+                        ),
+                        None,
+                    )
+                },
+                _ => continue,
+            };
+            errors.push(VerifyError {
+                block: BlockId::new(block_idx),
+                inst: Some(inst_idx as u32),
+                message,
+                span: inst.span.clone().or_else(|| def.span.clone()),
+                func_name: func.name.clone(),
+                entity: func.entity,
+                diag: Some(UserDiag {
+                    code,
+                    secondary,
+                    notes: vec![
+                        "take the referenced value as a parameter of the initializer".into(),
+                    ],
+                }),
+            });
+        }
+    }
+}
+
+/// Every address inside an initializer's `self`, with the type of the slot it
+/// points at.
+fn init_self_slots(module: &MirModule, body: &crate::body::OssaBody) -> FxHashMap<ValueId, TyId> {
+    let mut slots: FxHashMap<ValueId, TyId> = FxHashMap::default();
+    if body.param_count == 0 {
+        return slots;
+    }
+    let self_addr = ValueId::new(0);
+    slots.insert(self_addr, body.value(self_addr).ty);
+    let pointee = |v: ValueId| match module.ty_arena.get(body.value(v).ty) {
+        crate::ty::MirTy::Pointer(ty) => *ty,
+        _ => body.value(v).ty,
+    };
+    loop {
+        let known = slots.len();
+        for block in &body.blocks {
+            for inst in &block.insts {
+                match &inst.kind {
+                    InstKind::FieldAddr { result, base, .. } if slots.contains_key(base) => {
+                        slots.insert(*result, pointee(*result));
+                    },
+                    // A cast changes how the slot is written, not what it is.
+                    InstKind::Op1 {
+                        result,
+                        op: crate::Op::PtrTo(_) | crate::Op::PtrCast(_),
+                        arg,
+                    } => {
+                        if let Some(&slot) = slots.get(arg) {
+                            slots.insert(*result, slot);
+                        }
+                    },
+                    _ => {},
+                }
+            }
+            for (target, args) in block.terminator.kind.successor_args() {
+                for (arg, param) in args.iter().zip(&body.block(target).params) {
+                    if let Some(&slot) = slots.get(arg) {
+                        slots.insert(param.value, slot);
+                    }
+                }
+            }
+        }
+        if slots.len() == known {
+            return slots;
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

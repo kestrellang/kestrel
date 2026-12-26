@@ -10,7 +10,7 @@ use kestrel_mir::inst::CallArg;
 use kestrel_mir::terminator::{SwitchArm, SwitchCase};
 use kestrel_mir::{FieldIdx, Immediate, MirTy, Ownership, ParamConvention, TyId, ValueId};
 
-use super::{OssaBodyCtx, VariantIdx, place};
+use super::{AssignKind, OssaBodyCtx, VariantIdx, place};
 use crate::ty::{lower_resolved_ty, lower_type};
 
 impl OssaBodyCtx<'_, '_> {
@@ -547,6 +547,17 @@ impl OssaBodyCtx<'_, '_> {
             Callee::direct_with_args(resolved, type_args, None)
         };
 
+        // `self.init(…)` in an init body gives the whole `self` a value, as
+        // `self = v` does: what it held drops first. The arguments may still
+        // borrow from that, so they get their copies before.
+        let delegates = self.is_delegation_self_receiver(receiver_expr)
+            && self.body_context.init_self_addr().is_some()
+            && self.ctx.world.get::<NodeKind>(resolved) == Some(&NodeKind::Initializer);
+        if delegates && self.init_flow.kind(expr_id) != AssignKind::Fill {
+            self.snapshot_overlapping_borrows(&mut call_args);
+            self.empty_init_self(expr_id, &[]);
+        }
+
         // Defaults are already filled by `lower_call_args_bound` above.
         let result = self.emit_call_for_expr(expr_id, callee, call_args, result_ty);
         self.drain_writebacks(wb_mark);
@@ -560,8 +571,7 @@ impl OssaBodyCtx<'_, '_> {
         // ⇒ continue (the inner fully initialized self). Only matching effects
         // are handled here (Failable→Failable, Throwing→Throwing); the result
         // type then equals the outer init's return type.
-        if method_name == "init"
-            && self.is_delegation_self_receiver(receiver_expr)
+        if delegates
             && let Some(inner_effect) = self.ctx.world.get::<InitEffect>(resolved).cloned()
             && self
                 .ctx
@@ -571,7 +581,12 @@ impl OssaBodyCtx<'_, '_> {
                 .map(|f| f.ret)
                 == Some(result_ty)
         {
-            return self.emit_delegation_propagation(result, result_ty, inner_effect);
+            let result = self.emit_delegation_propagation(result, result_ty, inner_effect);
+            self.mark_init_self(true);
+            return result;
+        }
+        if delegates {
+            self.mark_init_self(true);
         }
 
         result
@@ -1244,12 +1259,29 @@ impl OssaBodyCtx<'_, '_> {
             &instantiation,
         ));
 
+        self.root_init_self(self_addr, &call_args, result_ty);
         self.emit_call_void(callee, call_args);
         let ownership = self.ownership_for(result_ty);
         if ownership == Ownership::Owned {
             self.emit_take(self_addr, result_ty)
         } else {
             self.emit_load(self_addr, result_ty)
+        }
+    }
+
+    /// An init may keep any reference it is given in the `self` it builds, so
+    /// the slot (and the value read out of it) points at what the arguments
+    /// after `self` do, as a call's ref-carrying result does.
+    fn root_init_self(&mut self, self_addr: ValueId, call_args: &[CallArg], self_ty: TyId) {
+        let args: Vec<CallArg> = call_args[1..]
+            .iter()
+            .map(|a| CallArg {
+                value: self.resolve_value(a.value),
+                ..a.clone()
+            })
+            .collect();
+        if let Some(root) = self.carried_root(&args, self_ty) {
+            self.stamp_root(self_addr, root);
         }
     }
 
@@ -1327,6 +1359,7 @@ impl OssaBodyCtx<'_, '_> {
         ));
 
         // Call returns Optional[()] or Result[(), E]
+        self.root_init_self(self_addr, &call_args, inner_ty);
         let init_ret = self.emit_call_returning(callee, call_args, init_ret_ty);
 
         // Resolve variant indices by the cases' builtin tags.

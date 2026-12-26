@@ -568,12 +568,12 @@ impl OssaBodyCtx<'_, '_> {
                 // Classify before lowering `value` (which consumes it): in a
                 // failable init, a failure `return` (`return null`/`throw`/`try`)
                 // must drop already-initialized `self` fields, whereas an early
-                // success `return` (`.Some`/`.Ok`) must not. `init_field_flags`
+                // success `return` (`.Some`/`.Ok`) must not. `init_self_slots`
                 // is now populated for plain inits too (for reassignment drops),
                 // so this MUST gate on `is_failable_init`: a plain init's
                 // `return ()` is not a failure and must not partial-drop.
                 let is_failure_return = self.is_failable_init()
-                    && !self.init_field_flags.is_empty()
+                    && !self.init_self_slots.is_empty()
                     && self.is_init_failure_return(value);
                 let ret_val = if let Some(v) = value {
                     if self.ret_borrow {
@@ -1363,12 +1363,7 @@ impl OssaBodyCtx<'_, '_> {
         self.emit_literal(Immediate::unit())
     }
 
-    fn lower_assign(
-        &mut self,
-        _expr_id: HirExprId,
-        target: HirExprId,
-        value: HirExprId,
-    ) -> ValueId {
+    fn lower_assign(&mut self, expr_id: HirExprId, target: HirExprId, value: HirExprId) -> ValueId {
         // Indirection write peel: `wrapper.field = v` where the wrapper has no
         // `field` → store through the pointee, reached via `value`'s
         // `mutating ref`.
@@ -1395,6 +1390,10 @@ impl OssaBodyCtx<'_, '_> {
             && self.rebinds_shared_ref(local)
         {
             return self.rebind_ref_local(local, value);
+        }
+
+        if let Some((field_addr, ref_ty)) = self.empty_init_ref_field(expr_id, target) {
+            return self.fill_init_ref_field(field_addr, ref_ty, value);
         }
 
         // Simple stored assignment
@@ -1431,7 +1430,14 @@ impl OssaBodyCtx<'_, '_> {
             HirExpr::Local(hir_local, _) => {
                 if self.is_var_local(&hir_local) {
                     // `rhs` is lowered above (rhs-first) so `x = f(x)` is correct.
-                    match self.var_init(hir_local) {
+                    // Never assigned yet, whatever the slot's flag must assume.
+                    let state = match self.init_flow.kind(expr_id) {
+                        super::AssignKind::Fill if self.var_init(hir_local).is_some() => {
+                            Some(super::VarInit::DefUninit)
+                        },
+                        _ => self.var_init(hir_local),
+                    };
+                    match state {
                         // Moved-out on all paths: slot is empty, just StoreInit.
                         // `whole_slot_addr` normalizes a @guaranteed inout-self
                         // address to `Pointer[T]` (identity for a normal var slot);
@@ -1448,21 +1454,33 @@ impl OssaBodyCtx<'_, '_> {
                         // value, then StoreInit. `emit_store_assign` would
                         // unconditionally drop the (possibly moved-out) slot.
                         Some(super::VarInit::MaybeUninit) => {
-                            let ty = self.resolve_local_type(hir_local);
-                            let flag = self
-                                .var_flag(hir_local)
-                                .expect("MaybeUninit var must have a drop flag");
                             let raw = self.local_map[&hir_local].value();
                             let addr = self.whole_slot_addr(raw);
+                            // A slot that never needs a drop has no flag.
                             // Thread `addr` through the guarded-destroy merge so a
                             // var-slot address rebound at the merge stays valid
                             // (the @guaranteed inout PtrTo result is stable, but
                             // threading it is harmless: it's just forwarded).
-                            let remapped = self.emit_guarded_destroy(flag, addr, ty, &[rhs, addr]);
-                            let rhs = remapped[0];
-                            let addr = remapped[1];
+                            let (rhs, addr) = match self.var_flag(hir_local) {
+                                Some(flag) => {
+                                    let ty = self.resolve_local_type(hir_local);
+                                    let held =
+                                        self.emit_guarded_destroy(flag, addr, ty, &[rhs, addr]);
+                                    (held[0], held[1])
+                                },
+                                None => (rhs, addr),
+                            };
                             self.emit_store_init(addr, rhs);
                             self.record_var_whole(hir_local, super::VarInit::DefInit);
+                        },
+                        // `self = v` in an init body: `self` may be empty, or
+                        // filled in part.
+                        None if self.is_init_self(hir_local) => {
+                            let rhs = self.empty_init_self(expr_id, &[rhs])[0];
+                            let raw = self.local_map[&hir_local].value();
+                            let addr = self.whole_slot_addr(raw);
+                            self.emit_store_init(addr, rhs);
+                            self.mark_init_self(true);
                         },
                         // Definitely initialized: StoreAssign drops the old value.
                         // A MutBorrow param (`mutating self`) is bound as
@@ -1478,18 +1496,7 @@ impl OssaBodyCtx<'_, '_> {
                         _ => {
                             let raw = self.local_map[&hir_local].value();
                             let addr = self.whole_slot_addr(raw);
-                            // A whole-self store (`self = expr`) that is the FIRST
-                            // initialization of `self` in an init body must be a
-                            // StoreInit, not a StoreAssign: self is uninitialized,
-                            // and StoreAssign's drop-of-the-old would free garbage
-                            // field pointers (heap corruption). After it, all
-                            // fields are live.
-                            if self.is_uninit_whole_self(hir_local) {
-                                self.emit_store_init(addr, rhs);
-                                self.mark_whole_self_init();
-                            } else {
-                                self.emit_store_assign(addr, rhs);
-                            }
+                            self.emit_store_assign(addr, rhs);
                         },
                     }
                 } else {
@@ -1531,7 +1538,8 @@ impl OssaBodyCtx<'_, '_> {
                     let field_addr = self.emit_field_addr(base_addr, base_ty, field_idx);
                     let is_init_self = self.body_context.init_self_addr() == Some(base_addr);
                     if is_init_self {
-                        self.store_init_self_field(field_idx, field_addr, rhs);
+                        let kind = self.init_flow.kind(expr_id);
+                        self.store_init_self_field(kind, field_idx, field_addr, rhs);
                     } else {
                         self.emit_store_assign(field_addr, rhs);
                     }
@@ -1589,6 +1597,36 @@ impl OssaBodyCtx<'_, '_> {
             _ => {},
         }
         self.emit_literal(Immediate::unit())
+    }
+
+    /// The slot address and type of the reference field that `assign`, a
+    /// `self.r = v` in an init body, sets for the first time. Any later
+    /// assignment to it writes through it instead (and one that may be
+    /// either is E215).
+    fn empty_init_ref_field(
+        &mut self,
+        assign: HirExprId,
+        target: HirExprId,
+    ) -> Option<(ValueId, TyId)> {
+        let HirExpr::Field { base, .. } = self.hir.exprs[target] else {
+            return None;
+        };
+        let HirExpr::Local(local, _) = self.hir.exprs[base] else {
+            return None;
+        };
+        if !self.is_init_self(local) || self.init_flow.kind(assign) != super::AssignKind::Fill {
+            return None;
+        }
+        let field = *self.typed.as_ref()?.resolutions.get(&target)?;
+        let idx = self.ctx.field_idx_of(field)?;
+        let self_addr = self.body_context.init_self_addr()?;
+        let self_ty = self.body.value(self_addr).ty;
+        let slot_tys = self.struct_field_tys(self_ty);
+        if !self.slot_is_ref(&slot_tys, idx.index()) {
+            return None;
+        }
+        let field_addr = self.emit_field_addr(self_addr, self_ty, idx);
+        Some((field_addr, slot_tys[idx.index()]))
     }
 
     /// Does this assignment target lower to a `&mutating T` place — a call,

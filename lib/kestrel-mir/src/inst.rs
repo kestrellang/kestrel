@@ -39,6 +39,21 @@ impl Instruction {
     }
 }
 
+/// Why a slot is destroyed, which decides what the verifier asks of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DestroyWhy {
+    /// Compiler cleanup of a slot known to be filled.
+    Cleanup,
+    /// Cleanup behind a drop flag. The slot may be empty here on every path
+    /// (`var x: T; loop { if done() { return } x = f(); g(x) }` never returns
+    /// with `x` filled): the flag is then always false and this never runs.
+    Guarded,
+    /// A source-level `deinit x;`. Only these are checked against live refs
+    /// (E498): a scope-exit destroy under a live ref is the escape E494
+    /// already reports.
+    User,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum InstKind {
     // -- Value lifecycle --
@@ -123,10 +138,7 @@ pub enum InstKind {
     DestroyAddr {
         address: ValueId,
         ty: TyId,
-        /// A source-level `deinit x;` (vs. compiler cleanup at scope exit).
-        /// Only these are checked against live refs (E498): a scope-exit
-        /// destroy under a live ref is the escape E494 already reports.
-        user_deinit: bool,
+        why: DestroyWhy,
     },
 
     // -- Enum discriminant --

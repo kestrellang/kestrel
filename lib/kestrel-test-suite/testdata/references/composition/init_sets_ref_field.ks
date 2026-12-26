@@ -2,9 +2,8 @@
 // stdlib: true
 // expect-exit: 0
 
-// A hand-written init gives a reference field its reference. Today
-// `self.r = r` writes through the field instead, which holds nothing yet, and
-// the program crashes.
+// A hand-written init gives a reference field its reference:
+// `self.r = r` must not write through the field, which holds nothing yet.
 module Test
 
 struct R { var id: Int64  mutating func bump() { self.id += 1; } }
