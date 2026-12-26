@@ -10,7 +10,7 @@ module Test
 
 import std.numeric.Int64
 
-func makeAccumulator(start: Int64) -> any (Int64) -> Int64 {
+func makeAccumulator(start: Int64) -> any mutating (Int64) -> Int64 {
     var total = start;
     { (n) in
         let double = { n * 2 };      // nested normal closure: view of this call's frame

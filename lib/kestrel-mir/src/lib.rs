@@ -33,7 +33,7 @@ pub use op::{
 };
 pub use substitute::{SubstMap, substitute};
 pub use terminator::SwitchCase;
-pub use ty::{FnKind, MirTy, ParamConvention, TyArena, func_thick_words};
+pub use ty::{FUNC_THICK_WORDS, FnKind, MirTy, ParamConvention, TyArena};
 pub use value::Ownership;
 
 use item::enum_def::EnumDef;
@@ -230,14 +230,10 @@ impl MirModule {
                 let pointee = *pointee;
                 self.escape_carry_into(pointee, out, visited);
             },
-            // A boxed (owning) value owns a heap environment, so its handle
-            // is self-contained: returning it, storing it in a returned struct
-            // and handing back a `consuming` parameter's handle are all legal
-            // (plan D7). It still PROPAGATES taint so the truncated-view check
-            // can see a borrowed handle's root.
-            MirTy::FuncThick { kind, .. } => {
+            // A frame-view closure holds addresses into its frame.
+            MirTy::FuncThick { .. } => {
                 out.closure = true;
-                out.view_closure |= !kind.is_boxed();
+                out.view_closure = true;
             },
             MirTy::Tuple(elems) => {
                 for e in elems.clone() {

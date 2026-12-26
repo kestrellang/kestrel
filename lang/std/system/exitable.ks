@@ -21,11 +21,11 @@ import std.streams.(eprintln)
 @builtin(.ExitCode)
 public struct ExitCode: ExpressibleByIntLiteral, Equatable {
     // Signed `lang.i8` backing: a returned code sign-extends into the C `int`
-    // exactly the way `exit(-1)` truncates to 255. The synthesized `@main`
+    // exactly the way `Process.exit(-1)` truncates to 255. The synthesized `@main`
     // wrapper reads this field directly.
     private var rawValue: lang.i8
 
-    /// Builds an exit code from a byte. `exit(-1)`-style codes are spelled
+    /// Builds an exit code from a byte. `Process.exit(-1)`-style codes are spelled
     /// `ExitCode(255)`.
     public init(value: UInt8) {
         self.rawValue = value.raw
@@ -43,7 +43,7 @@ public struct ExitCode: ExpressibleByIntLiteral, Equatable {
     /// True for `0`, the conventional success code.
     public var isSuccess: Bool { self.value == 0 }
 
-    /// `exit(2)` takes a literal. Only the low 8 bits are kept, as
+    /// `Process.exit(2)` takes a literal. Only the low 8 bits are kept, as
     /// `WEXITSTATUS` does.
     public init(intLiteral value: lang.i64) {
         self.rawValue = lang.cast_i64_i8(value)

@@ -31,8 +31,13 @@ pub fn is_mut_borrow_param(cx: &BodyContext<'_>, local: LocalId) -> bool {
         let Some(j) = params.iter().position(|p| p.local == local) else {
             continue;
         };
+        // A literal with its own type is called as its `sig`.
+        let sig = match cx.typed.expr_types.get(&id) {
+            Some(ResolvedTy::Closure { sig, .. }) => Some(sig.as_ref()),
+            other => other,
+        };
         return matches!(
-            cx.typed.expr_types.get(&id),
+            sig,
             Some(ResolvedTy::Function { conventions, .. })
                 if conventions.get(j) == Some(&kestrel_ast::ParamConvention::MutBorrow)
         );
@@ -467,42 +472,7 @@ fn declares_requirement(
 /// inference settled on; a tagged desugaring names its own; only an untagged
 /// call (no stdlib tag) is matched by written name AND call-site labels.
 pub fn protocol_call_method(cx: &BodyContext<'_>, expr: HirExprId) -> Option<Entity> {
-    let HirExpr::ProtocolCall {
-        protocol,
-        method,
-        requirement,
-        args,
-        ..
-    } = &cx.hir.exprs[expr]
-    else {
-        return None;
-    };
-    if let Some(builtin) = cx.typed.chain_requirement(expr) {
-        return cx.query.query(kestrel_name_res::ResolveBuiltin {
-            builtin,
-            root: cx.root,
-        });
-    }
-    if let Some(requirement) = requirement {
-        return Some(*requirement);
-    }
-    let labels: Vec<Option<String>> = args.iter().map(|a| a.label.clone()).collect();
-    children_named_of_kind(
-        cx.query,
-        *protocol,
-        method.as_str_or_empty(),
-        NodeKind::Function,
+    kestrel_type_infer::mutating_use::protocol_call_method(
+        cx.query, cx.typed, cx.hir, cx.root, expr,
     )
-    .into_iter()
-    .find(|&c| {
-        cx.query
-            .get::<kestrel_ast_builder::Callable>(c)
-            .is_some_and(|callable| {
-                callable
-                    .params
-                    .iter()
-                    .map(|p| p.label.clone())
-                    .eq(labels.iter().cloned())
-            })
-    })
 }

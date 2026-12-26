@@ -13,18 +13,18 @@ module Test
 
 import std.numeric.Int64
 
-func take(f: any () -> Int64) -> any () -> Int64 {
+func take(mutating f: any mutating () -> Int64) -> any mutating () -> Int64 {
     f                                    // retained copy, not a frame view
 }
 
-func makeCounter(start: Int64) -> any () -> Int64 {
+func makeCounter(start: Int64) -> any mutating () -> Int64 {
     var count = start;
     { () in count = count + 1; count }
 }
 
 @main
 func main() -> lang.i64 {
-    let next = makeCounter(0);
+    var next = makeCounter(0);
     let forwarded = take(next);
     if forwarded() != 1 { return 1 }
     if next() != 2 { return 2 }          // one environment, two handles

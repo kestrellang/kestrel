@@ -56,6 +56,8 @@ public struct Inflater: Decompressor {
     var literals: HuffmanDecoder?;
     var distances: HuffmanDecoder?;
     var failure: DeflateError?;
+    // Output made but not yet handed out by `transform` or `finish(into:)`.
+    var outbox: Outbox;
 
     public init() {
         self.input = [];
@@ -67,6 +69,7 @@ public struct Inflater: Decompressor {
         self.literals = .None;
         self.distances = .None;
         self.failure = .None;
+        self.outbox = Outbox();
     }
 
     public var isFinished: Bool { self.state == stateDone }

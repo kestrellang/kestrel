@@ -14,20 +14,20 @@ struct Button {
     let onClick: any () -> Int64
 }
 
-func makeCounter(start: Int64) -> any () -> Int64 {
+func makeCounter(start: Int64) -> any mutating () -> Int64 {
     var count = start;
     { count = count + 1; count }
 }
 
 func runOnce(consuming f: any consuming () -> Int64) -> Int64 { f() }
 
-func callTwice(f: any () -> Int64) -> Int64 { f() + f() }
+func callTwice(mutating f: any mutating () -> Int64) -> Int64 { f() + f() }
 
 @main
 func main() -> lang.i64 {
-    let next = makeCounter(10);
+    var next = makeCounter(10);
     if next() != 11 { return 1; }
-    let alias = next;
+    var alias = next;
     if alias() != 12 { return 2; }
     if callTwice(next) != 27 { return 3; }
 

@@ -4,7 +4,7 @@
 
 module flock.discover
 
-import clutch.shell.(entryNames)
+import ignore.(Finder)
 
 import flock.source.(joinPath)
 import flock.error.(FlockError)
@@ -50,20 +50,14 @@ public func discoverBins(rootDir rootDir: String, sourceDir sourceDir: String, p
     // src/bin/*.ks -> one bin each (direct children only).
     let binDir = joinPath(base: srcDir, rel: "bin");
     if Path(binDir).isDirectory() {
-        let entries = entryNames(binDir);
-        var i: Int64 = 0;
-        while i < entries.count {
-            let entry = unsafe entries(unchecked: i);
-            i = i + 1;
-            if entry.starts(with: ".") or not entry.ends(with: ".ks") {
-                // skip hidden entries and non-.ks files
-            } else {
-                let full = joinPath(base: binDir, rel: entry);
-                if not Path(full).isDirectory() {
-                    let stem = entry.asSlice().subslice(from: 0, to: entry.bytes.count - 3).toOwned();
-                    result.append(BinTarget(name: stem, entry: full))
-                }
-            }
+        let finder = Finder(in: Path(binDir)).matching("*.ks").maximumDepth(1);
+        let files = match finder.files() {
+            .Ok(files) => files,
+            .Err(e) => throw FlockError.IoError("\(e)")
+        };
+        for file in files {
+            let stem = file.stem ?? "";
+            result.append(BinTarget(name: stem, entry: file.string))
         }
     }
 
@@ -119,32 +113,67 @@ func declsContainName(bins bins: Array[BinDecl], name name: String) -> Bool {
 // SOURCE DISCOVERY
 // ============================================================================
 
-/// Recursively discovers all .ks files in a package directory.
-/// Skips hidden directories (starting with ".") and "target" directories.
-public func discoverSources(rootDir rootDir: String) -> Array[String] {
+/// Every .ks file under a package's source directory, in name order.
+/// Hidden entries (starting with ".") and anything named "target" are
+/// skipped without being walked into.
+public func discoverSources(rootDir rootDir: String) -> Array[String] throws FlockError {
+    let finder = Finder(in: Path(rootDir)).matching("**/*.ks").ignoring(rules: "target");
+    let files = match finder.files() {
+        .Ok(files) => files,
+        .Err(e) => throw FlockError.IoError("\(e)")
+    };
     var result = [];
-    let entries = entryNames(rootDir);
-    var i: Int64 = 0;
-    while i < entries.count {
-        let entry = unsafe entries(unchecked: i);
-        i = i + 1;
+    for file in files {
+        result.append(file.string)
+    }
+    .Ok(result)
+}
 
-        // Skip hidden entries and target directory
-        if entry.starts(with: ".") or entry == "target" {
-            // skip
+// ============================================================================
+// TEST DISCOVERY
+// ============================================================================
+
+/// A package's tests: `tests/*.ks` files with an `@main` are test programs;
+/// the other `.ks` files there are helpers compiled into every one of them.
+public struct TestFiles: Cloneable {
+    public var entries: Array[BinTarget]
+    public var helpers: Array[String]
+
+    public init(entries entries: Array[BinTarget], helpers helpers: Array[String]) {
+        self.entries = entries;
+        self.helpers = helpers;
+    }
+
+    public func clone() -> TestFiles {
+        TestFiles(entries: self.entries.clone(), helpers: self.helpers.clone())
+    }
+}
+
+/// Finds the test programs and helpers directly under `<rootDir>/tests`.
+public func discoverTests(rootDir rootDir: String) -> TestFiles throws FlockError {
+    var entries = Array[BinTarget]();
+    var helpers = Array[String]();
+    let testsDir = joinPath(base: rootDir, rel: "tests");
+    if not Path(testsDir).isDirectory() { return .Ok(TestFiles(entries: entries, helpers: helpers)) }
+    let files = match Finder(in: Path(testsDir)).matching("*.ks").maximumDepth(1).files() {
+        .Ok(f) => f,
+        .Err(e) => throw FlockError.IoError("\(e)")
+    };
+    for file in files {
+        let text = File.readText(file) ?? "";
+        if hasMainAttribute(text) {
+            entries.append(BinTarget(name: file.stem ?? "test", entry: file.string));
         } else {
-            let fullPath = joinPath(base: rootDir, rel: entry);
-
-            if Path(fullPath).isDirectory() {
-                // Recurse into subdirectories
-                let subFiles = discoverSources(rootDir: fullPath);
-                for element in subFiles {
-                    result.append(element);
-                }
-            } else if entry.ends(with: ".ks") {
-                result.append(fullPath)
-            }
+            helpers.append(file.string);
         }
     }
-    result
+    .Ok(TestFiles(entries: entries, helpers: helpers))
+}
+
+/// True if a line of `text` starts with `@main` (ignoring indentation).
+func hasMainAttribute(text: String) -> Bool {
+    for line in text.lines {
+        if line.trimmed().starts(with: "@main") { return true }
+    }
+    false
 }

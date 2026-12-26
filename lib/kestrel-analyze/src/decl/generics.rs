@@ -479,14 +479,9 @@ fn check_default_ordering(
     }
 }
 
-/// Check that type parameters don't shadow outer scope type parameters (E439).
-/// E.g., `struct Box[T] { func identity[T](...) }` — inner T shadows outer T.
-fn check_type_param_shadowing(
-    cx: &DeclContext<'_>,
-    params: &[kestrel_hecs::Entity],
-    diags: &mut Vec<AnalyzeDiagnostic>,
-) {
-    // Collect outer type param names by walking parent chain
+/// The type parameters in scope from enclosing declarations (a method's
+/// struct or extension), by the name they were written with.
+fn outer_type_params(cx: &DeclContext<'_>) -> HashMap<String, Span> {
     let mut outer_params: HashMap<String, Span> = HashMap::new();
     let record = |p: kestrel_hecs::Entity, outer: &mut HashMap<String, Span>| {
         let name = util::entity_name(cx.query, p);
@@ -516,6 +511,17 @@ fn check_type_param_shadowing(
         }
         current = cx.query.parent_of(ancestor);
     }
+    outer_params
+}
+
+/// Check that type parameters don't shadow outer scope type parameters (E439).
+/// E.g., `struct Box[T] { func identity[T](...) }` — inner T shadows outer T.
+fn check_type_param_shadowing(
+    cx: &DeclContext<'_>,
+    params: &[kestrel_hecs::Entity],
+    diags: &mut Vec<AnalyzeDiagnostic>,
+) {
+    let outer_params = outer_type_params(cx);
 
     if outer_params.is_empty() {
         return;
@@ -572,6 +578,9 @@ fn check_where_clause_bounds(
     if cx.query.get::<NodeKind>(cx.entity) == Some(&NodeKind::Extension) {
         declared_names.push("Self".to_string());
     }
+    // A method's where clause may also bound its type's parameters
+    // (`func f(p: some (T) -> Bool) where T: Copyable` in `extend Array[T]`).
+    declared_names.extend(outer_type_params(cx).into_keys());
 
     for constraint in &wc.0 {
         let (subject, protocols) = match constraint {

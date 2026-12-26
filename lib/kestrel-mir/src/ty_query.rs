@@ -172,31 +172,12 @@ pub fn copy_behavior_in(
         // Unsized: only ever borrowed, never copied as a value.
         MirTy::RawExistential { .. } | MirTy::Slice(_) => CopyBehavior::None,
 
-        // The closure kind, not the environment payload's fold, decides the
-        // closure value's copy class (docs/design/closures.md §"Copy and
-        // Drop"). MUST stay in lockstep with the `needs_drop` arm below —
-        // Bitwise + droppable double-frees the environment, Clone without drop
-        // leaks it (lockstep 1: `expand.rs ty_needs_drop`,
-        // `audit.rs mono_needs_drop`, `clone_shim.rs DeepCloneQuery::ty_need`,
-        // `mono/mod.rs concrete_copy`).
-        //
-        // - view kinds: the env holds addresses into the frame and owns
-        //   nothing — a 2-word POD value, bit-copied like a raw pointer.
-        // - escaping: a shared, heap-boxed env. Duplication is the box's share
-        //   operation, never a bit-copy; the payload is the Cloneable protocol
-        //   (the same inert payload `clone_shim.rs` stamps).
-        // - consuming: a UNIQUE heap env. There is no duplication operation at
-        //   all — handing one around is a move — so it is `None`, NOT `Clone`.
-        MirTy::FuncThick { kind, .. } => match kind {
-            crate::ty::FnKind::Consuming => CopyBehavior::None,
-            crate::ty::FnKind::Escaping => match env.cloneable_protocol {
-                Some(p) => CopyBehavior::Clone(p),
-                // No stdlib (`Cloneable` absent): nothing can clone anyway, so
-                // the POD reading is the only self-consistent answer.
-                None => CopyBehavior::Bitwise,
-            },
-            _ => CopyBehavior::Bitwise,
-        },
+        // A frame-view closure's env holds addresses into the frame and owns
+        // nothing — a 2-word POD value, bit-copied like a raw pointer. MUST
+        // stay in lockstep with the `needs_drop` arm below (lockstep 1:
+        // `expand.rs ty_needs_drop`, `audit.rs mono_needs_drop`,
+        // `clone_shim.rs DeepCloneQuery::ty_need`, `mono/mod.rs concrete_copy`).
+        MirTy::FuncThick { .. } => CopyBehavior::Bitwise,
 
         // Canonical fold (copy-drift #3 resolved 2026-06-10): any move-only
         // element makes the tuple move-only regardless of position; else any
@@ -441,13 +422,10 @@ pub fn needs_drop(arena: &TyArena, module: &MirModule, ty: TyId) -> bool {
         // A slice is only ever borrowed: its owner drops the elements.
         | MirTy::Slice(_)
         | MirTy::Ref { .. }
+        // Lockstep twin of the `copy_behavior` FuncThick arm: a view env
+        // owns nothing.
+        | MirTy::FuncThick { .. }
         | MirTy::Error => false,
-
-        // Lockstep twin of the `copy_behavior` FuncThick arm. A view env owns
-        // nothing; an escaping env is a shared heap box whose last release
-        // destroys the captures (drop → release); a consuming env is a unique
-        // heap box whose release drops every slot not already moved out.
-        MirTy::FuncThick { kind, .. } => kind.is_boxed(),
 
         MirTy::Tuple(elems) => {
             let elems = elems.clone();
@@ -560,9 +538,7 @@ impl kestrel_structural::StaticLayer for MirStructuralLayer<'_> {
             MirTy::RawExistential { bounds, .. } => {
                 StaticShape::RawExistential(bounds.iter().map(|(p, _)| *p).collect())
             },
-            MirTy::FuncThick { kind, .. } => StaticShape::Function {
-                is_view: kind.is_view(),
-            },
+            MirTy::FuncThick { .. } => StaticShape::Function { is_view: true },
             // A thin function pointer captures nothing; a raw pointer stores
             // an address, not a `T` (the unsafe escape hatch, as in the
             // front end); primitives, projections and errors never block.

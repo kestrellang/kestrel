@@ -74,9 +74,9 @@ public struct ArrayBuilder[T, A = GlobalAllocator] where A: Allocator {
         // A move is a bit copy, so `reallocate` moves the elements (often
         // in place, with no copy at all).
         let result = if self.cap == 0 {
-            self.allocator.allocate(layout)
+            self.allocator.allocateBuffer(layout)
         } else {
-            unsafe self.allocator.reallocate(self.ptr.asRaw(), Layout.array[T](self.cap), layout)
+            unsafe self.allocator.reallocateBuffer(self.ptr.asRaw(), Layout.array[T](self.cap), layout)
         };
         if let .Some(rawPtr) = result {
             self.ptr = rawPtr.cast[T]();
@@ -173,7 +173,7 @@ public struct ArrayBuilder[T, A = GlobalAllocator] where A: Allocator {
             };
             let layout = Layout.array[T](self.cap);
             var allocator = self.allocator;
-            unsafe allocator.deallocate(self.ptr.asRaw(), layout)
+            unsafe allocator.deallocateBuffer(self.ptr.asRaw(), layout)
         }
     }
 }

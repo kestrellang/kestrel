@@ -92,7 +92,7 @@ public enum Result[T, E]: Tryable, not Copyable where T: not Static {
     /// Ok(-1).isOkAnd(where: { it > 0 });      // false
     /// Err("x").isOkAnd(where: { it > 0 });    // false
     /// ```
-    public func isOkAnd(where predicate: (T) -> Bool) -> Bool {
+    public func isOkAnd(where predicate: some (&T) -> Bool) -> Bool {
         match self {
             .Ok(value) => predicate(value),
             .Err(_) => false
@@ -110,7 +110,7 @@ public enum Result[T, E]: Tryable, not Copyable where T: not Static {
     /// Err(500).isErrAnd(where: { it == 404 });   // false
     /// Ok(1).isErrAnd(where: { it == 404 });      // false
     /// ```
-    public func isErrAnd(where predicate: (E) -> Bool) -> Bool {
+    public func isErrAnd(where predicate: some (&E) -> Bool) -> Bool {
         match self {
             .Ok(_) => false,
             .Err(error) => predicate(error)
@@ -205,7 +205,7 @@ public enum Result[T, E]: Tryable, not Copyable where T: not Static {
     /// Like `unwrap(or:)`, but `defaultFn` receives the error value and is
     /// only invoked on `Err`. Useful when the recovery value depends on
     /// what went wrong.
-    public consuming func unwrap(orElse defaultFn: (E) -> T) -> T {
+    public consuming func unwrap(orElse defaultFn: some (E) -> T) -> T {
         match self {
             .Ok(value) => value,
             .Err(error) => defaultFn(error)
@@ -254,7 +254,7 @@ public enum Result[T, E]: Tryable, not Copyable where T: not Static {
     /// Ok(2).map { it * 2 };          // Ok(4)
     /// Err("oops").map { it * 2 };    // Err("oops")
     /// ```
-    public consuming func map[U](transform: (T) -> U) -> Result[U, E] where U: not Static {
+    public consuming func map[U](transform: some (T) -> U) -> Result[U, E] where U: not Static {
         match self {
             .Ok(value) => .Ok(transform(value)),
             .Err(error) => .Err(error)
@@ -290,7 +290,7 @@ public enum Result[T, E]: Tryable, not Copyable where T: not Static {
     ///     .inspect { print("port = \(it)") }
     ///     .map { it + 1 };
     /// ```
-    public consuming func inspect(mutating fn: mutating (T) -> ()) -> Result[T, E] {
+    public consuming func inspect(mutating fn: some mutating (&T) -> ()) -> Result[T, E] {
         match self {
             .Ok(value) => {
                 fn(value);
@@ -311,7 +311,7 @@ public enum Result[T, E]: Tryable, not Copyable where T: not Static {
     ///     .inspectErr { print("failed: \(it)") }
     ///     .mapErr { AppError.Parse(it) };
     /// ```
-    public consuming func inspectErr(mutating fn: mutating (E) -> ()) -> Result[T, E] {
+    public consuming func inspectErr(mutating fn: some mutating (&E) -> ()) -> Result[T, E] {
         match self {
             .Ok(value) => .Ok(value),
             .Err(error) => {
@@ -333,7 +333,7 @@ public enum Result[T, E]: Tryable, not Copyable where T: not Static {
     /// ```
     /// parse(s).mapErr { AppError.Parse(it) };
     /// ```
-    public consuming func mapErr[F](transform: (E) -> F) -> Result[T, F] {
+    public consuming func mapErr[F](transform: some (E) -> F) -> Result[T, F] {
         match self {
             .Ok(value) => .Ok(value),
             .Err(error) => .Err(transform(error))
@@ -378,7 +378,7 @@ public enum Result[T, E]: Tryable, not Copyable where T: not Static {
 
     /// Chains a fallible step onto an `Ok` branch, without nesting:
     /// `parseInput().andThen(validate).andThen(persist)`.
-    public consuming func andThen[U](transform: (T) -> Result[U, E]) -> Result[U, E] where U: not Static {
+    public consuming func andThen[U](transform: some (T) -> Result[U, E]) -> Result[U, E] where U: not Static {
         match self {
             .Ok(value) => transform(value),
             .Err(error) => .Err(error)
@@ -397,7 +397,7 @@ public enum Result[T, E]: Tryable, not Copyable where T: not Static {
     /// Returns `self` when `Ok`, otherwise calls `alternative(error)`.
     /// Use this for recovery logic that depends on which error occurred —
     /// e.g. retrying on a transient error but bubbling a permanent one.
-    public consuming func orElse[F](alternative: (E) -> Result[T, F]) -> Result[T, F] {
+    public consuming func orElse[F](alternative: some (E) -> Result[T, F]) -> Result[T, F] {
         match self {
             .Ok(value) => .Ok(value),
             .Err(error) => alternative(error)

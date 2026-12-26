@@ -1,0 +1,11 @@
+[package]
+name = "images-psd"
+version = "0.1.0"
+description = "Photoshop PSD and PSB composite decoding for the images package"
+author = "jkpdino"
+license = "MIT"
+repository = "https://github.com/kestrellang/kestrel"
+
+[dependencies]
+images = { path = "../images" }
+deflate = { path = "../deflate" }

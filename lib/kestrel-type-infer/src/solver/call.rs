@@ -67,6 +67,24 @@ pub(super) fn solve_call(
         });
     }
 
+    // `f(x)` on an erased closure (`any (A) -> R` is a box over a raw
+    // existential of a calling protocol): peel the box the way
+    // `f.call((x,))` would, then call the raw existential below.
+    if !ctx.type_callee_calls.contains(&expr)
+        && crate::existential::erased_closure_destination(ctx, callee).is_some()
+        && !ctx.indirection_peels.contains_key(&expr)
+        && let Some(pointee) =
+            crate::solver::member::try_indirection_peel(ctx, &kind, callee, expr, &span)
+    {
+        return SolveResult::Deferred(Constraint::Call {
+            callee: pointee,
+            args,
+            result,
+            expr,
+            span,
+        });
+    }
+
     // `f(x)` on a value whose type conforms to a calling protocol
     // (`F: Callable`, a user type with `extend T: Callable`): the strongest
     // call method its type offers. A function value calls directly below;
@@ -1050,6 +1068,12 @@ fn callable_method(ctx: &InferCtx<'_>, kind: &TyKind) -> CallableDispatch {
     CallableDispatch::NotCallable
 }
 
+/// No calling protocol can hold for `kind`, so call syntax on it is not a
+/// call (a stored generic `F: () -> R` field is callable; an `Int64` isn't).
+pub(crate) fn surely_not_callable(ctx: &InferCtx<'_>, kind: &TyKind) -> bool {
+    matches!(callable_method(ctx, kind), CallableDispatch::NotCallable)
+}
+
 /// `f(a, b)` through a calling protocol: the arguments form the `Args`
 /// tuple and the call's value is `Result`. MIR lowering packs the tuple and
 /// calls `method` as a witness (`TypedBody::callable_calls`).
@@ -1066,7 +1090,7 @@ fn solve_callable_call(
     let elems: Vec<TyVar> = args.iter().map(|_| ctx.fresh()).collect();
     for (index, (arg, &elem)) in args.iter().zip(&elems).enumerate() {
         let reason = Reason::Param { index, decl: None };
-        ctx.coerce_because(arg.ty, elem, arg.value, span.clone(), reason);
+        ctx.callable_arg(arg.ty, elem, arg.value, span.clone(), reason);
     }
     let tuple = ctx.tuple(elems);
     if let Some(args_assoc) = ctx.resolver.builtin(Builtin::CallableArgs) {

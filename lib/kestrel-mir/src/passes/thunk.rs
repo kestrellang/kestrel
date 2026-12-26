@@ -229,8 +229,6 @@ fn thunk_witness_apply_partials(module: &mut MirModule, next_entity: &mut u32) {
                 if let InstKind::ApplyPartial {
                     callee: Callee::Witness { .. },
                     captures,
-                    retain: None,
-                    release: None,
                     ..
                 } = &inst.kind
                     && captures.is_empty()
@@ -526,8 +524,6 @@ mod tests {
                 result: result_val,
                 callee: Callee::direct(target),
                 captures: vec![],
-                retain: None,
-                release: None,
             }));
 
         let unit_val = body.alloc_value(ValueDef::owned(unit_ty));
@@ -618,8 +614,6 @@ mod tests {
                     result: r1,
                     callee: Callee::direct(target),
                     captures: vec![],
-                    retain: None,
-                    release: None,
                 }));
             let r2 = body.alloc_value(ValueDef::owned(thick_ty));
             body.block_mut(entry)
@@ -628,8 +622,6 @@ mod tests {
                     result: r2,
                     callee: Callee::direct(target),
                     captures: vec![],
-                    retain: None,
-                    release: None,
                 }));
 
             let uv = body.alloc_value(ValueDef::owned(unit_ty));

@@ -5,7 +5,7 @@
 
 module Test
 
-import std.system.(abort)
+import std.system.(Process)
 
 // `abort` raises SIGABRT, which skips `atexit`, so buffered standard output
 // was lost. The streams shim installs a one-shot handler for fatal signals
@@ -13,5 +13,5 @@ import std.system.(abort)
 @main
 func main() {
     println("before abort");
-    abort()
+    Process.abort()
 }

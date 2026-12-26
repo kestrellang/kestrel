@@ -4756,6 +4756,1209 @@ the bucket array.
 
 _Defined in `lang/std/collections/dictionary.ks`._
 
+## struct `OrderedDictionary`
+
+```kestrel
+public struct OrderedDictionary[K, V, H = DefaultHasher] where K: Hashable, H: Hasher, H: Defaultable { /* private fields */ }
+```
+
+A hash map that remembers the order its keys were first inserted.
+
+`OrderedDictionary` has the same O(1) average lookup as `Dictionary`,
+but iteration, `keys`, `values` and formatting all follow insertion
+order. Re-inserting an existing key replaces its value in place
+without moving it. Use it wherever a round trip must keep the order
+the author wrote: JSON objects, config files, form fields.
+
+Entries can also be addressed by position with `entry(at:)` and
+`index(of:)`.
+
+### Examples
+
+```
+var d: OrderedDictionary[String, Int64] = ["zebra": 1, "apple": 2];
+d.insert("mango", 3);
+d.keys;            // ["zebra", "apple", "mango"]
+d("apple");        // Some(2)
+d.insert("zebra", 9);
+d.keys;            // ["zebra", "apple", "mango"] — zebra keeps its slot
+```
+
+### Representation
+
+Two fields: `entries`, an `Array[(K, V)]` holding the pairs in
+order, and `positions`, a `Dictionary[K, Int64, H]` mapping each key
+to its index in `entries`. `entries` is the single source of truth;
+`positions` is derived from it and kept in sync by every mutation.
+
+### Guarantees
+
+- Lookup, `contains`, and inserting a new or existing key are O(1)
+  on average.
+- `remove` and `removeEntry(at:)` are O(n): later entries shift
+  down one place and their positions are updated.
+- `popLast` is O(1).
+- Copies share storage until one side is mutated (both fields are
+  copy-on-write).
+
+_Defined in `lang/std/collections/ordered_dictionary.ks`._
+
+### Members
+
+#### initializer `Empty`
+
+```kestrel
+public init()
+```
+
+Creates an empty ordered dictionary with no allocation.
+
+##### Examples
+
+```
+let d = OrderedDictionary[String, Int64]();
+d.count;  // 0
+```
+
+_Defined in `lang/std/collections/ordered_dictionary.ks`._
+
+#### initializer `From Pairs`
+
+```kestrel
+public init[I](from: I) where I: Iterable, I: not Static, I.Item == (K, V)
+```
+
+Creates an ordered dictionary from the `(key, value)` pairs an
+iterable produces, in the order it produces them.
+
+A repeated key keeps its first position and takes the last
+value.
+
+##### Examples
+
+```
+let d = OrderedDictionary(from: [("b", 1), ("a", 2), ("b", 3)]);
+d.keys;    // ["b", "a"]
+d("b");    // Some(3)
+```
+
+_Defined in `lang/std/collections/ordered_dictionary.ks`._
+
+#### initializer `From Storage`
+
+```kestrel
+init(entries: Array[(K, V)], positions: Dictionary[K, Int64, H])
+```
+
+Wraps already-consistent fields. Internal.
+
+_Defined in `lang/std/collections/ordered_dictionary.ks`._
+
+#### subscript `Key`
+
+```kestrel
+public subscript(K) -> V? { get set }
+```
+
+The value stored under `key`, or `null` when absent.
+
+Assigning `.Some(v)` inserts or replaces (a new key goes at the
+end); assigning `.None` removes the key.
+
+##### Examples
+
+```
+var d: OrderedDictionary[String, Int64] = ["a": 1];
+d("a");          // Some(1)
+d("z");          // null
+d("b") = .Some(2);
+d("a") = .None;
+d.keys;          // ["b"]
+```
+
+_Defined in `lang/std/collections/ordered_dictionary.ks`._
+
+#### subscript `Key With Default`
+
+```kestrel
+public subscript(K, default: V) -> V { get }
+```
+
+The value stored under `key`, or `defaultValue` when absent.
+
+##### Examples
+
+```
+let d: OrderedDictionary[String, Int64] = ["a": 1];
+d("z", default: 0);  // 0
+```
+
+_Defined in `lang/std/collections/ordered_dictionary.ks`._
+
+#### initializer `With Capacity`
+
+```kestrel
+public init(capacity: Int64)
+```
+
+Creates an empty ordered dictionary with room for at least
+`capacity` entries before either backing store grows.
+
+##### Examples
+
+```
+var d = OrderedDictionary[String, Int64](capacity: 64);
+d.count;  // 0
+```
+
+_Defined in `lang/std/collections/ordered_dictionary.ks`._
+
+#### function `clear`
+
+```kestrel
+public mutating func clear()
+```
+
+Removes every entry, keeping no allocation.
+
+##### Examples
+
+```
+var d: OrderedDictionary[String, Int64] = ["a": 1];
+d.clear();
+d.isEmpty;  // true
+```
+
+_Defined in `lang/std/collections/ordered_dictionary.ks`._
+
+#### function `contains`
+
+```kestrel
+public func contains(K) -> Bool
+```
+
+Returns `true` if `key` is present. O(1) average.
+
+##### Examples
+
+```
+let d: OrderedDictionary[String, Int64] = ["a": 1];
+d.contains("a");  // true
+```
+
+_Defined in `lang/std/collections/ordered_dictionary.ks`._
+
+#### field `count`
+
+```kestrel
+public var count: Int64 { get }
+```
+
+The number of entries. O(1).
+
+##### Examples
+
+```
+let d: OrderedDictionary[String, Int64] = ["a": 1, "b": 2];
+d.count;  // 2
+```
+
+_Defined in `lang/std/collections/ordered_dictionary.ks`._
+
+#### field `entries`
+
+```kestrel
+var entries: Array[(K, V)]
+```
+
+The `(key, value)` pairs in insertion order. Internal rather than
+private so the conditional extensions below can read it.
+
+_Defined in `lang/std/collections/ordered_dictionary.ks`._
+
+#### function `entry`
+
+```kestrel
+public func entry(at: Int64) -> (K, V)
+```
+
+Returns the entry at `index` in insertion order.
+
+##### Errors
+
+Panics when `index` is outside `0..<count`.
+
+##### Examples
+
+```
+let d: OrderedDictionary[String, Int64] = ["b": 1, "a": 2];
+d.entry(at: 1);  // ("a", 2)
+```
+
+_Defined in `lang/std/collections/ordered_dictionary.ks`._
+
+#### field `first`
+
+```kestrel
+public var first: (K, V)? { get }
+```
+
+The first-inserted entry, or `null` when empty.
+
+##### Examples
+
+```
+let d: OrderedDictionary[String, Int64] = ["b": 1, "a": 2];
+d.first;  // Some(("b", 1))
+```
+
+_Defined in `lang/std/collections/ordered_dictionary.ks`._
+
+#### function `index`
+
+```kestrel
+public func index(of: K) -> Int64?
+```
+
+Returns the position of `key` in insertion order, or `null` when
+absent. O(1) average.
+
+##### Examples
+
+```
+let d: OrderedDictionary[String, Int64] = ["b": 1, "a": 2];
+d.index(of: "a");  // Some(1)
+```
+
+_Defined in `lang/std/collections/ordered_dictionary.ks`._
+
+#### function `insert`
+
+```kestrel
+public mutating func insert(K, V) -> V?
+```
+
+Inserts `value` under `key`, returning the value it replaced.
+
+A new key is appended at the end; an existing key keeps its
+position and only its value changes. O(1) average.
+
+##### Examples
+
+```
+var d = OrderedDictionary[String, Int64]();
+d.insert("a", 1);  // null
+d.insert("a", 2);  // Some(1)
+```
+
+_Defined in `lang/std/collections/ordered_dictionary.ks`._
+
+#### field `isEmpty`
+
+```kestrel
+public var isEmpty: Bool { get }
+```
+
+`true` when the dictionary has no entries. O(1).
+
+##### Examples
+
+```
+OrderedDictionary[String, Int64]().isEmpty;  // true
+```
+
+_Defined in `lang/std/collections/ordered_dictionary.ks`._
+
+#### field `keys`
+
+```kestrel
+public var keys: Array[K] { get }
+```
+
+The keys, in insertion order. Allocates a new array; O(n).
+
+##### Examples
+
+```
+let d: OrderedDictionary[String, Int64] = ["b": 1, "a": 2];
+d.keys;  // ["b", "a"]
+```
+
+_Defined in `lang/std/collections/ordered_dictionary.ks`._
+
+#### field `last`
+
+```kestrel
+public var last: (K, V)? { get }
+```
+
+The most recently inserted entry, or `null` when empty.
+
+##### Examples
+
+```
+let d: OrderedDictionary[String, Int64] = ["b": 1, "a": 2];
+d.last;  // Some(("a", 2))
+```
+
+_Defined in `lang/std/collections/ordered_dictionary.ks`._
+
+#### function `popLast`
+
+```kestrel
+public mutating func popLast() -> (K, V)?
+```
+
+Removes and returns the most recently inserted entry, or `null`
+when empty. O(1).
+
+##### Examples
+
+```
+var d: OrderedDictionary[String, Int64] = ["a": 1, "b": 2];
+d.popLast();  // Some(("b", 2))
+```
+
+_Defined in `lang/std/collections/ordered_dictionary.ks`._
+
+#### field `positions`
+
+```kestrel
+var positions: Dictionary[K, Int64, H]
+```
+
+Each key's index in `entries`. Derived from `entries`.
+
+_Defined in `lang/std/collections/ordered_dictionary.ks`._
+
+#### function `remove`
+
+```kestrel
+public mutating func remove(K) -> V?
+```
+
+Removes `key`, returning its value, or `null` when absent.
+
+Later entries move up one place, so this is O(n).
+
+##### Examples
+
+```
+var d: OrderedDictionary[String, Int64] = ["a": 1, "b": 2];
+d.remove("a");  // Some(1)
+d.keys;         // ["b"]
+```
+
+_Defined in `lang/std/collections/ordered_dictionary.ks`._
+
+#### function `removeEntry`
+
+```kestrel
+public mutating func removeEntry(at: Int64) -> (K, V)
+```
+
+Removes and returns the entry at `index`. Later entries move up
+one place; O(n).
+
+##### Errors
+
+Panics when `index` is outside `0..<count`.
+
+##### Examples
+
+```
+var d: OrderedDictionary[String, Int64] = ["a": 1, "b": 2];
+d.removeEntry(at: 0);  // ("a", 1)
+```
+
+_Defined in `lang/std/collections/ordered_dictionary.ks`._
+
+#### function `retain`
+
+```kestrel
+public mutating func retain(where: (K, V) -> Bool)
+```
+
+Keeps only the entries for which `predicate` returns `true`,
+preserving their relative order. O(n).
+
+##### Examples
+
+```
+var d: OrderedDictionary[String, Int64] = ["a": 1, "b": 2, "c": 3];
+d.retain(where: { (k, v) in v != 2 });
+d.keys;  // ["a", "c"]
+```
+
+_Defined in `lang/std/collections/ordered_dictionary.ks`._
+
+#### function `sort`
+
+```kestrel
+public mutating func sort(by: ((K, V), (K, V)) -> Bool)
+```
+
+Sorts the entries in place by key. Keys are unique, so the
+result is fully determined. O(n log n).
+
+##### Examples
+
+```
+var d: OrderedDictionary[String, Int64] = ["b": 1, "a": 2];
+d.sort(by: { (x, y) in x.0 < y.0 });
+d.keys;  // ["a", "b"]
+```
+
+_Defined in `lang/std/collections/ordered_dictionary.ks`._
+
+#### function `toDictionary`
+
+```kestrel
+public func toDictionary() -> Dictionary[K, V, H]
+```
+
+Converts to an unordered `Dictionary` with the same entries.
+
+##### Examples
+
+```
+let d: OrderedDictionary[String, Int64] = ["a": 1];
+d.toDictionary();  // ["a": 1]
+```
+
+_Defined in `lang/std/collections/ordered_dictionary.ks`._
+
+#### field `values`
+
+```kestrel
+public var values: Array[V] { get }
+```
+
+The values, in the insertion order of their keys. Allocates a
+new array; O(n).
+
+##### Examples
+
+```
+let d: OrderedDictionary[String, Int64] = ["b": 1, "a": 2];
+d.values;  // [1, 2]
+```
+
+_Defined in `lang/std/collections/ordered_dictionary.ks`._
+
+### Implements `Iterable`
+
+#### typealias `Item`
+
+```kestrel
+type Item = (K, V)
+```
+
+`Iterable` element type — a `(key, value)` tuple.
+
+_Defined in `lang/std/collections/ordered_dictionary.ks`._
+
+#### typealias `TargetIterator`
+
+```kestrel
+type TargetIterator = ArrayIterator[(K, V)]
+```
+
+Iterator type returned by `iter()` — walks `entries` in order.
+
+_Defined in `lang/std/collections/ordered_dictionary.ks`._
+
+#### function `iter`
+
+```kestrel
+public func iter() -> ArrayIterator[(K, V)]
+```
+
+Iterates `(key, value)` pairs in insertion order.
+
+##### Examples
+
+```
+let d: OrderedDictionary[String, Int64] = ["b": 1, "a": 2];
+for (k, v) in d { }  // ("b", 1), then ("a", 2)
+```
+
+_Defined in `lang/std/collections/ordered_dictionary.ks`._
+
+### Implements `Cloneable`
+
+#### function `clone`
+
+```kestrel
+public func clone() -> OrderedDictionary[K, V, H]
+```
+
+Returns a copy that shares storage until either side is mutated.
+
+_Defined in `lang/std/collections/ordered_dictionary.ks`._
+
+### Implements `Equatable`
+
+_Conditional: `where K: Hashable, V: Equatable, H: Hasher, H: Defaultable`._
+
+#### function `isEqual`
+
+```kestrel
+public func isEqual(to: OrderedDictionary[K, V, H]) -> Bool where K: Hashable, V: Equatable, H: Hasher, H: Defaultable
+```
+
+Returns `true` if both hold equal entries in the same order.
+
+##### Examples
+
+```
+let a: OrderedDictionary[String, Int64] = ["a": 1, "b": 2];
+let b: OrderedDictionary[String, Int64] = ["b": 2, "a": 1];
+a == b;  // false — same entries, different order
+```
+
+_Defined in `lang/std/collections/ordered_dictionary.ks`._
+
+### Implements `Formattable`
+
+_Conditional: `where K: Hashable, K: Formattable, V: Formattable, H: Hasher, H: Defaultable`._
+
+#### function `format`
+
+```kestrel
+public func format(into: mutating some Formatter, FormatOptions) where K: Hashable, K: Formattable, V: Formattable, H: Hasher, H: Defaultable
+```
+
+Writes `[k1: v1, k2: v2]` in insertion order; `[:]` when empty.
+
+##### Examples
+
+```
+let d: OrderedDictionary[String, Int64] = ["b": 1, "a": 2];
+"\(d)";  // "[b: 1, a: 2]"
+```
+
+_Defined in `lang/std/collections/ordered_dictionary.ks`._
+
+### Implements `_ExpressibleByDictionaryLiteral`
+
+_Conditional: `where K: Hashable, H: Hasher, H: Defaultable`._
+
+#### typealias `Key`
+
+```kestrel
+type Key = K where K: Hashable, H: Hasher, H: Defaultable
+```
+
+Key type for the literal protocol — matches `K`.
+
+_Defined in `lang/std/collections/ordered_dictionary.ks`._
+
+#### typealias `Value`
+
+```kestrel
+type Value = V where K: Hashable, H: Hasher, H: Defaultable
+```
+
+Value type for the literal protocol — matches `V`.
+
+_Defined in `lang/std/collections/ordered_dictionary.ks`._
+
+### Implements `ExpressibleByDictionaryLiteral`
+
+_Conditional: `where K: Hashable, H: Hasher, H: Defaultable`._
+
+### Implements `Defaultable`
+
+_Conditional: `where K: Hashable, H: Hasher, H: Defaultable`._
+
+## struct `OrderedSet`
+
+```kestrel
+public struct OrderedSet[T, H = DefaultHasher] where T: Hashable, H: Hasher, H: Defaultable { /* private fields */ }
+```
+
+A hash set that remembers the order its elements were first inserted.
+
+`OrderedSet` has the same O(1) average membership test as `Set`, but
+iteration, `toArray()` and formatting follow insertion order.
+Inserting an element that is already present leaves it where it is.
+Elements can also be addressed by position with `element(at:)` and
+`index(of:)`, which makes it a de-duplicating `Array` as much as an
+ordered `Set`.
+
+### Examples
+
+```
+var tags: OrderedSet[String] = ["b", "a"];
+tags.insert("c");      // true
+tags.insert("a");      // false — already present, stays second
+tags.toArray();        // ["b", "a", "c"]
+tags.index(of: "c");   // Some(2)
+```
+
+### Representation
+
+An `OrderedDictionary[T, Unit, H]`, the same way `Set` wraps
+`Dictionary`. All the ordering logic lives in `OrderedDictionary`.
+
+### Guarantees
+
+- `contains`, `index(of:)` and `insert` are O(1) on average.
+- `remove` and `remove(at:)` are O(n): later elements shift down.
+- `popLast` is O(1).
+- Copies share storage until one side is mutated.
+
+_Defined in `lang/std/collections/ordered_set.ks`._
+
+### Members
+
+#### typealias `Element`
+
+```kestrel
+type Element = T where T: Hashable, H: Hasher, H: Defaultable
+```
+
+`ExpressibleByArrayLiteral` element type — equals `T`.
+
+_Defined in `lang/std/collections/ordered_set.ks`._
+
+#### initializer `Empty`
+
+```kestrel
+public init()
+```
+
+Creates an empty ordered set with no allocation.
+
+##### Examples
+
+```
+let s = OrderedSet[Int64]();
+s.count;  // 0
+```
+
+_Defined in `lang/std/collections/ordered_set.ks`._
+
+#### initializer `From Elements`
+
+```kestrel
+public init[I](from: I) where I: Iterable, I: not Static, I.Item == T
+```
+
+Creates an ordered set from the elements an iterable produces,
+keeping the first occurrence of each.
+
+##### Examples
+
+```
+let s = OrderedSet(from: [3, 1, 3, 2]);
+s.toArray();  // [3, 1, 2]
+```
+
+_Defined in `lang/std/collections/ordered_set.ks`._
+
+#### initializer `From Storage`
+
+```kestrel
+init(storage: OrderedDictionary[T, Unit, H])
+```
+
+Wraps an existing map. Internal.
+
+_Defined in `lang/std/collections/ordered_set.ks`._
+
+#### function `clear`
+
+```kestrel
+public mutating func clear()
+```
+
+Removes every element.
+
+_Defined in `lang/std/collections/ordered_set.ks`._
+
+#### function `contains`
+
+```kestrel
+public func contains(T) -> Bool
+```
+
+Returns `true` if `element` is in the set. O(1) average.
+
+##### Examples
+
+```
+let s: OrderedSet[Int64] = [1, 2];
+s.contains(2);  // true
+```
+
+_Defined in `lang/std/collections/ordered_set.ks`._
+
+#### field `count`
+
+```kestrel
+public var count: Int64 { get }
+```
+
+The number of elements. O(1).
+
+_Defined in `lang/std/collections/ordered_set.ks`._
+
+#### function `difference`
+
+```kestrel
+public func difference(OrderedSet[T, H]) -> OrderedSet[T, H]
+```
+
+Returns `self`'s elements that are not in `other`, in `self`'s
+order.
+
+##### Examples
+
+```
+let a: OrderedSet[Int64] = [3, 2, 1];
+let b: OrderedSet[Int64] = [2];
+a.difference(b).toArray();  // [3, 1]
+```
+
+_Defined in `lang/std/collections/ordered_set.ks`._
+
+#### function `element`
+
+```kestrel
+public func element(at: Int64) -> T
+```
+
+Returns the element at `index` in insertion order.
+
+##### Errors
+
+Panics when `index` is outside `0..<count`.
+
+##### Examples
+
+```
+let s: OrderedSet[String] = ["b", "a"];
+s.element(at: 0);  // "b"
+```
+
+_Defined in `lang/std/collections/ordered_set.ks`._
+
+#### field `first`
+
+```kestrel
+public var first: T? { get }
+```
+
+The first-inserted element, or `null` when empty.
+
+##### Examples
+
+```
+let s: OrderedSet[Int64] = [3, 1];
+s.first;  // Some(3)
+```
+
+_Defined in `lang/std/collections/ordered_set.ks`._
+
+#### function `index`
+
+```kestrel
+public func index(of: T) -> Int64?
+```
+
+Returns the position of `element` in insertion order, or `null`
+when absent. O(1) average.
+
+##### Examples
+
+```
+let s: OrderedSet[String] = ["b", "a"];
+s.index(of: "a");  // Some(1)
+```
+
+_Defined in `lang/std/collections/ordered_set.ks`._
+
+#### function `insert`
+
+```kestrel
+public mutating func insert(T) -> Bool
+```
+
+Appends `element` if it is not already present, returning `true`
+when it was added. An existing element keeps its position.
+O(1) average.
+
+##### Examples
+
+```
+var s = OrderedSet[Int64]();
+s.insert(1);  // true
+s.insert(1);  // false
+```
+
+_Defined in `lang/std/collections/ordered_set.ks`._
+
+#### function `intersection`
+
+```kestrel
+public func intersection(OrderedSet[T, H]) -> OrderedSet[T, H]
+```
+
+Returns `self`'s elements that are also in `other`, in `self`'s
+order.
+
+##### Examples
+
+```
+let a: OrderedSet[Int64] = [3, 2, 1];
+let b: OrderedSet[Int64] = [1, 3];
+a.intersection(b).toArray();  // [3, 1]
+```
+
+_Defined in `lang/std/collections/ordered_set.ks`._
+
+#### field `isEmpty`
+
+```kestrel
+public var isEmpty: Bool { get }
+```
+
+`true` when the set has no elements. O(1).
+
+_Defined in `lang/std/collections/ordered_set.ks`._
+
+#### function `isSubset`
+
+```kestrel
+public func isSubset(of: OrderedSet[T, H]) -> Bool
+```
+
+Returns `true` if every element of `self` is in `other`, ignoring
+order.
+
+##### Examples
+
+```
+let a: OrderedSet[Int64] = [2, 1];
+let b: OrderedSet[Int64] = [1, 2, 3];
+a.isSubset(of: b);  // true
+```
+
+_Defined in `lang/std/collections/ordered_set.ks`._
+
+#### field `last`
+
+```kestrel
+public var last: T? { get }
+```
+
+The most recently inserted element, or `null` when empty.
+
+##### Examples
+
+```
+let s: OrderedSet[Int64] = [3, 1];
+s.last;  // Some(1)
+```
+
+_Defined in `lang/std/collections/ordered_set.ks`._
+
+#### function `popLast`
+
+```kestrel
+public mutating func popLast() -> T?
+```
+
+Removes and returns the most recently inserted element, or `null`
+when empty. O(1).
+
+##### Examples
+
+```
+var s: OrderedSet[Int64] = [5, 6];
+s.popLast();  // Some(6)
+```
+
+_Defined in `lang/std/collections/ordered_set.ks`._
+
+#### function `remove`
+
+```kestrel
+public mutating func remove(T) -> T?
+```
+
+Removes `element`, returning it if it was present. Later elements
+move up one place; O(n).
+
+##### Examples
+
+```
+var s: OrderedSet[Int64] = [1, 2, 3];
+s.remove(2);    // Some(2)
+s.toArray();    // [1, 3]
+```
+
+_Defined in `lang/std/collections/ordered_set.ks`._
+
+#### function `remove`
+
+```kestrel
+public mutating func remove(at: Int64) -> T
+```
+
+Removes and returns the element at `index`. Later elements move
+up one place; O(n).
+
+##### Errors
+
+Panics when `index` is outside `0..<count`.
+
+##### Examples
+
+```
+var s: OrderedSet[Int64] = [5, 6];
+s.remove(at: 0);  // 5
+```
+
+_Defined in `lang/std/collections/ordered_set.ks`._
+
+#### function `retain`
+
+```kestrel
+public mutating func retain(where: (T) -> Bool)
+```
+
+Keeps only the elements for which `predicate` returns `true`,
+preserving their relative order. O(n).
+
+##### Examples
+
+```
+var s: OrderedSet[Int64] = [4, 1, 2, 3];
+s.retain(where: { it % 2 == 0 });
+s.toArray();  // [4, 2]
+```
+
+_Defined in `lang/std/collections/ordered_set.ks`._
+
+#### function `sort`
+
+```kestrel
+public mutating func sort(by: (T, T) -> Bool)
+```
+
+Reorders the elements in place. O(n log n).
+
+##### Examples
+
+```
+var s: OrderedSet[Int64] = [3, 1, 2];
+s.sort(by: { (a, b) in a < b });
+s.toArray();  // [1, 2, 3]
+```
+
+_Defined in `lang/std/collections/ordered_set.ks`._
+
+#### field `storage`
+
+```kestrel
+var storage: OrderedDictionary[T, Unit, H]
+```
+
+The backing map; values are the zero-size `Unit`.
+
+_Defined in `lang/std/collections/ordered_set.ks`._
+
+#### function `toArray`
+
+```kestrel
+public func toArray() -> Array[T]
+```
+
+Returns the elements as an array in insertion order. O(n).
+
+##### Examples
+
+```
+let s: OrderedSet[Int64] = [3, 1, 2];
+s.toArray();  // [3, 1, 2]
+```
+
+_Defined in `lang/std/collections/ordered_set.ks`._
+
+#### function `toSet`
+
+```kestrel
+public func toSet() -> Set[T, H]
+```
+
+Converts to an unordered `Set` with the same elements.
+
+_Defined in `lang/std/collections/ordered_set.ks`._
+
+#### function `union`
+
+```kestrel
+public func union(OrderedSet[T, H]) -> OrderedSet[T, H]
+```
+
+Returns `self`'s elements followed by `other`'s elements that
+`self` lacks, each in its own order.
+
+##### Examples
+
+```
+let a: OrderedSet[Int64] = [2, 1];
+let b: OrderedSet[Int64] = [3, 1];
+a.union(b).toArray();  // [2, 1, 3]
+```
+
+_Defined in `lang/std/collections/ordered_set.ks`._
+
+### Implements `Iterable`
+
+#### typealias `Item`
+
+```kestrel
+type Item = T
+```
+
+`Iterable` element type.
+
+_Defined in `lang/std/collections/ordered_set.ks`._
+
+#### typealias `TargetIterator`
+
+```kestrel
+type TargetIterator = OrderedSetIterator[T]
+```
+
+Iterator type returned by `iter()`.
+
+_Defined in `lang/std/collections/ordered_set.ks`._
+
+#### function `iter`
+
+```kestrel
+public func iter() -> OrderedSetIterator[T]
+```
+
+Iterates the elements in insertion order.
+
+_Defined in `lang/std/collections/ordered_set.ks`._
+
+### Implements `Cloneable`
+
+#### function `clone`
+
+```kestrel
+public func clone() -> OrderedSet[T, H]
+```
+
+Returns a copy that shares storage until either side is mutated.
+
+_Defined in `lang/std/collections/ordered_set.ks`._
+
+### Implements `Equatable`
+
+_Conditional: `where T: Hashable, H: Hasher, H: Defaultable`._
+
+#### function `isEqual`
+
+```kestrel
+public func isEqual(to: OrderedSet[T, H]) -> Bool where T: Hashable, H: Hasher, H: Defaultable
+```
+
+Returns `true` if both hold equal elements in the same order.
+
+##### Examples
+
+```
+let a: OrderedSet[Int64] = [1, 2];
+let b: OrderedSet[Int64] = [2, 1];
+a == b;  // false
+```
+
+_Defined in `lang/std/collections/ordered_set.ks`._
+
+### Implements `Formattable`
+
+_Conditional: `where T: Hashable, T: Formattable, H: Hasher, H: Defaultable`._
+
+#### function `format`
+
+```kestrel
+public func format(into: mutating some Formatter, FormatOptions) where T: Hashable, T: Formattable, H: Hasher, H: Defaultable
+```
+
+Writes `{e1, e2, ...}` in insertion order; `{}` when empty.
+
+##### Examples
+
+```
+let s: OrderedSet[Int64] = [3, 1, 2];
+"\(s)";  // "{3, 1, 2}"
+```
+
+_Defined in `lang/std/collections/ordered_set.ks`._
+
+### Implements `ExpressibleByArrayLiteral`
+
+_Conditional: `where T: Hashable, H: Hasher, H: Defaultable`._
+
+## struct `OrderedSetIterator`
+
+```kestrel
+public struct OrderedSetIterator[T] { /* private fields */ }
+```
+
+Iterator over an `OrderedSet`'s elements in insertion order.
+
+Wraps the backing `OrderedDictionary`'s entry iterator and drops the
+unit value.
+
+_Defined in `lang/std/collections/ordered_set.ks`._
+
+### Members
+
+#### initializer `init`
+
+```kestrel
+init(inner: ArrayIterator[(T, Unit)])
+```
+
+_Defined in `lang/std/collections/ordered_set.ks`._
+
+#### field `inner`
+
+```kestrel
+var inner: ArrayIterator[(T, Unit)]
+```
+
+_Defined in `lang/std/collections/ordered_set.ks`._
+
+### Implements `Iterator`
+
+#### typealias `Item`
+
+```kestrel
+type Item = T
+```
+
+_Defined in `lang/std/collections/ordered_set.ks`._
+
+#### function `next`
+
+```kestrel
+public mutating func next() -> T?
+```
+
+Returns the next element in insertion order, or `null` at the end.
+
+_Defined in `lang/std/collections/ordered_set.ks`._
+
 ## enum `RangeBound`
 
 ```kestrel
@@ -4969,6 +6172,40 @@ var startBound: RangeBound { get }
 The lower end.
 
 _Defined in `lang/std/collections/slice_methods.ks`._
+
+### Implements `SliceIndex`
+
+#### typealias `SliceOutput`
+
+```kestrel
+type SliceOutput = Slice[T]
+```
+
+_Defined in `lang/std/collections/slice.ks`._
+
+### Implements `ViewIndex`
+
+_Conditional: `where V: TextView, V: not Static`._
+
+#### typealias `Output`
+
+```kestrel
+type Output = V where V: TextView, V: not Static
+```
+
+_Defined in `lang/std/text/views.ks`._
+
+### Implements `ViewWrappable`
+
+_Conditional: `where V: TextView, V: not Static`._
+
+#### typealias `WrappedOutput`
+
+```kestrel
+type WrappedOutput = V where V: TextView, V: not Static
+```
+
+_Defined in `lang/std/text/views.ks`._
 
 ## struct `Set`
 
@@ -7522,6 +8759,1410 @@ static func lendUnchecked(consuming Self, Slice[T]) -> &SliceOutput
 ```
 
 _Defined in `lang/std/collections/slice.ks`._
+
+## struct `SortedDictionary`
+
+```kestrel
+public struct SortedDictionary[K, V] where K: Comparable { /* private fields */ }
+```
+
+A map that keeps its keys sorted.
+
+Iteration, `keys`, `values` and formatting all follow ascending key
+order, whatever order the keys were inserted in. Because the keys
+are ordered you can also ask for the smallest and largest entries,
+the nearest key at or around a probe, and every entry within a
+range. Keys only need to be `Comparable`, not `Hashable`.
+
+Reach for `Dictionary` when you only need lookups, and for
+`OrderedDictionary` when you need insertion order.
+
+### Examples
+
+```
+var scores: SortedDictionary[String, Int64] = ["mango": 3, "apple": 1];
+scores.insert("kiwi", 2);
+scores.keys;                      // ["apple", "kiwi", "mango"]
+scores.first;                     // Some(("apple", 1))
+scores.entry(atOrAfter: "b");     // Some(("kiwi", 2))
+scores.entries(from: "b", upTo: "m");  // [("kiwi", 2)]
+```
+
+### Representation
+
+A B-tree with minimum degree 6, stored as an `Array` of nodes that
+refer to their children by index. Slots freed by removals are kept
+in `freeSlots` and reused by later inserts. `root` is `-1` when the
+dictionary is empty.
+
+### Guarantees
+
+- Lookup, insert and remove are O(log n).
+- `first`, `last`, `entry(atOrAfter:)` and `entry(atOrBefore:)` are
+  O(log n).
+- Full iteration is O(n); `entries(from:upTo:)` is O(log n + k) for
+  `k` results.
+- Copies share storage until one side is mutated (the node array is
+  copy-on-write).
+
+_Defined in `lang/std/collections/sorted_dictionary.ks`._
+
+### Members
+
+#### initializer `Empty`
+
+```kestrel
+public init()
+```
+
+Creates an empty sorted dictionary with no allocation.
+
+##### Examples
+
+```
+let d = SortedDictionary[String, Int64]();
+d.count;  // 0
+```
+
+_Defined in `lang/std/collections/sorted_dictionary.ks`._
+
+#### initializer `From Pairs`
+
+```kestrel
+public init[I](from: I) where I: Iterable, I: not Static, I.Item == (K, V)
+```
+
+Creates a sorted dictionary from the `(key, value)` pairs an
+iterable produces. A repeated key takes the last value.
+
+##### Examples
+
+```
+let d = SortedDictionary(from: [("b", 1), ("a", 2), ("b", 3)]);
+d.keys;  // ["a", "b"]
+d("b");  // Some(3)
+```
+
+_Defined in `lang/std/collections/sorted_dictionary.ks`._
+
+#### initializer `From Storage`
+
+```kestrel
+init(nodes: Array[SortedNode[K, V]], freeSlots: Array[Int64], root: Int64, size: Int64)
+```
+
+Wraps already-consistent fields. Internal.
+
+_Defined in `lang/std/collections/sorted_dictionary.ks`._
+
+#### subscript `Key`
+
+```kestrel
+public subscript(K) -> V? { get set }
+```
+
+The value stored under `key`, or `null` when absent.
+
+Assigning `.Some(v)` inserts or replaces; assigning `.None`
+removes the key.
+
+##### Examples
+
+```
+var d: SortedDictionary[String, Int64] = ["a": 1];
+d("a");             // Some(1)
+d("b") = .Some(2);
+d("a") = .None;
+d.keys;             // ["b"]
+```
+
+_Defined in `lang/std/collections/sorted_dictionary.ks`._
+
+#### subscript `Key With Default`
+
+```kestrel
+public subscript(K, default: V) -> V { get }
+```
+
+The value stored under `key`, or `defaultValue` when absent.
+
+##### Examples
+
+```
+let d: SortedDictionary[String, Int64] = ["a": 1];
+d("z", default: 0);  // 0
+```
+
+_Defined in `lang/std/collections/sorted_dictionary.ks`._
+
+#### function `allocate`
+
+```kestrel
+mutating func allocate(SortedNode[K, V]) -> Int64
+```
+
+Stores `node` in a free slot (or a new one) and returns its index.
+
+_Defined in `lang/std/collections/sorted_dictionary.ks`._
+
+#### function `clear`
+
+```kestrel
+public mutating func clear()
+```
+
+Removes every entry and frees all nodes.
+
+##### Examples
+
+```
+var d: SortedDictionary[String, Int64] = ["a": 1];
+d.clear();
+d.isEmpty;  // true
+```
+
+_Defined in `lang/std/collections/sorted_dictionary.ks`._
+
+#### function `contains`
+
+```kestrel
+public func contains(K) -> Bool
+```
+
+Returns `true` if `key` is present. O(log n).
+
+##### Examples
+
+```
+let d: SortedDictionary[String, Int64] = ["a": 1];
+d.contains("a");  // true
+```
+
+_Defined in `lang/std/collections/sorted_dictionary.ks`._
+
+#### field `count`
+
+```kestrel
+public var count: Int64 { get }
+```
+
+The number of entries. O(1).
+
+##### Examples
+
+```
+let d: SortedDictionary[String, Int64] = ["a": 1, "b": 2];
+d.count;  // 2
+```
+
+_Defined in `lang/std/collections/sorted_dictionary.ks`._
+
+#### function `entries`
+
+```kestrel
+public func entries(from: K, upTo: K) -> Array[(K, V)]
+```
+
+Returns the entries whose keys fall in `lower..<upper`, in
+ascending order. O(log n + k) for `k` results.
+
+##### Examples
+
+```
+let d: SortedDictionary[Int64, String] = [1: "a", 5: "b", 9: "c"];
+d.entries(from: 2, upTo: 9);  // [(5, "b")]
+```
+
+_Defined in `lang/std/collections/sorted_dictionary.ks`._
+
+#### function `entry`
+
+```kestrel
+public func entry(atOrAfter: K) -> (K, V)?
+```
+
+Returns the entry with the smallest key `>= key`, or `null` when
+every key is smaller. O(log n).
+
+##### Examples
+
+```
+let d: SortedDictionary[Int64, String] = [10: "a", 20: "b"];
+d.entry(atOrAfter: 15);  // Some((20, "b"))
+d.entry(atOrAfter: 20);  // Some((20, "b"))
+d.entry(atOrAfter: 25);  // null
+```
+
+_Defined in `lang/std/collections/sorted_dictionary.ks`._
+
+#### function `entry`
+
+```kestrel
+public func entry(atOrBefore: K) -> (K, V)?
+```
+
+Returns the entry with the largest key `<= key`, or `null` when
+every key is larger. O(log n).
+
+##### Examples
+
+```
+let d: SortedDictionary[Int64, String] = [10: "a", 20: "b"];
+d.entry(atOrBefore: 15);  // Some((10, "a"))
+d.entry(atOrBefore: 5);   // null
+```
+
+_Defined in `lang/std/collections/sorted_dictionary.ks`._
+
+#### function `fillChild`
+
+```kestrel
+mutating func fillChild(of: Int64, at: Int64) -> Int64
+```
+
+Brings `children(i)` of `parent` up to at least `t` keys by
+borrowing from a sibling or merging with one. Returns the slot
+the caller should descend into, which moves left by one when the
+child was merged into its left sibling.
+
+_Defined in `lang/std/collections/sorted_dictionary.ks`._
+
+#### function `find`
+
+```kestrel
+func find(K) -> (Int64, Int64)?
+```
+
+Locates `key`, returning `(node, index)` when present.
+
+_Defined in `lang/std/collections/sorted_dictionary.ks`._
+
+#### field `first`
+
+```kestrel
+public var first: (K, V)? { get }
+```
+
+The entry with the smallest key, or `null` when empty. O(log n).
+
+##### Examples
+
+```
+let d: SortedDictionary[String, Int64] = ["b": 1, "a": 2];
+d.first;  // Some(("a", 2))
+```
+
+_Defined in `lang/std/collections/sorted_dictionary.ks`._
+
+#### field `freeSlots`
+
+```kestrel
+var freeSlots: Array[Int64]
+```
+
+Indices of slots in `nodes` that hold no live node.
+
+_Defined in `lang/std/collections/sorted_dictionary.ks`._
+
+#### function `insert`
+
+```kestrel
+public mutating func insert(K, V) -> V?
+```
+
+Inserts `value` under `key`, returning the value it replaced.
+O(log n).
+
+##### Examples
+
+```
+var d = SortedDictionary[String, Int64]();
+d.insert("a", 1);  // null
+d.insert("a", 2);  // Some(1)
+```
+
+_Defined in `lang/std/collections/sorted_dictionary.ks`._
+
+#### function `insertNonFull`
+
+```kestrel
+mutating func insertNonFull(startingAt: Int64, K, V)
+```
+
+Inserts a key known to be absent into the subtree at `start`,
+whose root is known not to be full. Splits each full child
+before descending into it, so a leaf always has room.
+
+_Defined in `lang/std/collections/sorted_dictionary.ks`._
+
+#### field `isEmpty`
+
+```kestrel
+public var isEmpty: Bool { get }
+```
+
+`true` when the dictionary has no entries. O(1).
+
+##### Examples
+
+```
+SortedDictionary[String, Int64]().isEmpty;  // true
+```
+
+_Defined in `lang/std/collections/sorted_dictionary.ks`._
+
+#### field `keys`
+
+```kestrel
+public var keys: Array[K] { get }
+```
+
+The keys in ascending order. Allocates a new array; O(n).
+
+##### Examples
+
+```
+let d: SortedDictionary[String, Int64] = ["b": 1, "a": 2];
+d.keys;  // ["a", "b"]
+```
+
+_Defined in `lang/std/collections/sorted_dictionary.ks`._
+
+#### field `last`
+
+```kestrel
+public var last: (K, V)? { get }
+```
+
+The entry with the largest key, or `null` when empty. O(log n).
+
+##### Examples
+
+```
+let d: SortedDictionary[String, Int64] = ["b": 1, "a": 2];
+d.last;  // Some(("b", 1))
+```
+
+_Defined in `lang/std/collections/sorted_dictionary.ks`._
+
+#### function `maxEntry`
+
+```kestrel
+func maxEntry(below: Int64) -> (K, V)
+```
+
+The largest entry in the subtree rooted at `n`.
+
+_Defined in `lang/std/collections/sorted_dictionary.ks`._
+
+#### function `mergeChildren`
+
+```kestrel
+mutating func mergeChildren(of: Int64, at: Int64)
+```
+
+Merges `children(i + 1)` and the separator `keys(i)` into
+`children(i)`, then frees the right child.
+
+_Defined in `lang/std/collections/sorted_dictionary.ks`._
+
+#### function `minEntry`
+
+```kestrel
+func minEntry(below: Int64) -> (K, V)
+```
+
+The smallest entry in the subtree rooted at `n`.
+
+_Defined in `lang/std/collections/sorted_dictionary.ks`._
+
+#### field `nodes`
+
+```kestrel
+var nodes: Array[SortedNode[K, V]]
+```
+
+Every node slot, live or free. Internal rather than private so
+the conditional extensions below can walk the tree.
+
+_Defined in `lang/std/collections/sorted_dictionary.ks`._
+
+#### function `popFirst`
+
+```kestrel
+public mutating func popFirst() -> (K, V)?
+```
+
+Removes and returns the entry with the smallest key, or `null`
+when empty. O(log n).
+
+##### Examples
+
+```
+var d: SortedDictionary[String, Int64] = ["b": 1, "a": 2];
+d.popFirst();  // Some(("a", 2))
+```
+
+_Defined in `lang/std/collections/sorted_dictionary.ks`._
+
+#### function `popLast`
+
+```kestrel
+public mutating func popLast() -> (K, V)?
+```
+
+Removes and returns the entry with the largest key, or `null`
+when empty. O(log n).
+
+##### Examples
+
+```
+var d: SortedDictionary[String, Int64] = ["b": 1, "a": 2];
+d.popLast();  // Some(("b", 1))
+```
+
+_Defined in `lang/std/collections/sorted_dictionary.ks`._
+
+#### function `put`
+
+```kestrel
+mutating func put(Int64, SortedNode[K, V])
+```
+
+Writes `node` back into slot `n`.
+
+_Defined in `lang/std/collections/sorted_dictionary.ks`._
+
+#### function `release`
+
+```kestrel
+mutating func release(Int64)
+```
+
+Blanks slot `n` and returns it to the free list.
+
+_Defined in `lang/std/collections/sorted_dictionary.ks`._
+
+#### function `remove`
+
+```kestrel
+public mutating func remove(K) -> V?
+```
+
+Removes `key`, returning its value, or `null` when absent.
+O(log n).
+
+##### Examples
+
+```
+var d: SortedDictionary[String, Int64] = ["a": 1, "b": 2];
+d.remove("a");  // Some(1)
+d.keys;         // ["b"]
+```
+
+_Defined in `lang/std/collections/sorted_dictionary.ks`._
+
+#### function `removeExisting`
+
+```kestrel
+mutating func removeExisting(K)
+```
+
+Removes a key known to be present, top-down. Before descending
+into a child it makes sure the child has at least `t` keys, so a
+removal never leaves a non-root node under the minimum.
+
+_Defined in `lang/std/collections/sorted_dictionary.ks`._
+
+#### function `replaceEntry`
+
+```kestrel
+mutating func replaceEntry(in: Int64, at: Int64, with: (K, V))
+```
+
+Overwrites the entry at `keys(i)` of node `n`.
+
+_Defined in `lang/std/collections/sorted_dictionary.ks`._
+
+#### field `root`
+
+```kestrel
+var root: Int64
+```
+
+Index of the root node, or `-1` when empty.
+
+_Defined in `lang/std/collections/sorted_dictionary.ks`._
+
+#### function `rotateLeft`
+
+```kestrel
+mutating func rotateLeft(of: Int64, at: Int64)
+```
+
+Moves one key from `children(i + 1)` through the parent separator
+onto the end of `children(i)`.
+
+_Defined in `lang/std/collections/sorted_dictionary.ks`._
+
+#### function `rotateRight`
+
+```kestrel
+mutating func rotateRight(of: Int64, at: Int64)
+```
+
+Moves one key from `children(i)` through the parent separator
+into the front of `children(i + 1)`.
+
+_Defined in `lang/std/collections/sorted_dictionary.ks`._
+
+#### field `size`
+
+```kestrel
+var size: Int64
+```
+
+Number of entries.
+
+_Defined in `lang/std/collections/sorted_dictionary.ks`._
+
+#### function `splitChild`
+
+```kestrel
+mutating func splitChild(of: Int64, at: Int64)
+```
+
+Splits the full child `children(i)` of `parent` in two, moving
+its median key up into `parent` at `i`. `parent` must not be full.
+
+_Defined in `lang/std/collections/sorted_dictionary.ks`._
+
+#### function `take`
+
+```kestrel
+mutating func take(Int64) -> SortedNode[K, V]
+```
+
+Moves node `n` out of its slot, leaving an empty node behind, so
+the caller holds the only reference and can mutate its arrays
+without a copy-on-write copy. Pair with `put`.
+
+_Defined in `lang/std/collections/sorted_dictionary.ks`._
+
+#### field `values`
+
+```kestrel
+public var values: Array[V] { get }
+```
+
+The values in ascending order of their keys. Allocates a new
+array; O(n).
+
+##### Examples
+
+```
+let d: SortedDictionary[String, Int64] = ["b": 1, "a": 2];
+d.values;  // [2, 1]
+```
+
+_Defined in `lang/std/collections/sorted_dictionary.ks`._
+
+### Implements `Iterable`
+
+#### typealias `Item`
+
+```kestrel
+type Item = (K, V)
+```
+
+`Iterable` element type — a `(key, value)` tuple.
+
+_Defined in `lang/std/collections/sorted_dictionary.ks`._
+
+#### typealias `TargetIterator`
+
+```kestrel
+type TargetIterator = SortedDictionaryIterator[K, V]
+```
+
+Iterator type returned by `iter()`.
+
+_Defined in `lang/std/collections/sorted_dictionary.ks`._
+
+#### function `iter`
+
+```kestrel
+public func iter() -> SortedDictionaryIterator[K, V]
+```
+
+Iterates `(key, value)` pairs in ascending key order.
+
+##### Examples
+
+```
+let d: SortedDictionary[String, Int64] = ["b": 1, "a": 2];
+for (k, v) in d { }  // ("a", 2), then ("b", 1)
+```
+
+_Defined in `lang/std/collections/sorted_dictionary.ks`._
+
+#### function `iter`
+
+```kestrel
+public func iter(from: K) -> SortedDictionaryIterator[K, V]
+```
+
+Iterates `(key, value)` pairs in ascending key order, starting
+at the smallest key `>= lower`. Seeking is O(log n).
+
+##### Examples
+
+```
+let d: SortedDictionary[Int64, String] = [1: "a", 5: "b", 9: "c"];
+for (k, v) in d.iter(from: 4) { }  // (5, "b"), then (9, "c")
+```
+
+_Defined in `lang/std/collections/sorted_dictionary.ks`._
+
+### Implements `Cloneable`
+
+#### function `clone`
+
+```kestrel
+public func clone() -> SortedDictionary[K, V]
+```
+
+Returns a copy that shares storage until either side is mutated.
+
+_Defined in `lang/std/collections/sorted_dictionary.ks`._
+
+### Implements `Equatable`
+
+_Conditional: `where K: Comparable, V: Equatable`._
+
+#### function `isEqual`
+
+```kestrel
+public func isEqual(to: SortedDictionary[K, V]) -> Bool where K: Comparable, V: Equatable
+```
+
+Returns `true` if both hold the same keys with equal values.
+
+##### Examples
+
+```
+let a: SortedDictionary[String, Int64] = ["a": 1, "b": 2];
+let b: SortedDictionary[String, Int64] = ["b": 2, "a": 1];
+a == b;  // true — insertion order doesn't matter
+```
+
+_Defined in `lang/std/collections/sorted_dictionary.ks`._
+
+### Implements `Formattable`
+
+_Conditional: `where K: Comparable, K: Formattable, V: Formattable`._
+
+#### function `format`
+
+```kestrel
+public func format(into: mutating some Formatter, FormatOptions) where K: Comparable, K: Formattable, V: Formattable
+```
+
+Writes `[k1: v1, k2: v2]` in key order; `[:]` when empty.
+
+##### Examples
+
+```
+let d: SortedDictionary[String, Int64] = ["b": 1, "a": 2];
+"\(d)";  // "[a: 2, b: 1]"
+```
+
+_Defined in `lang/std/collections/sorted_dictionary.ks`._
+
+### Implements `_ExpressibleByDictionaryLiteral`
+
+_Conditional: `where K: Comparable`._
+
+#### typealias `Key`
+
+```kestrel
+type Key = K where K: Comparable
+```
+
+Key type for the literal protocol — matches `K`.
+
+_Defined in `lang/std/collections/sorted_dictionary.ks`._
+
+#### typealias `Value`
+
+```kestrel
+type Value = V where K: Comparable
+```
+
+Value type for the literal protocol — matches `V`.
+
+_Defined in `lang/std/collections/sorted_dictionary.ks`._
+
+### Implements `ExpressibleByDictionaryLiteral`
+
+_Conditional: `where K: Comparable`._
+
+### Implements `Defaultable`
+
+_Conditional: `where K: Comparable`._
+
+## struct `SortedDictionaryIterator`
+
+```kestrel
+public struct SortedDictionaryIterator[K, V] { /* private fields */ }
+```
+
+Iterator over a `SortedDictionary`'s entries in ascending key order.
+
+Holds its own copy-on-write share of the tree, so mutating the
+dictionary while iterating cannot invalidate it; the iterator keeps
+seeing the entries as they were when it was created.
+
+### Representation
+
+`stack` is the path from the root to the next entry, as
+`(node, nextKeyIndex)` pairs. The top of the stack is the node that
+yields next.
+
+_Defined in `lang/std/collections/sorted_dictionary.ks`._
+
+### Members
+
+#### initializer `init`
+
+```kestrel
+init(nodes: Array[SortedNode[K, V]], root: Int64)
+```
+
+Starts before the smallest key.
+
+_Defined in `lang/std/collections/sorted_dictionary.ks`._
+
+#### initializer `init`
+
+```kestrel
+init(nodes: Array[SortedNode[K, V]], stack: Array[(Int64, Int64)])
+```
+
+Resumes from an already-built path. Used by
+`SortedDictionary.iter(from:)`, which seeks with `Comparable`.
+
+_Defined in `lang/std/collections/sorted_dictionary.ks`._
+
+#### field `nodes`
+
+```kestrel
+var nodes: Array[SortedNode[K, V]]
+```
+
+_Defined in `lang/std/collections/sorted_dictionary.ks`._
+
+#### function `pushLeftmost`
+
+```kestrel
+mutating func pushLeftmost(from: Int64)
+```
+
+Pushes `n` and its chain of first children, so the smallest key
+of the subtree is on top.
+
+_Defined in `lang/std/collections/sorted_dictionary.ks`._
+
+#### field `stack`
+
+```kestrel
+var stack: Array[(Int64, Int64)]
+```
+
+_Defined in `lang/std/collections/sorted_dictionary.ks`._
+
+### Implements `Iterator`
+
+#### typealias `Item`
+
+```kestrel
+type Item = (K, V)
+```
+
+_Defined in `lang/std/collections/sorted_dictionary.ks`._
+
+#### function `next`
+
+```kestrel
+public mutating func next() -> (K, V)?
+```
+
+Returns the next entry in ascending key order, or `null` when
+every entry has been yielded.
+
+_Defined in `lang/std/collections/sorted_dictionary.ks`._
+
+## struct `SortedSet`
+
+```kestrel
+public struct SortedSet[T] where T: Comparable { /* private fields */ }
+```
+
+A set that keeps its elements sorted.
+
+Iteration and formatting follow ascending order. Because elements
+are ordered you can ask for the smallest and largest, the nearest
+element at or around a probe, and every element within a range.
+Elements only need to be `Comparable`, not `Hashable`.
+
+### Examples
+
+```
+var s: SortedSet[Int64] = [30, 10, 20];
+s.insert(15);
+s.toArray();                        // [10, 15, 20, 30]
+s.first;                            // Some(10)
+s.element(atOrAfter: 16);           // Some(20)
+s.elements(from: 12, upTo: 30);     // [15, 20]
+```
+
+### Representation
+
+A `SortedDictionary[T, Unit]`, the same way `Set` wraps
+`Dictionary`. All the B-tree logic lives in `SortedDictionary`.
+
+### Guarantees
+
+- `contains`, `insert` and `remove` are O(log n).
+- `first`, `last`, `element(atOrAfter:)` and `element(atOrBefore:)`
+  are O(log n).
+- Union, intersection and difference are O(n + m) merges plus
+  O(log) inserts for the result.
+- Copies share storage until one side is mutated.
+
+_Defined in `lang/std/collections/sorted_set.ks`._
+
+### Members
+
+#### typealias `Element`
+
+```kestrel
+type Element = T where T: Comparable
+```
+
+`ExpressibleByArrayLiteral` element type — equals `T`.
+
+_Defined in `lang/std/collections/sorted_set.ks`._
+
+#### initializer `Empty`
+
+```kestrel
+public init()
+```
+
+Creates an empty sorted set with no allocation.
+
+##### Examples
+
+```
+let s = SortedSet[Int64]();
+s.count;  // 0
+```
+
+_Defined in `lang/std/collections/sorted_set.ks`._
+
+#### initializer `From Elements`
+
+```kestrel
+public init[I](from: I) where I: Iterable, I: not Static, I.Item == T
+```
+
+Creates a sorted set from the elements an iterable produces.
+Duplicates are dropped.
+
+##### Examples
+
+```
+let s = SortedSet(from: [3, 1, 3, 2]);
+s.toArray();  // [1, 2, 3]
+```
+
+_Defined in `lang/std/collections/sorted_set.ks`._
+
+#### initializer `From Storage`
+
+```kestrel
+init(storage: SortedDictionary[T, Unit])
+```
+
+Wraps an existing tree. Internal.
+
+_Defined in `lang/std/collections/sorted_set.ks`._
+
+#### function `clear`
+
+```kestrel
+public mutating func clear()
+```
+
+Removes every element.
+
+_Defined in `lang/std/collections/sorted_set.ks`._
+
+#### function `contains`
+
+```kestrel
+public func contains(T) -> Bool
+```
+
+Returns `true` if `element` is in the set. O(log n).
+
+##### Examples
+
+```
+let s: SortedSet[Int64] = [1, 2];
+s.contains(2);  // true
+```
+
+_Defined in `lang/std/collections/sorted_set.ks`._
+
+#### field `count`
+
+```kestrel
+public var count: Int64 { get }
+```
+
+The number of elements. O(1).
+
+_Defined in `lang/std/collections/sorted_set.ks`._
+
+#### function `difference`
+
+```kestrel
+public func difference(SortedSet[T]) -> SortedSet[T]
+```
+
+Returns the elements of `self` that are not in `other`.
+
+##### Examples
+
+```
+let a: SortedSet[Int64] = [1, 2];
+let b: SortedSet[Int64] = [2, 3];
+a.difference(b).toArray();  // [1]
+```
+
+_Defined in `lang/std/collections/sorted_set.ks`._
+
+#### function `element`
+
+```kestrel
+public func element(atOrAfter: T) -> T?
+```
+
+Returns the smallest element `>= element`, or `null` when every
+element is smaller. O(log n).
+
+##### Examples
+
+```
+let s: SortedSet[Int64] = [10, 20];
+s.element(atOrAfter: 15);  // Some(20)
+```
+
+_Defined in `lang/std/collections/sorted_set.ks`._
+
+#### function `element`
+
+```kestrel
+public func element(atOrBefore: T) -> T?
+```
+
+Returns the largest element `<= element`, or `null` when every
+element is larger. O(log n).
+
+##### Examples
+
+```
+let s: SortedSet[Int64] = [10, 20];
+s.element(atOrBefore: 15);  // Some(10)
+```
+
+_Defined in `lang/std/collections/sorted_set.ks`._
+
+#### function `elements`
+
+```kestrel
+public func elements(from: T, upTo: T) -> Array[T]
+```
+
+Returns the elements in `lower..<upper`, ascending. O(log n + k)
+for `k` results.
+
+##### Examples
+
+```
+let s: SortedSet[Int64] = [1, 5, 9];
+s.elements(from: 2, upTo: 9);  // [5]
+```
+
+_Defined in `lang/std/collections/sorted_set.ks`._
+
+#### field `first`
+
+```kestrel
+public var first: T? { get }
+```
+
+The smallest element, or `null` when empty. O(log n).
+
+##### Examples
+
+```
+let s: SortedSet[Int64] = [3, 1, 2];
+s.first;  // Some(1)
+```
+
+_Defined in `lang/std/collections/sorted_set.ks`._
+
+#### function `insert`
+
+```kestrel
+public mutating func insert(T) -> Bool
+```
+
+Inserts `element`, returning `true` if it was not already
+present. O(log n).
+
+##### Examples
+
+```
+var s = SortedSet[Int64]();
+s.insert(1);  // true
+s.insert(1);  // false
+```
+
+_Defined in `lang/std/collections/sorted_set.ks`._
+
+#### function `intersection`
+
+```kestrel
+public func intersection(SortedSet[T]) -> SortedSet[T]
+```
+
+Returns the elements in both sets.
+
+##### Examples
+
+```
+let a: SortedSet[Int64] = [1, 2];
+let b: SortedSet[Int64] = [2, 3];
+a.intersection(b).toArray();  // [2]
+```
+
+_Defined in `lang/std/collections/sorted_set.ks`._
+
+#### field `isEmpty`
+
+```kestrel
+public var isEmpty: Bool { get }
+```
+
+`true` when the set has no elements. O(1).
+
+_Defined in `lang/std/collections/sorted_set.ks`._
+
+#### function `isSubset`
+
+```kestrel
+public func isSubset(of: SortedSet[T]) -> Bool
+```
+
+Returns `true` if every element of `self` is in `other`.
+
+##### Examples
+
+```
+let a: SortedSet[Int64] = [1];
+let b: SortedSet[Int64] = [1, 2];
+a.isSubset(of: b);  // true
+```
+
+_Defined in `lang/std/collections/sorted_set.ks`._
+
+#### field `last`
+
+```kestrel
+public var last: T? { get }
+```
+
+The largest element, or `null` when empty. O(log n).
+
+##### Examples
+
+```
+let s: SortedSet[Int64] = [3, 1, 2];
+s.last;  // Some(3)
+```
+
+_Defined in `lang/std/collections/sorted_set.ks`._
+
+#### function `popFirst`
+
+```kestrel
+public mutating func popFirst() -> T?
+```
+
+Removes and returns the smallest element, or `null` when empty.
+
+##### Examples
+
+```
+var s: SortedSet[Int64] = [2, 1];
+s.popFirst();  // Some(1)
+```
+
+_Defined in `lang/std/collections/sorted_set.ks`._
+
+#### function `popLast`
+
+```kestrel
+public mutating func popLast() -> T?
+```
+
+Removes and returns the largest element, or `null` when empty.
+
+##### Examples
+
+```
+var s: SortedSet[Int64] = [2, 1];
+s.popLast();  // Some(2)
+```
+
+_Defined in `lang/std/collections/sorted_set.ks`._
+
+#### function `remove`
+
+```kestrel
+public mutating func remove(T) -> T?
+```
+
+Removes `element`, returning it if it was present. O(log n).
+
+##### Examples
+
+```
+var s: SortedSet[Int64] = [1, 2];
+s.remove(1);  // Some(1)
+s.remove(1);  // null
+```
+
+_Defined in `lang/std/collections/sorted_set.ks`._
+
+#### field `storage`
+
+```kestrel
+var storage: SortedDictionary[T, Unit]
+```
+
+The backing tree; values are the zero-size `Unit`.
+
+_Defined in `lang/std/collections/sorted_set.ks`._
+
+#### function `toArray`
+
+```kestrel
+public func toArray() -> Array[T]
+```
+
+Returns the elements as an ascending array. O(n).
+
+##### Examples
+
+```
+let s: SortedSet[Int64] = [3, 1, 2];
+s.toArray();  // [1, 2, 3]
+```
+
+_Defined in `lang/std/collections/sorted_set.ks`._
+
+#### function `union`
+
+```kestrel
+public func union(SortedSet[T]) -> SortedSet[T]
+```
+
+Returns the elements in either set.
+
+##### Examples
+
+```
+let a: SortedSet[Int64] = [1, 2];
+let b: SortedSet[Int64] = [2, 3];
+a.union(b).toArray();  // [1, 2, 3]
+```
+
+_Defined in `lang/std/collections/sorted_set.ks`._
+
+### Implements `Iterable`
+
+#### typealias `Item`
+
+```kestrel
+type Item = T
+```
+
+`Iterable` element type.
+
+_Defined in `lang/std/collections/sorted_set.ks`._
+
+#### typealias `TargetIterator`
+
+```kestrel
+type TargetIterator = SortedSetIterator[T]
+```
+
+Iterator type returned by `iter()`.
+
+_Defined in `lang/std/collections/sorted_set.ks`._
+
+#### function `iter`
+
+```kestrel
+public func iter() -> SortedSetIterator[T]
+```
+
+Iterates the elements in ascending order.
+
+_Defined in `lang/std/collections/sorted_set.ks`._
+
+#### function `iter`
+
+```kestrel
+public func iter(from: T) -> SortedSetIterator[T]
+```
+
+Iterates the elements in ascending order, starting at the
+smallest element `>= lower`.
+
+##### Examples
+
+```
+let s: SortedSet[Int64] = [1, 5, 9];
+for x in s.iter(from: 4) { }  // 5, then 9
+```
+
+_Defined in `lang/std/collections/sorted_set.ks`._
+
+### Implements `Cloneable`
+
+#### function `clone`
+
+```kestrel
+public func clone() -> SortedSet[T]
+```
+
+Returns a copy that shares storage until either side is mutated.
+
+_Defined in `lang/std/collections/sorted_set.ks`._
+
+### Implements `Equatable`
+
+_Conditional: `where T: Comparable`._
+
+#### function `isEqual`
+
+```kestrel
+public func isEqual(to: SortedSet[T]) -> Bool where T: Comparable
+```
+
+Returns `true` if both sets hold the same elements.
+
+##### Examples
+
+```
+let a: SortedSet[Int64] = [1, 2];
+let b: SortedSet[Int64] = [2, 1];
+a == b;  // true
+```
+
+_Defined in `lang/std/collections/sorted_set.ks`._
+
+### Implements `Formattable`
+
+_Conditional: `where T: Comparable, T: Formattable`._
+
+#### function `format`
+
+```kestrel
+public func format(into: mutating some Formatter, FormatOptions) where T: Comparable, T: Formattable
+```
+
+Writes `{e1, e2, ...}` in ascending order; `{}` when empty.
+
+##### Examples
+
+```
+let s: SortedSet[Int64] = [3, 1, 2];
+"\(s)";  // "{1, 2, 3}"
+```
+
+_Defined in `lang/std/collections/sorted_set.ks`._
+
+### Implements `ExpressibleByArrayLiteral`
+
+_Conditional: `where T: Comparable`._
+
+## struct `SortedSetIterator`
+
+```kestrel
+public struct SortedSetIterator[T] { /* private fields */ }
+```
+
+Iterator over a `SortedSet`'s elements in ascending order.
+
+Wraps the backing `SortedDictionary`'s iterator and drops the unit
+value, so it shares that iterator's copy-on-write snapshot behavior.
+
+_Defined in `lang/std/collections/sorted_set.ks`._
+
+### Members
+
+#### initializer `init`
+
+```kestrel
+init(inner: SortedDictionaryIterator[T, Unit])
+```
+
+_Defined in `lang/std/collections/sorted_set.ks`._
+
+#### field `inner`
+
+```kestrel
+var inner: SortedDictionaryIterator[T, Unit]
+```
+
+_Defined in `lang/std/collections/sorted_set.ks`._
+
+### Implements `Iterator`
+
+#### typealias `Item`
+
+```kestrel
+type Item = T
+```
+
+_Defined in `lang/std/collections/sorted_set.ks`._
+
+#### function `next`
+
+```kestrel
+public mutating func next() -> T?
+```
+
+Returns the next element in ascending order, or `null` at the end.
+
+_Defined in `lang/std/collections/sorted_set.ks`._
 
 ## struct `ValuesIterator`
 

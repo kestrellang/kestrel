@@ -4,7 +4,7 @@ module flock.dependency
 
 import quill.value.(Value)
 import flock.error.(FlockError)
-import flock.version.(VersionConstraint, parseConstraint)
+import semver.(VersionReq)
 
 // ============================================================================
 // DEPENDENCY SPEC
@@ -15,7 +15,7 @@ public enum DependencySpec: Cloneable {
     /// Local path dependency: { path = "../quill" }
     case Path(String)
     /// Registry dependency with version constraint: "^1.0.0" (future)
-    case Registry(VersionConstraint)
+    case Registry(VersionReq)
 
     public func clone() -> DependencySpec {
         match self {
@@ -33,14 +33,20 @@ public enum DependencySpec: Cloneable {
 public struct Dependency: Cloneable {
     public var name: String
     public var spec: DependencySpec
+    /// The store a registry dependency must come from (`store = "work"`);
+    /// null searches the stores in order.
+    public var store: String?
 
     public init(name name: String, spec spec: DependencySpec) {
         self.name = name;
         self.spec = spec;
+        self.store = null;
     }
 
     public func clone() -> Dependency {
-        Dependency(name: self.name.clone(), spec: self.spec.clone())
+        var d = Dependency(name: self.name.clone(), spec: self.spec.clone());
+        d.store = self.store.clone();
+        d
     }
 }
 
@@ -73,13 +79,8 @@ func parseSingleDep(name name: String, value value: Value) -> Dependency throws 
     // String value: version constraint (e.g. "^1.0.0")
     match value.asString() {
         .Some(versionStr) => {
-            match parseConstraint(s: versionStr) {
-                .Ok(constraint) => return .Ok(Dependency(
-                    name: name,
-                    spec: DependencySpec.Registry(constraint)
-                )),
-                .Err(e) => throw e
-            }
+            let constraint = try VersionReq.parse(versionStr);
+            return .Ok(Dependency(name: name, spec: DependencySpec.Registry(constraint)))
         },
         .None => {}
     }
@@ -105,13 +106,10 @@ func parseSingleDep(name name: String, value value: Value) -> Dependency throws 
         .Some(versionVal) => {
             match versionVal.asString() {
                 .Some(versionStr) => {
-                    match parseConstraint(s: versionStr) {
-                        .Ok(constraint) => return .Ok(Dependency(
-                            name: name,
-                            spec: DependencySpec.Registry(constraint)
-                        )),
-                        .Err(e) => throw e
-                    }
+                    let constraint = try VersionReq.parse(versionStr);
+                    var dep = Dependency(name: name, spec: DependencySpec.Registry(constraint));
+                    dep.store = value.value(for: "store").andThen { it.asString() };
+                    return .Ok(dep)
                 },
                 .None => throw FlockError.ManifestParse(
                     "dependency '" + name + "' version must be a string"

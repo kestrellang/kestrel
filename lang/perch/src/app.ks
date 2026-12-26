@@ -6,6 +6,7 @@ import http.method.(HttpMethod)
 import http.content.(Text)
 import http.status.(StatusCode)
 import std.network.(TcpListener)
+import std.time.(Duration)
 
 // ============================================================================
 // ENDPOINTS
@@ -66,7 +67,7 @@ public struct Delete: Endpoint {
 struct RouteEntry: Cloneable {
     var method: HttpMethod
     var segments: Array[String]
-    var handler: escaping (Request) -> Response
+    var handler: any (Request) -> Response
 
     func clone() -> RouteEntry =
         RouteEntry(method: self.method, segments: self.segments.clone(), handler: self.handler)
@@ -137,7 +138,7 @@ public struct Group[Ctx]: Cloneable {
     var prefix: String
     /// Builds this group's context for a request: the app context, run
     /// through every middleware the group was derived with.
-    var resolve: escaping (Request) -> MiddlewareResult[Ctx]
+    var resolve: any (Request) -> MiddlewareResult[Ctx]
 
     public func clone() -> Group[Ctx] =
         Group[Ctx](table: self.table.clone(), prefix: self.prefix.clone(), resolve: self.resolve)
@@ -149,7 +150,7 @@ public struct Group[Ctx]: Cloneable {
     /// A group whose handlers run behind `middleware` and see its `Output`.
     public func using[M](middleware: M) -> Group[M.Output] where M: Middleware[Ctx] {
         let parent = self.resolve;
-        let next: escaping (Request) -> MiddlewareResult[M.Output] = { (request: Request) in
+        let next: any (Request) -> MiddlewareResult[M.Output] = { (request: Request) in
             match parent(request) {
                 .Continue(ctx) => middleware.handle(request, ctx),
                 .Respond(response) => .Respond(response)
@@ -161,11 +162,11 @@ public struct Group[Ctx]: Cloneable {
     /// Registers `handler` for `endpoint`. Perch builds the context, then
     /// the input `I` from the request; a failure at either step is the
     /// response and the handler doesn't run.
-    public func on[E, I, R](endpoint: E, handler: escaping (Ctx, I) -> R throws HttpError)
+    public func on[E, I, R](endpoint: E, handler: any (Ctx, I) -> R throws HttpError)
         where E: Endpoint, I: FromRequest, R: IntoResponse
     {
         let resolve = self.resolve;
-        let erased: escaping (Request) -> Response = { (request: Request) in
+        let erased: any (Request) -> Response = { (request: Request) in
             let ctx = match resolve(request) {
                 .Continue(ctx) => ctx,
                 .Respond(response) => return response
@@ -207,34 +208,48 @@ public struct Group[Ctx]: Cloneable {
 /// ```
 public struct App[Ctx]: Cloneable {
     var root: Group[Ctx]
+    /// Set by `compressingResponses`; off by default.
+    var compression: Optional[ResponseCompression]
 
     /// Creates an app with no routes whose handlers start from `context`.
     public init(context: Ctx) where Ctx: Cloneable {
-        let resolve: escaping (Request) -> MiddlewareResult[Ctx] =
+        let resolve: any (Request) -> MiddlewareResult[Ctx] =
             { (request: Request) in .Continue(context.clone()) };
         self.root = Group[Ctx](
             table: RcBox(RouteTable(routes: [])),
             prefix: String(),
             resolve: resolve
-        )
+        );
+        self.compression = .None
     }
 
-    init(wrapping root: Group[Ctx]) {
-        self.root = root
+    init(wrapping root: Group[Ctx], compression compression: Optional[ResponseCompression]) {
+        self.root = root;
+        self.compression = compression
     }
 
-    public func clone() -> App[Ctx] = App[Ctx](wrapping: self.root.clone())
+    public func clone() -> App[Ctx] = App[Ctx](wrapping: self.root.clone(), compression: self.compression.clone())
 
     /// The app with `middleware` in front of every route registered on the
     /// result afterwards.
     public func using[M](middleware: M) -> App[M.Output] where M: Middleware[Ctx] =
-        App[M.Output](wrapping: self.root.using(middleware))
+        App[M.Output](wrapping: self.root.using(middleware), compression: self.compression.clone())
+
+    /// The app with gzip or deflate compression for text responses, on
+    /// every route. Off unless called; see `ResponseCompression` for which
+    /// responses qualify and why it's opt-in.
+    ///
+    /// ```
+    /// let app = App(ctx).compressingResponses();
+    /// ```
+    public func compressingResponses(options: ResponseCompression = ResponseCompression()) -> App[Ctx] =
+        App[Ctx](wrapping: self.root.clone(), compression: .Some(options))
 
     /// A route group at `prefix` with the app's context.
     public func group(prefix: String) -> Group[Ctx] = self.root.group(prefix)
 
     /// Registers `handler` for `endpoint` at the app root.
-    public func on[E, I, R](endpoint: E, handler: escaping (Ctx, I) -> R throws HttpError)
+    public func on[E, I, R](endpoint: E, handler: any (Ctx, I) -> R throws HttpError)
         where E: Endpoint, I: FromRequest, R: IntoResponse
     {
         self.root.on(endpoint, handler)
@@ -242,7 +257,11 @@ public struct App[Ctx]: Cloneable {
 
     /// Serves requests on `port` until accepting fails. Each connection
     /// handles one request (`Connection: close`).
-    public func listen(port: UInt16) -> () throws ServerError {
+    ///
+    /// Connections are served one at a time, so a client that stalls
+    /// would hold up every other client. A read or write on a connection
+    /// that waits longer than `idleTimeout` drops that connection instead.
+    public func listen(port: UInt16, idleTimeout idleTimeout: Duration = Duration.seconds(10)) -> () throws ServerError {
         var listener = try TcpListener.bind(port: port);
         println("Perch listening on port \(port)");
         loop {
@@ -252,8 +271,16 @@ public struct App[Ctx]: Cloneable {
             match listener.accept() {
                 .Ok((stream, _)) => {
                     var stream = stream;
+                    // Without a timeout we would wait on this client forever.
+                    if stream.setReadTimeout(.Some(idleTimeout)).isErr { continue }
+                    if stream.setWriteTimeout(.Some(idleTimeout)).isErr { continue }
                     let response = match parseHttpRequest(stream) {
                         .Ok(request) => self.respond(to: request),
+                        // The client went quiet: drop it without a response.
+                        .Err(e) if e.kind == .WouldBlock => continue,
+                        // A Content-Encoding perch can't decode.
+                        .Err(e) if e.kind == .Unsupported =>
+                            Response(StatusCode(415), Text("Unsupported Media Type")),
                         .Err(_) => Response(StatusCode.badRequest(), Text("Bad Request"))
                     };
                     // A client that hung up mid-response is its problem, not the server's.
@@ -265,8 +292,18 @@ public struct App[Ctx]: Cloneable {
     }
 
     /// The response to one request: what `listen` sends, without a socket.
-    /// 404 when no route matches.
+    /// 404 when no route matches. Compressed when `compressingResponses`
+    /// is on.
     public func respond(to request: Request) -> Response {
+        let response = self.route(request);
+        match self.compression {
+            .Some(options) => options.apply(to: response, for: request),
+            .None => response
+        }
+    }
+
+    /// The handler's response, before compression.
+    func route(request: Request) -> Response {
         guard let .Some((route, values, named)) =
             self.root.table.value.find(request.method, request.segments) else {
             return Response.notFound()

@@ -60,3 +60,11 @@ public struct SwoopError: Cloneable {
     public static func httpError(code: Int64) -> SwoopError = SwoopError(SwoopErrorKind.HttpError(code))
     public static func invalidResponse(message: String) -> SwoopError = SwoopError(SwoopErrorKind.InvalidResponse(message))
 }
+
+/// Conforms to `Error`, so it can be a `cause()` and print uniformly.
+extend SwoopError: Error {
+    /// Writes `description()`.
+    public func format(mutating into writer: some Formatter, options: FormatOptions = FormatOptions.default()) {
+        writer.pad(self.description(), options)
+    }
+}

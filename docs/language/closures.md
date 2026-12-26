@@ -2,13 +2,14 @@
 
 Closures are anonymous functions that capture values from their surrounding scope. They are first-class values: pass them as arguments, store them in variables, fields, and enum payloads, and — with the right type — return them from functions.
 
-A Kestrel closure holds its environment the way its **kind** says it does, and the kind is spelled in the type. There are four:
+A Kestrel closure holds its environment the way its **kind** says it does, and the kind is spelled in the type. There are five:
 
 ```kestrel
               (Int64) -> Int64   // normal        — read-only views of the frame
 mutating      (Int64) -> Int64   // mutating      — writes back to the originals
 any consuming (Int64) -> Int64   // any consuming — owns its captures (boxed), runs once
-any           (Int64) -> Int64   // any           — owns its captures (boxed, shared), outlives the frame
+any           (Int64) -> Int64   // any           — owns its captures (boxed, shared), outlives the frame, read-only
+any mutating  (Int64) -> Int64   // any mutating  — like `any`, but its calls may write its own captures
 ```
 
 > **Renamed.** `escaping (T) -> U` is now `any (T) -> U` (E812 points at the old spelling), and a bare `consuming (T) -> U` is now `any consuming (T) -> U` (E813). The `any` holder says the closure is boxed and erased, the same word as `any P` for protocols. See [the closure types plan](../plans/closure-types/closure-types-design.md) for where this is heading.
@@ -16,6 +17,35 @@ any           (Int64) -> Int64   // any           — owns its captures (boxed, 
 Plain `(T) -> U` is right for the vast majority of closures. The keywords appear only when an API needs write-back, hand-off, or storage beyond the frame. You never write a kind on the closure *literal* — the expected type picks the kind, and the literal is built for it.
 
 For the full semantics (drop order, provenance, the exact freeze algorithm), see [the memory model's closure chapter](../memory-model/closures.md).
+
+## On this page
+
+- [Basic Syntax](#basic-syntax)
+- [Implicit `it` Parameter](#implicit-it-parameter)
+- [Trailing Closure Syntax](#trailing-closure-syntax)
+- [Closures Over References](#closures-over-references)
+- [Placeholders](#placeholders)
+- [Multi-Statement Closures](#multi-statement-closures)
+- [The Four Kinds](#the-four-kinds)
+- [Capture Semantics](#capture-semantics)
+- [`mutating`: Writing Back](#mutating-writing-back)
+- [`escaping`: Closures That Outlive the Frame](#escaping-closures-that-outlive-the-frame)
+- [`consuming`: One-Shot Hand-Off](#consuming-one-shot-hand-off)
+- [Capture-Free Closures Satisfy Every Kind](#capture-free-closures-satisfy-every-kind)
+- [Passing Closures Around](#passing-closures-around)
+- [Parameter Conventions](#parameter-conventions)
+- [`return` Inside a Closure](#return-inside-a-closure)
+- [Type Inference](#type-inference)
+- [Closures as Values](#closures-as-values)
+- [Nested Closures](#nested-closures)
+- [Immediate Invocation](#immediate-invocation)
+- [Type Checking](#type-checking)
+- [Higher-Order Functions](#higher-order-functions)
+- [Common Patterns](#common-patterns)
+- [Grammar](#grammar)
+- [Diagnostics You May Hit](#diagnostics-you-may-hit)
+- [Limitations](#limitations)
+- [See Also](#see-also)
 
 ## Basic Syntax
 
@@ -281,7 +311,8 @@ fn_type ::= ['mutating' | 'any' | 'any' 'consuming'] '(' param_types ')' '->' ty
 | **normal** — `(T) -> U` | views of the frame | read | many times, from a `let` | Copyable | no |
 | **`mutating`** — `mutating (T) -> U` | `&mutating` views | write back to the originals | many times; calls are exclusive (needs a `var`) | not Copyable | no |
 | **`any consuming`** — `any consuming (T) -> U` | owned (moved / copied in) | move captures out | exactly once — the call consumes it | not Copyable | yes |
-| **`any`** — `any (T) -> U` | owned snapshots, **shared** | read and mutate its own state | many times, from a `let` | Cloneable (clone = share) | yes |
+| **`any`** — `any (T) -> U` | owned snapshots, **shared** | read its own state | many times, from a `let` | Cloneable (clone = share) | yes |
+| **`any mutating`** — `any mutating (T) -> U` | owned snapshots, **shared** | read and write its own state | many times; calls are exclusive (needs a `var`) | Cloneable (clone = share) | yes |
 
 The prefix is a normal part of the type, so it appears anywhere a function type does: `let` annotations, parameters, return types, struct fields, generic arguments, and protocol requirements.
 
@@ -328,7 +359,7 @@ g()              // 8 — same views as f
 
 A view over an immutable `let` is indistinguishable from a snapshot, so most existing code is unaffected. The difference only shows when the captured place is written afterwards.
 
-Normal captures are **read-only**. Assigning to one — including a projection like `c.n = 5` — is E603:
+Normal captures are **read-only**. Writing one is E603, whether it is an assignment (including a projection like `c.n = 5`), `+=`, a `mutating` method such as `append`, or passing it to a `mutating` parameter:
 
 ```kestrel
 var total: Int64 = 0;
@@ -542,27 +573,27 @@ There is no exclusivity rule: two `mutating` closures over the same place are pe
 
 ## `any`: Closures That Outlive the Frame
 
-An `any` closure owns snapshots of its captures in a **shared heap environment**. It is the kind that makes closure factories work:
+An `any` closure owns snapshots of its captures in a **shared heap environment**. It is the kind that makes closure factories work. A plain `any` body only reads its captures (writing one is E603); write `any mutating` when the body updates its own state:
 
 ```kestrel
-func makeCounter(start: Int64) -> any () -> Int64 {
+func makeCounter(start: Int64) -> any mutating () -> Int64 {
     var count = start;
     { () in count = count + 1; count }   // snapshots count; mutates its own copy
 }
 
-let next = makeCounter(10);
+var next = makeCounter(10);   // an exclusive call needs a `var`
 next();   // 11
 next();   // 12
 ```
 
 ### Reference Semantics
 
-An `any` closure is **Cloneable, not bitwise-Copyable**: duplicating a handle *shares* the environment rather than duplicating it. Copies see one another's mutations. This is the deliberate exception to Kestrel's value semantics, and the keyword marks it.
+An `any` closure is **Cloneable, not bitwise-Copyable**: duplicating a handle *shares* the environment rather than duplicating it. Copies of an `any mutating` closure see one another's mutations. This is the deliberate exception to Kestrel's value semantics, and the keyword marks it.
 
 ```kestrel
-let next = makeCounter(10);
+var next = makeCounter(10);
 next();             // 11
-let alias = next;   // shares the environment
+var alias = next;   // shares the environment
 alias();            // 12
 next();             // 13 — one counter, two handles
 ```
@@ -573,7 +604,7 @@ An `any` field keeps a struct storable long-term, and the aggregate copy rules f
 
 ```kestrel
 struct Button {
-    let onClick: any () -> Int64
+    let onClick: any mutating () -> Int64
 }
 
 func makeButton() -> Button {
@@ -581,8 +612,8 @@ func makeButton() -> Button {
     Button(onClick: { clicks = clicks + 1; clicks })
 }
 
-let b = makeButton();     // callable long after makeButton returned
-let b2 = b;               // struct copy shares (retains) the environment
+var b = makeButton();     // callable long after makeButton returned
+var b2 = b;               // struct copy shares (retains) the environment
 (b.onClick)();            // 1
 (b2.onClick)();           // 2 — the alias observes b's mutation
 ```
@@ -658,12 +689,13 @@ let c:  any consuming () -> Int64 = seven;
 
 The expected type declares both how the callee may call the closure and what ownership it receives. A **literal** is built directly for the expected kind. For an existing closure **value**:
 
-| have ↓ \ expected → | normal | `mutating` | `consuming` | `any` |
-|---|---|---|---|---|
-| normal | ✓ | ✓ | ✗ a frame view is not owned | ✗ frame-bound |
-| `mutating` | ✗ | ✓ | ✗ a frame view is not owned | ✗ frame-bound |
-| `consuming` | ✗ | ✗ | ✓ | ✗ one-shot |
-| `any` | ✓ | ✗ shared, not exclusive | ✓ | ✓ |
+| have ↓ \ expected → | normal | `mutating` | `any consuming` | `any` | `any mutating` |
+|---|---|---|---|---|---|
+| normal | ✓ | ✓ | ✗ a frame view is not owned | ✗ frame-bound | ✗ frame-bound |
+| `mutating` | ✗ | ✓ | ✗ a frame view is not owned | ✗ frame-bound | ✗ frame-bound |
+| `any consuming` | ✗ | ✗ | ✓ | ✗ one-shot | ✗ one-shot |
+| `any` | ✓ | ✓ | ✓ | ✓ | ✓ |
+| `any mutating` | ✗ exclusive calls | ✓ | ✓ | ✗ exclusive calls | ✓ |
 
 A rejected cell is **E624**, with a note naming the property the source cannot supply. The two you are most likely to hit:
 
@@ -692,14 +724,18 @@ store({ x });   // OK — built as an owning literal, snapshotting x
 
 An owning literal also refuses to launder frame-bound state into owned storage: capturing a ref binding (`let r = &x;`) in an `any` or `consuming` literal is E624. Copy the referenced value into a `let` first and capture that.
 
-A conversion never recompiles the body or grants it new capture powers. Normal → `mutating` is an exclusive-call adapter over the same frame views, and `any` → normal produces a non-owning *view* of the shared environment (frame-bound, rooted at the original handle):
+A conversion never recompiles the body or grants it new capture powers. Normal → `mutating` is an exclusive-call adapter over the same frame views, and `any` → normal lends the callee the shared environment for the call:
 
 ```kestrel
 func callNormal(f: () -> Int64) -> Int64 { f() }
+func callMut(mutating f: mutating () -> Int64) -> Int64 { f() }
+func makeConst(k: Int64) -> any () -> Int64 { { k } }
 
-let next = makeCounter(0);
-callNormal(next);   // 1 — the callee drives the same shared environment
-next();             // 2 — the caller's handle still sees it
+let k = makeConst(5);     // any () -> Int64
+callNormal(k);            // 5
+var next = makeCounter(0);
+callMut(next);            // 1 — the callee drives the same shared environment
+next();                   // 2 — the caller's handle still sees it
 ```
 
 ### Kind and Access Mode Must Agree
@@ -768,6 +804,36 @@ Adder(base: 5)(1);                      // call syntax works on any conformer
 A `some consuming` parameter is consumed by its first call. Calling it twice is **E500**, the same as for an `any consuming` value.
 
 Unlike an ordinary generic parameter, a `some` closure bound does not require the argument to be `Static` or `Copyable`. That is what lets a closure that views the caller's frame, or an `any consuming` closure, be passed to it.
+
+### Closure literals have their own type
+
+A closure literal written where a `some` holder expects it gets a type of its own: a struct of its captures, with no box and no allocation. How it holds its captures depends on where it goes:
+
+| Destination | Captures |
+|---|---|
+| a borrowed or `mutating` `some` parameter | by reference, like a view: writes reach the caller's variables |
+| a `consuming` parameter (any calling tier) | by value: the callee may keep it, as the lazy iterator adapters do |
+| a `some consuming` parameter | by value: the one call may move them out |
+| a `some (A) -> R` return type | by value: the closure outlives the frame |
+
+So a function can return a capturing closure without boxing it:
+
+```kestrel
+func makeCounter(start: Int64) -> some mutating () -> Int64 {
+    var n = start;
+    { n = n + 1; n }        // owns its own `n`
+}
+
+var a = makeCounter(10);
+a();                        // 11
+a();                        // 12
+```
+
+The lazy iterator adapters are generic over their closure the same way (`MapIterator[I, U, F]` with `F: mutating (I.Item) -> U`), so `xs.iter().map { it * k }` stores the literal unboxed and calls it statically. An adapter may also hold a function view (`map(as: view)`); it is then not `Static`, so it can be used locally but not erased into an `any` box or returned, since an `any` payload must be `Static`.
+
+A `some` parameter that only reads its arguments spells them `&T` (`filter(where: some (&T) -> Bool)`, `sort(by: some (&T, &T) -> Bool)`): its `Args` lend each argument, so the caller keeps it. A closure literal's parameter there is a plain borrowed `T`, as in a named function. A function value fits too: a named function, a `(&T) -> R` view, or a `(T) -> R` view, which acts as `(&T) -> R` for that one call. The same goes for any mix of parameter conventions: a function value typed `(&T, mutating U, V) -> R` fills a `some (&T, mutating U, V) -> R` slot, and a named function's `mutating` parameters count as declared.
+
+A returned `some` closure is move-only for now. A literal everywhere else (a `let`, a view parameter, an `any` slot) still builds a function value of the kind its expected type names, as described above.
 
 ## Parameter Conventions
 
@@ -1005,7 +1071,7 @@ func adderFactory(x: Int64) -> any (Int64) -> Int64 {
 An `any` closure's body may still build ordinary view closures — they are rooted in the *call's* frame, not the environment:
 
 ```kestrel
-func makeAccumulator(start: Int64) -> any (Int64) -> Int64 {
+func makeAccumulator(start: Int64) -> any mutating (Int64) -> Int64 {
     var total = start;
     { (n) in
         let double = { n * 2 };      // nested view closure: this call's frame
@@ -1098,14 +1164,14 @@ func applyTwice(f: (Int64) -> Int64, x: Int64) -> Int64 {
 applyTwice({ (x) in x + 10 }, 22)  // 42
 ```
 
-That split is the stdlib's rule of thumb too: eager operations (`fold`, `sorted(by:)`, `any(where:)`, `find(where:)`) take normal closures; lazy builders that store the callback (`Iterator.map`, `filter`, `filterMap`, `scan`, `Str.split(where:)`) take `any` ones.
+That split is the stdlib's rule of thumb too: eager operations (`fold`, `sorted(by:)`, `any(where:)`, `find(where:)`) take normal closures; the lazy iterator adapters (`Iterator.map`, `filter`, `filterMap`, `scan`) take a generic closure and hold it inline, so a view fills them; builders that store the callback type-erased (`StringSlice.split(where:)`, `Slice.split(where:)`) take `any` ones.
 
 ## Common Patterns
 
 ### Factory Functions
 
 ```kestrel
-func makeCounter(start: Int64) -> any () -> Int64 {
+func makeCounter(start: Int64) -> any mutating () -> Int64 {
     var count = start;
     { () in
         count = count + 1;
@@ -1113,7 +1179,7 @@ func makeCounter(start: Int64) -> any () -> Int64 {
     }
 }
 
-let next = makeCounter(0);
+var next = makeCounter(0);
 next();  // 1
 next();  // 2
 ```

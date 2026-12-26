@@ -4,7 +4,7 @@ module std.streams
 
 import std.numeric.(Int32, Int64)
 import std.text.(String, Formatter, Formattable, FormatOptions)
-import std.core.(Bool, Equatable)
+import std.core.(Bool, Equatable, Error)
 import std.result.(Optional, Result)
 import std.memory.(RawPointer)
 import std.ffi.(CString)
@@ -152,10 +152,13 @@ public enum IoErrorKind: Equatable, Formattable {
 // ============================================================================
 
 /// A failed I/O call: its `kind`, the system error code when the system
-/// reported one, and the path when the call was about a file.
+/// reported one, the path when the call was about a file, and the error
+/// that caused it when a lower layer failed.
 ///
 /// Every `std.files` call that takes a path records it, so the error says
-/// which file failed.
+/// which file failed. A stream adapter whose inner step failed, such as a
+/// gzip decoder hitting a bad checksum, keeps that step's error as the
+/// `cause()`.
 ///
 /// # Examples
 ///
@@ -165,13 +168,16 @@ public enum IoErrorKind: Equatable, Formattable {
 ///     .Err(e) => eprintln("\(e)")   // "not found: data.bin"
 /// }
 /// ```
-public struct IoError: Equatable, Formattable {
+public struct IoError: Error, Equatable {
     /// What kind of failure this is.
     public var kind: IoErrorKind
     /// The system error code, or -1 for an error std made itself.
     var code: Int32
     /// The path the failed call was about, if it took one.
     public var path: Optional[String]
+    /// The lower-level error behind this one. `any Error` is a shared box,
+    /// so copying an `IoError` doesn't copy its cause.
+    var underlying: Optional[any Error]
 
     /// @name From Kind
     /// An error of `kind` with no system error code.
@@ -179,6 +185,7 @@ public struct IoError: Equatable, Formattable {
         self.kind = kind;
         self.code = -1;
         self.path = .None;
+        self.underlying = .None;
     }
 
     /// @name From Errno
@@ -187,6 +194,7 @@ public struct IoError: Equatable, Formattable {
         self.kind = IoErrorKind.of(errno: code);
         self.code = code;
         self.path = .None;
+        self.underlying = .None;
     }
 
     /// This error, recording `path` as the one the call was about.
@@ -194,6 +202,24 @@ public struct IoError: Equatable, Formattable {
         var error = self;
         error.path = .Some(path);
         error
+    }
+
+    /// This error, recording `cause` as the lower-level error behind it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// IoError(kind: .InvalidData).caused(by: DeflateError.ChecksumMismatch)
+    /// ```
+    public consuming func caused[E](by cause: E) -> IoError where E: Error {
+        var error = self;
+        error.underlying = .Some(cause);
+        error
+    }
+
+    /// The lower-level error behind this one, if any.
+    public func cause() -> Optional[any Error] {
+        self.underlying
     }
 
     /// The error for the calling thread's current `errno`. Call it right
@@ -209,7 +235,8 @@ public struct IoError: Equatable, Formattable {
 
     /// A short message: the kind's description, or the system's message
     /// for an error of kind `.Other`, followed by the path when there is
-    /// one (`"not found: data.bin"`).
+    /// one (`"not found: data.bin"`), then the cause when there is one
+    /// (`"invalid data: gzip checksum mismatch"`).
     public func description() -> String {
         let reason = if self.code >= 0 and self.kind == .Other {
             let text = String(from: CString(raw: unsafe native_strerror(self.code).cast[UInt8]()));
@@ -217,13 +244,18 @@ public struct IoError: Equatable, Formattable {
         } else {
             self.kind.description()
         };
-        match self.path {
+        let located = match self.path {
             .Some(p) => "\(reason): \(p)",
             .None => reason,
+        };
+        match self.underlying {
+            .Some(cause) => "\(located): \(cause.formatted())",
+            .None => located,
         }
     }
 
-    /// Same kind and same system error code. The path doesn't take part.
+    /// Same kind and same system error code. The path and cause don't take
+    /// part: a cause has no general equality.
     public func isEqual(to other: IoError) -> Bool {
         self.kind == other.kind and self.code == other.code
     }

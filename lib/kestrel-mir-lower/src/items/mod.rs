@@ -74,6 +74,26 @@ fn lower_types(ctx: &mut LowerCtx, parent: Entity) {
 
 // --- Pass 2: functions, extensions, statics ---
 
+/// The synthetic `lang` entity of the one-shot (`consuming`) function type.
+/// Std's `extend any consuming (…) -> R: ConsumingCallable` blocks give a
+/// closure literal called once its type-level conformance through it, but no
+/// value has that type (`any consuming` is a box, and the literal's own
+/// witness is its closure function): it has no members or witnesses to lower.
+pub(crate) fn is_one_shot_signature(ctx: &LowerCtx, entity: Entity) -> bool {
+    kestrel_name_res::extensions::lang_function_type(&ctx.query, entity)
+        .is_some_and(|(kind, _)| !kind.is_view())
+}
+
+/// An extension of the one-shot function type (see `is_one_shot_signature`).
+fn extends_one_shot_signature(ctx: &LowerCtx, extension: Entity) -> bool {
+    ctx.query
+        .query(kestrel_name_res::extensions::ExtensionTargetEntity {
+            extension,
+            root: ctx.root,
+        })
+        .is_some_and(|target| is_one_shot_signature(ctx, target))
+}
+
 fn lower_functions(ctx: &mut LowerCtx, parent: Entity) {
     let children: Vec<Entity> = ctx.world.children_of(parent).to_vec();
     for child in children {
@@ -83,6 +103,7 @@ fn lower_functions(ctx: &mut LowerCtx, parent: Entity) {
         match kind {
             NodeKind::Module => lower_functions(ctx, child),
             NodeKind::Struct | NodeKind::Enum => lower_member_functions(ctx, child),
+            NodeKind::Extension if extends_one_shot_signature(ctx, child) => {},
             NodeKind::Extension => lower_member_functions(ctx, child),
             NodeKind::Function | NodeKind::Setter | NodeKind::RefAccessor => {
                 function_sig::lower_function_sig(ctx, child);

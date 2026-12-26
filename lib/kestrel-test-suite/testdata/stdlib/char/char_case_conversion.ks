@@ -31,5 +31,16 @@ module Test
             let tc = a.titlecased();
             if tc.isEqual(to: 'A') == false { return 7 }
 
+            if 'A'.caseFolded() != 'a' { return 8 }
+            if 'ς'.caseFolded() != 'σ' { return 9 }
+            if 'ß'.caseFolded() != 'ß' { return 10 }
+
+            if not 'ß'.hasUppercaseExpansion() or 'ß'.uppercaseExpansion() != "SS" { return 11 }
+            if not 'İ'.hasLowercaseExpansion() or 'İ'.lowercaseExpansion() != "i\u{307}" { return 12 }
+            if not 'ß'.hasTitlecaseExpansion() or 'ß'.titlecaseExpansion() != "Ss" { return 13 }
+            if not 'ß'.hasCaseFoldExpansion() or 'ß'.caseFoldExpansion() != "ss" { return 14 }
+            if 'a'.hasCaseFoldExpansion() or 'a'.caseFoldExpansion() != "" { return 15 }
+            if 'ﬃ'.caseFoldExpansion() != "ffi" { return 16 }
+
             0
         }

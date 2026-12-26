@@ -57,13 +57,9 @@ impl<'q, 'c> FrontEndLayer<'q, 'c> {
         // A function type with an extension target is its synthetic `lang`
         // entity (see `function_lang_entity`).
         if let HirTy::Function {
-            kind,
-            params,
-            param_conventions,
-            ret,
-            ..
+            kind, params, ret, ..
         } = ty
-            && let Some(entity) = self.function_lang_entity(*kind, params.len(), param_conventions)
+            && let Some(entity) = self.function_lang_entity(*kind, params.len())
         {
             return ETy::Nominal {
                 entity,
@@ -264,20 +260,9 @@ impl<'q, 'c> FrontEndLayer<'q, 'c> {
         }
     }
 
-    /// The synthetic `lang` entity of a `kind (P…) -> R` function type, when
-    /// every parameter takes the default owned convention.
-    fn function_lang_entity(
-        &self,
-        kind: kestrel_ast::FnTypeKind,
-        arity: usize,
-        conventions: &[kestrel_ast::ParamConvention],
-    ) -> Option<Entity> {
-        if conventions
-            .iter()
-            .any(|c| *c != kestrel_ast::ParamConvention::Consuming)
-        {
-            return None;
-        }
+    /// The synthetic `lang` entity of a `kind (P…) -> R` function type, whatever
+    /// its parameter conventions (see `resolve::function_structural_view`).
+    fn function_lang_entity(&self, kind: kestrel_ast::FnTypeKind, arity: usize) -> Option<Entity> {
         let ty = kestrel_ast_builder::LangType::Function { kind, arity };
         kestrel_name_res::extensions::resolve_lang_type(self.ctx, self.root, ty)
     }
@@ -540,7 +525,8 @@ impl FrontEndLayer<'_, '_> {
             return Some(Supply::Sources(sources));
         }
         let pinned: Vec<Entity> = bindings.iter().map(|b| b.assoc).collect();
-        let needs = kestrel_semantics::self_conformance(self.ctx, protocol, &pinned, self.root);
+        let needs =
+            kestrel_semantics::self_conformance(self.ctx, protocol, &bounds, &pinned, self.root);
         kestrel_debug::ktrace!(
             "existential",
             "  pinned {:?}; self-conformance: {:?}",

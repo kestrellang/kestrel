@@ -193,15 +193,14 @@ pub const MAX_EXTENDABLE_FN_ARITY: usize = 6;
 
 /// The function-type kinds an extension can target. `@extern(.C)` function
 /// types are not Kestrel callables.
-pub const EXTENDABLE_FN_KINDS: [kestrel_ast::FnTypeKind; 4] = [
+pub const EXTENDABLE_FN_KINDS: [kestrel_ast::FnTypeKind; 3] = [
     kestrel_ast::FnTypeKind::Normal,
     kestrel_ast::FnTypeKind::Mutating,
-    kestrel_ast::FnTypeKind::Escaping,
     kestrel_ast::FnTypeKind::Consuming,
 ];
 
 /// The name of the synthetic `lang` entity for `kind` function types of
-/// `arity`: `(_,_)->`, `mutating (_)->`, `any ()->`, …. THE naming.
+/// `arity`: `(_,_)->`, `mutating (_)->`, `any consuming ()->`, …. THE naming.
 pub fn lang_function_name(kind: kestrel_ast::FnTypeKind, arity: usize) -> String {
     format!("{}({})->", kind.prefix(), vec!["_"; arity].join(","))
 }
@@ -372,6 +371,7 @@ fn seed_fn(world: &mut World, lang: Entity, name: &str, params: &[(&str, AstType
                     is_mut: false,
                     is_consuming: false,
                     by_ref: false,
+                    closure_bound: false,
                 })
                 .collect(),
             receiver: None,
@@ -435,6 +435,7 @@ fn seed_generic_fn_multi(
                     is_mut: false,
                     is_consuming: false,
                     by_ref: false,
+                    closure_bound: false,
                 })
                 .collect(),
             receiver: None,

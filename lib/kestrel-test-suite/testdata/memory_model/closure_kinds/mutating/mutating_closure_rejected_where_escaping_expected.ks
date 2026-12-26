@@ -1,5 +1,5 @@
 // test: diagnostics
-// stdlib: false
+// stdlib: true
 
 // docs/design/closures.md passing table, row `mutating` → `escaping`: ✗
 // "frame-bound". Nothing frame-bound ever flows into an `escaping` slot — a

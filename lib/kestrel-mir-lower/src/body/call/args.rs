@@ -17,7 +17,10 @@ use crate::ty::resolve_type_annotation;
 use kestrel_hir::res::LocalId as HirLocalId;
 use kestrel_type_infer::captures::CaptureKind;
 
-fn conventions_from_callable(callable: &Callable, is_extern: bool) -> Vec<ParamConvention> {
+pub(crate) fn conventions_from_callable(
+    callable: &Callable,
+    is_extern: bool,
+) -> Vec<ParamConvention> {
     let mut convs = Vec::new();
     if let Some(recv) = &callable.receiver {
         convs.push(receiver_convention(recv));

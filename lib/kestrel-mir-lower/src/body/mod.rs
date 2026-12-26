@@ -1,7 +1,9 @@
+pub mod box_member;
 pub mod call;
 pub mod closure;
-pub mod closure_box;
+pub(crate) mod closure_type;
 pub mod control;
+pub(crate) mod erased_view;
 mod existential;
 pub mod expr;
 pub(crate) mod indirect;
@@ -938,6 +940,16 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
             return self.subst_default_arg_ty(ty);
         }
         self.ctx.module.ty_arena.error()
+    }
+
+    /// `Some(mutating)` when inference typed `expr_id` as a reference
+    /// (`&T` / `&mutating T`). [`Self::resolve_expr_type`] peels the ref,
+    /// since MIR carries a borrow as a `@guaranteed` pointee value.
+    pub(crate) fn expr_ref_mutability(&self, expr_id: HirExprId) -> Option<bool> {
+        match self.typed.as_ref()?.expr_types.get(&expr_id)? {
+            kestrel_type_infer::result::ResolvedTy::Ref { mutating, .. } => Some(*mutating),
+            _ => None,
+        }
     }
 
     /// Lower an implicit condition value to the raw `lang.i1` that a `branch`
@@ -2064,7 +2076,7 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
         }
     }
 
-    fn untrack_borrow(&mut self, value: ValueId) {
+    pub(crate) fn untrack_borrow(&mut self, value: ValueId) {
         for scope in self.scope_stack.iter_mut().rev() {
             if let Some(pos) = scope
                 .entries
@@ -3637,48 +3649,15 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
         captures: Vec<ValueId>,
         result_ty: TyId,
     ) -> ValueId {
-        self.emit_apply_partial_shimmed(callee, captures, result_ty, None)
-    }
-
-    /// `emit_apply_partial` plus the owning tier's type-erased share/release
-    /// pair (`Some` only for a boxed closure — see `lower_closure_expr`).
-    pub fn emit_apply_partial_shimmed(
-        &mut self,
-        callee: Callee,
-        captures: Vec<ValueId>,
-        result_ty: TyId,
-        shims: Option<(Callee, Callee)>,
-    ) -> ValueId {
         let result = self.alloc_value(result_ty, Ownership::Owned);
 
-        // Escape provenance (#174), gated on the closure KIND (plan D5/D7).
-        //
-        // VIEW kinds: the environment holds addresses into THIS frame, so the
-        // closure value cannot outlive it — exactly like a `&local`. Root it at
-        // the join over `Local(cap)` for every capture; a no-capture closure is
-        // a bare function pointer (`Static`, returnable).
-        //
-        // OWNING kinds: the environment is heap-boxed and owns snapshots. A
-        // self-rooted capture (`value(c).root == Local(c)`) is a fresh owned
-        // copy that contributes nothing — filter it out and join only the
-        // survivors, so a closure over pure snapshots is `Static` (returnable)
-        // while one that still carries a frame-derived value stays tainted.
-        // Joining the captures' own `Local(copy_id)` roots instead would never
-        // return: a fresh copy self-roots and `join` can never rank below
-        // `Local`.
-        let owning = matches!(
-            self.ctx.module.ty_arena.get(result_ty),
-            MirTy::FuncThick { kind, .. } if kind.is_boxed()
-        );
-        let roots: Vec<RootProvenance> = if owning {
-            captures
-                .iter()
-                .map(|&c| self.body.value(c).root)
-                .filter(|r| !matches!(r, RootProvenance::Local(l) if captures.contains(l)))
-                .collect()
-        } else {
-            captures.iter().map(|&c| RootProvenance::Local(c)).collect()
-        };
+        // Escape provenance (#174): the environment holds addresses into THIS
+        // frame, so the closure value cannot outlive it — exactly like a
+        // `&local`. Root it at the join over `Local(cap)` for every capture; a
+        // no-capture closure is a bare function pointer (`Static`,
+        // returnable).
+        let roots: Vec<RootProvenance> =
+            captures.iter().map(|&c| RootProvenance::Local(c)).collect();
         match roots.split_first() {
             Some((&first, rest)) => {
                 let convs = self.current_param_convs();
@@ -3691,27 +3670,10 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
         for &v in &captures {
             self.consume(v);
         }
-        // Representation conversion (1), bare → owning (plan D5): a named
-        // function or enum-case constructor used at an `escaping` slot has no
-        // environment, so it widens 2→4 words with a null handle and the
-        // shared NO-OP shim pair. Every boxed closure VALUE must carry a
-        // callable share/release pair — the erased dispatch calls them
-        // unconditionally.
-        let shims = match (shims, owning) {
-            (Some(s), _) => Some(s),
-            (None, true) => Some(crate::body::closure_box::nop_shims(self.ctx)),
-            (None, false) => None,
-        };
-        let (retain, release) = match shims {
-            Some((r, d)) => (Some(r), Some(d)),
-            None => (None, None),
-        };
         self.push_inst(InstKind::ApplyPartial {
             result,
             callee,
             captures,
-            retain,
-            release,
         });
         self.track_owned(result);
         result
@@ -4046,6 +4008,17 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
     // ================================================================
 
     pub fn set_terminator(&mut self, kind: TerminatorKind) {
+        // A block ends once. Code lowered at an exit (a call to a `-> !`
+        // function) can end it first; the later terminator is dead, and
+        // writing it would silently replace the real one.
+        if self.is_terminated() {
+            kestrel_debug::ktrace!(
+                "mir-terminated",
+                "skip {:?}: block already terminated",
+                kind
+            );
+            return;
+        }
         self.drain_deferred_borrows();
         // Values this terminator forwards as block args. A NAMED binding
         // borrow among them is THREADED (references "1.75"): verify Check 4
@@ -4133,6 +4106,11 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
                         self.emit_binding_across_merge_error(v, local);
                     }
                 } else if self.ref_results.contains(&v) {
+                    kestrel_debug::ktrace!(
+                        "xblock",
+                        "E497 expression ref: v={v:?} def={:?} kind={kind:?}",
+                        self.body.value(v)
+                    );
                     self.emit_ref_across_merge_error(v);
                 }
             }
@@ -5568,7 +5546,28 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
                 // Field addr through the base's var address (not a shallow
                 // copy) so the writeback's setter mutates the real storage.
                 let wb_mark = self.pending_writebacks.len();
-                let recv_addr = self.write_place_addr(*base)?;
+                let Some(recv_addr) = self.write_place_addr(*base) else {
+                    // No address, but the base is a place VIEW (a named
+                    // `&mutating` binding, a `mutating` param): the field
+                    // view of its borrow IS the place. Without this,
+                    // `s.xs(1) += 1` fell back to the READ accessor and
+                    // wrote into storage another copy shared, skipping the
+                    // copy-on-write fork.
+                    let place =
+                        self.lower_place(*base, place::FieldViews::Forbid, place::Access::Write)?;
+                    let place::PlaceRepr::View(v) = place.repr else {
+                        return None;
+                    };
+                    let base_arg = self.prepare_call_arg(v, ParamConvention::MutBorrow);
+                    let view = self.emit_struct_extract(base_arg.value, field_idx, field_ty);
+                    return Some((
+                        CallArg {
+                            value: view,
+                            convention: ParamConvention::MutBorrow,
+                        },
+                        field_ty,
+                    ));
+                };
                 let field_addr = self.emit_field_addr(recv_addr, base_ty, field_idx);
                 let borrow = self.mut_borrow_write_addr(field_addr, field_ty, wb_mark);
                 Some((
@@ -5859,6 +5858,36 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
             return v;
         }
         self.lower_expr(tail)
+    }
+
+    /// Lower a block that is its own drop scope (`unsafe { }`): its locals
+    /// drop at its `}`, and its value (with anything still live-tracked)
+    /// moves to the enclosing frame.
+    pub fn lower_scoped_block(&mut self, block: &HirBlock) -> ValueId {
+        self.push_scope();
+        let value = self.lower_hir_block(block);
+        if self.is_terminated() {
+            self.pop_scope();
+            return value;
+        }
+        let mut keep = vec![value];
+        keep.extend(self.tracker.values());
+        self.destroy_scope_except(&keep);
+        // A guarded destroy in the exit renames threaded values.
+        let value = self.resolve_value(value);
+        let survivors = self
+            .scope_stack
+            .pop()
+            .map(|f| f.entries)
+            .unwrap_or_default();
+        if let Some(top) = self.scope_stack.last_mut() {
+            top.entries.extend(
+                survivors
+                    .into_iter()
+                    .filter(|e| matches!(e, ScopeEntry::Owned(_))),
+            );
+        }
+        value
     }
 
     /// Is `tail` a bare local declared by a `let`/`var` in `block` itself,

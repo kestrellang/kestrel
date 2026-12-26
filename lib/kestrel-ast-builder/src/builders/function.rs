@@ -1,6 +1,6 @@
 //! Function, initializer, and deinit declaration builders.
 
-use kestrel_ast::{AstType, Builtin, FnTypeKind, PathSegment};
+use kestrel_ast::{AstType, Builtin, PathSegment};
 use kestrel_hecs::{Entity, World};
 use kestrel_span::Span;
 use kestrel_syntax_tree::SyntaxNode;
@@ -88,6 +88,58 @@ pub fn build_function(
     set_where_clause(world, entity, node, file_id);
     build_type_parameters(world, entity, node, file_entity, file_id);
     desugar_opaque_params(world, entity, file_entity, syntax);
+    mark_closure_params(world, entity);
+}
+
+/// Flag each parameter typed by a generic with a function-type bound
+/// (`f: F` with `where F: (T) -> U`, or a desugared `some (T) -> U`), so a
+/// trailing closure may fill it even when it is labeled, as for a
+/// parameter spelled with a function type. Runs once the where clause is
+/// final, after `some` params are desugared.
+fn mark_closure_params(world: &mut World, entity: Entity) {
+    let (Some(callable), Some(where_clause)) = (
+        world.get::<Callable>(entity),
+        world.get::<WhereClause>(entity),
+    ) else {
+        return;
+    };
+    let bounded: Vec<&str> = where_clause
+        .0
+        .iter()
+        .filter_map(|c| match c {
+            WhereConstraint::CallableSignature { subject, .. } => single_name(subject),
+            _ => None,
+        })
+        .collect();
+    let receiver = callable.receiver.clone();
+    if bounded.is_empty() {
+        return;
+    }
+    let mut params = callable.params.clone();
+    let mut changed = false;
+    for param in &mut params {
+        if let Some(name) = param.ty.as_ref().and_then(single_name)
+            && bounded.contains(&name)
+        {
+            param.closure_bound = true;
+            changed = true;
+        }
+    }
+    if changed {
+        world.set(entity, Callable { params, receiver });
+    }
+}
+
+/// The name of a one-segment path type without type arguments (`F`).
+fn single_name(ty: &AstType) -> Option<&str> {
+    match ty {
+        AstType::Named { segments, .. }
+            if segments.len() == 1 && segments[0].type_args.is_empty() =>
+        {
+            Some(segments[0].name.as_str())
+        },
+        _ => None,
+    }
 }
 
 /// Point the entity's `Valued` body at a `{ … }` block.
@@ -166,6 +218,7 @@ pub fn build_initializer(
     // param; without this the param kept the bare `some` type, so the body
     // couldn't look up members (E106) and no call matched (E113).
     desugar_opaque_params(world, entity, file_entity, syntax);
+    mark_closure_params(world, entity);
 }
 
 /// Build a deinit declaration entity from CST.
@@ -221,6 +274,7 @@ pub(crate) fn split_fn_bounds(
     for bound in bounds {
         let AstType::Function {
             kind,
+            erased: false,
             params,
             param_conventions,
             return_type,
@@ -230,12 +284,7 @@ pub(crate) fn split_fn_bounds(
             protocols.push(bound.clone());
             continue;
         };
-        let protocol = match kind {
-            FnTypeKind::Mutating => Builtin::MutatingCallableProtocol,
-            FnTypeKind::Consuming => Builtin::ConsumingCallableProtocol,
-            _ => Builtin::CallableProtocol,
-        };
-        protocols.push(AstType::Builtin(protocol, span.clone()));
+        protocols.push(AstType::Builtin(kind.calling_protocol(), span.clone()));
         for relaxed in [Builtin::Static, Builtin::Copyable] {
             extra.push(WhereConstraint::NegativeBound {
                 subject: subject.clone(),
@@ -322,6 +371,7 @@ fn desugar_opaque_params(
 
             let tp = world.spawn();
             world.set(tp, NodeKind::TypeParameter);
+            world.set(tp, OpaqueTypeParam);
             world.set(tp, Name(tp_name.clone()));
             world.set(tp, FileId(file_entity));
             world.set(tp, DeclSpan(tp_span.clone()));

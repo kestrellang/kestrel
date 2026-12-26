@@ -406,16 +406,8 @@ fn any_fn(p: &mut Parser<'_>) -> CompletedMarker {
     let m = p.start();
     let f = p.start();
     p.bump(K::Identifier);
-    if !p.eat(K::Consuming) && p.at(K::Mutating) {
-        // TODO(closure-types PR 4): `any mutating` lands with the move of
-        // erased closures onto the existential path.
-        let range = p.error_range();
-        p.push_error(SyntaxError::new(
-            codes::UNEXPECTED_TOKEN,
-            "'any mutating' closures are not supported yet",
-            range,
-        ));
-        p.bump(K::Mutating);
+    if !p.eat(K::Consuming) {
+        p.eat(K::Mutating);
     }
     fn_params(p);
     p.expect(K::Arrow);

@@ -1,8 +1,9 @@
 # Closure Types Design
 
 **Status: in progress (2026-12-10).** PR 1 (rename) and PR 2 (calling
-protocols, `some` / where-clause function bounds) are implemented; PRs 3 and
-4 are not. This design builds on
+protocols, `some` / where-clause function bounds) are implemented. PR 3 is
+implemented for `some` destinations (parameters and returns); `let` keeping
+the concrete type is not done yet. PR 4 is not started. This design builds on
 [docs/design/closures.md](../../design/closures.md), the shipped four-kind
 design, and replaces its type syntax. The capture, freeze, copy and drop rules
 of that document stay as they are unless a section below says otherwise.
@@ -102,9 +103,14 @@ extend (P0) -> R: Callable {
 }
 ```
 
-A function type with a `mutating` parameter has no extension target yet, so
-it does not conform; a closure literal for such a bound will get its own
-conformance with per-literal types (PR 3).
+A function type with a borrowed or `mutating` parameter
+(`(&P0, mutating P1) -> R`) has no extension target, so its conformance is
+built in: type inference answers `Args` / `Result` from the signature
+(`function_bound`, as for a closure literal's own type), and MIR lowering
+synthesizes one generic call witness per (kind, conventions) shape the
+module mentions (`kestrel-mir-lower/src/function_witness.rs`). Mono matches
+a function-type witness only against the same conventions, so the
+all-by-value std blocks never answer for a borrowed signature.
 
 The spelled-out protocol form stays legal, so code that needs the protocol by
 name (an explicit conformance, a `where` clause with other bounds) can use it.

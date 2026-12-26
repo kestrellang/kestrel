@@ -14,7 +14,7 @@ pub mod staticness;
 pub use copy_shape::{CopyShape, CopyShapeLayer, ty_copy_semantics};
 pub use existential::{
     Dispatch, ExistentialLayout, Layout, RequirementDispatch, SelfConformance, bound_closure,
-    existential_default, is_requirement, reachable_protocols, self_conformance,
+    existential_default, is_requirement, reachable_protocols, refined_default, self_conformance,
 };
 pub use recursive_enum::{IndirectCases, RecursiveCase, RecursiveCases, case_payload_types};
 pub use ref_sources::{HirRefSources, RefShape, RefSourceLayer, may_contain, ref_source_mask};
@@ -985,11 +985,9 @@ pub fn indirect_box_type(
     })
 }
 
-/// `Copyable`-name fallback for stdlib-less fixtures. Returns true when
-/// `ast_ty` is a single-segment named type whose last segment matches
-/// `name`. Matches the previous HIR-tracker behavior so tests like
-/// `struct Handle: not Copyable {}` (without `import std.core`) still
-/// pick up their non-copyable semantics.
+/// The types a nominal stores inline, paired with the child that stores
+/// them: stored instance fields, and case payloads (an `indirect` case
+/// contributes its `OwnedBox`).
 pub(crate) fn collect_child_types(
     ctx: &QueryContext<'_>,
     entity: Entity,

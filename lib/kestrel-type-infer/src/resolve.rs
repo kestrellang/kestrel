@@ -746,7 +746,7 @@ impl TypeResolver for WorldResolver<'_> {
             // synthetic `lang` entities, so `().Mark` finds a binding declared in
             // `extend (): Marked { type Mark = … }` (#215) — mirrors the member
             // and conformance lookups in `resolve_member` / `conforms_to`.
-            TyKind::Tuple(_) | TyKind::Never => {
+            TyKind::Tuple(_) | TyKind::Never | TyKind::Function { .. } | TyKind::Closure { .. } => {
                 let (entity, _) = self.structural_view(container)?;
                 self.find_associated_type_in_entity_and_extensions(entity, name)
             },
@@ -1146,29 +1146,23 @@ fn extract_protocol_type_args(
 }
 
 /// A function type's synthetic `lang` entity and its args (the params, then
-/// the result): `kind (P…) -> R` with every parameter at the default owned
-/// convention. `None` for any other function type (a `mutating` parameter,
-/// a C function), which has no extension target.
+/// the result): `kind (P…) -> R` of its kind and arity. Parameter
+/// conventions don't pick the entity: a function type conforms to its
+/// kind's calling protocol whatever they are, `solve_associated` answers
+/// `Args` from the real signature (`function_bound`), and MIR synthesizes
+/// the witness of a borrowed or `mutating` signature
+/// (`lower_function_value_witnesses`). `None` for a C function type.
 pub(crate) fn function_structural_view(
     ctx: &QueryContext<'_>,
     root: Entity,
     ty: &TyKind,
 ) -> Option<(Entity, Vec<TyVar>)> {
     let TyKind::Function {
-        kind,
-        params,
-        conventions,
-        ret,
+        kind, params, ret, ..
     } = ty
     else {
         return None;
     };
-    if conventions
-        .iter()
-        .any(|c| *c != kestrel_ast::ParamConvention::Consuming)
-    {
-        return None;
-    }
     let lang_ty = kestrel_ast_builder::LangType::Function {
         kind: *kind,
         arity: params.len(),
@@ -1235,6 +1229,11 @@ impl WorldResolver<'_> {
             TyKind::Tuple(elems) => (LangType::Tuple(elems.len()), elems.clone()),
             TyKind::Never => (LangType::Never, Vec::new()),
             TyKind::Function { .. } => return function_structural_view(self.ctx, self.root, ty),
+            // A closure literal's type extends like the function type it is
+            // called as (its calling-protocol conformance and `Args`).
+            TyKind::Closure { sig, .. } => {
+                return self.structural_view(sig);
+            },
             _ => return None,
         };
         let entity = kestrel_name_res::extensions::resolve_lang_type(self.ctx, self.root, lang_ty)?;
@@ -2813,6 +2812,9 @@ impl WorldResolver<'_> {
             // A closure value's copy class is its KIND's (plan D6) — the twin
             // of the `solver_copy_class` arm.
             TyKind::Function { kind, .. } => kestrel_copy_fold::fn_kind_semantics(*kind),
+            // A closure literal's own type is move-only for now: its
+            // environment may hold `&mutating` views or owned captures.
+            TyKind::Closure { .. } => CopySemantics::NotCopyable,
             // Tuple elements aren't resolvable here; Never/Error and reducible
             // aliases never block a Copyable bound. Permissive — the MIR layer
             // is element-aware for the cases that matter.

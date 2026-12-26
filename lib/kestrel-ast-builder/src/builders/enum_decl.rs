@@ -95,6 +95,7 @@ pub fn build_enum_case(
                 is_mut: false,
                 is_consuming: false,
                 by_ref: false,
+                closure_bound: false,
             }
         })
         .collect();

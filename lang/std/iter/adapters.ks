@@ -22,16 +22,16 @@ import std.numeric.(Int64)
 ///
 /// Wraps the source iterator and the transform closure. No buffering —
 /// elements pass through one at a time.
-public struct MapIterator[I, U]: Iterator where I: Iterator, I: not Copyable, I: not Static {
+public struct MapIterator[I, U, F]: Iterator where I: Iterator, I: not Copyable, I: not Static, F: mutating (I.Item) -> U, F: not Copyable, F: not Static {
     type Item = U
 
     internal var inner: I
-    internal var transform: any (I.Item) -> U
+    internal var transform: F
 
     /// @name From Source
     /// Builds a `MapIterator` from `inner` and `transform`. Prefer
     /// `inner.map(transform)`.
-    public init(consuming inner inner: I, consuming as transform: any (I.Item) -> U) {
+    public init(consuming inner inner: I, consuming as transform: F) {
         self.inner = inner;
         self.transform = transform;
     }
@@ -57,15 +57,15 @@ public struct MapIterator[I, U]: Iterator where I: Iterator, I: not Copyable, I:
 ///
 /// Source iterator + predicate closure. `next()` skips ahead until the
 /// predicate accepts.
-public struct FilterIterator[I]: Iterator where I: Iterator, I: not Copyable, I: not Static {
+public struct FilterIterator[I, F]: Iterator where I: Iterator, I: not Copyable, I: not Static, F: mutating (I.Item) -> Bool, F: not Copyable, F: not Static {
     type Item = I.Item
 
     internal var inner: I
-    internal var predicate: any (I.Item) -> Bool
+    internal var predicate: F
 
     /// @name From Source
     /// Builds a `FilterIterator`. Prefer `inner.filter(predicate)`.
-    public init(consuming inner inner: I, consuming where predicate: any (I.Item) -> Bool) {
+    public init(consuming inner inner: I, consuming where predicate: F) {
         self.inner = inner;
         self.predicate = predicate;
     }
@@ -90,16 +90,16 @@ public struct FilterIterator[I]: Iterator where I: Iterator, I: not Copyable, I:
 ///
 /// Source iterator + transform closure. `next()` skips ahead until the
 /// transform yields `Some`.
-public struct FilterMapIterator[I, U]: Iterator where I: Iterator, I: not Copyable, I: not Static {
+public struct FilterMapIterator[I, U, F]: Iterator where I: Iterator, I: not Copyable, I: not Static, F: mutating (I.Item) -> U?, F: not Copyable, F: not Static {
     type Item = U
 
     internal var inner: I
-    internal var transform: any (I.Item) -> U?
+    internal var transform: F
 
     /// @name From Source
     /// Builds a `FilterMapIterator`. Prefer `inner.filterMap(...)` /
     /// `inner.compactMap()`.
-    public init(consuming inner inner: I, consuming as transform: any (I.Item) -> U?) {
+    public init(consuming inner inner: I, consuming as transform: F) {
         self.inner = inner;
         self.transform = transform;
     }
@@ -116,6 +116,23 @@ public struct FilterMapIterator[I, U]: Iterator where I: Iterator, I: not Copyab
     }
 }
 
+/// The identity on optionals, as a callable type: `compactMap()`'s
+/// transform. A named type, unlike a closure literal, so it can appear in
+/// `compactMap`'s return type.
+public struct OptionalIdentity[T] {
+    /// @name Default
+    /// The identity transform.
+    public init() {}
+}
+
+extend OptionalIdentity[T]: Callable {
+    type Args = (T?,);
+    type Result = T?;
+
+    /// Returns its argument unchanged.
+    public func call(args: (T?,)) -> T? { args.0 }
+}
+
 // ============================================================================
 // CONDITIONAL ADAPTERS
 // ============================================================================
@@ -127,16 +144,16 @@ public struct FilterMapIterator[I, U]: Iterator where I: Iterator, I: not Copyab
 ///
 /// Source iterator + predicate + a one-bit `done` flag that latches once
 /// the predicate fails.
-public struct TakeWhileIterator[I]: Iterator where I: Iterator, I: not Copyable, I: not Static {
+public struct TakeWhileIterator[I, F]: Iterator where I: Iterator, I: not Copyable, I: not Static, F: mutating (I.Item) -> Bool, F: not Copyable, F: not Static {
     type Item = I.Item
 
     internal var inner: I
-    internal var predicate: any (I.Item) -> Bool
+    internal var predicate: F
     internal var done: Bool
 
     /// @name From Source
     /// Builds a `TakeWhileIterator`. Prefer `inner.takeWhile(predicate)`.
-    public init(consuming inner inner: I, consuming where predicate: any (I.Item) -> Bool) {
+    public init(consuming inner inner: I, consuming where predicate: F) {
         self.inner = inner;
         self.predicate = predicate;
         self.done = false;
@@ -172,16 +189,16 @@ public struct TakeWhileIterator[I]: Iterator where I: Iterator, I: not Copyable,
 ///
 /// Source iterator + predicate + a one-bit `doneSkipping` flag that
 /// latches once the skipping phase ends.
-public struct SkipWhileIterator[I]: Iterator where I: Iterator, I: not Copyable, I: not Static {
+public struct SkipWhileIterator[I, F]: Iterator where I: Iterator, I: not Copyable, I: not Static, F: mutating (I.Item) -> Bool, F: not Copyable, F: not Static {
     type Item = I.Item
 
     internal var inner: I
-    internal var predicate: any (I.Item) -> Bool
+    internal var predicate: F
     internal var doneSkipping: Bool
 
     /// @name From Source
     /// Builds a `SkipWhileIterator`. Prefer `inner.skipWhile(predicate)`.
-    public init(consuming inner inner: I, consuming where predicate: any (I.Item) -> Bool) {
+    public init(consuming inner inner: I, consuming where predicate: F) {
         self.inner = inner;
         self.predicate = predicate;
         self.doneSkipping = false;
@@ -505,7 +522,7 @@ public struct FusedIterator[I]: Iterator where I: Iterator, I: not Copyable, I: 
 // SOURCE ITERATORS
 // ============================================================================
 
-/// Iterator that yields no elements. Returned by `empty()`.
+/// Iterator that yields no elements.
 ///
 /// # Representation
 ///
@@ -514,7 +531,7 @@ public struct EmptyIterator[T]: Iterator {
     type Item = T
 
     /// @name Default
-    /// Builds an `EmptyIterator`. Prefer the free `empty()` function.
+    /// Creates an empty iterator, for example `EmptyIterator[Int64]()`.
     public init() {}
 
     /// Always `None`.
@@ -523,8 +540,7 @@ public struct EmptyIterator[T]: Iterator {
     }
 }
 
-/// Iterator that yields a single value, then nothing. Returned by
-/// `once(value:)`.
+/// Iterator that yields a single value, then nothing.
 ///
 /// # Representation
 ///
@@ -535,8 +551,8 @@ public struct OnceIterator[T]: Iterator where T: not Copyable {
     internal var value: T?
 
     /// @name From Value
-    /// Builds a `OnceIterator` carrying `value`.
-    public init(consuming value value: T) {
+    /// `OnceIterator(42)` yields 42 once without allocating an array.
+    public init(consuming value: T) {
         self.value = .Some(value);
     }
 
@@ -546,8 +562,7 @@ public struct OnceIterator[T]: Iterator where T: not Copyable {
     }
 }
 
-/// Iterator that yields the same value indefinitely. Returned by
-/// `repeatValue(value:)`.
+/// Iterator that yields the same value indefinitely.
 ///
 /// # Representation
 ///
@@ -558,8 +573,8 @@ public struct RepeatIterator[T]: Iterator where T: Copyable {
     internal var value: T
 
     /// @name From Value
-    /// Builds a `RepeatIterator` over `value`.
-    public init(consuming value value: T) {
+    /// `RepeatIterator(42)` yields 42 indefinitely.
+    public init(consuming value: T) {
         self.value = value;
     }
 
@@ -570,7 +585,6 @@ public struct RepeatIterator[T]: Iterator where T: Copyable {
 }
 
 /// Iterator that yields the same value `count` times, then stops.
-/// Returned by `repeatN(value:count:)`.
 ///
 /// # Representation
 ///
@@ -582,9 +596,8 @@ public struct RepeatNIterator[T]: Iterator where T: Copyable {
     internal var remaining: Int64
 
     /// @name From Value
-    /// Builds a `RepeatNIterator` that will yield `value` exactly
-    /// `count` times.
-    public init(consuming value value: T, count count: Int64) {
+    /// `RepeatNIterator(42, count: 3)` yields 42 three times.
+    public init(consuming value: T, count count: Int64) {
         self.value = value;
         self.remaining = count;
     }
@@ -612,16 +625,16 @@ public struct RepeatNIterator[T]: Iterator where T: Copyable {
 ///
 /// Source iterator + transform closure + a one-slot buffer (`current`)
 /// holding the inner iterator currently being drained.
-public struct FlatMapIterator[I, U]: Iterator where I: Iterator, U: Iterator, I: not Copyable, U: not Copyable, I: not Static {
+public struct FlatMapIterator[I, U, F]: Iterator where I: Iterator, U: Iterator, I: not Copyable, U: not Copyable, I: not Static, F: mutating (I.Item) -> U, F: not Copyable, F: not Static {
     type Item = U.Item
 
     internal var inner: I
-    internal var transform: any (I.Item) -> U
+    internal var transform: F
     internal var current: U?
 
     /// @name From Source
     /// Builds a `FlatMapIterator` with no inner iterator buffered.
-    public init(consuming inner inner: I, consuming as transform: any (I.Item) -> U) {
+    public init(consuming inner inner: I, consuming as transform: F) {
         self.inner = inner;
         self.transform = transform;
         self.current = .None;
@@ -710,15 +723,15 @@ public struct FlattenIterator[I]: Iterator where I: Iterator, I.Item: Iterator, 
 /// # Representation
 ///
 /// Source iterator + inspector closure. No buffering.
-public struct InspectIterator[I]: Iterator where I: Iterator, I: not Copyable, I: not Static {
+public struct InspectIterator[I, F]: Iterator where I: Iterator, I: not Copyable, I: not Static, F: mutating (I.Item) -> (), F: not Copyable, F: not Static {
     type Item = I.Item
 
     internal var inner: I
-    internal var inspector: any (I.Item) -> ()
+    internal var inspector: F
 
     /// @name From Source
     /// Builds an `InspectIterator`. Prefer `inner.inspect(inspector)`.
-    public init(consuming inner inner: I, consuming inspector inspector: any (I.Item) -> ()) {
+    public init(consuming inner inner: I, consuming inspector inspector: F) {
         self.inner = inner;
         self.inspector = inspector;
     }
@@ -824,16 +837,16 @@ public struct ReversedIterator[I]: Iterator where I: DoubleEndedIterator, I: Ite
 ///
 /// Source iterator + the running accumulator state + the combine
 /// closure.
-public struct ScanIterator[I, Acc]: Iterator where I: Iterator, I: not Copyable, Acc: Copyable, I: not Static {
+public struct ScanIterator[I, Acc, F]: Iterator where I: Iterator, I: not Copyable, Acc: Copyable, I: not Static, F: mutating (Acc, I.Item) -> Acc, F: not Copyable, F: not Static {
     type Item = Acc
 
     internal var inner: I
     internal var state: Acc
-    internal var combine: any (Acc, I.Item) -> Acc
+    internal var combine: F
 
     /// @name From Source
     /// Builds a `ScanIterator` seeded with `initial`.
-    public init(consuming inner inner: I, consuming from initial: Acc, consuming by combine: any (Acc, I.Item) -> Acc) {
+    public init(consuming inner inner: I, consuming from initial: Acc, consuming by combine: F) {
         self.inner = inner;
         self.state = initial;
         self.combine = combine;
@@ -911,17 +924,17 @@ public struct IntersperseIterator[I]: Iterator where I: Iterator, I: not Copyabl
 ///
 /// Same as `IntersperseIterator`, except the stored value is a
 /// zero-arg closure producing fresh separators.
-public struct IntersperseWithIterator[I]: Iterator where I: Iterator, I: not Copyable, I: not Static {
+public struct IntersperseWithIterator[I, F]: Iterator where I: Iterator, I: not Copyable, I: not Static, F: mutating () -> I.Item, F: not Copyable, F: not Static {
     type Item = I.Item
 
     internal var inner: I
-    internal var separator: any () -> I.Item
+    internal var separator: F
     internal var needsSeparator: Bool
     internal var pendingItem: I.Item?
 
     /// @name From Source
     /// Builds an `IntersperseWithIterator`.
-    public init(consuming inner inner: I, consuming with separator: any () -> I.Item) {
+    public init(consuming inner inner: I, consuming with separator: F) {
         self.inner = inner;
         self.separator = separator;
         self.needsSeparator = false;
@@ -948,32 +961,4 @@ public struct IntersperseWithIterator[I]: Iterator where I: Iterator, I: not Cop
             .None
         }
     }
-}
-
-// ============================================================================
-// CONVENIENCE FUNCTIONS
-// ============================================================================
-
-/// Returns an `EmptyIterator[T]`. Useful as a "neutral element" in
-/// iterator algebra (`a.chain(other: empty())`).
-public func empty[T]() -> EmptyIterator[T] {
-    EmptyIterator()
-}
-
-/// Returns a `OnceIterator` that yields `value` and then nothing.
-/// Equivalent to `[value].iter()` without the array allocation.
-public func once[T](consuming value: T) -> OnceIterator[T] where T: not Copyable {
-    OnceIterator(value: value)
-}
-
-/// Returns a `RepeatIterator` that yields copies of `value` forever.
-/// Combine with `take` to cap it.
-public func repeatValue[T](consuming value: T) -> RepeatIterator[T] where T: Copyable {
-    RepeatIterator(value: value)
-}
-
-/// Returns a `RepeatNIterator` that yields `count` copies of `value`,
-/// then stops.
-public func repeatN[T](consuming value: T, count: Int64) -> RepeatNIterator[T] where T: Copyable {
-    RepeatNIterator(value: value, count: count)
 }

@@ -48,14 +48,43 @@ pub enum FnTypeKind {
     Normal,
     /// `mutating (T) -> R` — `&mutating` views, not Copyable, exclusive calls.
     Mutating,
-    /// `consuming (T) -> R` — owned captures, not Copyable, one-shot.
+    /// The one-shot tier: `any consuming (T) -> R` and `some consuming
+    /// (T) -> R` holders call it once. Never a frame view.
     Consuming,
-    /// `escaping (T) -> R` — owned shared snapshot, Cloneable, may outlive the frame.
-    Escaping,
     /// `@extern(.C) (T) -> R` — the address of a C-ABI function: no
     /// environment, Copyable, FFISafe when its params and result are.
     /// Only a named `@export(.C)` / `@extern(.C)` function makes one.
     C,
+}
+
+/// A closure form as diagnostics name it: the calling tier, and whether it is
+/// erased behind the `any` holder (`any (A) -> R`, `any mutating`, `any
+/// consuming`). E624 compares two of these.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ClosureForm {
+    pub tier: FnTypeKind,
+    pub erased: bool,
+}
+
+impl ClosureForm {
+    /// An erased closure called at `tier`.
+    pub fn erased(tier: FnTypeKind) -> Self {
+        Self { tier, erased: true }
+    }
+}
+
+impl From<FnTypeKind> for ClosureForm {
+    /// A function type's kind. A `consuming` function type is only ever
+    /// held erased.
+    fn from(kind: FnTypeKind) -> Self {
+        match kind {
+            FnTypeKind::Consuming => Self::erased(FnTypeKind::Consuming),
+            tier => Self {
+                tier,
+                erased: false,
+            },
+        }
+    }
 }
 
 impl FnTypeKind {
@@ -69,15 +98,36 @@ impl FnTypeKind {
     }
 
     /// The source keyword(s), or `None` for the unmarked `Normal` kind. The
-    /// boxed kinds are spelled with the `any` holder: `Escaping` is
-    /// `any (…) -> R`, `Consuming` is `any consuming (…) -> R`.
+    /// one-shot tier is spelled with its `any` holder.
     pub fn keyword(self) -> Option<&'static str> {
         match self {
             FnTypeKind::Normal => None,
             FnTypeKind::Mutating => Some("mutating"),
             FnTypeKind::Consuming => Some("any consuming"),
-            FnTypeKind::Escaping => Some("any"),
             FnTypeKind::C => None,
+        }
+    }
+
+    /// The calling protocol a function-type *bound* (`some (A) -> R`,
+    /// `where F: mutating (A) -> R`) desugars to: how the holder may call it.
+    /// Single source of truth for the ast-builder parameter desugar and the
+    /// type-infer opaque-return desugar.
+    pub fn calling_protocol(self) -> crate::builtin::Builtin {
+        use crate::builtin::Builtin;
+        match self {
+            FnTypeKind::Mutating => Builtin::MutatingCallableProtocol,
+            FnTypeKind::Consuming => Builtin::ConsumingCallableProtocol,
+            FnTypeKind::Normal | FnTypeKind::C => Builtin::CallableProtocol,
+        }
+    }
+
+    /// Rendering prefix of a closure literal's own type called at this tier:
+    /// `some `, `some mutating ` or `some consuming `.
+    pub fn some_prefix(self) -> &'static str {
+        match self {
+            FnTypeKind::Mutating => "some mutating ",
+            FnTypeKind::Consuming => "some consuming ",
+            FnTypeKind::Normal | FnTypeKind::C => "some ",
         }
     }
 
@@ -88,7 +138,6 @@ impl FnTypeKind {
             FnTypeKind::Normal => "",
             FnTypeKind::Mutating => "mutating ",
             FnTypeKind::Consuming => "any consuming ",
-            FnTypeKind::Escaping => "any ",
             FnTypeKind::C => "@extern(.C) ",
         }
     }
@@ -139,6 +188,10 @@ pub enum AstType {
     /// `span` covers the keyword when one is present.
     Function {
         kind: FnTypeKind,
+        /// Written with the `any` holder (`any (A) -> R`, `any mutating`,
+        /// `any consuming`): an erased, boxed closure. `kind` is then the
+        /// calling tier alone (`Normal`, `Mutating` or `Consuming`).
+        erased: bool,
         params: Vec<AstType>,
         param_conventions: Vec<ParamConvention>,
         return_type: Box<AstType>,

@@ -2,8 +2,13 @@
 
 > **Spelling superseded (2026-12).** `escaping (T) -> U` is now written
 > `any (T) -> U` and `consuming (T) -> U` is `any consuming (T) -> U`; the
-> semantics below are unchanged. The ongoing redesign is
-> [closure-types-design.md](../plans/closure-types/closure-types-design.md).
+> capture and copy rules below still hold. Two things changed with the
+> closure-types redesign
+> ([closure-types-design.md](../plans/closure-types/closure-types-design.md)):
+> a plain `any` body is read-only (writing a capture needs `any mutating`),
+> and the owning kinds no longer have their own 4-word boxed layout. An
+> `any` closure is an ordinary existential over the calling protocols, so
+> the "Lowering" notes below about retain/release words are historical.
 
 **Status: implemented (2026-08-08).** Shipped in full — all four kinds, the
 passing table, the freeze rule, and the owning-tier lowering. The
@@ -137,6 +142,13 @@ provenance. Capture-free function pointers remain freely ownable.
 - Nested closures capture transitively. A frame-view inner closure remains
   rooted in the frame active when it is created and may be called there; it
   cannot escape merely because the outer closure owns its own environment.
+- A nested `mutating` closure writes through the outer closure's captures.
+  Inside a normal closure those are read-only views, so such a write is E603
+  on the outer closure, exactly as if the outer body wrote it directly.
+- The right-hand side of `and` / `or` lowers to a `mutating () -> Bool`
+  thunk (`And.logicalAnd` / `Or.logicalOr` take `mutating` thunks). It runs at
+  most once, immediately, and is never stored, so `x != 1 and seen.insert(x)`
+  or an assigning `if` arm on the right side writes back to the caller.
 
 ### The freeze rule (view kinds only)
 

@@ -46,24 +46,62 @@ public struct PlaneInfo {
     }
 }
 
-/// Timing and placement of one animation frame.
+/// Timing and placement of one animation frame (GIF, APNG, WebP).
+///
+/// A frame's pixels cover only `region`; `FrameCompositor` draws frames
+/// onto the full canvas in order.
 public struct FrameInfo {
     /// How long to show the frame, in milliseconds.
     public let durationMilliseconds: Int64;
-    /// Where the frame sits on the canvas.
+    /// Where the frame's pixels sit on the canvas.
     public let region: Rect;
-    /// "none", "background" or "previous": what happens to the frame's
-    /// region before the next frame.
-    public let dispose: String;
-    /// "source" (replace) or "over" (alpha-blend onto the canvas).
-    public let blend: String;
+    /// What happens to `region` after the frame has been shown.
+    public let dispose: FrameDispose;
+    /// How the frame's pixels combine with the canvas.
+    public let blend: FrameBlend;
+    /// The whole animation's size, the same on every frame.
+    public let canvasWidth: Int64;
+    public let canvasHeight: Int64;
+    /// Times to play the animation; 0 loops forever. The same on every frame.
+    public let loopCount: Int64;
 
-    public init(durationMilliseconds durationMilliseconds: Int64, region region: Rect, dispose dispose: String, blend blend: String) {
+    public init(durationMilliseconds durationMilliseconds: Int64, region region: Rect, dispose dispose: FrameDispose, blend blend: FrameBlend, canvasWidth canvasWidth: Int64, canvasHeight canvasHeight: Int64, loopCount loopCount: Int64) {
         self.durationMilliseconds = durationMilliseconds;
         self.region = region;
         self.dispose = dispose;
         self.blend = blend;
+        self.canvasWidth = canvasWidth;
+        self.canvasHeight = canvasHeight;
+        self.loopCount = loopCount;
     }
+}
+
+/// What happens to a frame's region before the next frame is drawn.
+public struct FrameDispose: Equatable {
+    public let name: String;
+    public init(name name: String) { self.name = name; }
+
+    /// Leave the frame on the canvas.
+    public static var none: FrameDispose { FrameDispose(name: "none") }
+    /// Clear the region to transparent black.
+    public static var background: FrameDispose { FrameDispose(name: "background") }
+    /// Restore the region to what it was before this frame.
+    public static var previous: FrameDispose { FrameDispose(name: "previous") }
+
+    public func isEqual(to other: FrameDispose) -> Bool { self.name == other.name }
+}
+
+/// How a frame's pixels combine with the canvas.
+public struct FrameBlend: Equatable {
+    public let name: String;
+    public init(name name: String) { self.name = name; }
+
+    /// Replace the canvas pixels, alpha included.
+    public static var source: FrameBlend { FrameBlend(name: "source") }
+    /// Alpha-blend over the canvas (GIF transparency is this with alpha 0).
+    public static var over: FrameBlend { FrameBlend(name: "over") }
+
+    public func isEqual(to other: FrameBlend) -> Bool { self.name == other.name }
 }
 
 /// Everything about an image besides its pixels. Codecs keep what they

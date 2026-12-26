@@ -4,8 +4,13 @@
 
 module Test
 
-import std.ffi.(malloc, free)
 import std.memory.(RawPointer)
+
+@extern(.C, mangleName: "malloc")
+func malloc(consuming size: Int64) -> RawPointer
+
+@extern(.C, mangleName: "free")
+func free(consuming ptr: RawPointer)
 
 // A `clone()` that returns a mutated `var` from an `if` branch used to free
 // the clone's buffer twice. The branch tail copied `o` instead of moving it,

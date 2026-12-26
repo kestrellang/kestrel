@@ -11,7 +11,7 @@ module Test
 import std.numeric.Int64
 
 struct Button {
-    let onClick: any () -> Int64   // storable long-term; Button is Cloneable
+    let onClick: any mutating () -> Int64   // storable long-term; Button is Cloneable
 }
 
 func makeButton() -> Button {

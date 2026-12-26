@@ -1,13 +1,10 @@
 // test: diagnostics
-// stdlib: false
+// stdlib: true
 
 // A non-Copyable projected Read capture is moved into an owning environment.
 // It is a partial move (docs/design/partial-moves.md): only `h.resource`
 // moves, so a later use of it is an ordinary E500 naming that field.
 module Test
-
-@builtin(.Copyable)
-protocol Copyable {}
 
 struct Res: not Copyable {
     var id: lang.i64

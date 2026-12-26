@@ -19,8 +19,7 @@ import std.memory.(LiteralSlice)
 
 /// One of the UAX #29 Grapheme_Cluster_Break property values.
 ///
-/// Returned by `graphemeBreakProperty(c:)` and consumed by
-/// `shouldBreakBetween(...)`. Variant names match the Unicode property
+/// Returned by `Char.graphemeBreakProperty`. Variant names match the Unicode property
 /// labels — see UAX #29 for the precise definitions and the boundary
 /// rules (GB1–GB999) that consume them.
 ///
@@ -116,7 +115,7 @@ let GBP_STAGE2: LiteralSlice[Int32]
 /// graphemeBreakProperty('\r')                 // .CR
 /// graphemeBreakProperty('\u{200D}')           // .ZWJ
 /// ```
-public func graphemeBreakProperty(c: Char) -> GraphemeBreakProperty {
+internal func graphemeBreakProperty(c: Char) -> GraphemeBreakProperty {
     let cp = c.value();
     if cp > 0x10FFFF { return .Other }
     let blockIdx = unsafe GBP_STAGE1(unchecked: Int64(from: cp.shiftRight(by: 8)));
@@ -155,7 +154,7 @@ public func graphemeBreakProperty(c: Char) -> GraphemeBreakProperty {
 ///
 /// Returns `true` to break (start a new cluster at `curr`), `false` to
 /// keep `prev` and `curr` in the same cluster.
-public func shouldBreakBetween(
+internal func shouldBreakBetween(
     prev: GraphemeBreakProperty,
     curr: GraphemeBreakProperty,
     prevPrevWasRI: Bool,

@@ -1,5 +1,5 @@
 // test: diagnostics
-// stdlib: false
+// stdlib: true
 
 // A stored field or enum payload cannot hold a view-kind closure (normal or
 // `mutating`), directly, inside a tuple, or through a plain type alias: a

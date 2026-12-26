@@ -79,7 +79,7 @@ extend Slice[T] where T: Copyable {
     /// Reorders the slice so every element matching `predicate` comes
     /// first; returns how many match (the index of the first non-match).
     /// Unstable.
-    public mutating func partition(by predicate: (T) -> Bool) -> Int64 {
+    public mutating func partition(by predicate: some (&T) -> Bool) -> Int64 {
         let raw = self.asUnsafeSlice();
         let p = raw.pointer;
         var lo: Int64 = 0;
@@ -108,7 +108,7 @@ extend Slice[T] where T: Copyable {
     /// Sorts the slice in place with a `<`-style comparator. Introsort
     /// (quicksort, heapsort past 2·log₂(n) depth, insertion sort for runs
     /// of ≤ 16): O(n log n) worst case, unstable.
-    public mutating func sort(by comparator: (T, T) -> Bool) {
+    public mutating func sort(by comparator: some (&T, &T) -> Bool) {
         let raw = self.asUnsafeSlice();
         let n = raw.count;
         if n <= 1 {
@@ -170,7 +170,7 @@ fileprivate func reverseRaw[T](s: UnsafeSlice[T], lo: Int64, hi: Int64) {
     }
 }
 
-fileprivate func introsortLoop[T](s: UnsafeSlice[T], lo: Int64, hi: Int64, depth: Int64, cmp: (T, T) -> Bool) {
+fileprivate func introsortLoop[T](s: UnsafeSlice[T], lo: Int64, hi: Int64, depth: Int64, cmp: some (&T, &T) -> Bool) {
     if hi - lo <= 16 {
         insertionSortRange(s, lo, hi, cmp);
         return
@@ -185,7 +185,7 @@ fileprivate func introsortLoop[T](s: UnsafeSlice[T], lo: Int64, hi: Int64, depth
 }
 
 /// Lomuto partition with a median-of-three pivot.
-fileprivate func partitionRange[T](s: UnsafeSlice[T], lo: Int64, hi: Int64, cmp: (T, T) -> Bool) -> Int64 {
+fileprivate func partitionRange[T](s: UnsafeSlice[T], lo: Int64, hi: Int64, cmp: some (&T, &T) -> Bool) -> Int64 {
     var v = s;
     let mid = lo + (hi - lo) / 2;
     let last = hi - 1;
@@ -207,7 +207,7 @@ fileprivate func partitionRange[T](s: UnsafeSlice[T], lo: Int64, hi: Int64, cmp:
     i
 }
 
-fileprivate func insertionSortRange[T](s: UnsafeSlice[T], lo: Int64, hi: Int64, cmp: (T, T) -> Bool) {
+fileprivate func insertionSortRange[T](s: UnsafeSlice[T], lo: Int64, hi: Int64, cmp: some (&T, &T) -> Bool) {
     var v = s;
     for i in (lo + 1)..<hi {
         let key = unsafe v(unchecked: i);
@@ -221,7 +221,7 @@ fileprivate func insertionSortRange[T](s: UnsafeSlice[T], lo: Int64, hi: Int64, 
 }
 
 /// Max-heap sort of `[lo, hi)`.
-fileprivate func heapsortRange[T](s: UnsafeSlice[T], lo: Int64, hi: Int64, cmp: (T, T) -> Bool) {
+fileprivate func heapsortRange[T](s: UnsafeSlice[T], lo: Int64, hi: Int64, cmp: some (&T, &T) -> Bool) {
     let n = hi - lo;
     var i = n / 2 - 1;
     while i >= 0 {
@@ -236,7 +236,7 @@ fileprivate func heapsortRange[T](s: UnsafeSlice[T], lo: Int64, hi: Int64, cmp: 
     }
 }
 
-fileprivate func siftDown[T](s: UnsafeSlice[T], lo: Int64, start: Int64, n: Int64, cmp: (T, T) -> Bool) {
+fileprivate func siftDown[T](s: UnsafeSlice[T], lo: Int64, start: Int64, n: Int64, cmp: some (&T, &T) -> Bool) {
     var idx = start;
     while true {
         var largest = idx;
