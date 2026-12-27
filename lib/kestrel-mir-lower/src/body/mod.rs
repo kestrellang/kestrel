@@ -409,6 +409,10 @@ pub(crate) struct OssaBodyCtx<'a, 'w> {
     /// While lowering a match that moves only its bound parts: the
     /// scrutinee's root local and each moving binding's full field path.
     pub(crate) active_match_moves: Option<(HirLocalId, Vec<(HirLocalId, Vec<FieldIdx>)>)>,
+    /// While lowering a match that leaves its scrutinee in place on some
+    /// arms: the scrutinee and, per arm, whether the arm moves it out
+    /// (`plan_late_take`).
+    pub(crate) active_late_take: Option<(HirExprId, Vec<bool>)>,
     /// One drop flag per droppable part of `self` in an init body, `true`
     /// while the part holds a value. A flag settles what the body's paths
     /// disagree on: the old value under an assignment that `init_flow` says
@@ -578,6 +582,7 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
             view_captured_locals: HashSet::new(),
             closure_arg_snapshots: HashMap::new(),
             active_match_moves: None,
+            active_late_take: None,
             func_entity,
             body_context: if in_protocol_extension {
                 BodyContext::ProtocolExtension
@@ -616,7 +621,7 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
 
     /// Apply the active default-argument type substitution (#148) to a lowered
     /// type, if any. A no-op outside default-arg inline lowering.
-    fn subst_default_arg_ty(&mut self, ty: TyId) -> TyId {
+    pub(crate) fn subst_default_arg_ty(&mut self, ty: TyId) -> TyId {
         let Some(subst) = self.default_arg_subst.clone() else {
             return ty;
         };
@@ -1109,7 +1114,7 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
     /// Returns true if this local is READ exactly once in the HIR, so that
     /// read can move the value out. Writes (`self = .None` in
     /// `Optional.take`) do not count: they reinitialize the slot.
-    fn is_single_use(&self, hir_id: HirLocalId) -> bool {
+    pub(crate) fn is_single_use(&self, hir_id: HirLocalId) -> bool {
         self.local_read_counts.get(&hir_id).copied().unwrap_or(0) == 1
     }
 
@@ -1646,17 +1651,20 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
             .filter(|(_, idx)| !given.iter().any(|(g, _)| g == idx))
             .collect();
         let field_tys = self.struct_field_tys(struct_ty);
+        let params = world.get::<kestrel_ast_builder::TypeParams>(entity);
+        let mut subst = kestrel_mir::SubstMap::new();
+        if let Some(params) = params {
+            subst
+                .type_params
+                .extend(params.0.iter().copied().zip(type_args));
+        }
         defaulted
             .into_iter()
             .filter_map(|(field, idx)| {
                 let ty = *field_tys.get(idx.index())?;
                 // A field default is stored, never a borrowed view.
-                let (value, _) = self.lower_default_arg_inline(
-                    field,
-                    ty,
-                    &type_args,
-                    ParamConvention::Consuming,
-                );
+                let (value, _) =
+                    self.lower_default_arg_inline(field, ty, &subst, ParamConvention::Consuming);
                 Some((idx, value))
             })
             .collect()

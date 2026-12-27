@@ -4,6 +4,7 @@ use kestrel_ast_builder::{Callable, DeclSpan, NodeKind};
 use kestrel_hecs::Entity;
 use kestrel_hir::body::{HirCallArg, HirExpr, HirExprId};
 use kestrel_hir_lower::LowerBody;
+use kestrel_mir::callee::Callee;
 use kestrel_mir::inst::CallArg;
 use kestrel_mir::item::witness::WitnessMethodKey;
 use kestrel_mir::{Immediate, MirTy, ParamConvention, TyId, ValueId};
@@ -82,38 +83,18 @@ impl OssaBodyCtx<'_, '_> {
     /// (left-to-right); defaults are lowered afterward, in their slots.
     ///
     /// `conventions`/`conv_offset` index the callee's full convention list,
-    /// `conv_offset` skipping any receiver slot.
+    /// `conv_offset` skipping any receiver slot. `instantiation` is the
+    /// callee's type args where they align with its MIR type params (they
+    /// decide which arguments are refs), and `default_subst` maps everything
+    /// a default may name (`callee_subst`).
     pub(crate) fn lower_call_args_bound(
         &mut self,
         args: &[HirCallArg],
         callee_entity: Entity,
         conventions: &[ParamConvention],
         conv_offset: usize,
-        callee_type_args: &[TyId],
-    ) -> Vec<CallArg> {
-        self.lower_call_args_instantiated(
-            args,
-            callee_entity,
-            conventions,
-            conv_offset,
-            callee_type_args,
-            callee_type_args,
-        )
-    }
-
-    /// [`Self::lower_call_args_bound`] with the callee's full instantiation
-    /// (`instantiation`, aligned with its MIR type params) given apart from
-    /// the default-argument substitution args: an init's own default args
-    /// stay unsubstituted, but its owner's params still decide which
-    /// arguments are refs.
-    pub(crate) fn lower_call_args_instantiated(
-        &mut self,
-        args: &[HirCallArg],
-        callee_entity: Entity,
-        conventions: &[ParamConvention],
-        conv_offset: usize,
-        callee_type_args: &[TyId],
         instantiation: &[TyId],
+        default_subst: &kestrel_mir::SubstMap,
     ) -> Vec<CallArg> {
         // Snapshot the parameter shape (owned) so the world borrow is released
         // before we lower any argument expressions.
@@ -141,7 +122,7 @@ impl OssaBodyCtx<'_, '_> {
                     args.len(),
                     conventions,
                     conv_offset,
-                    callee_type_args,
+                    default_subst,
                 );
                 return ca;
             },
@@ -191,11 +172,7 @@ impl OssaBodyCtx<'_, '_> {
                         .get(conv_offset + pi)
                         .copied()
                         .unwrap_or(ParamConvention::Borrow);
-                    result.push(self.lower_default_call_arg(
-                        default_entity,
-                        callee_type_args,
-                        conv,
-                    ));
+                    result.push(self.lower_default_call_arg(default_entity, default_subst, conv));
                 },
             }
         }
@@ -392,7 +369,7 @@ impl OssaBodyCtx<'_, '_> {
         explicit_count: usize,
         conventions: &[ParamConvention],
         conv_offset: usize,
-        callee_type_args: &[TyId],
+        default_subst: &kestrel_mir::SubstMap,
     ) {
         let Some(callable) = self.ctx.world.get::<Callable>(callee_entity) else {
             return;
@@ -411,7 +388,7 @@ impl OssaBodyCtx<'_, '_> {
                 .get(conv_offset + explicit_count + di)
                 .copied()
                 .unwrap_or(ParamConvention::Borrow);
-            let arg = self.lower_default_call_arg(default_entity, callee_type_args, conv);
+            let arg = self.lower_default_call_arg(default_entity, default_subst, conv);
             call_args.push(arg);
         }
     }
@@ -422,12 +399,12 @@ impl OssaBodyCtx<'_, '_> {
     fn lower_default_call_arg(
         &mut self,
         default_entity: Entity,
-        callee_type_args: &[TyId],
+        default_subst: &kestrel_mir::SubstMap,
         conv: ParamConvention,
     ) -> CallArg {
         let param_ty = resolve_type_annotation(self.ctx, default_entity);
         let (value, peeled) =
-            self.lower_default_arg_inline(default_entity, param_ty, callee_type_args, conv);
+            self.lower_default_arg_inline(default_entity, param_ty, default_subst, conv);
         if peeled {
             return CallArg {
                 value,
@@ -437,37 +414,46 @@ impl OssaBodyCtx<'_, '_> {
         self.prepare_call_arg(value, conv)
     }
 
-    /// Build the type substitution (#148) mapping the callee's type params to a
-    /// call site's concrete type args, for inline-lowering a default-argument
-    /// expression. `default_entity` is the defaulted PARAM; its parent is the
-    /// callee, whose `TypeParams` are zipped positionally with `callee_type_args`.
-    /// Returns `None` (no substitution) when the callee is non-generic or no
-    /// args were supplied.
-    fn default_arg_subst_map(
-        &self,
-        default_entity: Entity,
-        callee_type_args: &[TyId],
-    ) -> Option<kestrel_mir::SubstMap> {
-        if callee_type_args.is_empty() {
-            return None;
-        }
-        let callee = self.ctx.world.parent_of(default_entity)?;
-        let tps = self
+    /// What the type params in `func`'s declaration stand for at a call
+    /// through `callee`: the owner's and its own params, or `Self` for a
+    /// protocol's member. A default argument is inferred against the
+    /// declaration and lowered in the caller, so its types go through this
+    /// (#148).
+    pub(crate) fn callee_subst(&self, func: Entity, callee: &Callee) -> kestrel_mir::SubstMap {
+        let own = self
             .ctx
             .world
-            .get::<kestrel_ast_builder::TypeParams>(callee)?;
+            .get::<kestrel_ast_builder::TypeParams>(func)
+            .map(|tps| tps.0.clone())
+            .unwrap_or_default();
         let mut subst = kestrel_mir::SubstMap::new();
-        for (&tp, &arg) in tps.0.iter().zip(callee_type_args.iter()) {
-            subst.type_params.insert(tp, arg);
+        match callee {
+            Callee::Direct { type_args, .. } => {
+                let params = crate::items::function_sig::inherited_type_params(self.ctx, func);
+                let params = params.into_iter().chain(own);
+                subst.type_params.extend(params.zip(type_args.clone()));
+            },
+            Callee::Witness {
+                protocol,
+                self_type,
+                method_type_args,
+                ..
+            } => {
+                subst.type_params.insert(*protocol, *self_type);
+                subst
+                    .type_params
+                    .extend(own.into_iter().zip(method_type_args.clone()));
+            },
+            _ => {},
         }
-        (!subst.type_params.is_empty()).then_some(subst)
+        subst
     }
 
     pub(crate) fn lower_default_arg_inline(
         &mut self,
         default_entity: Entity,
         _param_ty: TyId,
-        callee_type_args: &[TyId],
+        default_subst: &kestrel_mir::SubstMap,
         conv: ParamConvention,
     ) -> (ValueId, bool) {
         let Some(default_hir) = self.ctx.query.query(LowerBody {
@@ -539,15 +525,11 @@ impl OssaBodyCtx<'_, '_> {
         let saved_flow = std::mem::replace(&mut self.init_flow, default_flow);
         let saved_local_map = std::mem::take(&mut self.local_map);
         // The default body was inferred against the callee's generic type params;
-        // substitute them to this call's concrete args so the callee's TypeParam
-        // doesn't leak into the caller's body (#148). Nested default lowering is
-        // not possible (a default expr can't itself call with defaults mid-lower
-        // in a way that re-enters here before restore), so a plain save/restore
-        // of the scalar field is sufficient.
-        let saved_subst = self.default_arg_subst.replace(
-            self.default_arg_subst_map(default_entity, callee_type_args)
-                .unwrap_or_default(),
-        );
+        // substitute them so the callee's TypeParam doesn't leak into the
+        // caller's body (#148). A default that itself fills in defaults
+        // re-enters here; save/restore nests, and its own type args were
+        // substituted through the outer map when they were resolved.
+        let saved_subst = self.default_arg_subst.replace(default_subst.clone());
 
         // Create values for the default body's HIR locals
         let default_locals: Vec<_> = self

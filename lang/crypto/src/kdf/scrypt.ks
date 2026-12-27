@@ -29,7 +29,7 @@ public struct Scrypt {
         length length: Int64
     ) -> SymmetricKey throws CryptoError {
         if logN < 1 or logN > 30 { throw CryptoError.InvalidParameter; }
-        if r < 1 or p < 1 or r * p >= 1073741824 { throw CryptoError.InvalidParameter; }
+        if r < 1 or p < 1 or r > 1073741823 / p { throw CryptoError.InvalidParameter; }
         if length < 0 { throw CryptoError.InvalidLength; }
 
         let n: Int64 = 1 << logN;

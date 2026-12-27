@@ -5,7 +5,7 @@
 
 use kestrel_ast::escape::{Escaped, decode_escape};
 use kestrel_hir::body::*;
-use kestrel_name_res::{ResolveTypePath, ResolveValuePath, TypeResolution, ValueResolution};
+use kestrel_name_res::{ResolveTypePath, TypeResolution};
 use kestrel_span::Span;
 use kestrel_syntax_tree::{SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken};
 
@@ -417,7 +417,10 @@ impl LowerCtx<'_> {
         })
     }
 
-    /// Lower an enum pattern. Try to resolve the case name to an entity.
+    /// Lower an enum pattern. The written form is always `.Case`, which names
+    /// a case of the scrutinee's enum, so inference resolves it. Looking the
+    /// name up in scope instead would find the enclosing enum's case of the
+    /// same name inside that enum's methods.
     fn lower_enum_pat(
         &mut self,
         case_name: Option<String>,
@@ -425,60 +428,18 @@ impl LowerCtx<'_> {
         span: &Span,
         force_mut: bool,
     ) -> HirPatId {
-        let lowered_args: Vec<HirPatArg> = args
+        let args: Vec<HirPatArg> = args
             .iter()
             .map(|arg| HirPatArg {
                 label: arg.label.clone(),
                 pattern: self.lower_pat_inner(&arg.pat, force_mut),
             })
             .collect();
-
-        // A case name the parser could not find stays implicit (and missing).
-        let Some(case_name) = case_name else {
-            return self.alloc_pat(HirPat::ImplicitVariant {
-                name: HirName::Missing,
-                args: lowered_args,
-                span: span.clone(),
-            });
-        };
-
-        // Try to resolve as a qualified enum case (e.g. "MyEnum.caseA" if multi-segment,
-        // or just "CaseName" if it's a known enum case in scope)
-        let result = self.ctx.query(ResolveValuePath {
-            segments: vec![case_name.clone()],
-            context: self.owner,
-            root: self.root,
-        });
-
-        match result {
-            ValueResolution::Def(entity) => {
-                // Check if it's actually an enum case
-                if self.ctx.get::<kestrel_ast_builder::NodeKind>(entity)
-                    == Some(&kestrel_ast_builder::NodeKind::EnumCase)
-                {
-                    self.alloc_pat(HirPat::Variant {
-                        entity,
-                        args: lowered_args,
-                        span: span.clone(),
-                    })
-                } else {
-                    // Found something but it's not an enum case — treat as implicit
-                    self.alloc_pat(HirPat::ImplicitVariant {
-                        name: HirName::Name(case_name.clone()),
-                        args: lowered_args,
-                        span: span.clone(),
-                    })
-                }
-            },
-            _ => {
-                // Not found or ambiguous — leave as implicit for type inference
-                self.alloc_pat(HirPat::ImplicitVariant {
-                    name: HirName::Name(case_name.clone()),
-                    args: lowered_args,
-                    span: span.clone(),
-                })
-            },
-        }
+        self.alloc_pat(HirPat::ImplicitVariant {
+            name: hir_name(case_name),
+            args,
+            span: span.clone(),
+        })
     }
 
     /// Lower a struct pattern. Resolve the struct name to an entity.

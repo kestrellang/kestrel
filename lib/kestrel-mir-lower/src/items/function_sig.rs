@@ -288,17 +288,33 @@ fn accessor_enclosing_container(ctx: &LowerCtx, entity: Entity) -> Option<Entity
 }
 
 fn collect_inherited_type_params(ctx: &mut LowerCtx, entity: Entity, def: &mut FunctionDef) {
+    for tp_entity in inherited_type_params(ctx, entity) {
+        ctx.register_name(tp_entity);
+        let tp_name = ctx
+            .world
+            .get::<kestrel_ast_builder::Name>(tp_entity)
+            .map(|n| n.0.clone())
+            .unwrap_or_default();
+        def.type_params.push(TypeParamDef::new(tp_entity, tp_name));
+    }
+}
+
+/// The type params a callable gets from what it is declared in, in the order
+/// its MIR function (and so every direct call's type args) lists them. Its own
+/// `TypeParams` come after these.
+pub(crate) fn inherited_type_params(ctx: &LowerCtx, entity: Entity) -> Vec<Entity> {
+    let mut params: Vec<Entity> = Vec::new();
     let Some(parent) =
         accessor_enclosing_container(ctx, entity).or_else(|| ctx.world.parent_of(entity))
     else {
-        return;
+        return params;
     };
     let parent_kind = ctx.world.get::<NodeKind>(parent).cloned();
     if !matches!(
         parent_kind,
         Some(NodeKind::Struct | NodeKind::Enum | NodeKind::Extension)
     ) {
-        return;
+        return params;
     }
 
     // For extensions, type params come from the target type
@@ -310,19 +326,8 @@ fn collect_inherited_type_params(ctx: &mut LowerCtx, entity: Entity, def: &mut F
     } else {
         Some(parent)
     };
-
-    if let Some(source) = type_params_source
-        && let Some(type_params) = ctx.world.get::<TypeParams>(source)
-    {
-        for &tp_entity in &type_params.0 {
-            ctx.register_name(tp_entity);
-            let tp_name = ctx
-                .world
-                .get::<kestrel_ast_builder::Name>(tp_entity)
-                .map(|n| n.0.clone())
-                .unwrap_or_default();
-            def.type_params.push(TypeParamDef::new(tp_entity, tp_name));
-        }
+    if let Some(type_params) = type_params_source.and_then(|s| ctx.world.get::<TypeParams>(s)) {
+        params.extend(&type_params.0);
     }
 
     // The extension's own params: free RHS ones (`extend Int64:
@@ -332,19 +337,10 @@ fn collect_inherited_type_params(ctx: &mut LowerCtx, entity: Entity, def: &mut F
             extension: parent,
             root: ctx.root,
         });
-        let already_added: std::collections::HashSet<Entity> =
-            def.type_params.iter().map(|tp| tp.entity).collect();
-        for &tp_entity in &ext_params {
-            if already_added.contains(&tp_entity) {
-                continue;
+        for &tp in &ext_params {
+            if !params.contains(&tp) {
+                params.push(tp);
             }
-            ctx.register_name(tp_entity);
-            let tp_name = ctx
-                .world
-                .get::<kestrel_ast_builder::Name>(tp_entity)
-                .map(|n| n.0.clone())
-                .unwrap_or_default();
-            def.type_params.push(TypeParamDef::new(tp_entity, tp_name));
         }
     }
 
@@ -352,25 +348,15 @@ fn collect_inherited_type_params(ctx: &mut LowerCtx, entity: Entity, def: &mut F
     if matches!(
         ctx.world.get::<NodeKind>(entity),
         Some(NodeKind::Setter | NodeKind::RefAccessor)
-    ) {
-        let parent_subscript = ctx
-            .world
-            .parent_of(entity)
-            .filter(|p| matches!(ctx.world.get::<NodeKind>(*p), Some(NodeKind::Subscript)));
-        if let Some(parent_subscript) = parent_subscript
-            && let Some(type_params) = ctx.world.get::<TypeParams>(parent_subscript)
-        {
-            for &tp_entity in &type_params.0 {
-                ctx.register_name(tp_entity);
-                let tp_name = ctx
-                    .world
-                    .get::<kestrel_ast_builder::Name>(tp_entity)
-                    .map(|n| n.0.clone())
-                    .unwrap_or_default();
-                def.type_params.push(TypeParamDef::new(tp_entity, tp_name));
-            }
-        }
+    ) && let Some(subscript) = ctx
+        .world
+        .parent_of(entity)
+        .filter(|p| matches!(ctx.world.get::<NodeKind>(*p), Some(NodeKind::Subscript)))
+        && let Some(type_params) = ctx.world.get::<TypeParams>(subscript)
+    {
+        params.extend(&type_params.0);
     }
+    params
 }
 
 fn populate_where_clause(ctx: &mut LowerCtx, entity: Entity, def: &mut FunctionDef) {

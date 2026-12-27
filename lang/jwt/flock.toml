@@ -1,0 +1,12 @@
+[package]
+name = "jwt"
+version = "0.1.0"
+description = "Signed JSON Web Tokens (JWS), claims validation and JWK sets"
+author = "jkpdino"
+license = "MIT"
+repository = "https://github.com/kestrellang/kestrel"
+
+[dependencies]
+crypto = { path = "../crypto" }
+quill = { path = "../quill" }
+quill-json = { path = "../quill-json" }
