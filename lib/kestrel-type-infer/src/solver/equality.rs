@@ -444,6 +444,7 @@ pub(super) fn solve_coerce(
     }) = ctx.slot(tr)
     {
         let (tp, tm) = (*tp, *tm);
+        ctx.ref_slot_values.insert(expr);
         match ctx.slot(fr) {
             TySlot::Resolved(TyKind::Ref {
                 pointee: fp,

@@ -32,7 +32,7 @@ public struct Argon2id {
     ) -> SymmetricKey throws CryptoError {
         if parallelism < 1 or parallelism > 16777215 { throw CryptoError.InvalidParameter; }
         if memory < 8 * parallelism or memory > 4294967295 { throw CryptoError.InvalidParameter; }
-        if iterations < 1 { throw CryptoError.InvalidIterationCount; }
+        if iterations < 1 or iterations > 4294967295 { throw CryptoError.InvalidIterationCount; }
         if length < 4 or length > 4294967295 { throw CryptoError.InvalidLength; }
         let passwordBytes = password.asUnsafeSlice();
         let saltBytes = salt.asUnsafeSlice();

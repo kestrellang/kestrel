@@ -17,7 +17,10 @@ pub use existential::{
     existential_default, is_requirement, reachable_protocols, refined_default, self_conformance,
 };
 pub use recursive_enum::{IndirectCases, RecursiveCase, RecursiveCases, case_payload_types};
-pub use ref_sources::{HirRefSources, RefShape, RefSourceLayer, may_contain, ref_source_mask};
+pub use ref_sources::{
+    HirRefSources, RefShape, RefSourceLayer, declares_ref_to, may_contain, may_point_into,
+    ref_source_mask,
+};
 pub use sizedness::{
     BoxDefect, ExistentialBoxDefect, NominalSizedness, SizeRequirement, SizedLayer, SizedShape,
     Sizedness, TypeParamSizeRequirement, assoc_may_be_unsized, hir_type_is_sized,

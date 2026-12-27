@@ -54,7 +54,7 @@ pub use conformance::{
     extension_bounds_hold, resolved_satisfies, type_satisfies, type_test_blocker,
 };
 pub use error::describe_fn_kind;
-pub use init_flow::{AssignKind, EmptyUse, InitFlow, InitFlowMap, InitPlace};
+pub use init_flow::{AssignKind, EmptySelf, EmptyUse, InitFlow, InitFlowMap, InitPlace};
 pub use opaque::{OpaqueConcrete, OpaqueConcreteTy, origin_type_params, substitute_resolved_ty};
 
 /// Resolve the logical enclosing container for a function-like entity.

@@ -1,4 +1,4 @@
-/// Text encodings: base64, hex, percent-encoding, and decoding every charset
+/// Text encodings: base64, base32, hex, percent-encoding, and decoding every charset
 /// in the WHATWG Encoding Standard to UTF-8.
 ///
 /// Every codec is a `std.streams.Transform`, so it stacks on any reader or

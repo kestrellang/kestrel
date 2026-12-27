@@ -80,15 +80,15 @@ func main() {
     match ChaCha20Poly1305.open(sealed, using: key, authenticating: bytes("hdX")) { .Ok(_) => { print("FAIL aead wrong-aad accepted"); }, .Err(_) => { print("PASS aead wrong-aad rejected\n"); } }
 
     // RFC 8439 2.8.2 AEAD vector (tag)
-    let rfcNonce = Nonce(bytes: [0x07, 0x00, 0x00, 0x00, 0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47]).expect("nonce");
+    let rfcNonce = Nonce(hex: "070000004041424344454647").expect("nonce");
     let rfcAad: [UInt8] = [0x50, 0x51, 0x52, 0x53, 0xc0, 0xc1, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7];
     let rfcMsg = bytes("Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.");
-    let rfcBox = ChaCha20Poly1305.seal(rfcMsg, using: key, authenticating: rfcAad, nonce: rfcNonce).expect("seal");
+    let rfcBox = ChaCha20Poly1305.seal(rfcMsg, using: key, nonce: rfcNonce, authenticating: rfcAad).expect("seal");
     check("aead rfc8439 2.8.2 tag", hex(rfcBox.tag), "1ae10b594f09e26a7e902ecbd0600691");
 
     // --- fix 1: malformed SealedBox ---
     let shortTag: [UInt8] = [1, 2, 3, 4, 5];
-    match SealedBox(nonce: Nonce.random(), ciphertext: [], tag: shortTag) { .Some(_) => { print("FAIL short tag accepted\n"); }, .None => { print("PASS short tag rejected\n"); } }
+    match SealedBox[ChaCha20Poly1305](nonce: Nonce.random(), ciphertext: [], tag: shortTag) { .Some(_) => { print("FAIL short tag accepted\n"); }, .None => { print("PASS short tag rejected\n"); } }
     let zeros = Array[UInt8](repeating: 0, count: 28);
     let zbox = SealedBox(combined: zeros).expect("combined");
     match ChaCha20Poly1305.open(zbox, using: key) { .Ok(_) => { print("FAIL zero box opened\n"); }, .Err(.AuthenticationFailure) => { print("PASS zero box -> AuthenticationFailure\n"); }, .Err(_) => { print("FAIL zero box wrong error\n"); } }
@@ -120,7 +120,6 @@ func main() {
     check("salt random(count: 2) -> null", "\(Salt.random(count: 2).isSome)", "false");
     check("salt random(count: 24)", "\(Salt.random(count: 24).expect("s").bytes.count)", "24");
     check("token random(count: 64)", "\(Token.random(count: 64).expect("t").bytes.count)", "64");
-    check("nonce random(count: 5) -> null", "\(Nonce.random(count: 5).isSome)", "false");
     check("nonce random()", "\(Nonce.random().bytes.count)", "12");
     check("key random(count: -1) -> null", "\(SymmetricKey.random(count: -1).isSome)", "false");
     check("token random count", "\(Token.random().bytes.count)", "32");

@@ -1207,6 +1207,15 @@ impl LowerCtx<'_> {
             // would be handed to `B.Item` (G17 S5, G26).
             let prefix = &segments[..segments.len() - 1];
             let receiver = match prefix_result {
+                // `T.order.compare(…)`: a static property of the param is a
+                // value, and the call is on what it holds.
+                ref r
+                    if first_is_param
+                        && prefix.len() > 1
+                        && !matches!(r, ValueResolution::AssociatedType { .. }) =>
+                {
+                    Some(self.lower_path(prefix, span))
+                },
                 ValueResolution::TypeParameter(entity) | ValueResolution::Def(entity)
                     if first_is_param =>
                 {

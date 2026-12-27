@@ -98,6 +98,12 @@ pub struct TypedBody {
     /// borrows the argument's place into the tuple, mutably when `true`.
     pub callable_ref_args: HashMap<HirExprId, bool>,
 
+    /// Values coerced to a `&T` type: what fills a `&T` field or payload, or
+    /// is returned as `&T`. The slot keeps a reference, so a value that isn't
+    /// one already (`View(r: k)`) is borrowed in place. A call's `&T`
+    /// parameters aren't here: they are typed as `T` (`AstParam::by_ref`).
+    pub ref_slot_values: HashSet<HirExprId>,
+
     /// Arguments of a `callable_calls` call that are already references
     /// and fill a `&T` / `&mutating T` `Args` slot: MIR passes the borrow
     /// into the tuple instead of decaying it to a copy.
@@ -249,6 +255,7 @@ impl Hash for TypedBody {
             direct_iterators,
             callable_calls,
             callable_ref_args,
+            ref_slot_values,
             callable_ref_passthrough,
             mutating_lends,
             optional_ref_decays,
@@ -276,6 +283,9 @@ impl Hash for TypedBody {
         let mut passthrough: Vec<_> = callable_ref_passthrough.iter().map(|e| e.raw()).collect();
         passthrough.sort_unstable();
         passthrough.hash(state);
+        let mut borrows: Vec<_> = ref_slot_values.iter().map(|e| e.raw()).collect();
+        borrows.sort_unstable();
+        borrows.hash(state);
         let mut direct: Vec<_> = direct_iterators.iter().map(|e| e.raw()).collect();
         direct.sort_unstable();
         direct.hash(state);
@@ -635,6 +645,7 @@ pub fn build_result(ctx: &InferCtx<'_>) -> TypedBody {
         direct_iterators: ctx.direct_iterators.clone(),
         callable_calls: ctx.callable_calls.clone(),
         callable_ref_args: ctx.callable_ref_args.clone(),
+        ref_slot_values: ctx.ref_slot_values.clone(),
         callable_ref_passthrough: ctx.callable_ref_passthrough.clone(),
         mutating_lends: ctx.mutating_lends.clone(),
         optional_ref_decays: ctx.optional_ref_decays.clone(),
@@ -1445,6 +1456,7 @@ mod tests {
             direct_iterators: HashSet::default(),
             callable_calls: HashMap::default(),
             callable_ref_args: HashMap::default(),
+            ref_slot_values: HashSet::default(),
             callable_ref_passthrough: HashSet::default(),
             mutating_lends: HashSet::default(),
             optional_ref_decays: HashSet::default(),

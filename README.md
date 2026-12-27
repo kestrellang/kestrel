@@ -167,6 +167,8 @@ Available packages:
 | [ansi](lang/ansi) | Terminal colors, styles, escape sequences and color detection (not yet published) |
 | [tui](lang/tui) | Terminal UIs: widgets, layout, input, prompts, inline and fullscreen (not yet published) |
 | [ignore](lang/ignore) | gitignore-style ignore rules and a filtered file finder (not yet published) |
+| [jwt](lang/jwt) | Signed JSON Web Tokens and JWK sets (not yet published) |
+| [otp](lang/otp) | One-time passwords for two-factor login: TOTP and HOTP (not yet published) |
 | [wgpu](lang/wgpu) | WebGPU bindings over wgpu-native (compute; not yet published) |
 | [containers](lang/containers) | SlotMap, LruCache, BitSet, Multiset, MultiMap, BiMap, DisjointSet, Trie, Rope and IntervalMap (not yet published) |
 
