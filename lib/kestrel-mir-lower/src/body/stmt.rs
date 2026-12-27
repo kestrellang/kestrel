@@ -158,15 +158,18 @@ impl OssaBodyCtx<'_, '_> {
                         self.track_var(addr, ty, Some(*local), flag);
                     }
                 } else {
-                    // No-initializer declaration (deferred definite-init):
-                    // same slot, first assignment StoreInits it.
+                    // Declared without a value: the slot starts empty, and the
+                    // first assignment fills it.
                     let ty = self.resolve_local_type(*local);
                     let addr = self.emit_uninit(ty);
                     self.body.value_names.insert(addr, name);
                     self.local_map
                         .insert(*local, super::LocalBinding::Var(addr));
-                    let flag = self.maybe_alloc_local_flag(*local, ty);
+                    let flag = self
+                        .maybe_alloc_local_flag(*local, ty)
+                        .or_else(|| self.may_need_drop(ty).then(|| self.alloc_var_flag()));
                     self.track_var(addr, ty, Some(*local), flag);
+                    self.record_var_whole(*local, super::VarInit::DefUninit);
                 }
             },
             HirStmt::Expr { expr, .. } => {
@@ -187,7 +190,7 @@ impl OssaBodyCtx<'_, '_> {
                     self.push_inst(kestrel_mir::inst::InstKind::DestroyAddr {
                         address: addr,
                         ty,
-                        user_deinit: true,
+                        why: kestrel_mir::inst::DestroyWhy::User,
                     });
                     // The slot no longer owns a value: record it (state +
                     // in-memory flag) so scope exit doesn't destroy again.

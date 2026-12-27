@@ -568,10 +568,13 @@ fn analyze_expr(
                 }
             }
             // The value is moved into the target (`x = y`, `x = p.a`), except
-            // a self-assignment `x = x`, which moves nothing.
+            // by a self-assignment `x = x`, which moves nothing, and by an
+            // initializer setting a reference field, which borrows it.
             let value_place = place_key_of(mcx.cx.query, mcx.cx.typed, hir, *value);
             let target_place = place_key_of(mcx.cx.query, mcx.cx.typed, hir, *target);
-            if value_place.is_none() || value_place != target_place {
+            if (value_place.is_none() || value_place != target_place)
+                && !util::sets_ref_field(mcx.cx, id, *target)
+            {
                 record_operand_move(mcx, &mut state, diags, *value, FreezeReason::Move);
             }
             // The written place is refreshed (a new value lands there), and so

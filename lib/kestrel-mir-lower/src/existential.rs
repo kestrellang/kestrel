@@ -22,7 +22,7 @@ use kestrel_mir::block::BasicBlock;
 use kestrel_mir::body::OssaBody;
 use kestrel_mir::callee::Callee;
 use kestrel_mir::immediate::Immediate;
-use kestrel_mir::inst::{CallArg, InstKind, Instruction};
+use kestrel_mir::inst::{CallArg, DestroyWhy, InstKind, Instruction};
 use kestrel_mir::item::vtable::{VTABLE_HEADER_WORDS, VTableEntry, VTableTemplate};
 use kestrel_mir::item::{FunctionDef, FunctionKind, ParamDef, TypeParamDef};
 use kestrel_mir::terminator::{Terminator, TerminatorKind};
@@ -302,7 +302,7 @@ fn drop_thunk(ctx: &mut LowerCtx) -> Entity {
     b.insts.push(Instruction::new(InstKind::DestroyAddr {
         address: ptr,
         ty: payload,
-        user_deinit: false,
+        why: DestroyWhy::Cleanup,
     }));
     b.insts
         .push(Instruction::new(InstKind::DestroyValue { operand: ptr }));
