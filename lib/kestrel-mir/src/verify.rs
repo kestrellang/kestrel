@@ -2614,6 +2614,19 @@ pub fn check_escapes(module: &MirModule) -> Vec<VerifyError> {
             roots.insert(dst, next);
             true
         };
+        // Copying through a borrow of a slot reads what the slot holds, which
+        // is the slot's taint, not a reference to the slot.
+        let borrowed_slots: FxHashMap<ValueId, ValueId> = body
+            .blocks
+            .iter()
+            .flat_map(|b| &b.insts)
+            .filter_map(|inst| match inst.kind {
+                InstKind::BeginBorrowAddr {
+                    result, address, ..
+                } => Some((result, address)),
+                _ => None,
+            })
+            .collect();
         loop {
             let mut changed = false;
             // Taint also rides through a slot: a store taints the slot, and
@@ -2633,7 +2646,8 @@ pub fn check_escapes(module: &MirModule) -> Vec<VerifyError> {
                         | InstKind::Load { result, address } => flow(&mut roots, *address, *result),
                         InstKind::CopyValue { result, operand }
                         | InstKind::MoveValue { result, operand } => {
-                            flow(&mut roots, *operand, *result)
+                            let source = borrowed_slots.get(operand).unwrap_or(operand);
+                            flow(&mut roots, *source, *result)
                         },
                         _ => false,
                     };

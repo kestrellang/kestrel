@@ -2506,7 +2506,11 @@ fn dest_may_refer_to(mcx: &MoveCtx<'_>, dest: HirExprId, value: HirExprId) -> bo
         ctx: cx.query,
         root: cx.root,
     };
-    kestrel_semantics::declares_ref_to(&mut layer, &resolved_to_hir(d), &resolved_to_hir(v))
+    kestrel_semantics::declares_ref_to(
+        &mut layer,
+        &resolved_to_hir(d),
+        &resolved_to_hir(peel_ref(v)),
+    )
 }
 
 /// The root local of a place chain (`x`, `x.f`, `x.f.0`), or `None` for
@@ -2797,7 +2801,7 @@ fn collect_result_sources(
         if consumed.contains(&arg) {
             collect_carried(mcx, state, arg, out);
         } else {
-            collect_borrowed_arg(mcx, state, arg, out);
+            collect_borrowed_arg(mcx, state, call, arg, out);
         }
     }
 }
@@ -2863,11 +2867,31 @@ fn opaque_hir_ty() -> HirTy {
     HirTy::Infer(kestrel_span::Span::new(0, 0..0))
 }
 
-/// What a call's result views through one borrowed argument: the argument's
-/// place itself (arguments borrow by signature), plus whatever the argument
-/// already carries (`s.narrow(1)` on a slice `s` views what `s` views).
-fn collect_borrowed_arg(mcx: &MoveCtx<'_>, state: &State, arg: HirExprId, out: &mut Carried) {
-    if let Some(place) = place_key_of(mcx.cx.query, mcx.cx.typed, mcx.cx.hir, arg) {
+/// What `call`'s result views through one borrowed argument: the argument's
+/// place itself (arguments borrow by signature), if the result can point into
+/// it, plus whatever the argument already carries (`s.narrow(1)` on a slice
+/// `s` views what `s` views).
+fn collect_borrowed_arg(
+    mcx: &MoveCtx<'_>,
+    state: &State,
+    call: HirExprId,
+    arg: HirExprId,
+    out: &mut Carried,
+) {
+    let cx = mcx.cx;
+    let types = &cx.typed.expr_types;
+    let points_into = match (types.get(&call), types.get(&arg)) {
+        (Some(result), Some(arg)) => {
+            let mut layer = kestrel_semantics::HirRefSources {
+                ctx: cx.query,
+                root: cx.root,
+            };
+            let (result, arg) = (resolved_to_hir(result), resolved_to_hir(peel_ref(arg)));
+            kestrel_semantics::may_point_into(&mut layer, &result, &arg)
+        },
+        _ => true,
+    };
+    if points_into && let Some(place) = place_key_of(cx.query, cx.typed, cx.hir, arg) {
         out.places.push(place);
     }
     collect_carried(mcx, state, arg, out);

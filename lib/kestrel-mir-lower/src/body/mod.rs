@@ -1152,7 +1152,10 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
         }
         let pointee_ty = self.body.value(addr).ty;
         let ptr_ty = self.ctx.module.ty_arena.pointer(pointee_ty);
-        self.emit_op1(Op::PtrTo(pointee_ty), addr, ptr_ty)
+        let place = self.emit_op1(Op::PtrTo(pointee_ty), addr, ptr_ty);
+        // The same storage, so what is read from it is rooted where it was.
+        self.stamp_root(place, self.body.value(addr).root);
+        place
     }
 
     fn copy_behavior_of(&self, ty: TyId) -> CopyBehavior {
@@ -3714,6 +3717,10 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
         let borrow = self.emit_begin_borrow_addr(address, ty);
         let result = self.emit_copy_value(borrow);
         self.emit_end_borrow(borrow);
+        // The copy holds what the slot holds, not a reference to the slot.
+        if self.body.value(address).root == RootProvenance::Local(address) {
+            self.stamp_root(result, RootProvenance::Local(result));
+        }
         result
     }
 

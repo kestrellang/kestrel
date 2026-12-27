@@ -18,7 +18,8 @@ pub use existential::{
 };
 pub use recursive_enum::{IndirectCases, RecursiveCase, RecursiveCases, case_payload_types};
 pub use ref_sources::{
-    HirRefSources, RefShape, RefSourceLayer, declares_ref_to, may_contain, ref_source_mask,
+    HirRefSources, RefShape, RefSourceLayer, declares_ref_to, may_contain, may_point_into,
+    ref_source_mask,
 };
 pub use sizedness::{
     BoxDefect, ExistentialBoxDefect, NominalSizedness, SizeRequirement, SizedLayer, SizedShape,

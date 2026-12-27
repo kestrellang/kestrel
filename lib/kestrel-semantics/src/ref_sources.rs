@@ -71,7 +71,7 @@ pub fn ref_source_mask<L: RefSourceLayer>(
         .map(|a| {
             pointees
                 .iter()
-                .any(|p| may_hold(layer, a, p, &mut HashSet::new()))
+                .any(|p| may_hold(layer, a, p, true, &mut HashSet::new()))
         })
         .collect()
 }
@@ -81,7 +81,7 @@ pub fn ref_source_mask<L: RefSourceLayer>(
 /// call's writable destination whose type can't hold an argument's type is
 /// not where that argument comes to rest.
 pub fn may_contain<L: RefSourceLayer>(layer: &mut L, holder: &L::Ty, value: &L::Ty) -> bool {
-    may_hold(layer, holder, value, &mut HashSet::new())
+    may_hold(layer, holder, value, true, &mut HashSet::new())
 }
 
 /// Whether `holder` declares a reference that could point at (or into) a
@@ -92,7 +92,18 @@ pub fn declares_ref_to<L: RefSourceLayer>(layer: &mut L, holder: &L::Ty, value: 
     ref_pointees(layer, holder, &mut pointees, &mut HashSet::new());
     pointees
         .iter()
-        .any(|p| may_hold(layer, value, p, &mut HashSet::new()))
+        .any(|p| may_hold(layer, value, p, false, &mut HashSet::new()))
+}
+
+/// Whether a `result` built from a borrowed `arg` may point into `arg`'s own
+/// storage, not just at what `arg` already refers to: `View { r: &Int64 }`
+/// owns no `Int64`, so a `View` made from it can only share its reference.
+pub fn may_point_into<L: RefSourceLayer>(layer: &mut L, result: &L::Ty, arg: &L::Ty) -> bool {
+    let mut pointees = Vec::new();
+    !ref_pointees(layer, result, &mut pointees, &mut HashSet::new())
+        || pointees
+            .iter()
+            .any(|p| may_hold(layer, arg, p, false, &mut HashSet::new()))
 }
 
 /// Collects the pointee of every reference a `ty` value carries. `false` =
@@ -141,13 +152,14 @@ fn ref_pointees<L: RefSourceLayer>(
     }
 }
 
-/// Whether a value of `ty` may hold (inline, behind a pointer, or through a
-/// stored reference) a value of type `target`. Nominals match by head
+/// Whether a value of `ty` may hold (inline, behind a pointer, or, with
+/// `through_refs`, behind a stored reference) a value of type `target`. Nominals match by head
 /// (`Array[Int64]` may be `Array[T]`).
 fn may_hold<L: RefSourceLayer>(
     layer: &mut L,
     ty: &L::Ty,
     target: &L::Ty,
+    through_refs: bool,
     expanding: &mut HashSet<Entity>,
 ) -> bool {
     let target_head = match layer.shape(target) {
@@ -171,18 +183,22 @@ fn may_hold<L: RefSourceLayer>(
                 .into_iter()
                 .flatten()
                 .chain(args)
-                .any(|m| may_hold(layer, &m, target, expanding));
+                .any(|m| may_hold(layer, &m, target, through_refs, expanding));
             expanding.remove(&entity);
             found
         },
-        RefShape::Ref(inner) | RefShape::Elements(inner) => {
-            may_hold(layer, &inner, target, expanding)
+        RefShape::Ref(inner) => {
+            through_refs && may_hold(layer, &inner, target, through_refs, expanding)
         },
+        RefShape::Elements(inner) => may_hold(layer, &inner, target, through_refs, expanding),
         RefShape::Pointer(inner) => {
-            layer.same(ty, target) || may_hold(layer, &inner, target, expanding)
+            layer.same(ty, target) || may_hold(layer, &inner, target, through_refs, expanding)
         },
         RefShape::Tuple(elems) => {
-            layer.same(ty, target) || elems.iter().any(|e| may_hold(layer, e, target, expanding))
+            layer.same(ty, target)
+                || elems
+                    .iter()
+                    .any(|e| may_hold(layer, e, target, through_refs, expanding))
         },
         RefShape::Opaque => true,
         RefShape::Leaf => layer.same(ty, target),
