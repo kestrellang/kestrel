@@ -1,5 +1,6 @@
 module crypto.ec
 
+import crypto.digest.(Digest)
 import crypto.modular.(Modulus)
 
 /// A NIST prime curve: `P256`, `P384` or `P521`.
@@ -29,6 +30,11 @@ public protocol NISTCurve: Copyable {
 
     /// The curve's OID, DER-encoded without tag and length.
     static var objectIdentifier: Array[UInt8] { get }
+
+    /// The hash and the number of the curve's key encapsulation mechanism
+    /// in HPKE (RFC 9180 §7.1).
+    type KEMDigest: Digest
+    static var kemIdentifier: UInt16 { get }
 }
 
 /// An element of a prime field GF(p). Every operation is constant-time
