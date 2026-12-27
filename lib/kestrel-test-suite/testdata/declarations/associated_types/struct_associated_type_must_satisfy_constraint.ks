@@ -7,6 +7,6 @@ module Test
             protocol Container {
                 type Item: Equatable;
             }
-            struct BadContainer: Container {
+            struct BadContainer: Container { // ERROR(E457): type 'NotEquatable' does not satisfy bound 'Equatable' on associated type 'Item'
                 type Item = NotEquatable;
             }
