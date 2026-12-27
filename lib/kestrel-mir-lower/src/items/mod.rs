@@ -26,7 +26,7 @@ use crate::context::LowerCtx;
 ///   pass 1 as `DropBehavior::None` and becomes droppable only when
 ///   [`fix_drop_behaviors`](kestrel_mir::passes::drop_fix::fix_drop_behaviors)
 ///   walks the fields to a fixed point. Body lowering reads that flag through
-///   `needs_drop` (`body/mod.rs` `setup_init_field_flags`), so the pass MUST
+///   `needs_drop` (`body/mod.rs` `setup_init_self_slots`), so the pass MUST
 ///   run between the two halves — running it only from the `Stage::DropFix`
 ///   slot in `passes::run_pipeline_until` put the writer strictly after the
 ///   reader and silently leaked every transitively-droppable init field

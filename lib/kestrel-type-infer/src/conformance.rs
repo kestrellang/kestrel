@@ -92,6 +92,17 @@ pub(crate) fn resolved_ty_to_hir(ty: &crate::result::ResolvedTy) -> HirTy {
     }
 }
 
+/// [`extension_bounds_hold`] for a resolved receiver (abstract positions
+/// collapse to `Infer`, so only a provable concrete violation fails).
+pub fn resolved_extension_bounds_hold(
+    ctx: &QueryContext<'_>,
+    extension: Entity,
+    recv: &crate::result::ResolvedTy,
+    root: Entity,
+) -> bool {
+    extension_bounds_hold(ctx, extension, &resolved_ty_to_hir(recv), root)
+}
+
 /// The first of an existential's `bounds` that `target` cannot conform to:
 /// `x is T` / `x as? T` can then never succeed (E149, and MIR folds the test
 /// to `false`). `None` when every bound may hold.

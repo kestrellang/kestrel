@@ -10,7 +10,7 @@ use kestrel_mir::inst::CallArg;
 use kestrel_mir::terminator::{SwitchArm, SwitchCase};
 use kestrel_mir::{FieldIdx, Immediate, MirTy, Ownership, ParamConvention, TyId, ValueId};
 
-use super::{OssaBodyCtx, place};
+use super::{AssignKind, OssaBodyCtx, VariantIdx, place};
 use crate::ty::{lower_resolved_ty, lower_type};
 
 impl OssaBodyCtx<'_, '_> {
@@ -108,7 +108,9 @@ impl OssaBodyCtx<'_, '_> {
         let result_ty = self.resolve_expr_type(expr_id);
         let method_key = self.ctx.witness_method_key(method);
         let conventions = self.collect_witness_conventions(protocol, &method_key);
-        // The `Args` tuple owns its elements, like a tuple literal. An
+        // A calling requirement borrows its `Args`, so the tuple only lends
+        // its elements, as a call through a function value does: nothing is
+        // copied. (A tuple that is consumed owns them, like a literal.) An
         // argument inference marked for a `&T` / `&mutating T` slot (a
         // borrowed or `mutating` parameter) is the borrow of its place, so the
         // body's writes land in the caller's variable.
@@ -126,12 +128,27 @@ impl OssaBodyCtx<'_, '_> {
         let mut elem_tys = Vec::with_capacity(args.len());
         let mut elems = Vec::with_capacity(args.len());
         let mut lent = Vec::new();
+        let mut lent_values = Vec::new();
+        let args_conv = conventions
+            .get(1)
+            .copied()
+            .unwrap_or(ParamConvention::Consuming);
+        let lends = args_conv == ParamConvention::Borrow && !args.is_empty();
         for a in args {
             let ty = self.resolve_expr_type(a.value);
             if let Some(&mutating) = ref_args.get(&a.value) {
                 elem_tys.push(self.ctx.module.ty_arena.ref_ty(ty, mutating));
                 let borrow = self.lower_borrow_init(a.value, mutating);
                 lent.push(borrow);
+                elems.push(borrow);
+                continue;
+            }
+            if lends && !passthrough.contains(&a.value) {
+                let borrow = self
+                    .prepare_call_arg_for_expr(a.value, ParamConvention::Borrow)
+                    .value;
+                elem_tys.push(ty);
+                lent_values.push(borrow);
                 elems.push(borrow);
                 continue;
             }
@@ -153,11 +170,11 @@ impl OssaBodyCtx<'_, '_> {
             elems.push(self.decay_if_ref(v));
         }
         let tuple_ty = self.ctx.module.ty_arena.tuple(elem_tys);
-        let tuple = self.emit_tuple(tuple_ty, elems);
-        let args_conv = conventions
-            .get(1)
-            .copied()
-            .unwrap_or(ParamConvention::Consuming);
+        let tuple = if lends {
+            self.emit_lent_tuple(tuple_ty, elems)
+        } else {
+            self.emit_tuple(tuple_ty, elems)
+        };
         let call_args = vec![
             receiver_arg,
             CallArg {
@@ -175,7 +192,7 @@ impl OssaBodyCtx<'_, '_> {
             if let Some((box_val, borrow)) = consumed_box {
                 self.emit_release_consumed_box(box_val, borrow);
             }
-            self.end_lent_args(&lent);
+            self.end_lent_args(&lent, &lent_values);
             self.end_lent_refs(&lent_refs);
             self.drain_writebacks(wb_mark);
             return result;
@@ -187,7 +204,7 @@ impl OssaBodyCtx<'_, '_> {
             method_type_args: Vec::new(),
         };
         let result = self.emit_call_for_expr(expr_id, callee, call_args, result_ty);
-        self.end_lent_args(&lent);
+        self.end_lent_args(&lent, &lent_values);
         self.end_lent_refs(&lent_refs);
         self.drain_writebacks(wb_mark);
         result
@@ -215,9 +232,13 @@ impl OssaBodyCtx<'_, '_> {
 
     /// End the borrows a calling-protocol call lent through its `Args`
     /// tuple: they live exactly as long as the call.
-    fn end_lent_args(&mut self, lent: &[ValueId]) {
+    fn end_lent_args(&mut self, lent: &[ValueId], values: &[ValueId]) {
         for &borrow in lent {
             self.emit_end_borrow(borrow);
+        }
+        for &value in values {
+            let value = self.resolve_value(value);
+            self.end_arg_borrow(value);
         }
     }
 
@@ -526,6 +547,17 @@ impl OssaBodyCtx<'_, '_> {
             Callee::direct_with_args(resolved, type_args, None)
         };
 
+        // `self.init(…)` in an init body gives the whole `self` a value, as
+        // `self = v` does: what it held drops first. The arguments may still
+        // borrow from that, so they get their copies before.
+        let delegates = self.is_delegation_self_receiver(receiver_expr)
+            && self.body_context.init_self_addr().is_some()
+            && self.ctx.world.get::<NodeKind>(resolved) == Some(&NodeKind::Initializer);
+        if delegates && self.init_flow.kind(expr_id) != AssignKind::Fill {
+            self.snapshot_overlapping_borrows(&mut call_args);
+            self.empty_init_self(expr_id, &[]);
+        }
+
         // Defaults are already filled by `lower_call_args_bound` above.
         let result = self.emit_call_for_expr(expr_id, callee, call_args, result_ty);
         self.drain_writebacks(wb_mark);
@@ -539,8 +571,7 @@ impl OssaBodyCtx<'_, '_> {
         // ⇒ continue (the inner fully initialized self). Only matching effects
         // are handled here (Failable→Failable, Throwing→Throwing); the result
         // type then equals the outer init's return type.
-        if method_name == "init"
-            && self.is_delegation_self_receiver(receiver_expr)
+        if delegates
             && let Some(inner_effect) = self.ctx.world.get::<InitEffect>(resolved).cloned()
             && self
                 .ctx
@@ -550,7 +581,12 @@ impl OssaBodyCtx<'_, '_> {
                 .map(|f| f.ret)
                 == Some(result_ty)
         {
-            return self.emit_delegation_propagation(result, result_ty, inner_effect);
+            let result = self.emit_delegation_propagation(result, result_ty, inner_effect);
+            self.mark_init_self(true);
+            return result;
+        }
+        if delegates {
+            self.mark_init_self(true);
         }
 
         result
@@ -1104,9 +1140,23 @@ impl OssaBodyCtx<'_, '_> {
                 )
             });
 
-        let payload: Vec<ValueId> = args.iter().map(|arg| self.lower_expr(arg.value)).collect();
+        Some(self.emit_enum_construct(result_ty, variant_idx, args))
+    }
 
-        Some(self.emit_enum_variant(result_ty, variant_idx, payload))
+    /// Lower an enum case's payload and build the case.
+    pub(crate) fn emit_enum_construct(
+        &mut self,
+        enum_ty: TyId,
+        variant: VariantIdx,
+        args: &[HirCallArg],
+    ) -> ValueId {
+        let slot_tys = self.enum_variant_payload_tys(enum_ty, variant);
+        let payload = args
+            .iter()
+            .enumerate()
+            .map(|(i, arg)| self.lower_slot_value(arg.value, slot_tys.get(i).copied()))
+            .collect();
+        self.emit_enum_variant(enum_ty, variant, payload)
     }
 
     fn emit_struct_construct(
@@ -1124,6 +1174,7 @@ impl OssaBodyCtx<'_, '_> {
         // A struct missing from `module.structs` never reached the items phase,
         // so there is no roster to check against; those stay positional.
         let known_struct = self.ctx.module.structs.contains_key(&struct_entity);
+        let slot_tys = self.struct_field_tys(result_ty);
         let fields: Vec<(FieldIdx, ValueId)> = args
             .iter()
             .enumerate()
@@ -1141,8 +1192,8 @@ impl OssaBodyCtx<'_, '_> {
                         }),
                     _ => FieldIdx::new(i),
                 };
-                let val = self.lower_expr(arg.value);
-                (idx, val)
+                let slot_ty = slot_tys.get(idx.index()).copied();
+                (idx, self.lower_slot_value(arg.value, slot_ty))
             })
             .collect();
         // `lazy var` caches are never arguments: they start empty. A
@@ -1208,12 +1259,29 @@ impl OssaBodyCtx<'_, '_> {
             &instantiation,
         ));
 
+        self.root_init_self(self_addr, &call_args, result_ty);
         self.emit_call_void(callee, call_args);
         let ownership = self.ownership_for(result_ty);
         if ownership == Ownership::Owned {
             self.emit_take(self_addr, result_ty)
         } else {
             self.emit_load(self_addr, result_ty)
+        }
+    }
+
+    /// An init may keep any reference it is given in the `self` it builds, so
+    /// the slot (and the value read out of it) points at what the arguments
+    /// after `self` do, as a call's ref-carrying result does.
+    fn root_init_self(&mut self, self_addr: ValueId, call_args: &[CallArg], self_ty: TyId) {
+        let args: Vec<CallArg> = call_args[1..]
+            .iter()
+            .map(|a| CallArg {
+                value: self.resolve_value(a.value),
+                ..a.clone()
+            })
+            .collect();
+        if let Some(root) = self.carried_root(&args, self_ty) {
+            self.stamp_root(self_addr, root);
         }
     }
 
@@ -1291,6 +1359,7 @@ impl OssaBodyCtx<'_, '_> {
         ));
 
         // Call returns Optional[()] or Result[(), E]
+        self.root_init_self(self_addr, &call_args, inner_ty);
         let init_ret = self.emit_call_returning(callee, call_args, init_ret_ty);
 
         // Resolve variant indices by the cases' builtin tags.
@@ -1470,14 +1539,7 @@ impl OssaBodyCtx<'_, '_> {
     /// `Sugar` wrapper). Its recorded resolution is the inner call's callee,
     /// never what the outer call dispatches to.
     fn callee_is_call_result(&self, callee_expr: HirExprId) -> bool {
-        let mut expr = callee_expr;
-        while let HirExpr::Sugar { inner, .. } = &self.hir.exprs[expr] {
-            expr = *inner;
-        }
-        matches!(
-            &self.hir.exprs[expr],
-            HirExpr::Call { .. } | HirExpr::MethodCall { .. } | HirExpr::ProtocolCall { .. }
-        )
+        kestrel_type_infer::mutating_use::is_call(&self.hir, callee_expr)
     }
 
     fn resolve_callee_entity_from_expr(&self, callee_expr: HirExprId) -> Option<Entity> {

@@ -34,11 +34,10 @@
 //!
 //! ### E120 — `char_literal_not_ascii` (Error, Correctness)
 //!
-//! A character literal typed as a byte-wide integer (`let b: UInt8 = '#'`)
-//! is one byte, so it must be ASCII. Wider integers (`lang.i32`, the
-//! builtin char representation) hold the scalar itself and are only
-//! range-checked (E121). A wider character is several UTF-8 bytes;
-//! truncating it to one would silently keep the wrong byte.
+//! A character literal typed as an 8-bit integer (`let b: UInt8 = '#'`) is a
+//! byte, so it must be ASCII. A wider character is several UTF-8 bytes;
+//! truncating it to one would silently keep the wrong byte. Wider integers
+//! (`lang.i32`) hold the scalar value, and only E121 applies to them.
 //!
 //! **Message:** "character literal '{char}' is not ASCII, so it is not one `{type}` byte"
 //!
@@ -129,7 +128,8 @@ impl BodyCheck for IntegerLiteralRangeAnalyzer {
         }
 
         // Pass 2: every other integer literal → check the literal value;
-        // a character literal typed as an integer → it must be ASCII.
+        // a character literal typed as an integer → ASCII for a byte,
+        // in range for a wider type.
         for (id, expr) in cx.hir.exprs.iter() {
             let HirExpr::Literal { value, .. } = expr else {
                 continue;
@@ -180,7 +180,7 @@ fn check_literal(
 ) {
     match value {
         HirLiteral::Integer(v) => check_range(cx, *v, ty, span, diags),
-        HirLiteral::Char { value: c, .. } => check_byte_char(cx, *c, ty, span, diags),
+        HirLiteral::Char { value: c, .. } => check_int_char(cx, *c, ty, span, diags),
         _ => {},
     }
 }
@@ -213,11 +213,11 @@ fn check_range(
     });
 }
 
-/// Emit E120 if a character literal resolved to a byte-wide integer type is
-/// not ASCII. A wider integer (the builtin `lang.i32` char representation)
-/// holds the whole scalar, so it only needs the scalar to fit (E121).
-/// Non-integer types (`Char`, user conformers) are ignored.
-fn check_byte_char(
+/// Check a character literal that resolved to an integer type. A byte type
+/// takes ASCII only (E120); a wider one holds the scalar value, so the literal
+/// just has to fit (E121). Non-integer types (`Char`, user conformers) are
+/// ignored.
+fn check_int_char(
     cx: &BodyContext<'_>,
     scalar: u32,
     ty: &ResolvedTy,
@@ -227,12 +227,11 @@ fn check_byte_char(
     if scalar <= 0x7F {
         return;
     }
-    let Some((_, max, type_name)) = int_type_bounds(cx, ty) else {
+    let Some((min, max, type_name)) = int_type_bounds(cx, ty) else {
         return;
     };
-    if max > 0xFF {
-        check_range(cx, i128::from(scalar), ty, span, diags);
-        return;
+    if max - min > 0xFF {
+        return check_range(cx, scalar.into(), ty, span, diags);
     }
     let shown = char::from_u32(scalar).map_or_else(|| "?".into(), |c| c.escape_debug().to_string());
     diags.push(AnalyzeDiagnostic {

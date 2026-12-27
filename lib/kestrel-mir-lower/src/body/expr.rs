@@ -22,7 +22,7 @@ use kestrel_mir::item::witness::WitnessMethodKey;
 use kestrel_mir::op::Op;
 use kestrel_mir::{FieldIdx, Immediate, MirTy, ParamConvention, ValueId};
 
-use super::place::{Access, FieldViews, PlaceRepr};
+use super::place::{Access, FieldViews, Place, PlaceRepr};
 use super::{OssaBodyCtx, expr_span};
 use crate::ty::lower_resolved_ty;
 use kestrel_type_infer::result::IndirectionPeel;
@@ -450,6 +450,9 @@ impl OssaBodyCtx<'_, '_> {
                 if let Some(v) = self.lower_captured_place_read(expr_id) {
                     return v;
                 }
+                if let Some(v) = self.read_stored_projection(expr_id) {
+                    return v;
+                }
                 let base_val = self.lower_expr_for_borrow(*base);
                 // Stage 2b ref slot: extract with the SLOT type (the expr
                 // type is the peeled pointee) so the ref arm loads the
@@ -565,12 +568,12 @@ impl OssaBodyCtx<'_, '_> {
                 // Classify before lowering `value` (which consumes it): in a
                 // failable init, a failure `return` (`return null`/`throw`/`try`)
                 // must drop already-initialized `self` fields, whereas an early
-                // success `return` (`.Some`/`.Ok`) must not. `init_field_flags`
+                // success `return` (`.Some`/`.Ok`) must not. `init_self_slots`
                 // is now populated for plain inits too (for reassignment drops),
                 // so this MUST gate on `is_failable_init`: a plain init's
                 // `return ()` is not a failure and must not partial-drop.
                 let is_failure_return = self.is_failable_init()
-                    && !self.init_field_flags.is_empty()
+                    && !self.init_self_slots.is_empty()
                     && self.is_init_failure_return(value);
                 let ret_val = if let Some(v) = value {
                     if self.ret_borrow {
@@ -981,17 +984,21 @@ impl OssaBodyCtx<'_, '_> {
         {
             let method = resolved.unwrap();
             self.ctx.register_name(method);
+            if !self.check_function_value_params(method, value_ty) {
+                return self.emit_literal(Immediate::error());
+            }
             let self_type = self.type_from_type_ref(base);
             let method_type_args = self.resolve_type_args(expr_id);
             let callee = match self.ctx.is_protocol_method(method) {
                 Some(protocol) => {
                     self.ctx.register_name(protocol);
-                    Callee::Witness {
+                    let target = Callee::Witness {
                         protocol,
                         method: self.ctx.witness_method_key(method),
                         self_type,
                         method_type_args,
-                    }
+                    };
+                    self.witness_value_closure(target, value_ty)
                 },
                 None => {
                     let type_args = self.prepend_receiver_type_args(self_type, method_type_args);
@@ -1035,8 +1042,8 @@ impl OssaBodyCtx<'_, '_> {
         if is_static {
             let static_entity = resolved.unwrap();
             self.ctx.register_name(static_entity);
-            let addr = self.emit_global_ref(static_entity);
             let ty = self.resolve_expr_type(expr_id);
+            let addr = self.emit_global_ref(static_entity, ty);
             // Clone (not raw load): the global retains ownership. A bitwise
             // load would yield an @owned value that, when dropped after use,
             // decrements a COW global's refcount it never bumped → frees the
@@ -1044,7 +1051,12 @@ impl OssaBodyCtx<'_, '_> {
             return self.emit_copy_addr(addr, ty);
         }
 
-        // Stored field → StructExtract (borrow-based when base is @owned)
+        // Stored field, read in place. A var-rooted one is a snapshot (`let v
+        // = self.x; self.x = self.x + 1` must see the old value).
+        if let Some(v) = self.read_stored_projection(expr_id) {
+            return v;
+        }
+
         let base_ty = self.resolve_expr_type(base);
         let result_ty = self.resolve_expr_type(expr_id);
 
@@ -1064,41 +1076,17 @@ impl OssaBodyCtx<'_, '_> {
                 FieldIdx::new(0)
             });
 
-        // Place-resolved read (the resolver owns BOTH special routes that
-        // used to live here):
-        // - a ref-slot field comes back as a View — the loaded ref,
-        //   registered for per-use decay (reading the slot as pointee bits
-        //   was the corruption class);
-        // - a var-rooted chain comes back as an Addr and reads via
-        //   `read_place`'s snapshot rule: clone for a Copyable field (the
-        //   `let v = self.x; self.x = self.x + 1` old-value guarantee),
-        //   in-place @guaranteed view for a non-Copyable one (the fallback
-        //   below would load the WHOLE struct — an illegal copy, e.g.
-        //   `IntersperseIterator.next` reading `self.separator`).
-        // Field-over-View bases resolve None under Forbid and take the
-        // extraction fallback below.
-        if let Some(p) = self.lower_place(expr_id, FieldViews::Forbid, Access::Read) {
-            return match p.repr {
-                PlaceRepr::View(v) => v,
-                PlaceRepr::Addr(_) => self.read_place(&p),
-            };
-        }
-
-        let base_val = self.lower_expr_for_borrow(base);
-        let result = self.emit_struct_extract(base_val, field_idx, result_ty);
-        // Stage-1 single-use ref: a Copyable field COPY-OUT through a ref
-        // (`arr.at(index: i).tag`) is the ref's one use — end its borrow
-        // here, or it leaks into the next terminator (false E497 inside an
-        // `if` condition). A non-Copyable field instead keeps a @guaranteed
-        // view alive; ending that view (call-arg machinery) ends the ref.
-        // Named bindings stay live for later reads (`r.field` twice).
-        if self.ref_results.contains(&base_val)
-            && !self.ref_binding_vals.contains_key(&base_val)
-            && self.body.value(result).ownership == kestrel_mir::value::Ownership::Owned
+        // Ref-slot field: the loaded ref, registered for per-use decay
+        // (reading the slot as pointee bits was the corruption class).
+        if let Some(Place {
+            repr: PlaceRepr::View(v),
+            ..
+        }) = self.lower_place(expr_id, FieldViews::Forbid, Access::Read)
         {
-            self.end_ref(base_val);
+            return v;
         }
-        result
+        let base_val = self.lower_expr_for_borrow(base);
+        self.emit_struct_extract(base_val, field_idx, result_ty)
     }
 
     // ================================================================
@@ -1134,11 +1122,28 @@ impl OssaBodyCtx<'_, '_> {
                     self.ctx.module.ty_arena.get(inferred_ty),
                     MirTy::FuncThick { .. }
                 ) {
+                    if !self.check_function_value_params(entity, inferred_ty) {
+                        return self.emit_literal(Immediate::error());
+                    }
                     // Carry the entity's type args so monomorphization can resolve
                     // the partial application to the correct instance (same as the
                     // `function_ref` path below).
                     let type_args = self.resolve_type_args(expr_id);
-                    let callee = Callee::direct_with_args(entity, type_args, None);
+                    // `Self.make` in a protocol extension collapses to a bare
+                    // `Def(requirement)`: dispatch it through `Self`'s witness.
+                    let callee = match self.ctx.is_protocol_method(entity) {
+                        Some(protocol) => {
+                            self.ctx.register_name(protocol);
+                            let target = Callee::Witness {
+                                protocol,
+                                method: self.ctx.witness_method_key(entity),
+                                self_type: crate::ty::build_self_type(self.ctx, protocol),
+                                method_type_args: type_args,
+                            };
+                            self.witness_value_closure(target, inferred_ty)
+                        },
+                        None => Callee::direct_with_args(entity, type_args, None),
+                    };
                     return self.emit_apply_partial(callee, vec![], inferred_ty);
                 }
                 let type_args = self.resolve_type_args(expr_id);
@@ -1202,8 +1207,8 @@ impl OssaBodyCtx<'_, '_> {
                     // Static stored field → global ref + clone. Clone (not raw
                     // load) so the global keeps ownership; otherwise the @owned
                     // result's drop frees a COW global's storage (use-after-free).
-                    let addr = self.emit_global_ref(entity);
                     let ty = self.resolve_expr_type(expr_id);
+                    let addr = self.emit_global_ref(entity, ty);
                     self.emit_copy_addr(addr, ty)
                 }
             },
@@ -1236,10 +1241,6 @@ impl OssaBodyCtx<'_, '_> {
 
         if is_enum_case {
             // Enum case with optional payload
-            let payload: Vec<ValueId> = args
-                .map(|a| a.iter().map(|arg| self.lower_expr(arg.value)).collect())
-                .unwrap_or_default();
-
             let enum_entity = match self.ctx.module.ty_arena.get(result_ty) {
                 MirTy::Named { entity, .. } => *entity,
                 other => panic!(
@@ -1257,7 +1258,7 @@ impl OssaBodyCtx<'_, '_> {
                     )
                 });
 
-            self.emit_enum_variant(result_ty, variant_idx, payload)
+            self.emit_enum_construct(result_ty, variant_idx, args.unwrap_or_default())
         } else {
             // Static method call (e.g., .fromResidual)
             // Determine callee + conventions BEFORE lowering args so that
@@ -1362,12 +1363,7 @@ impl OssaBodyCtx<'_, '_> {
         self.emit_literal(Immediate::unit())
     }
 
-    fn lower_assign(
-        &mut self,
-        _expr_id: HirExprId,
-        target: HirExprId,
-        value: HirExprId,
-    ) -> ValueId {
+    fn lower_assign(&mut self, expr_id: HirExprId, target: HirExprId, value: HirExprId) -> ValueId {
         // Indirection write peel: `wrapper.field = v` where the wrapper has no
         // `field` → store through the pointee, reached via `value`'s
         // `mutating ref`.
@@ -1394,6 +1390,10 @@ impl OssaBodyCtx<'_, '_> {
             && self.rebinds_shared_ref(local)
         {
             return self.rebind_ref_local(local, value);
+        }
+
+        if let Some((field_addr, ref_ty)) = self.empty_init_ref_field(expr_id, target) {
+            return self.fill_init_ref_field(field_addr, ref_ty, value);
         }
 
         // Simple stored assignment
@@ -1430,7 +1430,14 @@ impl OssaBodyCtx<'_, '_> {
             HirExpr::Local(hir_local, _) => {
                 if self.is_var_local(&hir_local) {
                     // `rhs` is lowered above (rhs-first) so `x = f(x)` is correct.
-                    match self.var_init(hir_local) {
+                    // Never assigned yet, whatever the slot's flag must assume.
+                    let state = match self.init_flow.kind(expr_id) {
+                        super::AssignKind::Fill if self.var_init(hir_local).is_some() => {
+                            Some(super::VarInit::DefUninit)
+                        },
+                        _ => self.var_init(hir_local),
+                    };
+                    match state {
                         // Moved-out on all paths: slot is empty, just StoreInit.
                         // `whole_slot_addr` normalizes a @guaranteed inout-self
                         // address to `Pointer[T]` (identity for a normal var slot);
@@ -1447,21 +1454,33 @@ impl OssaBodyCtx<'_, '_> {
                         // value, then StoreInit. `emit_store_assign` would
                         // unconditionally drop the (possibly moved-out) slot.
                         Some(super::VarInit::MaybeUninit) => {
-                            let ty = self.resolve_local_type(hir_local);
-                            let flag = self
-                                .var_flag(hir_local)
-                                .expect("MaybeUninit var must have a drop flag");
                             let raw = self.local_map[&hir_local].value();
                             let addr = self.whole_slot_addr(raw);
+                            // A slot that never needs a drop has no flag.
                             // Thread `addr` through the guarded-destroy merge so a
                             // var-slot address rebound at the merge stays valid
                             // (the @guaranteed inout PtrTo result is stable, but
                             // threading it is harmless: it's just forwarded).
-                            let remapped = self.emit_guarded_destroy(flag, addr, ty, &[rhs, addr]);
-                            let rhs = remapped[0];
-                            let addr = remapped[1];
+                            let (rhs, addr) = match self.var_flag(hir_local) {
+                                Some(flag) => {
+                                    let ty = self.resolve_local_type(hir_local);
+                                    let held =
+                                        self.emit_guarded_destroy(flag, addr, ty, &[rhs, addr]);
+                                    (held[0], held[1])
+                                },
+                                None => (rhs, addr),
+                            };
                             self.emit_store_init(addr, rhs);
                             self.record_var_whole(hir_local, super::VarInit::DefInit);
+                        },
+                        // `self = v` in an init body: `self` may be empty, or
+                        // filled in part.
+                        None if self.is_init_self(hir_local) => {
+                            let rhs = self.empty_init_self(expr_id, &[rhs])[0];
+                            let raw = self.local_map[&hir_local].value();
+                            let addr = self.whole_slot_addr(raw);
+                            self.emit_store_init(addr, rhs);
+                            self.mark_init_self(true);
                         },
                         // Definitely initialized: StoreAssign drops the old value.
                         // A MutBorrow param (`mutating self`) is bound as
@@ -1477,18 +1496,7 @@ impl OssaBodyCtx<'_, '_> {
                         _ => {
                             let raw = self.local_map[&hir_local].value();
                             let addr = self.whole_slot_addr(raw);
-                            // A whole-self store (`self = expr`) that is the FIRST
-                            // initialization of `self` in an init body must be a
-                            // StoreInit, not a StoreAssign: self is uninitialized,
-                            // and StoreAssign's drop-of-the-old would free garbage
-                            // field pointers (heap corruption). After it, all
-                            // fields are live.
-                            if self.is_uninit_whole_self(hir_local) {
-                                self.emit_store_init(addr, rhs);
-                                self.mark_whole_self_init();
-                            } else {
-                                self.emit_store_assign(addr, rhs);
-                            }
+                            self.emit_store_assign(addr, rhs);
                         },
                     }
                 } else {
@@ -1530,7 +1538,8 @@ impl OssaBodyCtx<'_, '_> {
                     let field_addr = self.emit_field_addr(base_addr, base_ty, field_idx);
                     let is_init_self = self.body_context.init_self_addr() == Some(base_addr);
                     if is_init_self {
-                        self.store_init_self_field(field_idx, field_addr, rhs);
+                        let kind = self.init_flow.kind(expr_id);
+                        self.store_init_self_field(kind, field_idx, field_addr, rhs);
                     } else {
                         self.emit_store_assign(field_addr, rhs);
                     }
@@ -1580,13 +1589,44 @@ impl OssaBodyCtx<'_, '_> {
                 // forward-referenced global, #140).
                 if self.is_stored_global_def(entity) {
                     self.ctx.register_name(entity);
-                    let addr = self.emit_global_ref(entity);
+                    let ty = self.resolve_expr_type(target);
+                    let addr = self.emit_global_ref(entity, ty);
                     self.emit_store_assign(addr, rhs);
                 }
             },
             _ => {},
         }
         self.emit_literal(Immediate::unit())
+    }
+
+    /// The slot address and type of the reference field that `assign`, a
+    /// `self.r = v` in an init body, sets for the first time. Any later
+    /// assignment to it writes through it instead (and one that may be
+    /// either is E215).
+    fn empty_init_ref_field(
+        &mut self,
+        assign: HirExprId,
+        target: HirExprId,
+    ) -> Option<(ValueId, TyId)> {
+        let HirExpr::Field { base, .. } = self.hir.exprs[target] else {
+            return None;
+        };
+        let HirExpr::Local(local, _) = self.hir.exprs[base] else {
+            return None;
+        };
+        if !self.is_init_self(local) || self.init_flow.kind(assign) != super::AssignKind::Fill {
+            return None;
+        }
+        let field = *self.typed.as_ref()?.resolutions.get(&target)?;
+        let idx = self.ctx.field_idx_of(field)?;
+        let self_addr = self.body_context.init_self_addr()?;
+        let self_ty = self.body.value(self_addr).ty;
+        let slot_tys = self.struct_field_tys(self_ty);
+        if !self.slot_is_ref(&slot_tys, idx.index()) {
+            return None;
+        }
+        let field_addr = self.emit_field_addr(self_addr, self_ty, idx);
+        Some((field_addr, slot_tys[idx.index()]))
     }
 
     /// Does this assignment target lower to a `&mutating T` place — a call,

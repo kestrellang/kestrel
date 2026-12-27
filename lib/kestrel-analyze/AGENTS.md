@@ -116,10 +116,9 @@ functions — reversing it lets inference overrule the structural `Loop` verdict
 the same hazard G8 removed.
 
 **What still stays local:** a fact that needs analyzer-specific state carried
-*alongside* the walk. `initializer.rs`'s `loop_break_stack` collects an
-`InitState` at each reachable break — reachability-aware, strictly stronger
-than the syntactic predicate, and meaningless to any other analyzer. It keeps
-its own stack and shares only the `label_selects_loop` predicate.
+*alongside* the walk, such as `move_tracking`'s move states. "Is this place set
+yet?" is not one of these: it is `kestrel_type_infer::InitFlow`, which the
+E004 to E009, E205, E208 and E215 checks and MIR lowering all read.
 `control_flow.rs` is for shared *facts*, not a dumping ground for walks.
 
 `util.rs` is unchanged and unrelated: **span extraction and entity info
@@ -183,7 +182,7 @@ IDs follow the pattern `E<NNN>`:
 Current allocations:
 - E001: `missing_return` (exhaustive_return.rs)
 - E002: `unreachable_code` (dead_code.rs)
-- E120: `char_literal_not_ascii` (body/integer_literal_range.rs) — a character literal typed as a byte-wide integer (`UInt8: ExpressibleByCharLiteral`) must be ASCII; wider integers (`lang.i32` code points) are only range-checked; checked in expressions and patterns
+- E120: `char_literal_not_ascii` (body/integer_literal_range.rs) — a character literal typed as an integer (`UInt8: ExpressibleByCharLiteral`) must be ASCII; checked in expressions and patterns
 - E121: `integer_literal_out_of_range` (body/integer_literal_range.rs) — post-inference range check on integer literals against their resolved fixed-width type; a unary-`negate` over a literal is checked as the negated value (so `Int8` accepts `-128` but rejects `-129`); pattern literals and range bounds are checked from `TypedBody::literal_pat_types`
 - E301: `refutable_for_loop_pattern` (for_loop_pattern.rs)
 - E302: `irrefutable_if_let` (exhaustiveness.rs)
@@ -376,9 +375,11 @@ Current allocations:
   - SCOPE-DEPTH (outlives) HALF: `FreezeInfo.captured_scope_depth` + `State.local_depth`; storing a view-CARRYING value into a shallower binding is E507 even though nothing is moved. That is the only rule that catches the silent scope-exit dangle (`g = { r.v }` inside a block).
   - CARRIERS: `State.carriers` propagates the frozen set through closure copies and aggregate construction only. A general call result is deliberately NOT a carrier (a view closure can never be returned — E494), which keeps `let n = sink(f)` from manufacturing a false outlives error.
   - SEPARATE REPORTED SET: `State.freeze_reported` is NOT `State.reported` — the latter is shared across E500/E501/E503/E506, so reusing it would let an unrelated move diagnostic swallow the freeze error. It threads through the loop back-edge re-analysis alongside `reported`, or the second pass double-emits.
-  - `record_move` consults it FIRST and pre-empts E506/E503; `HirStmt::Deinit` needs its OWN consult (it bypasses `record_move`), and `record_operand_move` needs a PLACE-aware one (`rhs_local` returns `None` for `sink(p.b)`). **Next free E5xx is E513 (E510 `consumed_while_lent_to_call`, E511 `field_move_out_of_deinit_type`, both in body/move_tracking.rs; E512 `borrowed_param_copies_view`, body/view_conversion.rs)** (E509 `reference_outlives_referent`, body/move_tracking.rs: a `&x`-carrying value stored into a binding that outlives `x`).
+  - `record_move` consults it FIRST and pre-empts E506/E503; `HirStmt::Deinit` needs its OWN consult (it bypasses `record_move`), and `record_operand_move` needs a PLACE-aware one (`rhs_local` returns `None` for `sink(p.b)`). **Next free E5xx is E514 (E510 `consumed_while_lent_to_call`, E511 `field_move_out_of_deinit_type`, both in body/move_tracking.rs; E512 `borrowed_param_copies_view`, body/view_conversion.rs)** (E509 `reference_outlives_referent`, body/move_tracking.rs: a `&x`-carrying value stored into a binding that outlives `x`).
 - E508: `observable_drop_unmarked` — NOT an analyzer: emitted after monomorphization by `kestrel-compiler` (`record_mono_warnings`, from `kestrel_mir::passes::copy_lifetime::unmarked_observable_drops`), where every call is resolved so the deinit call walk is exact (it sees `println → … → write`). WARNING: a `Cloneable` struct/enum not `@observabledrop` (and containing nothing that is) whose `deinit` reaches an `@extern` other than the C allocator / `mem*` functions. Only appears at build time; tested through execution tests' `// WARN:` annotations. Design: `docs/plans/observable_drop/observable_drop-design.md`
 - E512: `borrowed_param_copies_view` (body/view_conversion.rs) — WARNING (Performance): a borrowed parameter naming an owned type (`x: String`) was given a view (`&StringSlice`) and type-infer converted it through `DecaysFrom`, copying it. Reads `ResolvedPromotion::borrowed_view`, set by the solver from `view_args`; the analyzer never re-derives which args converted. The note suggests a `&View` parameter.
+- E513: `self_referential_reference` (body/move_tracking.rs) — a value carrying a reference or view closure into binding `x` is assigned into a field of `x` itself (`self.r = .Some(&self.n)`). Checked at `Assign` beside E509's outlives check, from the same `carried_places`. A reference read THROUGH a ref-typed base (`&self.cur.next` with `cur: &Node`) is not `x`'s storage and does not count (`borrowed_storage_place`).
+- E498 (analyzer half): `consume_while_reference_carried` (body/move_tracking.rs) — shares E498 with the MIR verifier. MIR owns bare named refs (`let r = &x`, liveness by last mention); the analyzer owns refs riding inside an aggregate, which MIR's per-value borrow tracking loses at packaging. Rule: a live entry in `State.carriers` whose own type is not a reference freezes its places against destruction until the carrier leaves scope (`analyze_block` drops carriers declared in the block) or is moved away.
 - E615: `main_not_free_function` (compilation/entry_point.rs) — `@main` must be a free (module-level) function
 - E616: `invalid_main_return_type` (compilation/entry_point.rs) — `@main` must return `()`, `!`, a `lang` primitive integer, or a type conforming to `Exitable` (`ExitCode`, the stdlib `IntN`/`UIntN` structs, user conformers)
 - E617: `multiple_main` (compilation/entry_point.rs) — more than one `@main` in the build

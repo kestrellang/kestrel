@@ -4,7 +4,7 @@ use crate::block::BlockParam;
 use crate::body::OssaBody;
 use crate::callee::Callee;
 use crate::immediate::Immediate;
-use crate::inst::{CallArg, InstKind, Instruction};
+use crate::inst::{CallArg, DestroyWhy, InstKind, Instruction};
 use crate::item::enum_def::EnumDef;
 use crate::item::protocol::ProtocolDef;
 use crate::item::struct_def::StructDef;
@@ -305,7 +305,7 @@ impl OssaBuilder {
         self.emit(InstKind::DestroyAddr {
             address,
             ty,
-            user_deinit: false,
+            why: DestroyWhy::Cleanup,
         });
     }
 
@@ -359,9 +359,9 @@ impl OssaBuilder {
         result
     }
 
-    pub fn emit_global_ref(&mut self, entity: Entity) -> ValueId {
-        let i64_ty = self.i64();
-        let result = self.new_value(i64_ty, Ownership::Owned);
+    pub fn emit_global_ref(&mut self, entity: Entity, ty: TyId) -> ValueId {
+        let ptr_ty = self.module.ty_arena.pointer(ty);
+        let result = self.new_value(ptr_ty, Ownership::Owned);
         // Parity with lowering: globals are Static-rooted (escape-legal).
         self.set_root(result, RootProvenance::Static);
         self.emit(InstKind::GlobalRef { result, entity });

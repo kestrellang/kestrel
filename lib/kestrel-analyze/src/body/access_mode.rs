@@ -6,7 +6,8 @@
 //!
 //! Walks every call and `modifying` member read, takes the operands it uses
 //! mutably from `kestrel_type_infer::mutating_use` (the same fact closure
-//! capture planning and E603 read), and classifies each one's mutability.
+//! capture planning and E603 read), and classifies each one's mutability. So
+//! does the value that an initializer sets a `&mutating` field to.
 //!
 //! ## Diagnostics
 //!
@@ -119,8 +120,18 @@ impl BodyCheck for AccessModeAnalyzer {
                     check_mutating_kind_call(cx, *callee, &mut diags);
                     check_mutating_operands(cx, expr_id, "subscript", &mut diags);
                 },
-                HirExpr::MethodCall { .. } | HirExpr::ProtocolCall { .. } => {
+                HirExpr::MethodCall { .. }
+                | HirExpr::ProtocolCall { .. }
+                | HirExpr::ImplicitMember { .. } => {
                     check_mutating_operands(cx, expr_id, "", &mut diags);
+                },
+                // `self.r = v` that sets a `&mutating` field: like a memberwise
+                // argument for one, `v` is lent to be mutated.
+                HirExpr::Assign { target, value, .. }
+                    if util::ref_place(cx, *target) == Some(true)
+                        && util::sets_ref_field(cx, expr_id, *target) =>
+                {
+                    check_mutating_arg(cx, *value, &mut diags);
                 },
                 HirExpr::Borrow {
                     inner,

@@ -529,12 +529,7 @@ fn monomorphize_body(
             // argument exactly the way the call site passes it. A mismatch
             // would leak or double-drop the argument (a borrowed value stored
             // by a consuming setter was freed twice) — fail loudly instead.
-            // A thunk forwards a borrowed arg Consuming (the closure ABI: its
-            // caller keeps ownership, the borrowing witness never drops it).
-            let in_thunk = matches!(func.kind, FunctionKind::Thunk { .. });
-            if was_witness
-                && let Some(idx) = witness_convention_mismatch(&inst.kind, functions, in_thunk)
-            {
+            if was_witness && let Some(idx) = witness_convention_mismatch(&inst.kind, functions) {
                 let witness = match &inst.kind {
                     InstKind::Call {
                         callee: Callee::Direct { func, .. },
@@ -608,7 +603,6 @@ fn monomorphize_body(
 fn witness_convention_mismatch(
     kind: &InstKind,
     functions: &IndexMap<Entity, FunctionDef>,
-    in_thunk: bool,
 ) -> Option<usize> {
     let InstKind::Call {
         callee: Callee::Direct { func, .. },
@@ -619,12 +613,9 @@ fn witness_convention_mismatch(
         return None;
     };
     let target = functions.get(func)?;
-    args.iter().zip(&target.params).position(|(arg, param)| {
-        let thunk_forward = in_thunk
-            && arg.convention == crate::ty::ParamConvention::Consuming
-            && param.convention == crate::ty::ParamConvention::Borrow;
-        arg.convention != param.convention && !thunk_forward
-    })
+    args.iter()
+        .zip(&target.params)
+        .position(|(arg, param)| arg.convention != param.convention)
 }
 
 /// Substitute types in a single instruction (the OSSA analogue of the

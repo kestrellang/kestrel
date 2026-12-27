@@ -79,17 +79,19 @@ int64_t kestrel_stdin_read(unsigned char *bytes, int64_t count) {
 
 static void flush_at_exit(void) { kestrel_stdout_flush(); }
 
-// Flushes buffered output, then lets the signal's default action run.
-// SA_RESETHAND restored that default before this ran, so returning re-runs
-// the faulting instruction (or `abort` re-raises), and the process still
-// dies by the same signal. `write` is async-signal-safe; a trap inside
+// Flushes buffered output, then dies by the same signal. The handler restores
+// the default action itself: POSIX lets SA_RESETHAND do nothing for SIGILL and
+// SIGTRAP, and macOS takes that option, so returning would re-run the trap
+// into this handler forever. The raised signal is blocked until the handler
+// returns. `write` and `signal` are async-signal-safe; a trap inside
 // `kestrel_stdout_write` itself could flush a half-copied buffer, which is
 // still better than losing it.
 static void flush_on_fatal_signal(int sig) {
-    (void)sig;
+    signal(sig, SIG_DFL);
     int saved = errno;
     kestrel_stdout_flush();
     errno = saved;
+    raise(sig);
 }
 
 __attribute__((constructor)) static void kestrel_streams_init(void) {
@@ -98,7 +100,6 @@ __attribute__((constructor)) static void kestrel_streams_init(void) {
     struct sigaction action;
     memset(&action, 0, sizeof action);
     action.sa_handler = flush_on_fatal_signal;
-    action.sa_flags = SA_RESETHAND;
     sigemptyset(&action.sa_mask);
     for (size_t i = 0; i < sizeof fatal / sizeof fatal[0]; i++) {
         // Leave alone any handler something else installed first.
