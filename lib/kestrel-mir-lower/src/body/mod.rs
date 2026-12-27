@@ -2709,6 +2709,44 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
         );
     }
 
+    /// Reject a named function used as a value when it consumes a non-Copyable
+    /// param: a call through a function value only lends its args, and the
+    /// thunk can't copy this one for the function to take.
+    /// Returns whether it is allowed.
+    pub(super) fn check_function_value_params(&mut self, func: Entity, value_ty: TyId) -> bool {
+        let MirTy::FuncThick { params, .. } = self.ctx.module.ty_arena.get(value_ty) else {
+            return true;
+        };
+        let consumed = params
+            .clone()
+            .into_iter()
+            .zip(self.collect_conventions(func))
+            .find(|&((ty, _), conv)| {
+                conv == ParamConvention::Consuming && self.is_non_copyable(ty)
+            });
+        let Some(((ty, _), _)) = consumed else {
+            return true;
+        };
+        let span = self
+            .current_span
+            .clone()
+            .unwrap_or_else(|| Span::synthetic(0));
+        let ty_str = kestrel_mir::display::ty_to_string(ty, &self.ctx.module);
+        self.ctx.query.accumulate(
+            Diagnostic::error()
+                .with_code("E503")
+                .with_message(format!(
+                    "a function that consumes a non-copyable `{ty_str}` cannot be used as a function value"
+                ))
+                .with_labels(vec![
+                    Label::primary(span.file_id, span.range())
+                        .with_message("a function value only borrows its arguments"),
+                ])
+                .with_notes(vec!["call the function directly".to_string()]),
+        );
+        false
+    }
+
     /// Move an @owned value: produces a fresh @owned result and consumes the
     /// operand (removing it from scope + tracker so it isn't dropped or
     /// forwarded again). Used for non-Copyable transfers.
@@ -3046,6 +3084,38 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
         result
     }
 
+    /// A tuple that only lends its elements: a @guaranteed value holding their
+    /// bits, for a call that borrows it (the `Args` of a calling protocol).
+    /// Nothing is copied or consumed, so the caller must keep every element's
+    /// borrow open until the call is done.
+    pub(super) fn emit_lent_tuple(&mut self, ty: TyId, elements: Vec<ValueId>) -> ValueId {
+        let slot_tys = self.tuple_elem_tys(ty);
+        let convs = self.current_param_convs();
+        let mut root: Option<RootProvenance> = None;
+        let mut end_after: Vec<ValueId> = Vec::new();
+        let mut lent = Vec::with_capacity(elements.len());
+        for (i, v) in elements.into_iter().enumerate() {
+            if self.slot_is_ref(&slot_tys, i) {
+                lent.push(self.prep_ref_slot_element(v, &mut root, &mut end_after));
+                continue;
+            }
+            let v = self.resolve_value(v);
+            let from = self.body.value(v).root;
+            root = Some(root.take().map_or(from, |r| r.join(from, &convs)));
+            lent.push(v);
+        }
+        let root = root.unwrap_or(RootProvenance::PointerDerived { mutable: false });
+        let result = self.alloc_guaranteed_rooted(ty, root);
+        self.push_inst(InstKind::Tuple {
+            result,
+            elements: lent,
+        });
+        for v in end_after {
+            self.end_ref_if_single_use(v);
+        }
+        result
+    }
+
     pub fn emit_enum_variant(
         &mut self,
         enum_ty: TyId,
@@ -3321,9 +3391,12 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
                 .is_some_and(|p| world.get::<NodeKind>(p) == Some(&NodeKind::Protocol))
     }
 
-    pub fn emit_global_ref(&mut self, entity: Entity) -> ValueId {
-        let i64_ty = self.ctx.module.ty_arena.i64();
-        let result = self.alloc_value(i64_ty, Ownership::Owned);
+    /// The storage address of a stored global of type `ty`. It is typed
+    /// `Pointer[ty]` like every other address: `StoreAssign` finds the drop
+    /// of the old value through the pointee.
+    pub fn emit_global_ref(&mut self, entity: Entity, ty: TyId) -> ValueId {
+        let ptr_ty = self.ctx.module.ty_arena.pointer(ty);
+        let result = self.alloc_value(ptr_ty, Ownership::Owned);
         // Globals outlive every call — borrows rooted here may escape returns.
         self.stamp_root(result, RootProvenance::Static);
         self.push_inst(InstKind::GlobalRef { result, entity });
@@ -3923,30 +3996,7 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
         }
         if ret_ref_mutating.is_none() {
             for &borrow_val in &borrows {
-                let src = self.body.value(borrow_val).borrow_source;
-                // An unnamed ref passed straight through (`xs(0).append(v)`'s
-                // receiver) dies with this call: end it through `end_ref` so
-                // the borrows it holds on its sources (`xs`, the index) end
-                // too. A plain end_borrow left `xs` mut-borrowed to scope exit,
-                // so a later closure capture of `xs` read under it (OSSA ICE).
-                if self.ref_results.contains(&borrow_val)
-                    && !self.ref_binding_vals.contains_key(&borrow_val)
-                {
-                    self.end_ref(borrow_val);
-                    continue;
-                }
-                self.emit_end_borrow(borrow_val);
-                // A sub-borrow of a ref (receiver/arg prep) was that ref's
-                // single use — refs aren't nameable, so once the dependent
-                // borrow ends the ref is dead. End it here so it never
-                // reaches a later terminator (a stale ref at a Branch would
-                // be an E497 false positive). Named bindings ARE nameable —
-                // their borrow outlives any one call.
-                if let Some(src) = src
-                    && self.ref_results.contains(&src)
-                {
-                    self.end_ref_if_single_use(src);
-                }
+                self.end_arg_borrow(borrow_val);
             }
         }
         // else: the arg borrows stay open — every potential root must
@@ -3970,6 +4020,34 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
             }
         }
         result
+    }
+
+    /// End the borrow a call argument was lent through, once the call is done.
+    pub(super) fn end_arg_borrow(&mut self, borrow_val: ValueId) {
+        let src = self.body.value(borrow_val).borrow_source;
+        // An unnamed ref passed straight through (`xs(0).append(v)`'s
+        // receiver) dies with this call: end it through `end_ref` so
+        // the borrows it holds on its sources (`xs`, the index) end
+        // too. A plain end_borrow left `xs` mut-borrowed to scope exit,
+        // so a later closure capture of `xs` read under it (OSSA ICE).
+        if self.ref_results.contains(&borrow_val)
+            && !self.ref_binding_vals.contains_key(&borrow_val)
+        {
+            self.end_ref(borrow_val);
+            return;
+        }
+        self.emit_end_borrow(borrow_val);
+        // A sub-borrow of a ref (receiver/arg prep) was that ref's
+        // single use — refs aren't nameable, so once the dependent
+        // borrow ends the ref is dead. End it here so it never
+        // reaches a later terminator (a stale ref at a Branch would
+        // be an E497 false positive). Named bindings ARE nameable —
+        // their borrow outlives any one call.
+        if let Some(src) = src
+            && self.ref_results.contains(&src)
+        {
+            self.end_ref_if_single_use(src);
+        }
     }
 
     pub fn emit_call_returning(
@@ -5212,6 +5290,16 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
             _ => return None,
         };
         let base_ty = self.resolve_expr_type(base);
+        // A ref slot: the place is its pointee. Projecting the slot itself
+        // took the stored pointer's bits for the pointee.
+        let slot_tys = match self.hir.exprs[expr_id] {
+            HirExpr::TupleIndex { .. } => self.tuple_elem_tys(base_ty),
+            _ => self.struct_field_tys(base_ty),
+        };
+        if self.slot_is_ref(&slot_tys, idx.index()) {
+            let view = self.lower_expr_for_ref_return(expr_id);
+            return Some(self.emit_place_addr_of(view));
+        }
         let base_addr = self.write_place_addr(base)?;
         Some(self.emit_field_addr(base_addr, base_ty, idx))
     }
@@ -5223,9 +5311,14 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
         let (_, _, member, _) = self.accessor_member_prelude(expr_id)?;
         self.ctx.find_ref_accessor_child(member, true)?;
         let arg = self.try_lower_accessor_place_mut(expr_id)?;
-        let pointee = self.resolve_expr_type(expr_id);
+        Some(self.emit_place_addr_of(arg.value))
+    }
+
+    /// The address a loaded ref points at.
+    fn emit_place_addr_of(&mut self, view: ValueId) -> ValueId {
+        let pointee = self.body.value(view).ty;
         let ptr_ty = self.ctx.module.ty_arena.pointer(pointee);
-        Some(self.emit_op1(Op::PtrTo(pointee), arg.value, ptr_ty))
+        self.emit_op1(Op::PtrTo(pointee), view, ptr_ty)
     }
 
     /// Resolve an accessor-backed member expression (`x(i)`, `x.first`,
@@ -5820,10 +5913,17 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
 
     pub fn type_from_type_ref(&mut self, expr_id: HirExprId) -> TyId {
         use kestrel_hir::body::HirExpr;
-        let expr = &self.hir.exprs[expr_id];
-        if let HirExpr::Def(entity, hir_args, _) = expr {
-            let entity = *entity;
-            let args: Vec<TyId> = hir_args.iter().map(|a| lower_type(self.ctx, a)).collect();
+        if let HirExpr::Def(entity, hir_args, _) = self.hir.exprs[expr_id].clone() {
+            // Inference records the full args: the written ones, plus the
+            // defaulted ones left out (`Array[Int64]` is
+            // `Array[Int64, SystemAllocator]`).
+            let recorded = self.resolve_type_args(expr_id);
+            let failed = |a: &TyId| matches!(self.ctx.module.ty_arena.get(*a), MirTy::Error);
+            let args: Vec<TyId> = if recorded.is_empty() || recorded.iter().any(failed) {
+                hir_args.iter().map(|a| lower_type(self.ctx, a)).collect()
+            } else {
+                recorded
+            };
             self.ctx.register_name(entity);
             let ty = crate::ty::lower_named_type(self.ctx, entity, args);
             self.subst_default_arg_ty(ty)
@@ -5930,7 +6030,7 @@ pub(crate) fn synthesize_static_var_getter(
     bctx.body.entry = entry;
     bctx.current_block = Some(entry);
     bctx.push_scope();
-    let addr = bctx.emit_global_ref(field_entity);
+    let addr = bctx.emit_global_ref(field_entity, field_ty);
     let result = bctx.emit_copy_addr(addr, field_ty);
     bctx.emit_destroy_value(addr);
     bctx.emit_ret(result);
@@ -5973,7 +6073,7 @@ pub(crate) fn synthesize_static_var_setter(
     // param). `param_count` seeds the verifier's defined-on-entry set.
     bctx.body.param_count = 1;
     let value = bctx.body.alloc_value(ValueDef::owned(field_ty));
-    let addr = bctx.emit_global_ref(field_entity);
+    let addr = bctx.emit_global_ref(field_entity, field_ty);
     bctx.emit_store_assign(addr, value);
     bctx.emit_destroy_value(addr);
     let unit = bctx.emit_literal(kestrel_mir::Immediate::unit());

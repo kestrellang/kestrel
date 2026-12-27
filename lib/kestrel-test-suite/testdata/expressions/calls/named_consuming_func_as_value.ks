@@ -4,8 +4,8 @@
 
 // Calling a named `consuming` function through a function value gives it its
 // own copy of a `Cloneable` argument: the caller only lends the argument to a
-// closure call. Today the thunk hands the lent value over uncopied, so the
-// function and the caller both drop it (a double free).
+// closure call. The thunk used to hand the lent value over uncopied, so the
+// function and the caller both dropped it (a double free).
 module Test
 
 var drops: Int64 = 0;

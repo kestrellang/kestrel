@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use kestrel_hecs::{Entity, QueryContext, QueryFn};
 use kestrel_type_infer::InferBody;
+use kestrel_type_infer::decl_types::{CheckDeclTypes, DeclTypeErrors};
 use kestrel_type_infer::error::InferError;
 use kestrel_type_infer::result::TypedBody;
 
@@ -30,17 +31,41 @@ impl QueryFn for InferWithDiagnostics {
             root: self.root,
         })?;
 
-        // Convert inference errors to rich diagnostics and accumulate.
-        // Skip FromHir errors — they duplicate diagnostics already emitted
-        // during HIR lowering (e.g., unresolved names, empty type arg lists).
-        for (i, err) in typed.errors.iter().enumerate() {
-            if matches!(err, InferError::FromHir { .. }) {
-                continue;
-            }
-            let detail = typed.error_details.get(i).map(|s| s.as_str()).unwrap_or("");
-            ctx.throw(ResolvedInferError { error: err, detail });
-        }
-
+        throw_infer_errors(ctx, &typed.errors, &typed.error_details);
         Some(typed)
+    }
+}
+
+/// Convert inference errors to rich diagnostics and accumulate. Skips
+/// `FromHir` errors: they duplicate diagnostics already emitted during HIR
+/// lowering (e.g., unresolved names, empty type arg lists).
+fn throw_infer_errors(ctx: &QueryContext<'_>, errors: &[InferError], details: &[String]) {
+    for (i, error) in errors.iter().enumerate() {
+        if matches!(error, InferError::FromHir { .. }) {
+            continue;
+        }
+        let detail = details.get(i).map_or("", |s| s.as_str());
+        ctx.throw(ResolvedInferError { error, detail });
+    }
+}
+
+/// [`InferWithDiagnostics`] for a declaration with no body: checks the types
+/// it writes and accumulates the errors.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct CheckDeclTypesWithDiagnostics {
+    pub entity: Entity,
+    pub root: Entity,
+}
+
+impl QueryFn for CheckDeclTypesWithDiagnostics {
+    type Output = Arc<DeclTypeErrors>;
+
+    fn execute(&self, ctx: &QueryContext<'_>) -> Self::Output {
+        let checked = ctx.query(CheckDeclTypes {
+            entity: self.entity,
+            root: self.root,
+        });
+        throw_infer_errors(ctx, &checked.errors, &checked.details);
+        checked
     }
 }

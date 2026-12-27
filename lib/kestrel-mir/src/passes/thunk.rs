@@ -10,7 +10,7 @@ use crate::item::function::{FunctionDef, FunctionKind, ParamDef};
 use crate::terminator::{Terminator, TerminatorKind};
 use crate::ty::{MirTy, ParamConvention};
 use crate::value::{Ownership, RootProvenance, ValueDef};
-use crate::{Immediate, MirModule, TyId};
+use crate::{Immediate, MirModule, TyId, ValueId};
 
 /// Scan for ApplyPartial references and generate thunk wrappers.
 pub fn run_thunk_pass(module: &mut MirModule, next_entity: &mut u32) {
@@ -122,6 +122,7 @@ pub fn run_thunk_pass(module: &mut MirModule, next_entity: &mut u32) {
 
         // Build forward args
         let mut forward_args: Vec<CallArg> = Vec::new();
+        let mut lent: Vec<(usize, ValueId)> = Vec::new();
         if needs_env {
             forward_args.push(CallArg {
                 value: env_val,
@@ -160,9 +161,18 @@ pub fn run_thunk_pass(module: &mut MirModule, next_entity: &mut u32) {
                 continue;
             }
 
+            // A thick call only lends its args (`thick_param_pass_mode`), so a
+            // target that consumes one gets its own copy, and the lent value
+            // is @guaranteed: its owner is still the caller.
+            let consumed = param.convention == ParamConvention::Consuming;
+            let ownership = if consumed {
+                Ownership::Guaranteed
+            } else {
+                Ownership::Owned
+            };
             let val = body.alloc_value(ValueDef {
                 ty: param.ty,
-                ownership: Ownership::Owned,
+                ownership,
                 borrow_source: None,
                 root: RootProvenance::derived(),
                 span: None,
@@ -170,7 +180,7 @@ pub fn run_thunk_pass(module: &mut MirModule, next_entity: &mut u32) {
             body.block_mut(entry).params.push(BlockParam {
                 value: val,
                 ty: param.ty,
-                ownership: Ownership::Owned,
+                ownership,
             });
             thunk_def.params.push(ParamDef::new(
                 &param.name,
@@ -179,6 +189,9 @@ pub fn run_thunk_pass(module: &mut MirModule, next_entity: &mut u32) {
                 ParamConvention::Consuming,
             ));
             body.param_count += 1;
+            if consumed {
+                lent.push((forward_args.len(), val));
+            }
 
             // The thunk receives params as Consuming (by-value for scalars).
             // Forward args must also be Consuming so compile_resolved_call
@@ -187,6 +200,17 @@ pub fn run_thunk_pass(module: &mut MirModule, next_entity: &mut u32) {
                 value: val,
                 convention: ParamConvention::Consuming,
             });
+        }
+
+        // Copies are made once every param has its ValueId (params come first).
+        let mut insts = Vec::new();
+        for (i, param) in lent {
+            let copy = body.alloc_value(ValueDef::owned(body.value(param).ty));
+            insts.push(Instruction::new(InstKind::CopyValue {
+                result: copy,
+                operand: param,
+            }));
+            forward_args[i].value = copy;
         }
 
         // Fail-loud backstop. The forwarded arg list is built positionally from
@@ -260,8 +284,6 @@ pub fn run_thunk_pass(module: &mut MirModule, next_entity: &mut u32) {
 
         let callee = Callee::direct_with_args(*target, forward_type_args, None);
         let is_unit = module.ty_arena.get(ret_ty) == &MirTy::Tuple(vec![]);
-
-        let mut insts = Vec::new();
 
         // Destroy unused env pointer (no captures)
         if !needs_env {

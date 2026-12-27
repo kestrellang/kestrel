@@ -61,7 +61,7 @@ the type checker, and the code is assigned in one place,
 | E104 | implicit member '.{name}' not found | `.Case` / `.member` has no match on the expected type. |
 | E105 | could not infer type / cannot infer type parameter | Nothing determines the type; add an annotation. |
 | E106 | the type of this value must be known here | A member is accessed on a value whose type nothing to its left determined (bidi ruling D3; Rust E0282). Annotate where the value is defined. |
-| E107 | does not conform to protocol | A type does not satisfy a required conformance or where clause. |
+| E107 | does not conform to protocol | A type does not satisfy a required conformance or where clause. Types written in declarations (fields, params, aliases, cases) are checked too. |
 | E108 | implicit 'it' parameter requires single-parameter context | `it` was used where the closure's expected type does not take exactly one parameter. |
 | E109 | type mismatch | The value's type is not the one the context requires (also: a mutating closure where a non-mutating one is expected). |
 | E113 | wrong number of arguments / wrong label / no matching overload / ambiguous trailing closure | The call's shape (arity, argument labels, type-argument count) fits no declaration, or a trailing closure could fill more than one closure-typed parameter. |
@@ -135,7 +135,7 @@ let tiny: Int8 = 200  // error[E121]: integer literal out of range for `Int8`
 | E200 | cannot assign to immutable variable '{name}' | Assignment to a `let` binding; declare it `var` to mutate. |
 | E201 | cannot assign to immutable field '{name}' | Assignment to a `let` field, or to a field without a setter. |
 | E202 | cannot assign to this expression | The left-hand side of the assignment is not an assignable place (e.g. a call result or literal). |
-| E203 | cannot pass immutable binding '{name}' to 'mutating' parameter · cannot call `mutating` closure '{name}': it is bound with 'let' | A `let` binding can't be handed to a parameter that mutates it. Calling a `mutating`-kind closure is an exclusive use of whatever holds it, so it must live in a `var` (or a `mutating` parameter). |
+| E203 | cannot pass immutable binding '{name}' to 'mutating' parameter · cannot call `mutating` closure '{name}': it is bound with 'let' | A `let` binding can't be handed to a parameter that mutates it. Calling a `mutating`-kind closure is an exclusive use of whatever holds it, so it must live in a `var` (or a `mutating` parameter). An argument for a `&mutating T` field or enum payload follows the same rule. |
 | E204 | cannot pass immutable field '{name}' to 'mutating' parameter | An immutable field can't be passed where mutation is required. |
 | E205 | cannot pass temporary value to 'mutating' parameter | A temporary (rvalue) has no place to write the mutation back to. |
 | E206 | *(declared; not currently emitted)* | Reserved: passing a `let` binding to a `consuming` parameter. |
@@ -235,7 +235,7 @@ func unwrap(opt: Int64?) -> Int64 {
 | E443 | '{type_name}' does not conform to '{protocol_name}' | A qualified associated-type binding (`T.[P].X`) names a protocol `T` doesn't conform to. |
 | E444 | protocol '{protocol}' has no associated type '{type_name}' | A qualified binding names a member the protocol doesn't declare. |
 | E445 | associated type '{name}' is ambiguous between protocols: {list} | Multiple conformed protocols declare the same associated type; qualify it. |
-| E446 | type '{bound_type}' does not satisfy constraint '{protocol}' on associated type '{name}' | The concrete binding of an associated type violates the protocol's bound on it. |
+| E446 | *(retired)* | Was never emitted; an associated type that breaks its bound is E457. |
 | E447 | circular type alias: '{A}' -> ... -> '{A}' | Type aliases form a resolution cycle. |
 | E448 *(warning)* | *(reserved; not currently emitted)* | Type alias contains an inferred type. |
 | E449 | struct '{name}' cannot contain itself | A struct storing itself by value would have infinite size. |
@@ -246,7 +246,7 @@ func unwrap(opt: Int64?) -> Int64 {
 | E454 | type '{type}' does not implement method '{method}' from protocol '{proto}' | A declared conformance is missing a required method. |
 | E455 | type '{type}' does not provide associated type '{name}' from protocol '{proto}' | A conformance is missing a required associated-type binding. |
 | E456 | property '{name}' has wrong type for protocol '{proto}' | A witness property's type doesn't match the protocol requirement. |
-| E457 | type '{bound}' does not satisfy bound '{proto}' on associated type '{name}' | The associated type chosen for a conformance breaks the protocol's `where` bound. |
+| E457 | type '{bound}' does not satisfy bound '{proto}' on associated type '{name}' | The associated type chosen for a conformance breaks a bound the protocol puts on it, inline (`type Element: Equatable`) or in a `where` clause. |
 | E458 | method '{name}' has wrong return type for protocol '{proto}' | A witness method's return type doesn't match the requirement. |
 | E459 | circular protocol inheritance: '{A}' -> ... -> '{A}' | Protocols inherit from each other in a cycle. |
 | E460 | property '{name}' requires a setter to satisfy protocol '{proto}' | The protocol requires `get set` but the witness property is read-only. |
@@ -365,7 +365,7 @@ These apply to non-`Copyable` types, which move instead of copy.
 | E500 | use of moved value '{name}' | The value was consumed (moved) earlier and then used again. |
 | E501 | value '{name}' may have been moved | The value is moved on some control-flow paths but not others, then used. |
 | E502 | {kind} '{type_name}' has Cloneable field '{field_name}' but does not conform to Cloneable | Containers of `Cloneable` fields must themselves conform to `Cloneable`. |
-| E503 | cannot move '{name}' out of a borrowed value | A non-copyable value can't be moved out of a place you only borrow (e.g. a plain `x: T` parameter, or through get/set accessors). |
+| E503 | cannot move '{name}' out of a borrowed value · a function that consumes a non-copyable `{ty}` cannot be used as a function value | A non-copyable value can't be moved out of a place you only borrow (e.g. a plain `x: T` parameter, or through get/set accessors). A call through a function value only lends its arguments, so a function that consumes a move-only one can't be such a value. |
 | E504 *(warning)* | returned reference points into local '{name}', whose storage dies when the function returns | A `Pointer`-derived reference into dead stack storage escapes (unverified pointer territory). |
 | E505 | static variable '{name}' has non-Static type '{ty}' | A global lives for the whole program, so its type must be `Static` (reference-free). |
 | E506 | cannot move captured value '{name}' out of a closure | A `normal` / `mutating` / `escaping` closure may be called more than once but holds a single non-copyable value, so its body can't move that capture out. **Lifted inside a `consuming` body** — a one-shot closure runs at most once, so moving captures out is exactly what it is for. (A `consuming` body moving a capture the frame only *borrows* is still rejected.) |

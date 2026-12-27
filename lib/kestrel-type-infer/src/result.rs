@@ -444,7 +444,7 @@ fn kind_to_resolved(ctx: &InferCtx<'_>, kind: &TyKind) -> ResolvedTy {
             owned: *owned,
             // Inside its owner the closure is generic over the owner's own
             // params; an opaque return substitutes them for each caller.
-            args: crate::opaque::origin_type_params(ctx.query_ctx, *owner)
+            args: crate::opaque::origin_type_params(ctx.query_ctx, *owner, ctx.root)
                 .into_iter()
                 .map(|entity| (entity, ResolvedTy::Param { entity }))
                 .collect(),

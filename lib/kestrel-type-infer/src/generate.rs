@@ -2823,7 +2823,9 @@ fn require_known_receiver(ctx: &mut InferCtx<'_>, recv: TyVar, member: &str, spa
     // Rule R — maintainer ruling 2026-10-23 relaxed D3 here), a `[]`/`""`
     // receiver (D2′), a call waiting on a literal argument (§5.2 step 4), an
     // operator over a literal (`5...`, `-5`), an interpolation's accumulator.
-    if default_literal_roots(ctx, recv) {
+    // Repeated, since a default can expose the next literal: in `b(0)(0).id`
+    // with `b = [[r]]`, the inner array is reached only once `b` is an Array.
+    while receiver_open(ctx, recv) && default_literal_roots(ctx, recv) {
         settle_left(ctx);
     }
     // A binding initialized from a ref (`let s = r`) takes its copy-out
@@ -2866,7 +2868,10 @@ fn settle_open_value(ctx: &mut InferCtx<'_>, scrut: TyVar) {
         return;
     }
     settle_left(ctx);
-    if open_literal(ctx, peel_ref_var(ctx, scrut)).is_none() && default_literal_roots(ctx, scrut) {
+    while receiver_open(ctx, scrut)
+        && open_literal(ctx, peel_ref_var(ctx, scrut)).is_none()
+        && default_literal_roots(ctx, scrut)
+    {
         settle_left(ctx);
     }
 }
@@ -4318,19 +4323,15 @@ fn lower_opaque_to_tyvar(
         }
     }
 
-    let origin_args: Vec<TyVar> = subs.iter().map(|(_, tv)| *tv).collect();
-
-    let tv = ctx.fresh();
-    let resolved = ctx.resolve(tv);
-    ctx.types[resolved.0 as usize] = crate::ty::TySlot::Resolved(crate::ty::TyKind::Opaque {
-        origin: callee,
-        bounds: opaque_bounds,
+    crate::solver::lower::opaque_result(
+        ctx,
+        callee,
+        opaque_bounds,
         bindings,
-        origin_args,
-        index: 0,
         not_copyable,
-    });
-    tv
+        None,
+        subs,
+    )
 }
 
 /// Used when instantiating generic entities: type params become fresh TyVars.

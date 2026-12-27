@@ -403,7 +403,8 @@ pub fn resolve_conformance_entity(
 /// extensions, the declarations recorded as supplying the conformance, then
 /// extensions of every protocol the type conforms to (a blanket `extend
 /// Comparable: Less[Self] { type Less.Output = Bool }` — a conformance reached
-/// by refinement records the TYPE as its source). An alias carrying `assoc`'s
+/// by refinement records the TYPE as its source), then the default on `assoc`
+/// itself. An alias carrying `assoc`'s
 /// name counts when qualified by `assoc`'s protocol (`type Addable.Output`
 /// never answers `Equal.Output`), or when unqualified in a declaration that
 /// WRITES the protocol (or a refinement of it) — `writes_conformance`. So an
@@ -498,6 +499,12 @@ impl QueryFn for AssociatedTypeBinding {
                     let writes = writes_conformance(ctx, self.root, owner, protocol);
                     find_in(owner, &|_| writes)
                 })
+            })
+            // 4. Nothing binds it: the default its own declaration writes
+            //    (`protocol P { type Output = Int64 }`).
+            .or_else(|| {
+                ctx.has::<kestrel_ast_builder::TypeAnnotation>(self.assoc)
+                    .then_some((self.assoc, protocol))
             })
     }
 }

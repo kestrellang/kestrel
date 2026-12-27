@@ -63,6 +63,14 @@ pub(crate) struct Place {
     pub pointee: TyId,
 }
 
+/// One step of a stored read: `slot` of `base`, holding a `ty`.
+struct StoredProjection {
+    base: HirExprId,
+    slot: FieldIdx,
+    in_tuple: bool,
+    ty: TyId,
+}
+
 impl OssaBodyCtx<'_, '_> {
     /// Resolve an expression to a place, or `None` when it isn't one under
     /// this policy (rvalue, call, computed member, accessor subscript, …) —
@@ -148,8 +156,8 @@ impl OssaBodyCtx<'_, '_> {
                     return None;
                 }
                 self.ctx.register_name(entity);
-                let addr = self.emit_global_ref(entity);
                 let pointee = self.resolve_expr_type(expr_id);
+                let addr = self.emit_global_ref(entity, pointee);
                 Some(Place {
                     repr: PlaceRepr::Addr(addr),
                     pointee,
@@ -157,6 +165,21 @@ impl OssaBodyCtx<'_, '_> {
             },
             _ => None,
         }
+    }
+
+    /// The place a projection's base resolves to. Under `Forbid` only an
+    /// address can carry the projection, so only the pure address walk runs:
+    /// resolving a view here and then refusing it left the base's calls
+    /// evaluated, for the caller's fallback to evaluate again.
+    fn lower_base_place(&mut self, base: HirExprId, views: FieldViews) -> Option<Place> {
+        if views == FieldViews::Allow {
+            return self.lower_place_unchecked(base, views);
+        }
+        let addr = self.field_addr_chain_unchecked(base)?;
+        Some(Place {
+            repr: PlaceRepr::Addr(addr),
+            pointee: self.resolve_expr_type(base),
+        })
     }
 
     /// The `TupleIndex` arm of `lower_place`: positional element of a tuple,
@@ -179,7 +202,7 @@ impl OssaBodyCtx<'_, '_> {
         if let Some(&slot_ty) = slot_tys.get(index as usize)
             && matches!(self.ctx.module.ty_arena.get(slot_ty), MirTy::Ref { .. })
         {
-            let base_val = self.lower_expr_for_borrow(base);
+            let base_val = self.lower_expr_for_ref_return(base);
             let v = self.emit_tuple_extract(base_val, index, slot_ty);
             let pointee = self.body.value(v).ty;
             return Some(Place {
@@ -189,7 +212,7 @@ impl OssaBodyCtx<'_, '_> {
         }
 
         // Address route: project the element's address off an addressable base.
-        if let Some(base_place) = self.lower_place_unchecked(base, views) {
+        if let Some(base_place) = self.lower_base_place(base, views) {
             match base_place.repr {
                 PlaceRepr::Addr(base_addr) => {
                     let elem_addr = self.emit_field_addr(base_addr, base_ty, field_idx);
@@ -203,7 +226,7 @@ impl OssaBodyCtx<'_, '_> {
                         pointee,
                     });
                 },
-                PlaceRepr::View(base_val) if views == FieldViews::Allow => {
+                PlaceRepr::View(base_val) => {
                     let result_ty = self.resolve_expr_type(expr_id);
                     let v = self.extract_tuple_view(base_val, index, result_ty);
                     return Some(Place {
@@ -211,7 +234,6 @@ impl OssaBodyCtx<'_, '_> {
                         pointee: result_ty,
                     });
                 },
-                PlaceRepr::View(_) => return None,
             }
         }
         if views == FieldViews::Allow {
@@ -243,6 +265,20 @@ impl OssaBodyCtx<'_, '_> {
         result
     }
 
+    /// Whether field access `expr_id` names plain storage, not a computed or
+    /// static member.
+    fn is_plain_stored(&self, expr_id: HirExprId) -> bool {
+        let resolved = self
+            .typed
+            .as_ref()
+            .and_then(|t| t.resolutions.get(&expr_id));
+        resolved.is_none_or(|&e| {
+            let world = self.ctx.world;
+            world.get::<kestrel_ast_builder::Callable>(e).is_none()
+                && world.get::<kestrel_ast_builder::Static>(e).is_none()
+        })
+    }
+
     /// The `Field` arm of `lower_place`: plain stored fields only.
     fn lower_field_place(
         &mut self,
@@ -253,23 +289,7 @@ impl OssaBodyCtx<'_, '_> {
     ) -> Option<Place> {
         // Computed members and statics aren't storage — accessors/globals
         // (the consumers' fallbacks) own them.
-        let resolved = self
-            .typed
-            .as_ref()
-            .and_then(|t| t.resolutions.get(&expr_id))
-            .copied();
-        let plain_stored = resolved.is_none_or(|e| {
-            self.ctx
-                .world
-                .get::<kestrel_ast_builder::Callable>(e)
-                .is_none()
-                && self
-                    .ctx
-                    .world
-                    .get::<kestrel_ast_builder::Static>(e)
-                    .is_none()
-        });
-        if !plain_stored {
+        if !self.is_plain_stored(expr_id) {
             return None;
         }
         let base_ty = self.resolve_expr_type(base);
@@ -286,7 +306,7 @@ impl OssaBodyCtx<'_, '_> {
         if let Some(&slot_ty) = slot_tys.get(field_idx.index())
             && matches!(self.ctx.module.ty_arena.get(slot_ty), MirTy::Ref { .. })
         {
-            let base_val = self.lower_expr_for_borrow(base);
+            let base_val = self.lower_expr_for_ref_return(base);
             let v = self.emit_struct_extract(base_val, field_idx, slot_ty);
             let pointee = self.body.value(v).ty;
             return Some(Place {
@@ -296,7 +316,7 @@ impl OssaBodyCtx<'_, '_> {
         }
 
         // Address route: project the field's address off an addressable base.
-        if let Some(base_place) = self.lower_place_unchecked(base, views) {
+        if let Some(base_place) = self.lower_base_place(base, views) {
             match base_place.repr {
                 PlaceRepr::Addr(base_addr) => {
                     let field_addr = self.emit_field_addr(base_addr, base_ty, field_idx);
@@ -310,7 +330,7 @@ impl OssaBodyCtx<'_, '_> {
                         pointee,
                     });
                 },
-                PlaceRepr::View(base_val) if views == FieldViews::Allow => {
+                PlaceRepr::View(base_val) => {
                     let result_ty = self.resolve_expr_type(expr_id);
                     let v = self.extract_field_view(base_val, field_idx, result_ty);
                     return Some(Place {
@@ -318,7 +338,6 @@ impl OssaBodyCtx<'_, '_> {
                         pointee: result_ty,
                     });
                 },
-                PlaceRepr::View(_) => return None,
             }
         }
         // Base isn't a Local/Field place (call result, …): under Allow,
@@ -381,6 +400,146 @@ impl OssaBodyCtx<'_, '_> {
             },
             PlaceRepr::View(v) => v,
         }
+    }
+
+    /// Lower an argument for a field or payload of type `slot_ty`. A ref slot
+    /// stores the address of the argument's place, which is borrowed by the
+    /// slot's type as a `&T` parameter borrows its argument; lowering it as a
+    /// value stored a copy's bits where the pointer belongs.
+    pub(crate) fn lower_slot_value(
+        &mut self,
+        expr_id: HirExprId,
+        slot_ty: Option<TyId>,
+    ) -> ValueId {
+        let Some(&MirTy::Ref { mutating, .. }) = slot_ty.map(|t| self.ctx.module.ty_arena.get(t))
+        else {
+            return self.lower_expr(expr_id);
+        };
+        if self.has_value_conversion(expr_id) {
+            return self.lower_expr(expr_id);
+        }
+        let access = if mutating {
+            Access::Write
+        } else {
+            Access::Read
+        };
+        let v = match self.lower_place(expr_id, FieldViews::Allow, access) {
+            Some(Place {
+                repr: PlaceRepr::Addr(addr),
+                pointee,
+            }) => {
+                let borrow = if mutating {
+                    self.emit_begin_mut_borrow_addr(addr, pointee)
+                } else {
+                    self.emit_begin_borrow_addr(addr, pointee)
+                };
+                self.ref_results.insert(borrow);
+                return borrow;
+            },
+            Some(Place {
+                repr: PlaceRepr::View(v),
+                ..
+            }) => v,
+            None => self.lower_expr(expr_id),
+        };
+        if self.body.value(v).ownership == Ownership::Guaranteed {
+            return v;
+        }
+        let borrow = if mutating {
+            self.emit_begin_mut_borrow(v)
+        } else {
+            self.emit_begin_borrow(v)
+        };
+        // Like any unnamed ref, it ends once it is stored.
+        self.ref_results.insert(borrow);
+        borrow
+    }
+
+    /// The base and slot of a read that projects plain storage: a stored
+    /// field or a tuple element. `None` for whatever is reached another way
+    /// (an accessor, a static, a captured place, an `Indirection` peel, a ref
+    /// slot). Pure: emits nothing.
+    fn stored_projection(&mut self, expr_id: HirExprId) -> Option<StoredProjection> {
+        if self.captured_place_value(expr_id).is_some()
+            || self.indirection_peels_of(expr_id).is_some()
+        {
+            return None;
+        }
+        let (base, slot, in_tuple) = match self.hir.exprs[expr_id].clone() {
+            HirExpr::Field { base, name, .. } => {
+                if !self.is_plain_stored(expr_id) {
+                    return None;
+                }
+                let base_ty = self.resolve_expr_type(base);
+                let MirTy::Named { entity, .. } = *self.ctx.module.ty_arena.get(base_ty) else {
+                    return None;
+                };
+                let slot = self.ctx.resolve_field_idx(entity, name.as_str_or_empty())?;
+                (base, slot, false)
+            },
+            HirExpr::TupleIndex { base, index, .. } => (base, FieldIdx::new(index as usize), true),
+            _ => return None,
+        };
+        let base_ty = self.resolve_expr_type(base);
+        let slot_tys = if in_tuple {
+            self.tuple_elem_tys(base_ty)
+        } else {
+            self.struct_field_tys(base_ty)
+        };
+        if self.slot_is_ref(&slot_tys, slot.index()) {
+            return None;
+        }
+        Some(StoredProjection {
+            base,
+            slot,
+            in_tuple,
+            ty: self.resolve_expr_type(expr_id),
+        })
+    }
+
+    /// Value-context read of a stored projection (`p.t.id`), or `None` when
+    /// `expr_id` isn't one. The whole chain is walked in place, so only the
+    /// part that is read is copied, never the fields on the way to it.
+    pub(crate) fn read_stored_projection(&mut self, expr_id: HirExprId) -> Option<ValueId> {
+        let outer = self.stored_projection(expr_id)?;
+        let pointee = outer.ty;
+        // Var-rooted: read through the address.
+        if let Some(addr) = self.field_addr_chain(expr_id, Access::Read) {
+            return Some(self.read_place(&Place {
+                repr: PlaceRepr::Addr(addr),
+                pointee,
+            }));
+        }
+        let mut root = outer.base;
+        let mut chain = vec![outer];
+        while !self.has_value_conversion(root)
+            && let Some(inner) = self.stored_projection(root)
+        {
+            root = inner.base;
+            chain.push(inner);
+        }
+        let root_val = self.lower_expr_for_borrow(root);
+        let owned = self.body.value(root_val).ownership == Ownership::Owned;
+        let base = if owned {
+            self.emit_begin_borrow(root_val)
+        } else {
+            root_val
+        };
+        let view = chain.iter().rev().fold(base, |v, p| {
+            if p.in_tuple {
+                self.extract_tuple_view(v, p.slot.index() as u32, p.ty)
+            } else {
+                self.extract_field_view(v, p.slot, p.ty)
+            }
+        });
+        // A non-Copyable part can't be duplicated: hand back the view, whose
+        // borrow stays open until scope exit.
+        if owned && !self.is_non_copyable(pointee) {
+            let value = self.emit_copy_value(view);
+            self.emit_end_borrow(base);
+            return Some(value);
+        }
+        Some(view)
     }
 
     /// The var-rooted ADDRESS of a `Local`/`Field`/`TupleIndex` chain, or
@@ -449,7 +608,8 @@ impl OssaBodyCtx<'_, '_> {
             // to writing a loaded copy of the global.
             HirExpr::Def(entity, _, _) if self.is_stored_global_def(entity) => {
                 self.ctx.register_name(entity);
-                Some(self.emit_global_ref(entity))
+                let ty = self.resolve_expr_type(expr_id);
+                Some(self.emit_global_ref(entity, ty))
             },
             _ => None,
         }
