@@ -73,7 +73,7 @@ func base32() {
 
     check("base32 bad character", Base32.decode("MZX1") == .Err(.InvalidByte(byte: 0x31, offset: 3)));
     for text in ["M", "MZX", "MZXW6Y"] { check("base32 impossible length \(text)", Base32.decode(text) == .Err(.UnexpectedEnd)); }
-    check("base32 leftover bits", Base32.decode("MZ") == .Err(.UnexpectedEnd));
+    checkText("base32 leftover bits", decoded(Base32.decode("MZ")), "f");
     check("base32 short padding", Base32.decode("MY===") == .Err(.UnexpectedEnd));
     check("base32 too much padding", Base32.decode("MY=======") == .Err(.InvalidByte(byte: 0x3D, offset: 8)));
     check("base32 only padding", Base32.decode("=") == .Err(.InvalidByte(byte: 0x3D, offset: 0)));

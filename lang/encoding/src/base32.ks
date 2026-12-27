@@ -27,8 +27,7 @@ public struct Base32 {
     /// # Errors
     ///
     /// `InvalidByte` for any other character or a misplaced `=`, and
-    /// `UnexpectedEnd` if the last group can't be a whole number of bytes,
-    /// as when a character is missing or mistyped.
+    /// `UnexpectedEnd` if a character is missing from the last group.
     public static func decode(text: &StringSlice) -> Result[Array[UInt8], EncodingError] {
         var decoder = Base32Decoder();
         tryRunAll(decoder, text.bytes)
@@ -166,10 +165,12 @@ struct Base32DecodeMachine: ByteMachine {
         .Ok(())
     }
 
-    /// The bits past the last byte are zero in anything an encoder wrote.
+    /// Bits past the last byte are ignored, as in base64: some services
+    /// hand out random characters as a secret, not an encoding of bytes.
     mutating func end(mutating sink: Sink, mutating into output: Slice[UInt8]) -> Result[Bool, EncodingError] {
-        if not self.isWhole or self.bits != 0 { return .Err(.UnexpectedEnd); }
+        if not self.isWhole { return .Err(.UnexpectedEnd); }
         if self.padding > 0 and self.characters + self.padding != 8 { return .Err(.UnexpectedEnd); }
+        self.bits = 0;
         self.bitCount = 0;
         self.characters = 0;
         self.padding = 0;

@@ -36,9 +36,11 @@ public enum PasswordScheme: Equatable {
     var isAffordable: Bool {
         match self {
             .Argon2id(memory: m, iterations: t, parallelism: _) => m >= 1 and m <= 1048576 and t >= 1 and t <= 16777216 / m,
-            // Blocks of memory (128 bytes each), then the same `p` times over.
+            // `r << n` is the memory in 128-byte blocks, used `p` times over.
+            // `r * p` is the size of the buffer that PBKDF2 fills first.
             .Scrypt(logN: n, blockSize: r, parallelism: p) =>
-                n >= 1 and n <= 23 and r >= 1 and p >= 1 and r <= (8388608 >> n) and p <= 134217728 / (r << n),
+                n >= 1 and n <= 23 and r >= 1 and p >= 1 and r <= (8388608 >> n) and p <= 134217728 / (r << n)
+                    and p <= 1048576 / r,
             .PBKDF2(iterations: i) => i <= 10000000,
             .Bcrypt(cost: c) => c <= 20
         }
@@ -132,8 +134,8 @@ public struct PasswordHash {
     /// Parses any format `encoded` produces (plus bcrypt's `$2a$`/`$2y$`).
     /// Returns null for anything else, including unknown or missing
     /// parameters, a PBKDF2 `l` that doesn't match the key, a key under 16
-    /// bytes, which some wrong passwords would match, and costs that
-    /// `hash(_:with:)` refuses.
+    /// bytes, which some wrong passwords would match, one over 64, which
+    /// only makes checking slower, and costs that `hash(_:with:)` refuses.
     public init(encoded encoded: String)? {
         guard let some parsed = PasswordHash.parse(encoded) else { return null; }
         self.schemeValue = parsed.schemeValue;
@@ -230,7 +232,7 @@ public struct PasswordHash {
         guard let some params = PHCParameters.parse(parts(field).toOwned()) else { return null; }
         guard let some salt = Salt(base64: parts(field + 1).toOwned()) else { return null; }
         guard let some derivedKey = SymmetricKey(base64: parts(field + 2).toOwned()) else { return null; }
-        if derivedKey.count < 16 { return null; }
+        if derivedKey.count < 16 or derivedKey.count > 64 { return null; }
 
         var scheme = PasswordScheme.recommended;
         if id == "argon2id" {

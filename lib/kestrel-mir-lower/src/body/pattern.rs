@@ -211,7 +211,9 @@ impl OssaBodyCtx<'_, '_> {
     ///
     /// A `var` slot this body doesn't own (a `mutating` parameter, a captured
     /// local) can't be moved out of at all, so there every match that moves
-    /// nothing has to stay in place.
+    /// nothing has to stay in place, even with a guard. A guard that writes
+    /// the slot then changes what the arm reads, as it does for a Copyable
+    /// scrutinee and for `&` binders.
     fn plan_late_take(
         &mut self,
         scrutinee_expr: HirExprId,
@@ -245,21 +247,18 @@ impl OssaBodyCtx<'_, '_> {
         let mut moves = Vec::with_capacity(arms.len());
         for arm in arms {
             let mut bound = Default::default();
-            kestrel_type_infer::captures::collect_pat_bindings(
-                &self.hir,
-                arm.pattern,
-                &mut bound,
-            );
+            kestrel_type_infer::captures::collect_pat_bindings(&self.hir, arm.pattern, &mut bound);
             let mut arm_moves = false;
             for binding in bound {
                 if self.local_is_ref(binding) {
                     continue;
                 }
                 let ty = self.resolve_local_type(binding);
-                if self.copy_behavior_is_mono_dependent(ty) {
+                if self.is_non_copyable(ty) {
+                    arm_moves = true;
+                } else if self.copy_behavior_is_mono_dependent(ty) {
                     return None;
                 }
-                arm_moves |= self.is_non_copyable(ty);
             }
             moves.push(arm_moves);
         }
