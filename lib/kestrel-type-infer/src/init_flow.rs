@@ -59,10 +59,20 @@ pub enum AssignKind {
 pub enum EmptyUse {
     /// `at` reads `place`, or a closure captures it to write it.
     Read { place: InitPlace, at: HirExprId },
-    /// `at` calls a method on `self`, whose `empty` fields may be empty.
-    SelfCall { empty: Vec<Entity>, at: HirExprId },
+    /// `at` uses `self` as a whole: reads it, or calls a member on it.
+    SelfUse { empty: EmptySelf, at: HirExprId },
     /// `at` returns from the initializer.
-    Return { empty: Vec<Entity>, at: HirExprId },
+    Return { empty: EmptySelf, at: HirExprId },
+}
+
+/// What an initializer's `self` may still be missing.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum EmptySelf {
+    /// These stored fields, in declaration order.
+    Fields(Vec<Entity>),
+    /// Its value: an enum or a protocol extension's `Self` has no fields to
+    /// fill, so `self` itself is assigned.
+    Value,
 }
 
 /// The answers for one body. See the module docs.
@@ -75,9 +85,8 @@ pub struct InitFlowMap {
     self_fields: HashMap<HirExprId, Vec<(Entity, AssignKind)>>,
     /// In evaluation order.
     pub empty_uses: Vec<EmptyUse>,
-    /// The fields that may be empty where control falls off the end of the
-    /// initializer, in declaration order.
-    pub empty_at_end: Vec<Entity>,
+    /// What may be missing where control falls off the end of the initializer.
+    pub empty_at_end: Option<EmptySelf>,
 }
 
 impl InitFlowMap {
@@ -139,12 +148,14 @@ impl QueryFn for InitFlow {
             });
         };
         let self_local = init_self(ctx, entity, &hir);
+        let mut fieldless_struct = false;
         if self_local.is_some() {
             let fields = self_fields(ctx, entity, root);
-            if fields.is_empty() {
+            fieldless_struct = fields.as_ref().is_some_and(Vec::is_empty);
+            if fields.is_none() || fieldless_struct {
                 track(InitPlace::WholeSelf, false);
             }
-            for (field, filled) in fields {
+            for (field, filled) in fields.unwrap_or_default() {
                 track(InitPlace::Field(field), filled);
             }
         }
@@ -169,6 +180,7 @@ impl QueryFn for InitFlow {
             hir: &hir,
             typed: &typed,
             self_local,
+            fieldless_struct,
             outside_closure: vec![true; places.len()],
             places,
             in_closure: false,
@@ -177,7 +189,7 @@ impl QueryFn for InitFlow {
         };
         let end = walk.stmts(&hir.statements, hir.tail_expr, state);
         if end.reachable {
-            walk.out.empty_at_end = walk.empty_fields(&end);
+            walk.out.empty_at_end = walk.empty_self(&end);
         }
         Arc::new(walk.out)
     }
@@ -191,8 +203,9 @@ fn init_self(ctx: &QueryContext<'_>, entity: Entity, hir: &HirBody) -> Option<Lo
 
 /// The stored fields of the struct `init` initializes, in declaration order,
 /// each with whether it starts filled: one with a default value and a
-/// `lazy var`'s cache get theirs before the body runs.
-fn self_fields(ctx: &QueryContext<'_>, init: Entity, root: Entity) -> Vec<(Entity, bool)> {
+/// `lazy var`'s cache get theirs before the body runs. `None` when it
+/// initializes something other than a struct.
+fn self_fields(ctx: &QueryContext<'_>, init: Entity, root: Entity) -> Option<Vec<(Entity, bool)>> {
     let owner = ctx.parent_of(init).and_then(|parent| {
         match ctx.get::<NodeKind>(parent) {
             Some(NodeKind::Extension) => ctx.query(ExtensionTargetEntity {
@@ -202,11 +215,9 @@ fn self_fields(ctx: &QueryContext<'_>, init: Entity, root: Entity) -> Vec<(Entit
             _ => Some(parent),
         }
         .filter(|&owner| ctx.get::<NodeKind>(owner) == Some(&NodeKind::Struct))
-    });
-    let Some(owner) = owner else {
-        return Vec::new();
-    };
-    ctx.children_of(owner)
+    })?;
+    let fields = ctx
+        .children_of(owner)
         .iter()
         .filter_map(|&field| {
             let class = ctx.get::<FieldClass>(field)?;
@@ -217,7 +228,8 @@ fn self_fields(ctx: &QueryContext<'_>, init: Entity, root: Entity) -> Vec<(Entit
                 )
             })
         })
-        .collect()
+        .collect();
+    Some(fields)
 }
 
 /// Which states some path leaves a place in.
@@ -292,6 +304,9 @@ struct Walk<'a> {
     hir: &'a HirBody,
     typed: &'a TypedBody,
     self_local: Option<LocalId>,
+    /// `self` is a struct with no stored fields: assigning it fills it, but
+    /// nothing is missing if the body never does.
+    fieldless_struct: bool,
     places: Vec<InitPlace>,
     /// Parallel to `places`: declared outside the closure being walked. Such
     /// a place is captured, and a closure can't fill it: it may run later,
@@ -323,15 +338,32 @@ impl<'a> Walk<'a> {
         }
     }
 
-    fn empty_fields(&self, state: &State) -> Vec<Entity> {
-        self.places
+    /// What some path leaves missing from `self`.
+    fn empty_self(&self, state: &State) -> Option<EmptySelf> {
+        let mut fields = Vec::new();
+        for (place, _) in self
+            .places
             .iter()
             .zip(&state.places)
-            .filter_map(|(place, occ)| match place {
-                InitPlace::Field(field) if occ.empty => Some(*field),
-                _ => None,
-            })
-            .collect()
+            .filter(|(_, occ)| occ.empty)
+        {
+            match place {
+                InitPlace::WholeSelf if self.fieldless_struct => {},
+                InitPlace::WholeSelf => return Some(EmptySelf::Value),
+                InitPlace::Field(field) => fields.push(*field),
+                InitPlace::Local(_) => {},
+            }
+        }
+        (!fields.is_empty()).then_some(EmptySelf::Fields(fields))
+    }
+
+    /// `at` uses `self` as a whole.
+    fn use_self(&mut self, at: HirExprId, state: &State) {
+        if state.reachable
+            && let Some(empty) = self.empty_self(state)
+        {
+            self.out.empty_uses.push(EmptyUse::SelfUse { empty, at });
+        }
     }
 
     fn block(&mut self, block: &'a HirBlock, state: State) -> State {
@@ -461,11 +493,11 @@ impl<'a> Walk<'a> {
                     self.fill_self(id, &mut state);
                     state
                 } else {
-                    let empty = self.empty_fields(&state);
-                    if state.reachable && !empty.is_empty() {
-                        self.out
-                            .empty_uses
-                            .push(EmptyUse::SelfCall { empty, at: id });
+                    // `self.items(0)` calls what the field holds.
+                    let field = self.typed.field_subscripts.get(&id);
+                    match field.and_then(|&f| self.place(InitPlace::Field(f))) {
+                        Some(i) => self.read(i, *receiver, &state),
+                        None => self.use_self(id, &state),
                     }
                     self.args(args, state)
                 }
@@ -485,8 +517,10 @@ impl<'a> Walk<'a> {
 
             HirExpr::Return { value, .. } => {
                 let state = self.exprs(*value, state);
-                let empty = self.empty_fields(&state);
-                if state.reachable && !self.in_closure && !empty.is_empty() {
+                if state.reachable
+                    && !self.in_closure
+                    && let Some(empty) = self.empty_self(&state)
+                {
                     self.out.empty_uses.push(EmptyUse::Return { empty, at: id });
                 }
                 state
@@ -543,6 +577,17 @@ impl<'a> Walk<'a> {
             },
             HirExpr::Block { body, .. } => self.block(body, state),
 
+            // An unresolved member is an error already; say no more about it.
+            HirExpr::Field { base, .. }
+                if self.is_self(*base) && !self.typed.resolutions.contains_key(&id) =>
+            {
+                state
+            },
+            // A computed property is a call on `self`.
+            HirExpr::Local(..) if self.is_self(id) => {
+                self.use_self(id, &state);
+                state
+            },
             HirExpr::Field { base: inner, .. }
             | HirExpr::TupleIndex { base: inner, .. }
             | HirExpr::Borrow { inner, .. }

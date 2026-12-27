@@ -37,15 +37,18 @@
 //! **Notes:** "value was moved in one branch but not another"
 
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 use kestrel_ast::AstType;
-use kestrel_ast_builder::{Callable, NodeKind, ReceiverKind};
+use kestrel_ast_builder::arg_binding::BindArg;
+use kestrel_ast_builder::{AstParam, Callable, NodeKind, ReceiverKind};
 use kestrel_copy_fold::CopyLayer;
-use kestrel_hecs::Entity;
+use kestrel_hecs::{Entity, QueryContext, QueryFn};
 use kestrel_hir::body::*;
 use kestrel_hir::res::LocalId;
 use kestrel_hir::{Builtin, HirTy};
+use kestrel_hir_lower::LowerBody;
 use kestrel_name_res::ResolveBuiltin;
 use kestrel_semantics::{
     ConditionalCopyableParams, CopyRequirement, CopySemantics, ExplicitlyNegatesProtocol,
@@ -53,7 +56,7 @@ use kestrel_semantics::{
 };
 use kestrel_type_infer::captures::{ProjElem, place_key_of};
 use kestrel_type_infer::result::ResolvedTy;
-use kestrel_type_infer::{CaptureKind, ClosureCaptureMap, ClosureCaptures, PlaceKey};
+use kestrel_type_infer::{CaptureKind, ClosureCaptureMap, ClosureCaptures, InferBody, PlaceKey};
 use std::sync::Arc;
 
 use crate::body::control_flow;
@@ -168,57 +171,120 @@ impl BodyCheck for MoveTrackingAnalyzer {
         if crate::decl::lazy::is_non_copyable_lazy_getter(cx) {
             return Vec::new();
         }
-        // Copyable is resolved via the builtin registry where possible, with a
-        // name-based fallback. Minimal test inputs (`stdlib: false`) sometimes
-        // can't resolve the builtin, but still declare `: not Copyable`
-        // syntactically — we must still honor that.
-        let copyable_entity = cx.query.query(ResolveBuiltin {
-            builtin: Builtin::Copyable,
-            root: cx.root,
-        });
+        track_moves(cx, None)
+    }
+}
 
-        // Place-based capture plan (single source of truth, post-inference).
-        // The move checker uses it to model a non-Copyable value captured BY
-        // VALUE into a closure as a move of its effective MIR place.
-        let captures = cx.query.query(ClosureCaptures {
-            entity: cx.entity,
-            root: cx.root,
-        });
+/// Walk a body for its move and reference-lifetime errors, noting in `kept`
+/// (when asked) every `&T` parameter whose reference it stores in a `mutating`
+/// parameter.
+fn track_moves(
+    cx: &BodyContext<'_>,
+    kept: Option<&RefCell<HashSet<LocalId>>>,
+) -> Vec<AnalyzeDiagnostic> {
+    // Copyable is resolved via the builtin registry where possible, with a
+    // name-based fallback. Minimal test inputs (`stdlib: false`) sometimes
+    // can't resolve the builtin, but still declare `: not Copyable`
+    // syntactically — we must still honor that.
+    let copyable_entity = cx.query.query(ResolveBuiltin {
+        builtin: Builtin::Copyable,
+        root: cx.root,
+    });
 
-        let mcx = MoveCtx {
-            cx,
-            copyable: copyable_entity,
-            borrow_bound: compute_borrow_bound(cx),
-            captures,
-            captured_borrow: HashSet::new(),
+    // Place-based capture plan (single source of truth, post-inference).
+    // The move checker uses it to model a non-Copyable value captured BY
+    // VALUE into a closure as a move of its effective MIR place.
+    let captures = cx.query.query(ClosureCaptures {
+        entity: cx.entity,
+        root: cx.root,
+    });
+
+    let mcx = MoveCtx {
+        cx,
+        copyable: copyable_entity,
+        borrow_bound: compute_borrow_bound(cx),
+        captures,
+        captured_borrow: HashSet::new(),
+        kept,
+    };
+    let mut diags = Vec::new();
+    let state = State::empty();
+    let mut end = analyze_block(
+        &mcx,
+        &cx.hir.statements,
+        cx.hir.tail_expr,
+        state,
+        &mut diags,
+    );
+    // The body's tail is returned by value.
+    if let Some(tail) = cx.hir.tail_expr {
+        check_field_move_out(&mcx, &mut end, &mut diags, tail);
+    }
+    // Falling off the end is an exit too (`return` checks its own).
+    let end_span = cx
+        .hir
+        .tail_expr
+        .map(|t| util::expr_span(cx.hir, t))
+        .or_else(|| {
+            cx.query
+                .get::<kestrel_ast_builder::DeclSpan>(cx.entity)
+                .map(|d| d.0.clone())
+        });
+    if let Some(span) = end_span {
+        check_mutating_params_restored(&mcx, &mut end, &mut diags, span);
+    }
+    diags
+}
+
+/// Query: which `&T` parameters of a function may still be referred to by its
+/// `mutating` parameters or receiver when it returns (indices into
+/// `Callable::params`). The caller must keep those arguments alive as long as
+/// what it lent to be written.
+///
+/// Reads the function's own body, so `mutating func eat(s: &StringSlice)` on a
+/// lexer that holds a slice doesn't tie the two together unless it does store
+/// `s`. The calls that body makes are taken at their signatures, which keeps
+/// the query free of cycles.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct KeptRefParams {
+    entity: Entity,
+    root: Entity,
+}
+
+impl QueryFn for KeptRefParams {
+    type Output = Arc<Vec<usize>>;
+
+    fn describe(&self) -> String {
+        format!("KeptRefParams(entity={:?})", self.entity)
+    }
+
+    fn execute(&self, ctx: &QueryContext<'_>) -> Self::Output {
+        let (entity, root) = (self.entity, self.root);
+        let Some(callable) = ctx.get::<Callable>(entity) else {
+            return Arc::default();
         };
-        let mut diags = Vec::new();
-        let state = State::empty();
-        let mut end = analyze_block(
-            &mcx,
-            &cx.hir.statements,
-            cx.hir.tail_expr,
-            state,
-            &mut diags,
-        );
-        // The body's tail is returned by value.
-        if let Some(tail) = cx.hir.tail_expr {
-            check_field_move_out(&mcx, &mut end, &mut diags, tail);
-        }
-        // Falling off the end is an exit too (`return` checks its own).
-        let end_span = cx
-            .hir
-            .tail_expr
-            .map(|t| util::expr_span(cx.hir, t))
-            .or_else(|| {
-                cx.query
-                    .get::<kestrel_ast_builder::DeclSpan>(cx.entity)
-                    .map(|d| d.0.clone())
-            });
-        if let Some(span) = end_span {
-            check_mutating_params_restored(&mcx, &mut end, &mut diags, span);
-        }
-        diags
+        let by_ref = |is_kept: &dyn Fn(&str) -> bool| {
+            let params = callable.params.iter().enumerate();
+            let kept = params.filter(|(_, p)| p.by_ref && is_kept(&p.name));
+            Arc::new(kept.map(|(i, _)| i).collect())
+        };
+        let hir = ctx.query(LowerBody { entity, root });
+        let typed = ctx.query(InferBody { entity, root });
+        // Nothing to read (a protocol requirement): the signature allows it.
+        let (Some(hir), Some(typed)) = (hir, typed) else {
+            return by_ref(&|_| true);
+        };
+        let kept = RefCell::new(HashSet::new());
+        let cx = BodyContext {
+            query: ctx,
+            entity,
+            root,
+            hir: &hir,
+            typed: &typed,
+        };
+        track_moves(&cx, Some(&kept));
+        let kept = kept.into_inner();
+        by_ref(&|name| kept.iter().any(|&l| hir.locals[l].name.as_str() == name))
     }
 }
 
@@ -316,6 +382,27 @@ impl State {
             freeze_reported: HashSet::new(),
         }
     }
+
+    /// `local` may now also hold references to `places`.
+    fn carry(&mut self, local: LocalId, places: Vec<PlaceKey>) {
+        if places.is_empty() {
+            return;
+        }
+        let set = self.carriers.entry(local).or_default();
+        for place in places {
+            if !set.contains(&place) {
+                set.push(place);
+            }
+        }
+    }
+}
+
+/// What a value may hold references to.
+#[derive(Default)]
+struct Carried {
+    places: Vec<PlaceKey>,
+    /// A borrowed value that no binding names, gone when its statement ends.
+    temporary: Option<HirExprId>,
 }
 
 struct MoveCtx<'a> {
@@ -339,6 +426,8 @@ struct MoveCtx<'a> {
     /// E506 — a closure may be called more than once but owns a single
     /// non-Copyable value. Empty for the top-level (non-closure) analysis.
     captured_borrow: HashSet<LocalId>,
+    /// Set when computing [`KeptRefParams`]: collects its answer.
+    kept: Option<&'a RefCell<HashSet<LocalId>>>,
 }
 
 // ===== Walker (shape modelled on definite_assignment.rs) =====
@@ -429,10 +518,10 @@ fn analyze_stmt(
                 // never fire — it is stated anyway so the propagation points
                 // read uniformly (plan D8 lists Let among them).
                 let carried = carried_places(mcx, &state, *val);
-                if !carried.is_empty() {
+                if !carried.places.is_empty() {
                     let depth = state.depth;
-                    check_outlives(mcx, &mut state, diags, &carried, depth, *val);
-                    state.carriers.insert(*local, carried);
+                    check_outlives(mcx, &mut state, diags, &carried.places, depth, *val);
+                    state.carriers.insert(*local, carried.places);
                 }
                 // `let b = x` / `let b = p.a` moves a non-Copyable place
                 // (the whole local, or just that field — a partial move).
@@ -553,19 +642,21 @@ fn analyze_expr(
             // place it views, with no move and no `deinit` anywhere.
             // The destination is the target's place ROOT: `h.f = { r.v }`
             // widens `r`'s view to `h`'s extent just as `h = ...` would.
-            let carried = carried_places(mcx, &state, *value);
-            if !carried.is_empty()
-                && let Some(tid) = place_root(hir, *target)
-            {
-                let dest_depth = state.local_depth.get(&tid).copied().unwrap_or(0);
-                check_outlives(mcx, &mut state, diags, &carried, dest_depth, *value);
-                check_self_referential_store(mcx, &mut state, diags, *target, &carried, *value);
-                let set = state.carriers.entry(tid).or_default();
-                for p in carried {
-                    if !set.contains(&p) {
-                        set.push(p);
-                    }
-                }
+            let mut carried = carried_places(mcx, &state, *value);
+            if mcx.cx.typed.ref_slot_values.contains(value) {
+                collect_lent(mcx, &state, *value, &mut carried);
+            }
+            if let Some(tid) = assigned_root(hir, *target) {
+                check_stored(mcx, &mut state, diags, &carried, tid, id, *value);
+                check_self_referential_store(
+                    mcx,
+                    &mut state,
+                    diags,
+                    *target,
+                    &carried.places,
+                    *value,
+                );
+                state.carry(tid, carried.places);
             }
             // The value is moved into the target (`x = y`, `x = p.a`), except
             // by a self-assignment `x = x`, which moves nothing, and by an
@@ -898,6 +989,7 @@ fn analyze_expr(
                 captured_roots.clone()
             };
             let inner_mcx = MoveCtx {
+                kept: mcx.kept,
                 cx: mcx.cx,
                 copyable: mcx.copyable,
                 borrow_bound: mcx.borrow_bound.clone(),
@@ -1019,7 +1111,7 @@ fn analyze_expr(
                 // are always `is_consuming: false`, so the param path can't see
                 // this — record the operand moves directly.
                 for arg in args {
-                    record_operand_move(mcx, &mut state, diags, arg.value, FreezeReason::Move);
+                    record_stored_operand(mcx, &mut state, diags, arg.value);
                 }
             } else if let Some(entity) = callee_entity {
                 apply_call_moves(mcx, entity, args, None, &mut state, diags);
@@ -1028,6 +1120,7 @@ fn analyze_expr(
                 mcx,
                 &mut state,
                 diags,
+                id,
                 explicit_init.or(callee_entity),
                 args,
                 None,
@@ -1063,6 +1156,7 @@ fn analyze_expr(
                 mcx,
                 &mut state,
                 diags,
+                id,
                 mcx.cx.typed.resolutions.get(&id).copied(),
                 args,
                 Some(*receiver),
@@ -1080,6 +1174,15 @@ fn analyze_expr(
                 }
                 if let Some(method_entity) = util::protocol_call_method(mcx.cx, id) {
                     apply_call_moves(mcx, method_entity, args, Some(*receiver), &mut state, diags);
+                    check_call_arg_outlives(
+                        mcx,
+                        &mut state,
+                        diags,
+                        id,
+                        Some(method_entity),
+                        args,
+                        Some(*receiver),
+                    );
                 }
             }
         },
@@ -1101,7 +1204,7 @@ fn analyze_expr(
         HirExpr::Tuple { elements, .. } | HirExpr::Array { elements, .. } => {
             for &e in elements {
                 state = analyze_expr(mcx, e, state, false, diags);
-                record_operand_move(mcx, &mut state, diags, e, FreezeReason::Move);
+                record_stored_operand(mcx, &mut state, diags, e);
             }
         },
         HirExpr::Dict { entries, .. } => {
@@ -1126,13 +1229,7 @@ fn analyze_expr(
                     // move (#162).
                     Some((_, Some(NodeKind::EnumCase))) => {
                         for arg in args {
-                            record_operand_move(
-                                mcx,
-                                &mut state,
-                                diags,
-                                arg.value,
-                                FreezeReason::Move,
-                            );
+                            record_stored_operand(mcx, &mut state, diags, arg.value);
                         }
                     },
                     // `.init(…)` explicit initializer: respect param conventions.
@@ -1191,15 +1288,18 @@ fn apply_call_moves(
     }
 
     check_consumed_while_lent(mcx, callable, args, receiver, diags);
-    for (i, arg) in args.iter().enumerate() {
-        let Some(param) = callable.params.get(i) else {
-            continue;
-        };
-        if !param.is_consuming {
+    for (arg, param) in args.iter().zip(arg_params(callable, args)) {
+        if !param.is_some_and(|p| p.is_consuming) {
             continue;
         }
         record_operand_move(mcx, state, diags, arg.value, FreezeReason::Consume);
     }
+}
+
+/// The parameter each argument fills.
+fn arg_params<'a>(callable: &'a Callable, args: &[HirCallArg]) -> Vec<Option<&'a AstParam>> {
+    let args: Vec<BindArg> = args.iter().map(BindArg::from).collect();
+    callable.arg_params(&args)
 }
 
 /// The first struct along `place`'s field path that declares a `deinit`.
@@ -1278,7 +1378,8 @@ fn check_consumed_while_lent(
     diags: &mut Vec<AnalyzeDiagnostic>,
 ) {
     let hir = mcx.cx.hir;
-    let consuming = |i: usize| callable.params.get(i).is_some_and(|p| p.is_consuming);
+    let params = arg_params(callable, args);
+    let consuming = |i: usize| params[i].is_some_and(|p| p.is_consuming);
     let mut lent: Vec<LocalId> = args
         .iter()
         .enumerate()
@@ -1351,6 +1452,19 @@ fn record_operand_move(
     reason: FreezeReason,
 ) {
     record_operand_move_at(mcx, state, diags, operand, reason, false);
+}
+
+/// An operand stored in an aggregate moves into it, unless it fills a `&T`
+/// slot, which borrows it.
+fn record_stored_operand(
+    mcx: &MoveCtx<'_>,
+    state: &mut State,
+    diags: &mut Vec<AnalyzeDiagnostic>,
+    operand: HirExprId,
+) {
+    if !mcx.cx.typed.ref_slot_values.contains(&operand) {
+        record_operand_move(mcx, state, diags, operand, FreezeReason::Move);
+    }
 }
 
 /// An if/match/block result is an owned value: a projection tail (`if c
@@ -2002,9 +2116,21 @@ fn check_self_referential_store(
     if matches!(hir.exprs[target], HirExpr::Local(..)) {
         return;
     }
-    let Some(root) = place_root(hir, target) else {
-        return;
-    };
+    if let Some(root) = assigned_root(hir, target) {
+        report_self_reference(mcx, state, diags, root, carried, site);
+    }
+}
+
+/// E513 if `carried` refers into `root`, which `site` is being stored in.
+fn report_self_reference(
+    mcx: &MoveCtx<'_>,
+    state: &mut State,
+    diags: &mut Vec<AnalyzeDiagnostic>,
+    root: LocalId,
+    carried: &[PlaceKey],
+    site: HirExprId,
+) {
+    let hir = mcx.cx.hir;
     let Some(referent) = carried.iter().find(|p| p.root == root) else {
         return;
     };
@@ -2052,9 +2178,17 @@ fn borrowed_storage_place(mcx: &MoveCtx<'_>, inner: HirExprId) -> Option<PlaceKe
                 }
                 break;
             },
+            // What a `&T` field refers to is stored elsewhere.
+            HirExpr::Field { .. } if util::stored_ref_field_base(mcx.cx, cur).is_some() => {
+                return None;
+            },
             HirExpr::Field { base, .. } | HirExpr::TupleIndex { base, .. } => {
                 if is_ref(*base) {
                     return None;
+                }
+                // A property that lends (`xs.first`) may point into its base.
+                if is_ref(cur) {
+                    return borrowed_storage_place(mcx, *base);
                 }
                 cur = *base;
             },
@@ -2088,23 +2222,17 @@ fn check_outlives(
             // once `place`'s binding goes out of scope.
             let referent_depth = state.local_depth.get(&place.root).copied().unwrap_or(0);
             if referent_depth > dest_depth && state.freeze_reported.insert(place.root) {
-                let name = mcx.cx.hir.locals[place.root].name.clone();
-                diags.push(AnalyzeDiagnostic {
-                    descriptor_id: DESCRIPTORS[5].id,
-                    severity: DESCRIPTORS[5].default_severity,
-                    message: format!(
-                        "a reference to '{name}' is stored somewhere that outlives '{name}'"
-                    ),
-                    labels: vec![DiagLabel {
-                        span: span.clone(),
-                        message: format!("this value carries a reference to '{name}'"),
-                        is_primary: true,
-                    }],
-                    notes: vec![format!(
+                let name = &mcx.cx.hir.locals[place.root].name;
+                diags.push(stored_reference_diag(
+                    mcx,
+                    site,
+                    &format!("'{name}'"),
+                    format!(
                         "'{name}' goes out of scope before the destination does, so the \
                          reference would dangle"
-                    )],
-                });
+                    ),
+                    None,
+                ));
             }
             continue;
         };
@@ -2142,6 +2270,7 @@ fn check_call_arg_outlives(
     mcx: &MoveCtx<'_>,
     state: &mut State,
     diags: &mut Vec<AnalyzeDiagnostic>,
+    call: HirExprId,
     callee: Option<Entity>,
     args: &[HirCallArg],
     receiver: Option<HirExprId>,
@@ -2149,46 +2278,179 @@ fn check_call_arg_outlives(
     let Some(callable) = callee.and_then(|e| mcx.cx.query.get::<Callable>(e)) else {
         return;
     };
-    let mut dests: Vec<HirExprId> = Vec::new();
-    if matches!(callable.receiver, Some(ReceiverKind::Mutating))
-        && let Some(recv) = receiver
-    {
-        dests.push(recv);
-    }
-    for (i, arg) in args.iter().enumerate() {
-        if callable
-            .params
-            .get(i)
-            .is_some_and(|p| p.is_mut && !p.is_consuming)
-        {
-            dests.push(arg.value);
-        }
-    }
-    for (i, arg) in args.iter().enumerate() {
-        if callable
-            .params
-            .get(i)
-            .is_some_and(|p| matches!(p.ty, Some(AstType::Function { .. })))
-        {
-            continue;
-        }
-        let carried = carried_places(mcx, state, arg.value);
-        if carried.is_empty() {
-            continue;
-        }
-        // Only a destination whose type can hold the argument's type is where
-        // it may come to rest (`r.read(into: rest.mutatingSlice(0..))` on a
-        // plain struct `r` stores nothing). The shallowest one bounds them all.
-        let Some(dest_depth) = dests
-            .iter()
-            .filter(|&&d| dest_may_hold(mcx, d, arg.value))
-            .filter_map(|&d| place_root(mcx.cx.hir, d))
-            .map(|local| state.local_depth.get(&local).copied().unwrap_or(0))
-            .min()
-        else {
+    let params = arg_params(callable, args);
+    let writable = |p: &&AstParam| p.is_mut && !p.is_consuming;
+    let dests: Vec<HirExprId> = receiver
+        .filter(|_| matches!(callable.receiver, Some(ReceiverKind::Mutating)))
+        .into_iter()
+        .chain(
+            args.iter()
+                .zip(&params)
+                .filter(|(_, p)| p.as_ref().is_some_and(writable))
+                .map(|(a, _)| a.value),
+        )
+        .collect();
+    for &dest in &dests {
+        let Some(root) = place_root(mcx.cx.hir, dest) else {
             continue;
         };
-        check_outlives(mcx, state, diags, &carried, dest_depth, arg.value);
+        for (arg, param) in args.iter().zip(&params) {
+            if arg.value == dest
+                || param.is_some_and(|p| matches!(p.ty, Some(AstType::Function { .. })))
+            {
+                continue;
+            }
+            // Only a destination whose type can hold the argument's type is
+            // where it may come to rest (`r.read(into: rest.mutatingSlice(0..))`
+            // on a plain struct `r` stores nothing).
+            let mut carried = Carried::default();
+            if dest_may_hold(mcx, dest, arg.value) {
+                collect_carried(mcx, state, arg.value, &mut carried);
+            }
+            // A `&T` parameter also hands over the argument's own place. The
+            // callee can't keep one lent as a plain `T` (`check_stored`).
+            if param.is_some_and(|p| p.by_ref)
+                && dest_may_refer_to(mcx, dest, arg.value)
+                && keeps_param(mcx, callee, callable, *param)
+            {
+                let mut lent = Carried::default();
+                collect_lent(mcx, state, arg.value, &mut lent);
+                if lent.places.iter().any(|p| p.root == root) {
+                    report_self_reference(mcx, state, diags, root, &lent.places, arg.value);
+                    continue;
+                }
+                carried.places.append(&mut lent.places);
+                carried.temporary = carried.temporary.or(lent.temporary);
+            }
+            check_stored(mcx, state, diags, &carried, root, call, arg.value);
+            state.carry(root, carried.places);
+        }
+    }
+}
+
+/// May `callee` leave a reference to `param` in what it writes?
+fn keeps_param(
+    mcx: &MoveCtx<'_>,
+    callee: Option<Entity>,
+    callable: &Callable,
+    param: Option<&AstParam>,
+) -> bool {
+    let index = callable
+        .params
+        .iter()
+        .position(|p| param.is_some_and(|q| std::ptr::eq(p, q)));
+    let (Some(entity), Some(index), None) = (callee, index, mcx.kept) else {
+        return true;
+    };
+    let root = mcx.cx.root;
+    let kept = mcx.cx.query.query(KeptRefParams { entity, root });
+    kept.contains(&index)
+}
+
+/// `store` (an assignment or a call) puts the `carried` value of `site` into
+/// `dest`: everything it refers to must live at least
+/// as long. For a `mutating` parameter that is longer than the call, so a
+/// parameter lent as a plain `T` won't do either: the caller only sees that
+/// `dest` may keep a reference to it when it is declared `&T`.
+fn check_stored(
+    mcx: &MoveCtx<'_>,
+    state: &mut State,
+    diags: &mut Vec<AnalyzeDiagnostic>,
+    carried: &Carried,
+    dest: LocalId,
+    store: HirExprId,
+    site: HirExprId,
+) {
+    let hir = mcx.cx.hir;
+    let is_init = matches!(
+        mcx.cx.query.get::<NodeKind>(mcx.cx.entity),
+        Some(NodeKind::Initializer)
+    );
+    // An initializer hands `self` back like a return value, so what it assigns
+    // there is the MIR escape check's to judge (E494/E496). View closures are
+    // not references: the freeze rule covers them everywhere.
+    let assigned = matches!(hir.exprs[store], HirExpr::Assign { .. });
+    if is_init && assigned && hir.params.first() == Some(&dest) {
+        let views: Vec<PlaceKey> = carried
+            .places
+            .iter()
+            .filter(|p| state.frozen.contains_key(p))
+            .cloned()
+            .collect();
+        check_outlives(mcx, state, diags, &views, 0, site);
+        return;
+    }
+    let dest_depth = state.local_depth.get(&dest).copied().unwrap_or(0);
+    check_outlives(mcx, state, diags, &carried.places, dest_depth, site);
+    if is_mutating_param(mcx.cx, dest) {
+        if let Some(kept) = mcx.kept {
+            let refs = carried.places.iter().map(|p| p.root);
+            kept.borrow_mut()
+                .extend(refs.filter(|&r| is_ref_param(mcx.cx, r)));
+        }
+        let lent = carried.places.iter().find(|p| {
+            p.root != dest
+                && hir.params.contains(&p.root)
+                && !is_ref_param(mcx.cx, p.root)
+                && !state.frozen.contains_key(p)
+        });
+        if let Some(place) = lent
+            && state.freeze_reported.insert(place.root)
+        {
+            let name = &hir.locals[place.root].name;
+            let help = if name == "self" {
+                "lend the value to a function that takes it as a `&` parameter instead".into()
+            } else {
+                format!("declare '{name}' as a `&` parameter, so callers know it may be kept")
+            };
+            diags.push(stored_reference_diag(
+                mcx,
+                site,
+                &format!("'{name}'"),
+                format!(
+                    "'{name}' is only lent for this call, and '{}' outlives it",
+                    hir.locals[dest].name
+                ),
+                Some(help),
+            ));
+        }
+    }
+    if let Some(temporary) = carried.temporary {
+        diags.push(stored_reference_diag(
+            mcx,
+            temporary,
+            "a temporary",
+            "the temporary is destroyed at the end of the statement, so the reference would \
+             dangle"
+                .into(),
+            Some("bind the value with `let` first, where the destination is declared".into()),
+        ));
+    }
+}
+
+/// E509: a reference to `referent` is stored where it outlives it.
+fn stored_reference_diag(
+    mcx: &MoveCtx<'_>,
+    site: HirExprId,
+    referent: &str,
+    why: String,
+    help: Option<String>,
+) -> AnalyzeDiagnostic {
+    let d = descriptor("E509");
+    AnalyzeDiagnostic {
+        descriptor_id: d.id,
+        severity: d.default_severity,
+        message: if referent == "a temporary" {
+            "a reference to a temporary is stored somewhere that outlives it".into()
+        } else {
+            format!("a reference to {referent} is stored somewhere that outlives {referent}")
+        },
+        labels: vec![DiagLabel {
+            span: util::expr_span(mcx.cx.hir, site),
+            message: format!("this value carries a reference to {referent}"),
+            is_primary: true,
+        }],
+        notes: std::iter::once(why).chain(help).collect(),
     }
 }
 
@@ -2207,6 +2469,8 @@ fn dest_may_hold(mcx: &MoveCtx<'_>, dest: HirExprId, value: HirExprId) -> bool {
     if matches!(v, ResolvedTy::Function { .. }) {
         return true;
     }
+    // Writing through a `&mutating T` changes the `T`, never the reference.
+    let d = peel_ref(d);
     if crate::staticness::resolved_ty_is_static(cx.query, d, cx.entity, cx.root) {
         return false;
     }
@@ -2215,6 +2479,34 @@ fn dest_may_hold(mcx: &MoveCtx<'_>, dest: HirExprId, value: HirExprId) -> bool {
         root: mcx.cx.root,
     };
     kestrel_semantics::may_contain(&mut layer, &resolved_to_hir(d), &resolved_to_hir(v))
+}
+
+fn peel_ref(ty: &ResolvedTy) -> &ResolvedTy {
+    match ty {
+        ResolvedTy::Ref { pointee, .. } => pointee,
+        _ => ty,
+    }
+}
+
+/// Whether the writable destination `dest` may come to hold a reference to
+/// `value`, by their settled types. A `T` it is generic over is assumed not to
+/// (`writer.write(line)`): only a conformer that keeps its `&` argument could,
+/// and the caller can't see that.
+fn dest_may_refer_to(mcx: &MoveCtx<'_>, dest: HirExprId, value: HirExprId) -> bool {
+    let cx = mcx.cx;
+    let types = &cx.typed.expr_types;
+    let (Some(d), Some(v)) = (types.get(&dest), types.get(&value)) else {
+        return true;
+    };
+    let d = peel_ref(d);
+    if crate::staticness::resolved_ty_is_static(cx.query, d, cx.entity, cx.root) {
+        return false;
+    }
+    let mut layer = kestrel_semantics::HirRefSources {
+        ctx: cx.query,
+        root: cx.root,
+    };
+    kestrel_semantics::declares_ref_to(&mut layer, &resolved_to_hir(d), &resolved_to_hir(v))
 }
 
 /// The root local of a place chain (`x`, `x.f`, `x.f.0`), or `None` for
@@ -2226,6 +2518,17 @@ fn place_root(hir: &HirBody, expr: HirExprId) -> Option<LocalId> {
         HirExpr::Field { base, .. } | HirExpr::TupleIndex { base, .. } => place_root(hir, *base),
         HirExpr::Sugar { inner, .. } | HirExpr::Borrow { inner, .. } => place_root(hir, *inner),
         _ => None,
+    }
+}
+
+/// The local an assignment to `target` stores into: its place's root, or for
+/// a setter (`g(0) = v`) what it is called on.
+fn assigned_root(hir: &HirBody, target: HirExprId) -> Option<LocalId> {
+    match &hir.exprs[target] {
+        HirExpr::Call { callee, .. } => assigned_root(hir, *callee),
+        HirExpr::MethodCall { receiver, .. } => assigned_root(hir, *receiver),
+        HirExpr::Sugar { inner, .. } => assigned_root(hir, *inner),
+        _ => place_root(hir, target),
     }
 }
 
@@ -2292,32 +2595,33 @@ fn freeze_diagnostic(
 /// stops there deliberately: a general call result is NOT treated as a carrier
 /// (a view closure can never be returned; E494 sees to that), so `let n =
 /// sink(f)` cannot manufacture a false outlives error.
-fn carried_places(mcx: &MoveCtx<'_>, state: &State, expr: HirExprId) -> Vec<PlaceKey> {
-    let mut out = Vec::new();
+fn carried_places(mcx: &MoveCtx<'_>, state: &State, expr: HirExprId) -> Carried {
+    let mut out = Carried::default();
     collect_carried(mcx, state, expr, &mut out);
-    out.sort_by_key(|p| (p.root.raw(), p.path.len()));
-    out.dedup();
+    out.places.sort_by_key(|p| (p.root.raw(), p.path.len()));
+    out.places.dedup();
     out
 }
 
-fn collect_carried(mcx: &MoveCtx<'_>, state: &State, expr: HirExprId, out: &mut Vec<PlaceKey>) {
+fn collect_carried(mcx: &MoveCtx<'_>, state: &State, expr: HirExprId, out: &mut Carried) {
     let hir = mcx.cx.hir;
     match &hir.exprs[expr] {
         HirExpr::Closure { .. } => {
             if closure_holds_views(mcx, expr) {
-                out.extend(mcx.captures.get(expr).iter().map(|cap| cap.key.clone()));
+                out.places
+                    .extend(mcx.captures.get(expr).iter().map(|cap| cap.key.clone()));
             }
         },
         HirExpr::Local(local, _) => {
             if let Some(places) = state.carriers.get(local) {
-                out.extend(places.iter().cloned());
+                out.places.extend(places.iter().cloned());
             }
         },
         // `&x` carries the place it refers to (checked against the
         // destination's lifetime by `check_outlives`).
         HirExpr::Borrow { inner, .. } => {
             if let Some(place) = borrowed_storage_place(mcx, *inner) {
-                out.push(place);
+                out.places.push(place);
             }
             collect_carried(mcx, state, *inner, out)
         },
@@ -2326,9 +2630,7 @@ fn collect_carried(mcx: &MoveCtx<'_>, state: &State, expr: HirExprId, out: &mut 
             collect_carried(mcx, state, *base, out)
         },
         HirExpr::Tuple { elements, .. } | HirExpr::Array { elements, .. } => {
-            for &e in elements {
-                collect_carried(mcx, state, e, out);
-            }
+            collect_operands(mcx, state, expr, elements.iter().copied(), out);
         },
         // Aggregate construction stores its operands BY VALUE, so the struct /
         // enum case carries whatever its fields carry (the design's "capture
@@ -2341,18 +2643,18 @@ fn collect_carried(mcx: &MoveCtx<'_>, state: &State, expr: HirExprId, out: &mut 
             let is_init = mcx.cx.typed.resolutions.get(&expr).is_some_and(|&e| {
                 matches!(mcx.cx.query.get::<NodeKind>(e), Some(NodeKind::Initializer))
             });
-            if is_init || stores_operands_by_value(mcx, callee_entity, expr) {
+            if stores_operands_by_value(mcx, callee_entity, expr) {
+                collect_operands(mcx, state, expr, args.iter().map(|a| a.value), out);
+            } else if result_carries_refs(mcx, expr) {
+                // A function or initializer returning a ref-carrying value
+                // (`mk(xs, 0, 1)` -> a slice): it can only have rooted its
+                // references at the arguments that may hold what it points
+                // at, the same sources MIR lowering joins into the result's
+                // root.
+                collect_result_sources(mcx, state, expr, None, args, out);
+            } else if is_init {
                 for arg in args {
                     collect_carried(mcx, state, arg.value, out);
-                }
-            } else if result_carries_refs(mcx, expr) {
-                // A function returning a ref-carrying value (`mk(xs, 0, 1)`
-                // -> a slice): it can only have rooted its references at the
-                // arguments that may hold what it points at — the same
-                // sources MIR lowering joins into the result's root.
-                let arg_exprs: Vec<HirExprId> = args.iter().map(|a| a.value).collect();
-                for arg in ref_sources(mcx, expr, &arg_exprs) {
-                    collect_borrowed_arg(mcx, state, arg, out);
                 }
             }
         },
@@ -2360,18 +2662,16 @@ fn collect_carried(mcx: &MoveCtx<'_>, state: &State, expr: HirExprId, out: &mut 
         // any argument that may hold what it points at: `xs.slice(0)` views
         // `xs` alone.
         HirExpr::MethodCall { receiver, args, .. } if result_carries_refs(mcx, expr) => {
-            let arg_exprs: Vec<HirExprId> = std::iter::once(*receiver)
-                .chain(args.iter().map(|a| a.value))
-                .collect();
-            for arg in ref_sources(mcx, expr, &arg_exprs) {
-                collect_borrowed_arg(mcx, state, arg, out);
-            }
+            collect_result_sources(mcx, state, expr, Some(*receiver), args, out);
         },
         HirExpr::ImplicitMember {
             args: Some(args), ..
         } => {
-            for arg in args {
-                collect_carried(mcx, state, arg.value, out);
+            collect_operands(mcx, state, expr, args.iter().map(|a| a.value), out);
+        },
+        HirExpr::Match { arms, .. } => {
+            for arm in arms {
+                collect_carried(mcx, state, arm.body, out);
             }
         },
         HirExpr::Block { body, .. } => {
@@ -2394,6 +2694,111 @@ fn collect_carried(mcx: &MoveCtx<'_>, state: &State, expr: HirExprId, out: &mut 
             }
         },
         _ => {},
+    }
+}
+
+/// What `aggregate` carries through its `operands`, each stored by value. One
+/// that fills a `&T` slot is lent, `&` or not (`View(r: k)`).
+fn collect_operands(
+    mcx: &MoveCtx<'_>,
+    state: &State,
+    aggregate: HirExprId,
+    operands: impl Iterator<Item = HirExprId>,
+    out: &mut Carried,
+) {
+    let holds_refs = result_carries_refs(mcx, aggregate);
+    for operand in operands {
+        if holds_refs && mcx.cx.typed.ref_slot_values.contains(&operand) {
+            collect_lent(mcx, state, operand, out);
+        } else {
+            collect_carried(mcx, state, operand, out);
+        }
+    }
+}
+
+/// What a reference to `expr` refers to, for a `&T` slot or parameter: the
+/// place itself, a temporary, or whatever `expr` already refers to.
+fn collect_lent(mcx: &MoveCtx<'_>, state: &State, expr: HirExprId, out: &mut Carried) {
+    let cx = mcx.cx;
+    collect_carried(mcx, state, expr, out);
+    let mut inner = expr;
+    while let HirExpr::Sugar { inner: i, .. } = &cx.hir.exprs[inner] {
+        inner = *i;
+    }
+    let ty = cx.typed.expr_types.get(&inner);
+    let is_ref = matches!(ty, Some(ResolvedTy::Ref { .. }));
+    match &cx.hir.exprs[inner] {
+        HirExpr::Local(..) | HirExpr::Field { .. } | HirExpr::TupleIndex { .. } => {
+            out.places.extend(borrowed_storage_place(mcx, inner));
+        },
+        // A lent result refers to what the call's arguments hold.
+        HirExpr::Call { callee, args, .. } if is_ref => {
+            let value = place_root(cx.hir, *callee).map(|_| *callee);
+            collect_result_sources(mcx, state, inner, value, args, out);
+        },
+        HirExpr::MethodCall { receiver, args, .. } if is_ref => {
+            collect_result_sources(mcx, state, inner, Some(*receiver), args, out);
+        },
+        HirExpr::Literal { .. }
+        | HirExpr::Call { .. }
+        | HirExpr::MethodCall { .. }
+        | HirExpr::ProtocolCall { .. }
+        | HirExpr::Tuple { .. }
+        | HirExpr::Array { .. }
+        | HirExpr::Dict { .. }
+        | HirExpr::ImplicitMember { .. }
+            // A string literal typed as a slice is static data.
+            if !ty.is_some_and(|ty| is_unsized_view(mcx, ty)) =>
+        {
+            out.temporary.get_or_insert(expr);
+        },
+        _ => {},
+    }
+}
+
+/// What `call`'s result may refer to: the arguments that can hold what it
+/// points at, each lent for the call unless `consuming`.
+fn collect_result_sources(
+    mcx: &MoveCtx<'_>,
+    state: &State,
+    call: HirExprId,
+    receiver: Option<HirExprId>,
+    args: &[HirCallArg],
+    out: &mut Carried,
+) {
+    let hir = mcx.cx.hir;
+    let callee = mcx.cx.typed.resolutions.get(&call).copied().or_else(|| {
+        let HirExpr::Call { callee, .. } = &hir.exprs[call] else {
+            return None;
+        };
+        match &hir.exprs[*callee] {
+            HirExpr::Def(entity, _, _) => Some(*entity),
+            _ => mcx.cx.typed.resolutions.get(callee).copied(),
+        }
+    });
+    let consumed: Vec<HirExprId> = callee
+        .and_then(|e| mcx.cx.query.get::<Callable>(e))
+        .map(|callable| {
+            let consumed_receiver =
+                receiver.filter(|_| matches!(callable.receiver, Some(ReceiverKind::Consuming)));
+            args.iter()
+                .zip(arg_params(callable, args))
+                .filter(|(_, p)| p.is_some_and(|p| p.is_consuming))
+                .map(|(a, _)| a.value)
+                .chain(consumed_receiver)
+                .collect()
+        })
+        .unwrap_or_default();
+    let exprs: Vec<HirExprId> = receiver
+        .into_iter()
+        .chain(args.iter().map(|a| a.value))
+        .collect();
+    for arg in ref_sources(mcx, call, &exprs) {
+        if consumed.contains(&arg) {
+            collect_carried(mcx, state, arg, out);
+        } else {
+            collect_borrowed_arg(mcx, state, arg, out);
+        }
     }
 }
 
@@ -2461,9 +2866,9 @@ fn opaque_hir_ty() -> HirTy {
 /// What a call's result views through one borrowed argument: the argument's
 /// place itself (arguments borrow by signature), plus whatever the argument
 /// already carries (`s.narrow(1)` on a slice `s` views what `s` views).
-fn collect_borrowed_arg(mcx: &MoveCtx<'_>, state: &State, arg: HirExprId, out: &mut Vec<PlaceKey>) {
+fn collect_borrowed_arg(mcx: &MoveCtx<'_>, state: &State, arg: HirExprId, out: &mut Carried) {
     if let Some(place) = place_key_of(mcx.cx.query, mcx.cx.typed, mcx.cx.hir, arg) {
-        out.push(place);
+        out.places.push(place);
     }
     collect_carried(mcx, state, arg, out);
 }
@@ -3001,21 +3406,28 @@ fn is_consuming_closure_local(mcx: &MoveCtx<'_>, local: LocalId) -> bool {
 /// out, as long as it puts one back before returning (the caller still owns
 /// the slot). Checked at each exit by `check_mutating_params_restored`.
 fn is_mutating_param(cx: &BodyContext<'_>, local: LocalId) -> bool {
+    if cx.hir.params.contains(&local) && cx.hir.locals[local].name.as_str() == "self" {
+        return cx
+            .query
+            .get::<Callable>(cx.entity)
+            .is_some_and(|c| matches!(c.receiver, Some(ReceiverKind::Mutating)));
+    }
+    declared_param(cx, local).is_some_and(|p| p.is_mut && !p.is_consuming)
+}
+
+/// A parameter declared `&T`, whose storage is the caller's.
+fn is_ref_param(cx: &BodyContext<'_>, local: LocalId) -> bool {
+    declared_param(cx, local).is_some_and(|p| p.by_ref)
+}
+
+/// The declaration behind a parameter local (not `self`).
+fn declared_param<'a>(cx: &'a BodyContext<'_>, local: LocalId) -> Option<&'a AstParam> {
     if !cx.hir.params.contains(&local) {
-        return false;
+        return None;
     }
-    let Some(callable) = cx.query.get::<Callable>(cx.entity) else {
-        return false;
-    };
     let name = cx.hir.locals[local].name.as_str();
-    if name == "self" {
-        return matches!(callable.receiver, Some(ReceiverKind::Mutating));
-    }
-    callable
-        .params
-        .iter()
-        .find(|p| p.name == name)
-        .is_some_and(|p| p.is_mut && !p.is_consuming)
+    let callable = cx.query.get::<Callable>(cx.entity)?;
+    callable.params.iter().find(|p| p.name == name)
 }
 
 /// At a function exit, every `mutating` parameter must hold a value again: a

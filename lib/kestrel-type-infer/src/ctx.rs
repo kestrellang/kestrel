@@ -280,6 +280,9 @@ pub struct InferCtx<'a> {
     /// `Args` slot by borrowing their place (`true` = mutably). Surfaced on
     /// `TypedBody.callable_ref_args`.
     pub(crate) callable_ref_args: HashMap<HirExprId, bool>,
+    /// Values coerced to a `&T` type. Surfaced on
+    /// `TypedBody.ref_slot_values`.
+    pub(crate) ref_slot_values: HashSet<HirExprId>,
 
     /// Reference arguments of a calling-protocol call that fill a `&T` /
     /// `&mutating T` `Args` slot as is. Surfaced on
@@ -660,6 +663,7 @@ impl<'a> InferCtx<'a> {
             direct_iterators: HashSet::default(),
             callable_calls: HashMap::default(),
             callable_ref_args: HashMap::default(),
+            ref_slot_values: HashSet::default(),
             callable_ref_passthrough: HashSet::default(),
             mutating_lends: HashSet::default(),
             optional_ref_decays: HashSet::default(),

@@ -1,12 +1,15 @@
 //! # Initializer Verification Analyzer
 //!
-//! Verifies that struct initializers correctly initialize all stored fields.
+//! Verifies that initializers correctly initialize all stored fields, or
+//! `self` itself when it has none (an enum, a protocol extension's `Self`),
+//! wherever they are declared: in the type or in an extension.
 //! The `InitFlow` query follows which fields are assigned on which paths; this
 //! reports what it found:
 //! - All non-computed fields must be assigned before the initializer returns
 //! - `let` fields cannot be assigned more than once
 //! - Fields cannot be read before they are assigned
-//! - `self` cannot be used (e.g., method calls on self) before full initialization
+//! - `self` cannot be used as a whole (read, or a member called on it) before
+//!   full initialization
 //!
 //! Only runs on entities with `NodeKind::Initializer`.
 //!
@@ -14,7 +17,8 @@
 //!
 //! ### E005 — `uninitialized_fields` (Error, Correctness)
 //!
-//! **Message:** "initializer does not initialize all fields: {field_list}"
+//! **Message:** "initializer does not initialize all fields: {field_list}", or
+//! "initializer does not give 'self' a value" when `self` has no fields
 //!
 //! **Labels:**
 //! - Primary: the closing `}` of the initializer body
@@ -48,31 +52,33 @@
 //!
 //! ### E008 — `self_used_before_initialized` (Error, Correctness)
 //!
-//! **Message:** "cannot use 'self' before all fields are initialized"
+//! **Message:** "cannot use 'self' before all fields are initialized", or
+//! "cannot use 'self' before it has a value"
 //!
 //! **Labels:**
 //! - Primary: the expression using self
 //!   - Span source: `util::expr_span` on the `HirExprId`
 //!   - Message: "self used here"
 //!
-//! **Notes:** "uninitialized fields: {list}"
+//! **Notes:** "uninitialized fields: {list}" (none when `self` has no fields)
 //!
 //! ### E009 — `return_before_fully_initialized` (Error, Correctness)
 //!
-//! **Message:** "cannot return before all fields are initialized"
+//! **Message:** "cannot return before all fields are initialized", or "cannot
+//! return before 'self' has a value"
 //!
 //! **Labels:**
 //! - Primary: the return expression
 //!   - Span source: `util::expr_span` on the return `HirExprId`
 //!   - Message: "return here"
 //!
-//! **Notes:** "uninitialized fields: {list}"
+//! **Notes:** "uninitialized fields: {list}" (none when `self` has no fields)
 
 use kestrel_ast_builder::{InitEffect, NodeKind, Settable, Valued};
 use kestrel_hecs::Entity;
 use kestrel_hir::body::*;
 use kestrel_span::Span;
-use kestrel_type_infer::{AssignKind, EmptyUse, InitPlace};
+use kestrel_type_infer::{AssignKind, EmptySelf, EmptyUse, InitPlace};
 
 use crate::context::BodyContext;
 use crate::diagnostic::*;
@@ -131,14 +137,6 @@ impl BodyCheck for InitializerAnalyzer {
             return vec![];
         }
 
-        // Find the parent struct
-        let Some(parent) = cx.query.parent_of(cx.entity) else {
-            return vec![];
-        };
-        if !matches!(cx.query.get::<NodeKind>(parent), Some(NodeKind::Struct)) {
-            return vec![];
-        }
-
         // An assignment whose target failed to lower (an undefined name, E132)
         // may have been meant for any field, so any "not initialized" verdict
         // would be a guess. The lowering error already covers this body.
@@ -180,24 +178,23 @@ impl BodyCheck for InitializerAnalyzer {
             }
         }
 
-        if !flow.empty_at_end.is_empty() {
-            let quoted: Vec<String> = flow
-                .empty_at_end
-                .iter()
-                .map(|&f| format!("'{}'", util::entity_name(cx.query, f)))
-                .collect();
+        if let Some(empty) = &flow.empty_at_end {
+            let message = match empty {
+                EmptySelf::Fields(fields) => {
+                    let quoted: Vec<String> = fields
+                        .iter()
+                        .map(|&f| format!("'{}'", util::entity_name(cx.query, f)))
+                        .collect();
+                    format!(
+                        "initializer does not initialize all fields: {}",
+                        quoted.join(", ")
+                    )
+                },
+                EmptySelf::Value => "initializer does not give 'self' a value".into(),
+            };
             let span = util::body_close_brace_span(cx.query, cx.entity)
                 .unwrap_or_else(|| util::entity_span(cx.query, cx.entity));
-            diags.push(diag(
-                "E005",
-                format!(
-                    "initializer does not initialize all fields: {}",
-                    quoted.join(", ")
-                ),
-                span,
-                "in this initializer",
-                vec![],
-            ));
+            diags.push(diag("E005", message, span, "in this initializer", vec![]));
         }
 
         diags
@@ -206,12 +203,18 @@ impl BodyCheck for InitializerAnalyzer {
 
 /// E007 to E009: `use_` needs a field that some path left empty.
 fn empty_use_diag(cx: &BodyContext<'_>, use_: &EmptyUse) -> Option<AnalyzeDiagnostic> {
-    let list = |empty: &[Entity]| {
-        let names: Vec<String> = empty
-            .iter()
-            .map(|&f| util::entity_name(cx.query, f))
-            .collect();
-        vec![format!("uninitialized fields: {}", names.join(", "))]
+    // What must happen first, and which fields are missing. `this` is how the
+    // message refers to `self`.
+    let missing = |empty: &EmptySelf, this: &str| match empty {
+        EmptySelf::Fields(fields) => {
+            let names: Vec<String> = fields
+                .iter()
+                .map(|&f| util::entity_name(cx.query, f))
+                .collect();
+            let note = format!("uninitialized fields: {}", names.join(", "));
+            ("all fields are initialized".into(), vec![note])
+        },
+        EmptySelf::Value => (format!("{this} has a value"), vec![]),
     };
     Some(match use_ {
         EmptyUse::Read {
@@ -229,22 +232,28 @@ fn empty_use_diag(cx: &BodyContext<'_>, use_: &EmptyUse) -> Option<AnalyzeDiagno
         ),
         // Locals are E004 (`definite_assignment`).
         EmptyUse::Read { .. } => return None,
-        EmptyUse::SelfCall { empty, at } => diag(
-            "E008",
-            "cannot use 'self' before all fields are initialized".into(),
-            util::expr_span(cx.hir, *at),
-            "self used here",
-            list(empty),
-        ),
+        EmptyUse::SelfUse { empty, at } => {
+            let (done, notes) = missing(empty, "it");
+            diag(
+                "E008",
+                format!("cannot use 'self' before {done}"),
+                util::expr_span(cx.hir, *at),
+                "self used here",
+                notes,
+            )
+        },
         // `return null` / `throw` abandons `self`, so it may be unfinished.
         EmptyUse::Return { at, .. } if is_failure_return(cx, *at) => return None,
-        EmptyUse::Return { empty, at } => diag(
-            "E009",
-            "cannot return before all fields are initialized".into(),
-            util::expr_span(cx.hir, *at),
-            "return here",
-            list(empty),
-        ),
+        EmptyUse::Return { empty, at } => {
+            let (done, notes) = missing(empty, "'self'");
+            diag(
+                "E009",
+                format!("cannot return before {done}"),
+                util::expr_span(cx.hir, *at),
+                "return here",
+                notes,
+            )
+        },
     })
 }
 

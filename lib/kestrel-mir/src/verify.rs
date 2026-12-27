@@ -2555,7 +2555,7 @@ pub fn verify_mono_flow(module: &crate::mono::types::MonoModule) -> Vec<VerifyEr
 /// Errors carry `diag: Some(..)` — they are user diagnostics (E494-E496),
 /// not ICEs.
 pub fn check_escapes(module: &MirModule) -> Vec<VerifyError> {
-    use crate::item::function::{FunctionKind, RetConvention, ret_convention};
+    use crate::item::function::{RetConvention, ret_convention};
     use crate::value::RootProvenance;
 
     // Two checked return shapes share the root rule:
@@ -2674,9 +2674,7 @@ pub fn check_escapes(module: &MirModule) -> Vec<VerifyError> {
         }
         let convs: Vec<ParamConvention> = func.params.iter().map(|p| p.convention).collect();
         let merged = merged_roots(body, &convs);
-        if matches!(func.kind, FunctionKind::Initializer { .. }) {
-            check_init_self_stores(module, func, body, &merged, &mut errors);
-        }
+        check_kept_stores(module, func, body, &merged, &mut errors);
         let mode = match ret_convention(&module.ty_arena, func.ret) {
             RetConvention::RefBorrow { mutating } => EscapeMode::RefBorrow { mutating },
             _ => {
@@ -2923,19 +2921,31 @@ pub fn check_escapes(module: &MirModule) -> Vec<VerifyError> {
     errors
 }
 
-/// An initializer hands back the references it stores in `self`, so each must
-/// outlive the call, as a returned one must: not rooted at a local (E494) or
-/// at a consuming parameter (E496).
-fn check_init_self_stores(
+/// A reference stored in an initializer's `self` or in a `mutating` parameter
+/// stays with the caller, so it must outlive the call, as a returned one must:
+/// not rooted at a local (E494) or, for `self`, at a consuming parameter
+/// (E496). The move-tracking analyzer reports most stores into a `mutating`
+/// parameter first (E509), `consuming` parameters included: only it can tell a
+/// reference to the parameter from one the parameter's value already held.
+fn check_kept_stores(
     module: &MirModule,
     func: &crate::item::function::FunctionDef,
     body: &crate::body::OssaBody,
     roots: &FxHashMap<ValueId, crate::value::RootProvenance>,
     errors: &mut Vec<VerifyError>,
 ) {
+    use crate::item::function::FunctionKind;
     use crate::value::RootProvenance;
 
-    let slots = init_self_slots(module, body);
+    let is_init = matches!(func.kind, FunctionKind::Initializer { .. });
+    let kept = func
+        .params
+        .iter()
+        .enumerate()
+        .take(body.param_count)
+        .filter(|(i, p)| (is_init && *i == 0) || p.convention == ParamConvention::MutBorrow)
+        .map(|(i, _)| ValueId::new(i));
+    let slots = slots_within(module, body, kept);
     for (block_idx, block) in body.blocks.iter().enumerate() {
         for (inst_idx, inst) in block.insts.iter().enumerate() {
             let (InstKind::StoreInit { address, value } | InstKind::StoreAssign { address, value }) =
@@ -2944,9 +2954,14 @@ fn check_init_self_stores(
                 continue;
             };
             let holds_ref = |slot: &TyId| module.escape_carry(*slot).any_ref;
-            if !slots.get(&address).is_some_and(holds_ref) {
+            let Some((slot, keeper)) = slots.get(&address) else {
+                continue;
+            };
+            if !holds_ref(slot) {
                 continue;
             }
+            let in_init_self = is_init && keeper.index() == 0;
+            let keeper = &func.params[keeper.index()].name;
             let def = body.value(value);
             let root = roots.get(&value).copied().unwrap_or(def.root);
             let (code, message, secondary) = match root {
@@ -2963,15 +2978,17 @@ fn check_init_self_stores(
                     (
                         "E494",
                         format!(
-                            "cannot keep a reference to {subject} in `self`: it does not \
-                             outlive the initializer"
+                            "cannot keep a reference to {subject} in `{keeper}`: it does not \
+                             outlive the {}",
+                            if in_init_self { "initializer" } else { "call" }
                         ),
                         body.value(v).span.clone().map(|s| (s, label)),
                     )
                 },
                 RootProvenance::Param(i)
-                    if func.params.get(i as usize).map(|p| p.convention)
-                        == Some(ParamConvention::Consuming) =>
+                    if in_init_self
+                        && func.params.get(i as usize).map(|p| p.convention)
+                            == Some(ParamConvention::Consuming) =>
                 {
                     (
                         "E496",
@@ -2995,24 +3012,25 @@ fn check_init_self_stores(
                 diag: Some(UserDiag {
                     code,
                     secondary,
-                    notes: vec![
-                        "take the referenced value as a parameter of the initializer".into(),
-                    ],
+                    notes: vec!["take the referenced value as a `&` parameter instead".into()],
                 }),
             });
         }
     }
 }
 
-/// Every address inside an initializer's `self`, with the type of the slot it
-/// points at.
-fn init_self_slots(module: &MirModule, body: &crate::body::OssaBody) -> FxHashMap<ValueId, TyId> {
-    let mut slots: FxHashMap<ValueId, TyId> = FxHashMap::default();
-    if body.param_count == 0 {
+/// Every address inside the storage `kept` points at: the type of the slot it
+/// addresses, and which of `kept` it is inside.
+fn slots_within(
+    module: &MirModule,
+    body: &crate::body::OssaBody,
+    kept: impl Iterator<Item = ValueId>,
+) -> FxHashMap<ValueId, (TyId, ValueId)> {
+    let mut slots: FxHashMap<ValueId, (TyId, ValueId)> =
+        kept.map(|p| (p, (body.value(p).ty, p))).collect();
+    if slots.is_empty() {
         return slots;
     }
-    let self_addr = ValueId::new(0);
-    slots.insert(self_addr, body.value(self_addr).ty);
     let pointee = |v: ValueId| match module.ty_arena.get(body.value(v).ty) {
         crate::ty::MirTy::Pointer(ty) => *ty,
         _ => body.value(v).ty,
@@ -3022,8 +3040,10 @@ fn init_self_slots(module: &MirModule, body: &crate::body::OssaBody) -> FxHashMa
         for block in &body.blocks {
             for inst in &block.insts {
                 match &inst.kind {
-                    InstKind::FieldAddr { result, base, .. } if slots.contains_key(base) => {
-                        slots.insert(*result, pointee(*result));
+                    InstKind::FieldAddr { result, base, .. } => {
+                        if let Some(&(_, keeper)) = slots.get(base) {
+                            slots.insert(*result, (pointee(*result), keeper));
+                        }
                     },
                     // A cast changes how the slot is written, not what it is.
                     InstKind::Op1 {

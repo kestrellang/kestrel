@@ -84,8 +84,20 @@ pub fn may_contain<L: RefSourceLayer>(layer: &mut L, holder: &L::Ty, value: &L::
     may_hold(layer, holder, value, &mut HashSet::new())
 }
 
+/// Whether `holder` declares a reference that could point at (or into) a
+/// `value`. A generic or opaque part of `holder` doesn't count: code that only
+/// knows it as a `T` has no way to build one around a reference of its own.
+pub fn declares_ref_to<L: RefSourceLayer>(layer: &mut L, holder: &L::Ty, value: &L::Ty) -> bool {
+    let mut pointees = Vec::new();
+    ref_pointees(layer, holder, &mut pointees, &mut HashSet::new());
+    pointees
+        .iter()
+        .any(|p| may_hold(layer, value, p, &mut HashSet::new()))
+}
+
 /// Collects the pointee of every reference a `ty` value carries. `false` =
-/// unknowable (a closure's captures, an opaque or generic pointee).
+/// some are unknowable (a closure's captures, an opaque or generic part); the
+/// ones that are visible are collected all the same.
 fn ref_pointees<L: RefSourceLayer>(
     layer: &mut L,
     ty: &L::Ty,
@@ -94,9 +106,6 @@ fn ref_pointees<L: RefSourceLayer>(
 ) -> bool {
     match layer.shape(ty) {
         RefShape::Ref(inner) => {
-            if matches!(layer.shape(&inner), RefShape::Opaque) {
-                return false;
-            }
             out.push(inner.clone());
             // `&View` also reaches whatever `View` borrows.
             ref_pointees(layer, &inner, out, expanding)
@@ -113,11 +122,13 @@ fn ref_pointees<L: RefSourceLayer>(
             let members = fields.unwrap_or(args);
             let ok = members
                 .iter()
-                .all(|m| ref_pointees(layer, m, out, expanding));
+                .fold(true, |ok, m| ref_pointees(layer, m, out, expanding) && ok);
             expanding.remove(&entity);
             ok
         },
-        RefShape::Tuple(elems) => elems.iter().all(|e| ref_pointees(layer, e, out, expanding)),
+        RefShape::Tuple(elems) => elems
+            .iter()
+            .fold(true, |ok, e| ref_pointees(layer, e, out, expanding) && ok),
         RefShape::Opaque => false,
         RefShape::Elements(elem) => match layer.pointer_to(&elem) {
             Some(p) => {
