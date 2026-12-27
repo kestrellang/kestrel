@@ -2,8 +2,10 @@ module Main
 
 import std.system.Process
 import std.memory.RawPointer
-import std.ffi.malloc
 import std.streams.StandardOutput
+
+@extern(.C, mangleName: "malloc")
+func malloc(consuming size: Int64) -> RawPointer
 
 // GMP through its C ABI, the same library the C, Rust and Go programs use.
 // An mpz_t is a 16-byte struct; each one lives in its own malloc'd block.

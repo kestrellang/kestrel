@@ -135,6 +135,88 @@ impl HirBody {
         binds
     }
 
+    /// Every expression in `block`, nested blocks and closure bodies
+    /// included, in no particular order.
+    pub fn exprs_in_block(&self, block: &HirBlock) -> Vec<HirExprId> {
+        let mut found = Vec::new();
+        let mut exprs: Vec<HirExprId> = Vec::new();
+        let mut blocks: Vec<&HirBlock> = vec![block];
+        loop {
+            if let Some(block) = blocks.pop() {
+                exprs.extend(block.stmts.iter().filter_map(|&s| match &self.stmts[s] {
+                    HirStmt::Let { value, .. } => *value,
+                    HirStmt::Expr { expr, .. } => Some(*expr),
+                    HirStmt::Deinit { .. } => None,
+                }));
+                exprs.extend(block.tail_expr);
+                continue;
+            }
+            let Some(id) = exprs.pop() else {
+                return found;
+            };
+            found.push(id);
+            let values = |args: &[HirCallArg]| args.iter().map(|a| a.value).collect::<Vec<_>>();
+            match &self.exprs[id] {
+                HirExpr::Tuple { elements, .. } | HirExpr::Array { elements, .. } => {
+                    exprs.extend(elements)
+                },
+                HirExpr::Dict { entries, .. } => {
+                    exprs.extend(entries.iter().flat_map(|e| [e.key, e.value]))
+                },
+                HirExpr::Closure { body, .. }
+                | HirExpr::Loop { body, .. }
+                | HirExpr::Block { body, .. } => blocks.push(body),
+                HirExpr::Borrow { inner, .. }
+                | HirExpr::Field { base: inner, .. }
+                | HirExpr::TupleIndex { base: inner, .. }
+                | HirExpr::TakePayload { expr: inner, .. }
+                | HirExpr::Sugar { inner, .. } => exprs.push(*inner),
+                HirExpr::ImplicitMember { owner, args, .. } => {
+                    exprs.extend(owner);
+                    exprs.extend(values(args.as_deref().unwrap_or_default()));
+                },
+                HirExpr::Call { callee, args, .. } => {
+                    exprs.push(*callee);
+                    exprs.extend(values(args));
+                },
+                HirExpr::MethodCall { receiver, args, .. }
+                | HirExpr::ProtocolCall { receiver, args, .. } => {
+                    exprs.push(*receiver);
+                    exprs.extend(values(args));
+                },
+                HirExpr::If {
+                    condition,
+                    then_body,
+                    else_body,
+                    ..
+                } => {
+                    exprs.push(*condition);
+                    blocks.push(then_body);
+                    blocks.extend(else_body);
+                },
+                HirExpr::Match {
+                    scrutinee, arms, ..
+                } => {
+                    exprs.push(*scrutinee);
+                    exprs.extend(
+                        arms.iter()
+                            .flat_map(|a| a.guard.into_iter().chain([a.body])),
+                    );
+                },
+                HirExpr::Return { value, .. } => exprs.extend(value),
+                HirExpr::Assign { target, value, .. } => exprs.extend([target, value]),
+                HirExpr::Literal { .. }
+                | HirExpr::Local(..)
+                | HirExpr::Def(..)
+                | HirExpr::TypeRef { .. }
+                | HirExpr::OverloadSet { .. }
+                | HirExpr::Break { .. }
+                | HirExpr::Continue { .. }
+                | HirExpr::Error { .. } => {},
+            }
+        }
+    }
+
     /// The local a place expression projects from, through fields, tuple
     /// elements and transparent sugar (`a.b.0` → `a`).
     pub fn place_root(&self, mut expr: HirExprId) -> Option<LocalId> {

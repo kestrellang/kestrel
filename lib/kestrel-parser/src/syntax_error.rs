@@ -31,6 +31,11 @@ pub mod codes {
     pub const MISPLACED_ASSOC_BINDING: &str = "E810";
     /// `_` outside a call's arguments, where it is not a placeholder.
     pub const MISPLACED_PLACEHOLDER: &str = "E811";
+    /// The removed `escaping (…) -> R` closure kind; it is spelled `any` now.
+    pub const REMOVED_ESCAPING_KIND: &str = "E812";
+    /// A bare `consuming (…) -> R`: a one-shot closure cannot be a view, so
+    /// it needs a `some` or `any` holder.
+    pub const CONSUMING_FN_NEEDS_HOLDER: &str = "E813";
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

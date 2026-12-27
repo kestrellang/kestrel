@@ -564,7 +564,7 @@ extend Float32 {
 /// the `random(in:)` analogue of `SeqRange`. `Range` and `ClosedRange`
 /// conform for every standard integer type, so `Int64.random(in: 0..<6)`
 /// and `Int64.random(in: 1..=6)` go through one generic entry point.
-public protocol RandomBounds[B] {
+public protocol RandomBounds[B] where B: Steppable, B: Comparable {
     /// The inclusive `[start, end]` sampling bounds. Aborts the process
     /// when the range is empty (possible only for half-open ranges).
     func inclusiveBounds() -> ClosedRange[B]

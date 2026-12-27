@@ -9,7 +9,7 @@ use kestrel_mir::item::witness::WitnessMethodKey;
 use kestrel_mir::{Immediate, MirTy, ParamConvention, TyId, ValueId};
 use kestrel_reporting::{Diagnostic, Label};
 use kestrel_span::Span;
-use kestrel_type_infer::InferBody;
+use kestrel_type_infer::{InferBody, InitFlow};
 
 use crate::body::{HirRef, LocalBinding, OssaBodyCtx, TypedRef};
 use crate::items::function_sig::receiver_convention;
@@ -17,7 +17,10 @@ use crate::ty::resolve_type_annotation;
 use kestrel_hir::res::LocalId as HirLocalId;
 use kestrel_type_infer::captures::CaptureKind;
 
-fn conventions_from_callable(callable: &Callable, is_extern: bool) -> Vec<ParamConvention> {
+pub(crate) fn conventions_from_callable(
+    callable: &Callable,
+    is_extern: bool,
+) -> Vec<ParamConvention> {
     let mut convs = Vec::new();
     if let Some(recv) = &callable.receiver {
         convs.push(receiver_convention(recv));
@@ -529,6 +532,11 @@ impl OssaBodyCtx<'_, '_> {
 
         let saved_hir = std::mem::replace(&mut self.hir, HirRef::Owned(default_hir));
         let saved_typed = std::mem::replace(&mut self.typed, default_typed.map(TypedRef::Owned));
+        let default_flow = self.ctx.query.query(InitFlow {
+            entity: default_entity,
+            root: self.ctx.root,
+        });
+        let saved_flow = std::mem::replace(&mut self.init_flow, default_flow);
         let saved_local_map = std::mem::take(&mut self.local_map);
         // The default body was inferred against the callee's generic type params;
         // substitute them to this call's concrete args so the callee's TypeParam
@@ -569,6 +577,7 @@ impl OssaBodyCtx<'_, '_> {
 
         self.hir = saved_hir;
         self.typed = saved_typed;
+        self.init_flow = saved_flow;
         self.local_map = saved_local_map;
         self.default_arg_subst = saved_subst;
 

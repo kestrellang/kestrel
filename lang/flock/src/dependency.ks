@@ -33,14 +33,20 @@ public enum DependencySpec: Cloneable {
 public struct Dependency: Cloneable {
     public var name: String
     public var spec: DependencySpec
+    /// The store a registry dependency must come from (`store = "work"`);
+    /// null searches the stores in order.
+    public var store: String?
 
     public init(name name: String, spec spec: DependencySpec) {
         self.name = name;
         self.spec = spec;
+        self.store = null;
     }
 
     public func clone() -> Dependency {
-        Dependency(name: self.name.clone(), spec: self.spec.clone())
+        var d = Dependency(name: self.name.clone(), spec: self.spec.clone());
+        d.store = self.store.clone();
+        d
     }
 }
 
@@ -101,7 +107,9 @@ func parseSingleDep(name name: String, value value: Value) -> Dependency throws 
             match versionVal.asString() {
                 .Some(versionStr) => {
                     let constraint = try VersionReq.parse(versionStr);
-                    return .Ok(Dependency(name: name, spec: DependencySpec.Registry(constraint)))
+                    var dep = Dependency(name: name, spec: DependencySpec.Registry(constraint));
+                    dep.store = value.value(for: "store").andThen { it.asString() };
+                    return .Ok(dep)
                 },
                 .None => throw FlockError.ManifestParse(
                     "dependency '" + name + "' version must be a string"

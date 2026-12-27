@@ -52,23 +52,27 @@ fi
 # is compiled — globbing instead of listing individual files means renamed or
 # added sources are picked up automatically (the old hand-maintained list drifted
 # out of sync, e.g. swoop's body.ks -> content.ks).
-DEP_PACKAGES="semver ignore quill quill-toml quill-json clutch deflate brotli tar http swoop"
+DEP_PACKAGES="semver ignore quill quill-toml quill-json ansi tui clutch crypto deflate brotli tar http swoop"
 
 SOURCES=()
 for pkg in $DEP_PACKAGES; do
-    for f in "$LANG_DIR/$pkg/src"/*.ks; do
-        SOURCES+=("$f")
-    done
+    while IFS= read -r f; do SOURCES+=("$f"); done < <(find "$LANG_DIR/$pkg/src" -name '*.ks' | sort)
 done
 # flock's own sources (compiled last).
 for f in "$SCRIPT_DIR/src"/*.ks; do
     SOURCES+=("$f")
 done
 
+# tui's terminal shim (raw mode, window size) is C.
+OBJ_DIR="$(mktemp -d "${TMPDIR:-/tmp}/flock-bootstrap.XXXXXX")"
+trap 'rm -rf "$OBJ_DIR"' EXIT
+cc -c -O2 "$LANG_DIR/tui/tui_term.c" -o "$OBJ_DIR/tui_term.o"
+
 "$KESTREL" build \
     --std "$LANG_DIR/std" \
     "${SOURCES[@]}" \
     -o "$SCRIPT_DIR/flock" \
+    -l ":$OBJ_DIR/tui_term.o" \
     -l ssl -l crypto \
     $OPENSSL_LIB_FLAG $EXTRA_LINK_FLAGS
 

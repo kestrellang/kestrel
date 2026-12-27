@@ -74,6 +74,26 @@
 //! that declares `set`: the setter takes `Optional[T]` and decides what an
 //! absent place means (`dict(k) = v` inserts, `dict(k) = null` removes).
 //! Compound assignment needs the current value, so it is always rejected.
+//!
+//! ### E215 — `ref_field_set_on_some_paths` (Error, Correctness)
+//!
+//! **Message:** "cannot tell whether this sets reference field '{name}' or
+//! writes through it"
+//!
+//! In an initializer the first assignment to a reference field sets where it
+//! points, and a later one writes through it. This assignment is the first on
+//! some paths and a later one on others (after an `if` that sets the field,
+//! or in a loop), so it has no single meaning. The `InitFlow` query decides.
+//!
+//! **Labels:**
+//! - Primary: the assignment target
+//!   - Span source: `util::expr_span` on the target `HirExprId`
+//!   - Message: "'{name}' is already set on only some paths to here"
+//!
+//! **Notes:**
+//! - "the first assignment to a reference field sets where it points; later
+//!   ones write through it"
+//! - "set the field exactly once on every path"
 
 use crate::context::BodyContext;
 use crate::diagnostic::*;
@@ -81,6 +101,7 @@ use crate::traits::{AnalyzerId, BodyCheck, Describe};
 use crate::util;
 use kestrel_ast_builder::{NodeKind, Settable, Static};
 use kestrel_hir::body::*;
+use kestrel_type_infer::AssignKind;
 
 static DESCRIPTORS: &[DiagnosticDescriptor] = &[
     DiagnosticDescriptor {
@@ -113,6 +134,12 @@ static DESCRIPTORS: &[DiagnosticDescriptor] = &[
         default_severity: Severity::Error,
         category: Category::Correctness,
     },
+    DiagnosticDescriptor {
+        id: "E215",
+        name: "ref_field_set_on_some_paths",
+        default_severity: Severity::Error,
+        category: Category::Correctness,
+    },
 ];
 
 pub struct AssignmentAnalyzer;
@@ -136,11 +163,14 @@ impl BodyCheck for AssignmentAnalyzer {
         let mut diags = Vec::new();
 
         // Walk all expressions looking for Assign nodes
-        for (_id, expr) in cx.hir.exprs.iter() {
+        for (id, expr) in cx.hir.exprs.iter() {
             let HirExpr::Assign { target, .. } = expr else {
                 continue;
             };
             if push_if_failable(cx, *target, AssignShape::Plain, &mut diags) {
+                continue;
+            }
+            if sets_ref_field(cx, id, *target, &mut diags) {
                 continue;
             }
             check_target(cx, *target, is_initializer, &mut diags);
@@ -268,6 +298,49 @@ fn push_if_failable(
              (`if let .Some(&mutating v) = …`), or through the type's own API"
                 .into()
         }],
+    });
+    true
+}
+
+/// Does `assign` set where a reference field of an initializer's `self`
+/// points? Its writability then doesn't matter: nothing is written through
+/// it. Reports E215 when that depends on the path.
+fn sets_ref_field(
+    cx: &BodyContext<'_>,
+    assign: HirExprId,
+    target: HirExprId,
+    diags: &mut Vec<AnalyzeDiagnostic>,
+) -> bool {
+    let Some(field) = util::init_self_field(cx, target) else {
+        return false;
+    };
+    if util::ref_place(cx, target).is_none() {
+        return false;
+    }
+    match util::init_flow(cx).kind(assign) {
+        AssignKind::Fill => return true,
+        AssignKind::Overwrite => return false,
+        AssignKind::Depends => {},
+    }
+    let name = util::entity_name(cx.query, field);
+    let d = &DESCRIPTORS[5];
+    diags.push(AnalyzeDiagnostic {
+        descriptor_id: d.id,
+        severity: d.default_severity,
+        message: format!(
+            "cannot tell whether this sets reference field '{name}' or writes through it"
+        ),
+        labels: vec![DiagLabel {
+            span: util::expr_span(cx.hir, target),
+            message: format!("'{name}' is already set on only some paths to here"),
+            is_primary: true,
+        }],
+        notes: vec![
+            "the first assignment to a reference field sets where it points; later ones \
+             write through it"
+                .into(),
+            "set the field exactly once on every path".into(),
+        ],
     });
     true
 }

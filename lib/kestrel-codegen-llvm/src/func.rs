@@ -202,6 +202,24 @@ pub fn compile_function<'ctx>(
         sret_ptr,
     };
 
+    // A @guaranteed value is its address: a scalar a function value only
+    // lends (`passes/thunk.rs`) arrives by value, so spill it to get one.
+    for i in 0..body.param_count.min(func.params.len()) {
+        let repr = fc.ctx.tc.repr(body.values[i].ty, &module.ty_arena, module);
+        if body.values[i].ownership != Ownership::Guaranteed
+            || !matches!(
+                abi::param_pass_mode(func.params[i].convention, repr),
+                PassMode::ByVal(_)
+            )
+        {
+            continue;
+        }
+        let id = ValueId::new(i);
+        let slot = fc.alloca(repr.size(), repr.align());
+        mem::store(&builder, slot, fc.value_map[&id]).unwrap();
+        fc.map_value(id, slot.into());
+    }
+
     // Lower each block.
     for i in 0..fc.body.blocks.len() {
         builder.position_at_end(fc.block_map[i]);

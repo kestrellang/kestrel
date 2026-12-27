@@ -157,7 +157,7 @@ public struct TcpStream: Readable, Writable, not Copyable {
 /// working one is tried.
 func connectToAny(host: String, port: UInt16, timeoutMilliseconds: Int64) -> Result[TcpStream, IoError] {
     let deadline = unsafe native_monotonic_ms() + timeoutMilliseconds;
-    let addresses = try lookup(host, port);
+    let addresses = try SocketAddress.lookup(host, port);
     if addresses.isEmpty {
         return .Err(IoError(kind: .HostNotFound))
     }

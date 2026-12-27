@@ -445,23 +445,47 @@ fn unify_concrete(
             Ok(())
         },
 
-        // Opaque types: same origin + same index → pairwise unify bound args
+        // Opaque types: same origin + same index → pairwise unify the
+        // origin's args and the bound args. The hidden type is a function of
+        // the origin's args (`wrap[T](x: T) -> some P`), so `wrap(Sq())` and
+        // `wrap(Ci())` are different types with the same bounds.
         (
             TyKind::Opaque {
                 origin: oa,
                 bounds: ba,
+                bindings: pa,
+                origin_args: aa,
                 index: ia,
                 ..
             },
             TyKind::Opaque {
                 origin: ob,
                 bounds: bb,
+                bindings: pb,
+                origin_args: ab,
                 index: ib,
                 ..
             },
         ) => {
-            if oa != ob || ia != ib || ba.len() != bb.len() {
+            if oa != ob
+                || ia != ib
+                || ba.len() != bb.len()
+                || pa.len() != pb.len()
+                || aa.len() != ab.len()
+            {
                 return Err(UnifyError::Mismatch);
+            }
+            for (a, b) in aa
+                .iter()
+                .copied()
+                .zip(ab.iter().copied())
+                .collect::<Vec<_>>()
+            {
+                unify(ctx, a, b)?;
+            }
+            let pins: Vec<(TyVar, TyVar)> = pa.iter().zip(pb).map(|(a, b)| (a.1, b.1)).collect();
+            for (a, b) in pins {
+                unify(ctx, a, b)?;
             }
             // Pairwise unify the protocol type args within each bound
             for (bound_a, bound_b) in ba.iter().zip(bb.iter()) {
@@ -515,6 +539,42 @@ fn unify_concrete(
             Ok(())
         },
 
+        // Closure literal types: one literal is one type.
+        (
+            TyKind::Closure {
+                owner: oa,
+                expr: ea,
+                sig: sa,
+                ..
+            },
+            TyKind::Closure {
+                owner: ob,
+                expr: eb,
+                sig: sb,
+                ..
+            },
+        ) => {
+            if oa != ob || ea != eb {
+                return Err(UnifyError::Mismatch);
+            }
+            let (Some((pa, ra)), Some((pb, rb))) = (sa.fn_parts(), sb.fn_parts()) else {
+                return Err(UnifyError::Mismatch);
+            };
+            if pa.len() != pb.len() {
+                return Err(UnifyError::Mismatch);
+            }
+            let pairs: Vec<(TyVar, TyVar)> = pa
+                .iter()
+                .copied()
+                .zip(pb.iter().copied())
+                .chain(std::iter::once((ra, rb)))
+                .collect();
+            for (a, b) in pairs {
+                unify(ctx, a, b)?;
+            }
+            Ok(())
+        },
+
         // Opaque vs any concrete type is a mismatch (opaque hides identity)
         (TyKind::Opaque { .. }, _) | (_, TyKind::Opaque { .. }) => Err(UnifyError::Mismatch),
 
@@ -552,9 +612,17 @@ fn occurs_check(ctx: &InferCtx<'_>, tv: TyVar, target: TyVar) -> Result<(), Unif
             occurs_check(ctx, tv, *ret)
         },
         TySlot::Resolved(TyKind::Ref { pointee, .. }) => occurs_check(ctx, tv, *pointee),
+        TySlot::Resolved(closure @ TyKind::Closure { .. }) => {
+            let (params, ret) = closure.fn_parts().expect("closure sig is a function");
+            for &p in params {
+                occurs_check(ctx, tv, p)?;
+            }
+            occurs_check(ctx, tv, ret)
+        },
         TySlot::Resolved(TyKind::AssocProjection { base, .. }) => occurs_check(ctx, tv, *base),
         TySlot::Resolved(TyKind::Opaque {
             bounds,
+            bindings,
             origin_args,
             ..
         }) => {
@@ -562,6 +630,9 @@ fn occurs_check(ctx: &InferCtx<'_>, tv: TyVar, target: TyVar) -> Result<(), Unif
                 for &arg in args {
                     occurs_check(ctx, tv, arg)?;
                 }
+            }
+            for &(_, t) in bindings {
+                occurs_check(ctx, tv, t)?;
             }
             for &arg in origin_args {
                 occurs_check(ctx, tv, arg)?;

@@ -615,29 +615,6 @@ pub(super) fn solve_member(
         return SolveResult::Solved;
     }
 
-    // `escaping` closures are Cloneable (docs/design/closures.md §"escaping"),
-    // and `clone()` is the environment's SHARE operation — a retain, not an
-    // independent duplicate. A function type has no nominal entity to resolve
-    // a protocol requirement against, so answer the requirement's shape
-    // (`clone() -> Self`) directly here; MIR lowers it to the same `CopyValue`
-    // an implicit copy emits (`body/call/mod.rs`).
-    // The resolution is the tagged `Cloneable.clone` requirement — MIR keys
-    // the share off it, never off the written name.
-    if let TyKind::Function { kind, .. } = &recv_kind
-        && *kind == kestrel_ast::FnTypeKind::Escaping
-        && is_call
-        && args.is_empty()
-        && let Some(clone) = ctx.resolver.builtin(Builtin::CloneMethod)
-        && ctx
-            .query_ctx
-            .get::<kestrel_ast_builder::Name>(clone)
-            .is_some_and(|n| n.0 == name)
-    {
-        ctx.resolutions.insert(expr, clone);
-        ctx.equal(result, receiver, span);
-        return SolveResult::Solved;
-    }
-
     // Resolve the member via the type resolver.
     // Try instance members first, fall back to static members for type-level calls
     // (e.g., Box.wrap() where wrap is a static method in an extension).
@@ -1041,6 +1018,9 @@ pub(super) fn solve_member(
                     ctx.slot(resolved),
                     TySlot::Resolved(TyKind::Function { .. })
                 )
+                && crate::existential::erased_closure_destination(ctx, resolved).is_none()
+                && let TySlot::Resolved(kind) = ctx.slot(resolved)
+                && super::call::surely_not_callable(ctx, &kind.clone())
             {
                 return SolveResult::Error(InferError::NoMember {
                     receiver,
@@ -1062,12 +1042,32 @@ pub(super) fn solve_member(
     // Instantiate the member's type parameters.
     // Use explicit type args from the call site when they match the method's
     // type param count (e.g., `x.flatMap[Int](...)`). Otherwise create fresh vars.
+    // A `some` parameter's desugared type param is never written, so the
+    // explicit args may cover just the declared ones, in order.
+    let declared = resolution
+        .type_params
+        .iter()
+        .filter(|&&p| !ctx.query_ctx.has::<kestrel_ast_builder::OpaqueTypeParam>(p))
+        .count();
     let fresh_params: Vec<TyVar> = if !explicit_type_args.is_empty()
         && explicit_type_args.len() == resolution.type_params.len()
     {
         explicit_type_args
             .iter()
             .map(|t| crate::generate::lower_hir_ty(ctx, t))
+            .collect()
+    } else if !explicit_type_args.is_empty() && explicit_type_args.len() == declared {
+        let mut written = explicit_type_args.iter();
+        let params = resolution.type_params.clone();
+        params
+            .iter()
+            .map(|&p| {
+                if ctx.query_ctx.has::<kestrel_ast_builder::OpaqueTypeParam>(p) {
+                    return ctx.fresh();
+                }
+                let t = written.next().expect("one written arg per declared param");
+                crate::generate::lower_hir_ty(ctx, t)
+            })
             .collect()
     } else {
         resolution.type_params.iter().map(|_| ctx.fresh()).collect()
@@ -1568,6 +1568,7 @@ pub(super) fn solve_member(
         // A BARE callable, like a named free function: capture-free, so it
         // adopts whatever kind it's checked against (`escaping` included).
         let fn_tv = ctx.function(params, ret);
+        crate::generate::mark_declared_mutating_params(ctx, fn_tv, resolution.entity);
         ctx.equal(result, fn_tv, span);
         return SolveResult::Solved;
     }

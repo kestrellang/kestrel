@@ -155,8 +155,8 @@ fn assoc_bindings(bound: &ast::Ty, file_id: usize) -> Vec<AssocTypeBinding> {
 }
 
 /// `kind? (mutating? T, …) -> R`. A `mutating` inside the list (or a
-/// `&mutating T` param) marks it `MutBorrow`; every other parameter,
-/// `&T` included, is `Consuming` (passed by borrow at indirect calls).
+/// `&mutating T` param) marks it `MutBorrow`, a `&T` param `Borrow`; every
+/// other parameter is `Consuming` (passed by borrow at indirect calls).
 /// The node's span covers the kind keyword (LSP signature help slices
 /// source by it).
 fn lower_fn_type(f: &ast::TyFunction, span: Span, file_id: usize) -> AstType {
@@ -174,16 +174,17 @@ fn lower_fn_type(f: &ast::TyFunction, span: Span, file_id: usize) -> AstType {
             };
             if let Some(ty) = lower_type(&ty, file_id) {
                 // `(&T) -> R` / `(&mutating T) -> R` spell the convention
-                // with the type, as a declared `x: &T` param does. A plain
-                // `&T` is the default convention: indirect calls already
-                // pass every non-`mutating` arg by borrow.
+                // with the type, as a declared `x: &T` param does. A `&T`
+                // param is borrowed: as a `some` bound its `Args` slot is
+                // `&T`, so the call lends the argument and the caller
+                // keeps it.
                 let (ty, convention) = match ty.param_ref() {
                     Some((inner, mutating)) if !pending_mut => (
                         inner.clone(),
                         if mutating {
                             ParamConvention::MutBorrow
                         } else {
-                            ParamConvention::Consuming
+                            ParamConvention::Borrow
                         },
                     ),
                     _ if pending_mut => (ty, ParamConvention::MutBorrow),
@@ -196,8 +197,10 @@ fn lower_fn_type(f: &ast::TyFunction, span: Span, file_id: usize) -> AstType {
         }
     }
     let return_type = lower_opt_type(f.ty(), file_id).unwrap_or(AstType::Unit(span.clone()));
+    let (kind, erased) = fn_type_kind(f);
     AstType::Function {
-        kind: fn_type_kind(f),
+        kind,
+        erased,
         params,
         param_conventions,
         return_type: Box::new(return_type),
@@ -205,21 +208,22 @@ fn lower_fn_type(f: &ast::TyFunction, span: Span, file_id: usize) -> AstType {
     }
 }
 
-/// The kind keyword before the parameter list. `escaping` is contextual,
-/// so it arrives as an `Identifier` and is matched by text.
-fn fn_type_kind(f: &ast::TyFunction) -> FnTypeKind {
+/// The kind keywords before the parameter list: the calling tier, and
+/// whether the contextual `any` holder erases the closure. `any` (and the
+/// removed `escaping`, already reported by the parser as E812) arrives as an
+/// `Identifier`.
+fn fn_type_kind(f: &ast::TyFunction) -> (FnTypeKind, bool) {
     // The parser only builds a convention attribute for `@extern(.C)`.
     if f.convention().is_some() {
-        return FnTypeKind::C;
+        return (FnTypeKind::C, false);
     }
-    let Some(tok) = f.kind_token() else {
-        return FnTypeKind::Normal;
-    };
-    match tok.kind() {
-        SyntaxKind::Mutating => FnTypeKind::Mutating,
-        SyntaxKind::Consuming => FnTypeKind::Consuming,
-        SyntaxKind::Identifier if tok.text() == "escaping" => FnTypeKind::Escaping,
-        _ => FnTypeKind::Normal,
+    let tokens = f.kind_tokens();
+    let calling = tokens.iter().find(|t| t.kind() != SyntaxKind::Identifier);
+    let erased = tokens.iter().any(|t| t.kind() == SyntaxKind::Identifier);
+    match calling.map(|t| t.kind()) {
+        Some(SyntaxKind::Consuming) => (FnTypeKind::Consuming, erased),
+        Some(SyntaxKind::Mutating) => (FnTypeKind::Mutating, erased),
+        _ => (FnTypeKind::Normal, erased),
     }
 }
 

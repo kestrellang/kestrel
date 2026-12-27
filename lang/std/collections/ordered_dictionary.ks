@@ -560,7 +560,10 @@ extend OrderedDictionary[K, V, H]: std.core._ExpressibleByDictionaryLiteral, std
     /// The compiler guarantees `_dictionaryLiteralPointer` points to
     /// exactly `_dictionaryLiteralCount` initialized `(K, V)` pairs.
     public init(consuming _dictionaryLiteralPointer: lang.ptr[(K, V)], consuming _dictionaryLiteralCount: lang.i64) {
-        self.init(dictionaryLiteral: LiteralSlice(pointer: _dictionaryLiteralPointer, count: _dictionaryLiteralCount))
+        // Release the literal's originals: the slice clones what it reads.
+        let elements = LiteralSlice(pointer: _dictionaryLiteralPointer, count: _dictionaryLiteralCount);
+        self.init(dictionaryLiteral: elements);
+        unsafe elements.dropElements()
     }
 
     /// @name Dictionary Literal

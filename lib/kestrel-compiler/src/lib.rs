@@ -30,7 +30,7 @@ pub use components::{FilePath, SourceText};
 pub use diagnostic::ThrowDiagnostic;
 pub use kestrel_ast_builder;
 pub use kestrel_reporting::{Diagnostic, Label, Severity};
-pub use queries::{InferWithDiagnostics, LexFile, ParseFile};
+pub use queries::{CheckDeclTypesWithDiagnostics, InferWithDiagnostics, LexFile, ParseFile};
 
 use std::collections::HashMap;
 use std::path::Path;

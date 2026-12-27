@@ -16,7 +16,7 @@ the type checker, and the code is assigned in one place,
 
 - [E001–E012 — Control flow & definite initialization](#e001e012--control-flow--definite-initialization)
 - [E100–E141 — Type checking, names, parameters & literals](#e100e141--type-checking-names-parameters--literals)
-- [E200–E213 — Mutability, access modes & assignment](#e200e213--mutability-access-modes--assignment)
+- [E200–E215 — Mutability, access modes & assignment](#e200e215--mutability-access-modes--assignment)
 - [E300–E321 — Patterns & exhaustiveness](#e300e321--patterns--exhaustiveness)
 - [E400–E409, E411–E479 — Declarations, generics & protocol conformance](#e400e409-e411e479--declarations-generics--protocol-conformance)
 - [E480–E499 — References & escape checking](#e480e499--references--escape-checking)
@@ -28,7 +28,7 @@ the type checker, and the code is assigned in one place,
 - [E641–E646 — `unsafe`](#e641e646--unsafe)
 - [E647 — C callbacks](#e647--c-callbacks)
 - [E700–E710 — String & character literals, escapes, format specs](#e700e710--string--character-literals-escapes-format-specs)
-- [E800–E811 — Syntax](#e800e811--syntax)
+- [E800–E813 — Syntax](#e800e813--syntax)
 - [E900–E999 — Attributes & derives](#e900e999--attributes--derives)
 
 ---
@@ -61,7 +61,7 @@ the type checker, and the code is assigned in one place,
 | E104 | implicit member '.{name}' not found | `.Case` / `.member` has no match on the expected type. |
 | E105 | could not infer type / cannot infer type parameter | Nothing determines the type; add an annotation. |
 | E106 | the type of this value must be known here | A member is accessed on a value whose type nothing to its left determined (bidi ruling D3; Rust E0282). Annotate where the value is defined. |
-| E107 | does not conform to protocol | A type does not satisfy a required conformance or where clause. |
+| E107 | does not conform to protocol | A type does not satisfy a required conformance or where clause. Types written in declarations (fields, params, aliases, cases) are checked too. |
 | E108 | implicit 'it' parameter requires single-parameter context | `it` was used where the closure's expected type does not take exactly one parameter. |
 | E109 | type mismatch | The value's type is not the one the context requires (also: a mutating closure where a non-mutating one is expected). |
 | E113 | wrong number of arguments / wrong label / no matching overload / ambiguous trailing closure | The call's shape (arity, argument labels, type-argument count) fits no declaration, or a trailing closure could fill more than one closure-typed parameter. |
@@ -73,7 +73,7 @@ the type checker, and the code is assigned in one place,
 | E110 | duplicate binding '{name}' in parameter pattern | The same name is bound twice in one parameter's destructuring pattern. |
 | E111 | tuple pattern has {n} elements but type has {m} | A tuple-destructuring parameter doesn't match the tuple type's arity. |
 | E112 | tuple pattern used with non-tuple type | A parameter uses tuple destructuring but its type is not a tuple. |
-| E120 | character literal '{c}' is not ASCII, so it is not one \`{type}\` byte | A character literal typed as an integer (`let b: UInt8 = 'é'`) must be ASCII; a wider character is several UTF-8 bytes. Patterns are checked too. |
+| E120 | character literal '{c}' is not ASCII, so it is not one \`{type}\` byte | A character literal typed as an 8-bit integer (`let b: UInt8 = 'é'`) must be ASCII; a wider character is several UTF-8 bytes. Patterns are checked too. |
 | E121 | integer literal out of range for \`{type}\` | The literal cannot be represented by the resolved integer type; it would silently wrap. Pattern literals and range bounds are checked against the matched type. |
 | E122 | unsupported unary operator '{op}' | The operator's protocol lang item (`@builtin(.…OperatorProtocol)`) is missing — usually the standard library is not imported. |
 | E124 | unsupported postfix operator '{op}' | Same, for a postfix operator. |
@@ -93,7 +93,7 @@ the type checker, and the code is assigned in one place,
 | E138 | 'Self' is not valid in this scope | `Self` in a type position outside any type scope. |
 | E139 | '{name}' is not a type | A type annotation names a value or module. |
 | E140 | negative bound on an opaque type must be 'Copyable' or 'Static' | `some P and not Q` only supports `not Copyable` and `not Static`. |
-| E141 | {name} is not defined | A type operator's lang item (`Optional`, `Result`, …) or the default existential box (`DefaultBox`, for plain `any P`) is missing; is the standard library imported? |
+| E141 | {name} is not defined | A type operator's lang item (`Optional`, `Result`, …) or the default existential box (`AnyBox`, for plain `any P`) is missing; is the standard library imported? |
 | E142 *(warning)* | implicit parameter 'it' shadows the 'it' of an enclosing closure | A closure written without a parameter list uses `it` inside another such closure; the inner `it` is the inner closure's own parameter. Name one of the parameters to make the intent explicit. |
 | E143 *(warning)* | implicit parameter 'it' shadows the outer binding 'it' | A closure's implicit `it` hides an outer `let it` or parameter named `it`; the closure uses its own parameter, never the outer binding. |
 | E144 | protocol '{name}' cannot be used as a type; write 'any {name}' for a boxed existential or 'some {name}' for an opaque type | A protocol names a type only through `any` (a boxed existential) or `some` (an opaque type). Bounds (`T: P`, `some P`, `any P`) and `extend P` are unaffected. |
@@ -128,14 +128,14 @@ let tiny: Int8 = 200  // error[E121]: integer literal out of range for `Int8`
                       // Int8 holds -128...127
 ```
 
-## E200–E213 — Mutability, access modes & assignment
+## E200–E215 — Mutability, access modes & assignment
 
 | Code | Message | Explanation |
 |---|---|---|
 | E200 | cannot assign to immutable variable '{name}' | Assignment to a `let` binding; declare it `var` to mutate. |
 | E201 | cannot assign to immutable field '{name}' | Assignment to a `let` field, or to a field without a setter. |
 | E202 | cannot assign to this expression | The left-hand side of the assignment is not an assignable place (e.g. a call result or literal). |
-| E203 | cannot pass immutable binding '{name}' to 'mutating' parameter · cannot call `mutating` closure '{name}': it is bound with 'let' | A `let` binding can't be handed to a parameter that mutates it. Calling a `mutating`-kind closure is an exclusive use of whatever holds it, so it must live in a `var` (or a `mutating` parameter). |
+| E203 | cannot pass immutable binding '{name}' to 'mutating' parameter · cannot call `mutating` closure '{name}': it is bound with 'let' | A `let` binding can't be handed to a parameter that mutates it. Calling a `mutating`-kind closure is an exclusive use of whatever holds it, so it must live in a `var` (or a `mutating` parameter). An argument for a `&mutating T` field or enum payload follows the same rule. |
 | E204 | cannot pass immutable field '{name}' to 'mutating' parameter | An immutable field can't be passed where mutation is required. |
 | E205 | cannot pass temporary value to 'mutating' parameter | A temporary (rvalue) has no place to write the mutation back to. |
 | E206 | *(declared; not currently emitted)* | Reserved: passing a `let` binding to a `consuming` parameter. |
@@ -146,6 +146,7 @@ let tiny: Int8 = 200  // error[E121]: integer literal out of range for `Int8`
 | E211 | *(retired)* | Was "\`&\` pattern bindings are not supported in this position". `&` binders are now allowed in every pattern position; a `let` destructure of a temporary is rejected as E499 instead. |
 | E214 | cannot assign to failable/throwing place '{name}' | A failable (`var first?: T`, `subscript(...)? -> T`) or throwing (`-> T throws E`) property or subscript can't be assigned: the place may not exist. Write through its `mutating ref` with a `&mutating` payload binder. A failable member that declares `set` accepts plain `=` (its `newValue` is `Optional[T]`, so `dict(k) = null` removes); compound assignment (`dict(k) += 1`) is still E214, since it needs the current value. |
 | E213 | left-hand side of compound assignment is not assignable | `a op= b` needs a place (variable, field, subscript) on the left. |
+| E215 | cannot tell whether this sets reference field '{name}' or writes through it | In an `init`, the first assignment to a reference field sets what it refers to and every later one writes through it. Here the field is set on only some of the paths that arrive (one `if` branch, or an earlier pass of a loop). Set it on every path or on none before this line. |
 | E212 | *(retired)* | Was "closure cannot capture non-Static binding '{name}'". Retired with closure kinds (docs/design/closures.md): a view-kind closure's environment is frame-bound, so it may capture ref bindings and non-`Static` values freely. The owning tier keeps the rejection under E624. |
 
 ## E300–E321 — Patterns & exhaustiveness
@@ -191,7 +192,7 @@ func unwrap(opt: Int64?) -> Int64 {
 |---|---|---|
 | E400 | duplicate @builtin(.{feature}): already declared by '{name}' | Two declarations carry the same `@builtin` annotation. A lang item is identified by its annotation alone, so only the first (in declaration order) is used. |
 | E401 | @builtin(.{feature}) is reserved for the standard library | With a stdlib loaded, only declarations in `std` may claim a lang item; the annotation is ignored. `--no-std` programs declare their own. |
-| E402 | '{B}' cannot box an existential: {reason} | `any[B] P` names a box that cannot hold a raw existential. `B` needs exactly one type parameter without a default (any others must have one), declared `not Sized`, a conformance to `ExistentialBox`, and no stored field holding `T` by value. Reasons: `it must have exactly one type parameter without a default`, `its type parameter is not declared 'not Sized'`, `it does not conform to 'ExistentialBox'`, `field '{f}' stores '{T}' by value`. |
+| E402 | '{B}' cannot box an existential: {reason} | `any[B] P` names a box that cannot hold a raw existential. `B` needs exactly one type parameter without a default (any others must have one), declared `not Sized`, a conformance to `Box`, and no stored field holding `T` by value. Reasons: `it must have exactly one type parameter without a default`, `its type parameter is not declared 'not Sized'`, `it does not conform to 'Box'`, `field '{f}' stores '{T}' by value`. |
 | E403 | '{T}' may be unsized here ('where {T}: not Sized'), so it can only be used behind a pointer or as the last stored field | A `not Sized` type parameter used by value in a signature or a non-tail field. Move by-value members into an extension `where T: Sized`. |
 | E404 | the box in 'any[...]' is written without type arguments: '{suggestion}' / must name a box type | `any[B] P` takes the box unapplied (`any[RcBox] P`, not `any[RcBox[T]] P`), and it must be a type name. Emitted by HIR lowering. |
 | E405 | property '{name}' must lend a reference (\`ref\` / \`mutating ref\`) to satisfy protocol '{proto}' | The protocol requires `{ ref }` or `{ ref mutating ref }`, and the witness is a computed property without that accessor (a `get` returns a copy, not the place). Declare the ref accessor, or make the property stored. |
@@ -235,7 +236,7 @@ func unwrap(opt: Int64?) -> Int64 {
 | E443 | '{type_name}' does not conform to '{protocol_name}' | A qualified associated-type binding (`T.[P].X`) names a protocol `T` doesn't conform to. |
 | E444 | protocol '{protocol}' has no associated type '{type_name}' | A qualified binding names a member the protocol doesn't declare. |
 | E445 | associated type '{name}' is ambiguous between protocols: {list} | Multiple conformed protocols declare the same associated type; qualify it. |
-| E446 | type '{bound_type}' does not satisfy constraint '{protocol}' on associated type '{name}' | The concrete binding of an associated type violates the protocol's bound on it. |
+| E446 | *(retired)* | Was never emitted; an associated type that breaks its bound is E457. |
 | E447 | circular type alias: '{A}' -> ... -> '{A}' | Type aliases form a resolution cycle. |
 | E448 *(warning)* | *(reserved; not currently emitted)* | Type alias contains an inferred type. |
 | E449 | struct '{name}' cannot contain itself | A struct storing itself by value would have infinite size. |
@@ -246,7 +247,7 @@ func unwrap(opt: Int64?) -> Int64 {
 | E454 | type '{type}' does not implement method '{method}' from protocol '{proto}' | A declared conformance is missing a required method. |
 | E455 | type '{type}' does not provide associated type '{name}' from protocol '{proto}' | A conformance is missing a required associated-type binding. |
 | E456 | property '{name}' has wrong type for protocol '{proto}' | A witness property's type doesn't match the protocol requirement. |
-| E457 | type '{bound}' does not satisfy bound '{proto}' on associated type '{name}' | The associated type chosen for a conformance breaks the protocol's `where` bound. |
+| E457 | type '{bound}' does not satisfy bound '{proto}' on associated type '{name}' | The associated type chosen for a conformance breaks a bound the protocol puts on it, inline (`type Element: Equatable`) or in a `where` clause. |
 | E458 | method '{name}' has wrong return type for protocol '{proto}' | A witness method's return type doesn't match the requirement. |
 | E459 | circular protocol inheritance: '{A}' -> ... -> '{A}' | Protocols inherit from each other in a cycle. |
 | E460 | property '{name}' requires a setter to satisfy protocol '{proto}' | The protocol requires `get set` but the witness property is read-only. |
@@ -258,6 +259,7 @@ func unwrap(opt: Int64?) -> Int64 {
 | E466 | 'some' (opaque type) is not allowed in a field type | Opaque `some P` types can only appear in return position. |
 | E467 | method '{name}' shadows the stored field '{name}' of '{type}' | A zero-arg extension method with a stored field's name would recurse instead of reading the field. |
 | E469 | parameter '{param}' of method '{name}' has the wrong convention for protocol '{proto}' | A witness parameter's convention (`consuming`/`mutating`/plain) must match the requirement's exactly, like the receiver (E477). |
+| E470 | @builtin(.{feature}) binds '{box}', which does not conform to '{protocol}' | A box binding in `std.memory.box_bindings` names a box that can't do what its feature needs: `ClosureBox`/`ClassBox` need `SharedBox`, `AnyBox` needs `Box`, `IndirectBox` and `Owned` need `Box` and `ConsumingIndirection`. Also "must name a box type" when the alias does not resolve to one. |
 | E473 | struct \`{name}\` already has a deinit | A type may declare at most one `deinit`. |
 | E474 | duplicate definition of {kind} '{name}' | Two declarations of the same kind share a name in the same scope. |
 | E475 | '{name}' is already defined as a {original_kind} | A name is reused by a declaration of a different kind (e.g. struct vs func). |
@@ -336,7 +338,7 @@ protocol/extension-target arguments, where-clause types).
 | E495 | returning \`&mutating\` requires a mutable root | A `&mutating` return needs a `mutating` receiver/parameter or `Pointer.mutatingValue` as its root; statics and `.value` don't qualify. |
 | E496 | cannot return a reference rooted at consuming parameter '{name}': it is destroyed when the call returns | Consuming parameters die with the call, so references into them can't escape. |
 | E497 | a reference cannot stay live across a control-flow merge in this version | A reference may not cross an `if`/`match`/loop boundary (current-version limitation). This includes an arm whose result is a reference to an unsized type (`&StringSlice`), which cannot decay, and rebinding a shared-ref `var` inside a branch or loop ("ref binding '{name}' cannot be rebound inside a branch or loop in this version"). |
-| E498 | cannot consume {value} while a reference into it is live | Destroying or moving a value would leave an outstanding reference dangling. |
+| E498 | cannot consume {value} while a reference into it is live | Destroying or moving a value would leave an outstanding reference dangling. Covers a bare named reference (`let r = &x`, live until its last mention; MIR verifier) and a reference carried inside a struct, enum or tuple value, including one returned by a call that borrowed `x` (`let w = walk(bag)`), which keeps `x` frozen until the carrier leaves scope or is moved away (move-tracking analyzer). |
 | E499 | cannot borrow a temporary value · \`&\` pattern binding would borrow a temporary | `&` needs a named place; temporaries and get/set members have no stable storage to borrow. A `let` destructure with `&` binders must destructure a named place. |
 
 ### Example — E494 (escaping reference)
@@ -364,7 +366,7 @@ These apply to non-`Copyable` types, which move instead of copy.
 | E500 | use of moved value '{name}' | The value was consumed (moved) earlier and then used again. |
 | E501 | value '{name}' may have been moved | The value is moved on some control-flow paths but not others, then used. |
 | E502 | {kind} '{type_name}' has Cloneable field '{field_name}' but does not conform to Cloneable | Containers of `Cloneable` fields must themselves conform to `Cloneable`. |
-| E503 | cannot move '{name}' out of a borrowed value | A non-copyable value can't be moved out of a place you only borrow (e.g. a plain `x: T` parameter, or through get/set accessors). |
+| E503 | cannot move '{name}' out of a borrowed value · a function that consumes a non-copyable `{ty}` cannot be used as a function value | A non-copyable value can't be moved out of a place you only borrow (e.g. a plain `x: T` parameter, or through get/set accessors). A call through a function value only lends its arguments, so a function that consumes a move-only one can't be such a value. |
 | E504 *(warning)* | returned reference points into local '{name}', whose storage dies when the function returns | A `Pointer`-derived reference into dead stack storage escapes (unverified pointer territory). |
 | E505 | static variable '{name}' has non-Static type '{ty}' | A global lives for the whole program, so its type must be `Static` (reference-free). |
 | E506 | cannot move captured value '{name}' out of a closure | A `normal` / `mutating` / `escaping` closure may be called more than once but holds a single non-copyable value, so its body can't move that capture out. **Lifted inside a `consuming` body** — a one-shot closure runs at most once, so moving captures out is exactly what it is for. (A `consuming` body moving a capture the frame only *borrows* is still rejected.) |
@@ -374,6 +376,7 @@ These apply to non-`Copyable` types, which move instead of copy.
 | E510 | cannot consume '{name}' while the same call borrows it | One call passes a non-Copyable value both to a borrowing (or `mutating`) parameter or receiver and to a `consuming` parameter, as in `f(x, x)`. |
 | E511 | cannot move a field out of '{type}', which has a deinit | Moving a non-Copyable field out of a value would take it apart without running its type's `deinit`. Borrow or copy the field instead. |
 | E512 | passing a '{view}' to a borrowed '{owned}' parameter copies it | Warning. A borrowed parameter that names an owned type (`x: String`) converts a view argument (`&StringSlice`) through `DecaysFrom`, copying it. The callee only reads, so a `&StringSlice` parameter would borrow the view in place. |
+| E513 | cannot store a reference to '{place}' inside '{name}' itself | A reference (or a `normal`/`mutating` closure viewing a place) into a value is stored in a field of that same value (`self.r = .Some(&self.n)`). It points at the value's current storage, so moving or copying the value leaves it dangling. Store an index, or a `Pointer` into heap storage the value owns. |
 
 ### Example — E500 / E501 (use after move)
 
@@ -617,7 +620,7 @@ See [language/functions.md](language/functions.md#callbacks).
 | E709 | empty character literal | `''` — a character literal needs one codepoint. |
 | E710 | character literal may only contain one codepoint | `'ab'` — use a string for more than one codepoint. |
 
-## E800–E811 — Syntax
+## E800–E813 — Syntax
 
 Emitted by the parser (`kestrel-parser`, `syntax_error.rs`). Every syntax
 error carries one of these codes; the message names what was expected and
@@ -638,6 +641,8 @@ is reported on the token *before* the gap, where it belongs.
 | E809 | expected a name, found {token} | A declaration's name is missing; a keyword in name position (`func case()`) is reported here. |
 | E810 | associated-type binding '{name} = ...' is only allowed in an 'any' bound | `Item = Int64` inside `[...]` pins an associated type of an existential (`any Iterator[Item = Int64]`); anywhere else it has no meaning. |
 | E811 | \`_\` here isn't a placeholder | `_` is a placeholder only inside a call's arguments (`f(_, 1)`, `map(_.name)`). A closure literal is a boundary: inside `{ … }` use `it`. |
+| E812 | the 'escaping' closure kind was removed | `escaping (T) -> U` is now spelled `any (T) -> U`: a boxed, shared closure that may outlive the frame. |
+| E813 | a consuming closure cannot be a view | A one-shot closure moves its captures out, so it cannot borrow them from the frame. Write `any consuming (T) -> U` to box it. |
 
 ## E900–E999 — Attributes & derives
 

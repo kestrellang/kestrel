@@ -272,7 +272,7 @@ extend Slice[T] where T: Copyable {
     /// [1, 2, 3, 4, 5].firstIndex(where: { it > 3 });   // Some(3)
     /// [1, 2, 3].firstIndex(where: { it > 10 });         // None
     /// ```
-    public func firstIndex(where predicate: (T) -> Bool) -> Int64? {
+    public func firstIndex(where predicate: some (&T) -> Bool) -> Int64? {
         let s = self.asUnsafeSlice();
         let myPtr = s.pointer;
         for i in 0..<s.count {
@@ -292,7 +292,7 @@ extend Slice[T] where T: Copyable {
     /// ```
     /// [1, 2, 3, 2, 1].lastIndex(where: { it == 2 });  // Some(3)
     /// ```
-    public func lastIndex(where predicate: (T) -> Bool) -> Int64? {
+    public func lastIndex(where predicate: some (&T) -> Bool) -> Int64? {
         let s = self.asUnsafeSlice();
         if s.count == 0 {
             return .None
@@ -315,7 +315,7 @@ extend Slice[T] where T: Copyable {
     /// ```
     /// [1, 2, 3, 4, 5].find(where: { it > 3 });  // Some(4)
     /// ```
-    public func find(where predicate: (T) -> Bool) -> Optional[&T] {
+    public func find(where predicate: some (&T) -> Bool) -> Optional[&T] {
         let s = self.asUnsafeSlice();
         for i in 0..<s.count {
             if predicate(unsafe s.pointer.offset(by: i).value) {
@@ -332,7 +332,7 @@ extend Slice[T] where T: Copyable {
     /// ```
     /// [1, 2, 3, 2, 1].findLast(where: { it > 1 });  // Some(2)
     /// ```
-    public func findLast(where predicate: (T) -> Bool) -> Optional[&T] {
+    public func findLast(where predicate: some (&T) -> Bool) -> Optional[&T] {
         let s = self.asUnsafeSlice();
         var i = s.count - 1;
         while i >= 0 {
@@ -357,7 +357,7 @@ extend Slice[T] where T: Copyable {
     /// [2, 4, 6].all(where: { it % 2 == 0 });  // true
     /// [2, 3, 6].all(where: { it % 2 == 0 });  // false
     /// ```
-    public func all(where predicate: (T) -> Bool) -> Bool {
+    public func all(where predicate: some (&T) -> Bool) -> Bool {
         let s = self.asUnsafeSlice();
         let myPtr = s.pointer;
         for i in 0..<s.count {
@@ -379,7 +379,7 @@ extend Slice[T] where T: Copyable {
     /// [1, 2, 3].any(where: { it > 2 });  // true
     /// [1, 2, 3].any(where: { it > 5 });  // false
     /// ```
-    public func any(where predicate: (T) -> Bool) -> Bool {
+    public func any(where predicate: some (&T) -> Bool) -> Bool {
         let s = self.asUnsafeSlice();
         let myPtr = s.pointer;
         for i in 0..<s.count {
@@ -397,7 +397,7 @@ extend Slice[T] where T: Copyable {
     /// ```
     /// [1, 2, 3, 4, 5].countItems(where: { it % 2 == 0 });  // 2
     /// ```
-    public func countItems(where predicate: (T) -> Bool) -> Int64 {
+    public func countItems(where predicate: some (&T) -> Bool) -> Int64 {
         let s = self.asUnsafeSlice();
         let myPtr = s.pointer;
         var result: Int64 = 0;
@@ -442,7 +442,7 @@ extend Slice[T] where T: Copyable {
     /// ```
     /// [1, 2, 3, 4].filter(where: { it % 2 == 0 });  // [2, 4]
     /// ```
-    public func filter(where predicate: (T) -> Bool) -> Array[T] {
+    public func filter(where predicate: some (&T) -> Bool) -> Array[T] {
         let s = self.asUnsafeSlice();
         var b = ArrayBuilder[T]();
         let p = s.pointer;

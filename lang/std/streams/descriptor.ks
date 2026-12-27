@@ -21,6 +21,14 @@ public struct FileDescriptor: Equatable, Hashable, Formattable {
         self.value = value
     }
 
+    /// Whether the descriptor is a terminal rather than a file, pipe or
+    /// socket. Programs check it to decide between interactive output
+    /// (color, progress bars) and plain text. A closed descriptor isn't
+    /// a terminal.
+    public var isTerminal: Bool {
+        unsafe native_isatty(self.value) == 1
+    }
+
     /// Same number.
     public func isEqual(to other: FileDescriptor) -> Bool { self.value == other.value }
 

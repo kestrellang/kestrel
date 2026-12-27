@@ -76,7 +76,7 @@ public struct DirectoryWalk: Iterator {
     var maxDepth: Int64
     var followLinks: Bool
     var byName: Bool
-    var skip: escaping (WalkEntry) -> Bool
+    var skip: any (WalkEntry) -> Bool
 
     /// A walk of `root`, yielding `root` itself first at depth 0.
     init(root: Path) {
@@ -138,7 +138,7 @@ public struct DirectoryWalk: Iterator {
     /// Leaves out every entry for which `predicate` is true and, for a
     /// directory, everything inside it, without reading it. The root is
     /// never skipped.
-    public consuming func skipping(where predicate: escaping (WalkEntry) -> Bool) -> DirectoryWalk {
+    public consuming func skipping(where predicate: any (WalkEntry) -> Bool) -> DirectoryWalk {
         self.skip = predicate;
         self
     }

@@ -14,7 +14,7 @@ pub mod staticness;
 pub use copy_shape::{CopyShape, CopyShapeLayer, ty_copy_semantics};
 pub use existential::{
     Dispatch, ExistentialLayout, Layout, RequirementDispatch, SelfConformance, bound_closure,
-    existential_default, is_requirement, reachable_protocols, self_conformance,
+    existential_default, is_requirement, reachable_protocols, refined_default, self_conformance,
 };
 pub use recursive_enum::{IndirectCases, RecursiveCase, RecursiveCases, case_payload_types};
 pub use ref_sources::{HirRefSources, RefShape, RefSourceLayer, may_contain, ref_source_mask};
@@ -554,7 +554,8 @@ impl QueryFn for TypeParamCopyRequirement {
                             requires_copyable |= refines(copyable);
                         }
                     },
-                    WhereConstraint::Equality { .. } => {},
+                    WhereConstraint::Equality { .. }
+                    | WhereConstraint::CallableSignature { .. } => {},
                 }
             }
         }
@@ -958,9 +959,9 @@ fn nominal_copy_semantics_impl(
     CopySemanticsInfo::copyable()
 }
 
-/// The physical storage of a boxed `indirect enum` case: `OwnedBox[P]`, where
+/// The physical storage of a boxed `indirect enum` case: `IndirectBox[P]` (`OwnedBox[P]` today), where
 /// `P` is the lone payload type or the tuple of all of them. `None` when the
-/// stdlib binds no `OwnedBox` (an error reported by the indirect-enum
+/// stdlib binds no `IndirectBox` (an error reported by the indirect-enum
 /// analyzer). MIR `enum_lower` builds the same shape as a `TyId`.
 pub fn indirect_box_type(
     ctx: &QueryContext<'_>,
@@ -968,7 +969,7 @@ pub fn indirect_box_type(
     root: Entity,
 ) -> Option<HirTy> {
     let owned_box = ctx.query(ResolveBuiltin {
-        builtin: Builtin::OwnedBox,
+        builtin: Builtin::IndirectBox,
         root,
     })?;
     // Never shown: this type is synthesized for classification only.

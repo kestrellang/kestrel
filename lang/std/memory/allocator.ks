@@ -5,7 +5,7 @@ module std.memory
 import std.result.(Optional)
 import std.memory.(Layout, RawPointer, Pointer)
 import std.ffi.(malloc, calloc, free, realloc, posixMemalign, memcpy, memset)
-import std.numeric.(Int64)
+import std.numeric.(Int64, UInt64)
 import std.core.(Defaultable)
 
 /// Protocol for raw-memory allocators.
@@ -178,6 +178,53 @@ extend Allocator {
         }
         result
     }
+}
+
+// ============================================================================
+// BUFFER HELPERS (zero-size aware)
+// ============================================================================
+
+/// Element buffers go through these instead of calling the allocator
+/// directly. A buffer whose layout has size 0 (any count of a zero-sized
+/// element type) never touches the allocator: it gets an aligned, non-null
+/// dangling pointer that is never dereferenced, and freeing it is a no-op.
+/// This is Rust's `RawVec` rule. Allocators then never see a 0-byte request,
+/// which libc can't honor reliably (`realloc(p, 0)` frees `p`).
+extend Allocator {
+    /// `allocate`, or a dangling pointer for a zero-size layout.
+    mutating func allocateBuffer(layout: Layout) -> RawPointer? {
+        if layout.size == 0 { return .Some(danglingPointer(for: layout)) }
+        self.allocate(layout)
+    }
+
+    /// `allocateZeroed`, or a dangling pointer for a zero-size layout.
+    mutating func allocateZeroedBuffer(layout: Layout) -> RawPointer? {
+        if layout.size == 0 { return .Some(danglingPointer(for: layout)) }
+        self.allocateZeroed(layout)
+    }
+
+    /// `deallocate`, skipped for a zero-size layout (its pointer is dangling).
+    unsafe mutating func deallocateBuffer(ptr: RawPointer, layout: Layout) {
+        if layout.size == 0 { return; }
+        unsafe self.deallocate(ptr, layout)
+    }
+
+    /// `reallocate`, routing either side being zero-size through the helpers
+    /// above so a dangling pointer is never passed to the allocator.
+    unsafe mutating func reallocateBuffer(ptr: RawPointer, oldLayout: Layout, newLayout: Layout) -> RawPointer? {
+        if oldLayout.size == 0 { return self.allocateBuffer(newLayout) }
+        if newLayout.size == 0 {
+            unsafe self.deallocate(ptr, oldLayout);
+            return .Some(danglingPointer(for: newLayout))
+        }
+        unsafe self.reallocate(ptr, oldLayout, newLayout)
+    }
+}
+
+/// A non-null pointer aligned for `layout`, standing in for a zero-size
+/// buffer. Its address is the alignment itself, which no allocation returns.
+func danglingPointer(for layout: Layout) -> RawPointer {
+    RawPointer(address: UInt64(bitPattern: layout.alignment))
 }
 
 /// Project-wide default allocator, aliased to `SystemAllocator`. Override

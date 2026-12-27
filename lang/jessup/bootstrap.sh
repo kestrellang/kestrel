@@ -1,6 +1,6 @@
 #!/bin/bash
-# Bootstrap script for building jessup from source.
-# Uses kestrel directly instead of flock to avoid registry dependency.
+# Builds jessup from source with kestrel directly, without flock, so it
+# can be built before any flock exists.
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -17,51 +17,50 @@ fi
 
 echo "Bootstrapping jessup..."
 
-# Detect platform for OpenSSL flags
-PLATFORM=""
+OPENSSL_LIB_FLAG=""
 EXTRA_LINK_FLAGS=""
 case "$(uname -s)" in
-    Darwin) PLATFORM="darwin" ;;
-    Linux)  PLATFORM="linux" ;;
-    *)      echo "Unsupported platform: $(uname -s)"; exit 1 ;;
+    Darwin)
+        OPENSSL_PREFIX="$(brew --prefix openssl@3 2>/dev/null || true)"
+        if [ -z "$OPENSSL_PREFIX" ]; then
+            echo "Error: OpenSSL 3 not found. Install with: brew install openssl@3"
+            exit 1
+        fi
+        OPENSSL_LIB_FLAG="-L $OPENSSL_PREFIX/lib"
+        ;;
+    Linux)
+        if pkg-config --exists openssl 2>/dev/null; then
+            OPENSSL_LIB_FLAG="$(pkg-config --libs-only-L openssl)"
+        fi
+        EXTRA_LINK_FLAGS="-l m"
+        ;;
+    *) echo "Unsupported platform: $(uname -s)"; exit 1 ;;
 esac
 
-OPENSSL_LIB_FLAG=""
-
-if [ "$PLATFORM" = "darwin" ]; then
-    OPENSSL_PREFIX="$(brew --prefix openssl@3 2>/dev/null || true)"
-    if [ -z "$OPENSSL_PREFIX" ]; then
-        echo "Error: OpenSSL 3 not found. Install with: brew install openssl@3"
-        exit 1
-    fi
-    OPENSSL_LIB_FLAG="-L $OPENSSL_PREFIX/lib"
-elif [ "$PLATFORM" = "linux" ]; then
-    if pkg-config --exists openssl 2>/dev/null; then
-        OPENSSL_LIB_FLAG="$(pkg-config --libs-only-L openssl)"
-    fi
-    EXTRA_LINK_FLAGS="-l m"
-fi
-
 # Dependency packages, in dependency order. Keep in sync with flock.toml.
-# Every `.ks` under each package's `src/` is compiled, so renamed or added
-# sources are picked up (the old hand-written list drifted: swoop's body.ks
-# was renamed content.ks and this script stopped building).
-DEP_PACKAGES="quill quill-toml quill-json clutch deflate brotli http swoop"
+# Every `.ks` under each package's `src/` is compiled (crypto has
+# subdirectories).
+DEP_PACKAGES="semver quill quill-toml quill-json ansi tui clutch crypto datetime deflate brotli tar http swoop"
 
 SOURCES=()
 for pkg in $DEP_PACKAGES; do
-    for f in "$LANG_DIR/$pkg/src"/*.ks; do
-        SOURCES+=("$f")
-    done
+    while IFS= read -r f; do SOURCES+=("$f"); done < <(find "$LANG_DIR/$pkg/src" -name '*.ks' | sort)
 done
 for f in "$SCRIPT_DIR/src"/*.ks; do
     SOURCES+=("$f")
 done
 
+# The C shims of tui (terminal raw mode) and datetime (clock, time zones).
+OBJ_DIR="$(mktemp -d "${TMPDIR:-/tmp}/jessup-bootstrap.XXXXXX")"
+trap 'rm -rf "$OBJ_DIR"' EXIT
+cc -c -O2 "$LANG_DIR/tui/tui_term.c" -o "$OBJ_DIR/tui_term.o"
+cc -c -O2 "$LANG_DIR/datetime/datetime_shims.c" -o "$OBJ_DIR/datetime_shims.o"
+
 "$KESTREL" build \
     --std "$LANG_DIR/std" \
     "${SOURCES[@]}" \
     -o "$SCRIPT_DIR/jessup" \
+    -l ":$OBJ_DIR/tui_term.o" -l ":$OBJ_DIR/datetime_shims.o" \
     -l ssl -l crypto \
     $OPENSSL_LIB_FLAG $EXTRA_LINK_FLAGS
 

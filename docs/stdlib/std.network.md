@@ -533,6 +533,31 @@ The IP address.
 
 _Defined in `lang/std/network/address.ks`._
 
+#### function `lookup`
+
+```kestrel
+public static func lookup(String, UInt16) -> Result[Array[SocketAddress], IoError]
+```
+
+Resolves `host` (a name or an address literal) to the addresses to
+try for `port`, IPv6 and IPv4 interleaved in the system's preferred
+order.
+
+##### Errors
+
+`HostNotFound` when the name doesn't resolve, `Other` for any other
+resolver failure.
+
+##### Examples
+
+```
+for address in try SocketAddress.lookup("example.com", 443) {
+    println(address);
+}
+```
+
+_Defined in `lang/std/network/lookup.ks`._
+
 #### function `parse`
 
 ```kestrel
@@ -1001,7 +1026,7 @@ A UDP socket. Closed when dropped.
 
 ```
 var socket = try UdpSocket.bind(to: SocketAddress.parse("127.0.0.1:0").unwrap());
-try socket.send("ping".asByteSlice(), to: server);
+try socket.send("ping".bytes, to: server);
 var buf = Array[UInt8](repeating: 0, count: 1500);
 let (n, from) = try socket.receiveFrom(into: buf.asMutableSlice());
 ```
@@ -1431,29 +1456,4 @@ public mutating func write(from: Slice[UInt8]) -> Result[Int64, IoError]
 Sends up to `buf.count` bytes; returns how many were taken.
 
 _Defined in `lang/std/network/unix.ks`._
-
-## function `lookup`
-
-```kestrel
-public func lookup(String, UInt16) -> Result[Array[SocketAddress], IoError]
-```
-
-Resolves `host` (a name or an address literal) to the addresses to
-try for `port`, IPv6 and IPv4 interleaved in the system's preferred
-order.
-
-### Errors
-
-`HostNotFound` when the name doesn't resolve, `Other` for any other
-resolver failure.
-
-### Examples
-
-```
-for address in try lookup("example.com", 443) {
-    println(address);
-}
-```
-
-_Defined in `lang/std/network/lookup.ks`._
 

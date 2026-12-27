@@ -19,7 +19,7 @@ use crate::context::LowerCtx;
 /// MIR convention. The two enums are structurally identical; this is the
 /// crate boundary where the conversion happens (mir keeps its own enum so
 /// codegen can depend on mir without an ast edge).
-fn to_mir_convention(c: kestrel_ast::ParamConvention) -> ParamConvention {
+pub(crate) fn to_mir_convention(c: kestrel_ast::ParamConvention) -> ParamConvention {
     match c {
         kestrel_ast::ParamConvention::Borrow => ParamConvention::Borrow,
         kestrel_ast::ParamConvention::MutBorrow => ParamConvention::MutBorrow,
@@ -27,15 +27,18 @@ fn to_mir_convention(c: kestrel_ast::ParamConvention) -> ParamConvention {
     }
 }
 
-/// The closure kind rides the type from parse through inference into MIR: the
-/// view tiers (`Normal`/`Mutating`) lower captures as frame addresses, the
-/// owning tiers own their environment. Single mapping point.
+/// The tier of a function-type value: a frame view (`Normal` / `Mutating`),
+/// whose captures are frame addresses. Single mapping point. An erased
+/// closure is a boxed existential, and a literal headed for a `consuming`
+/// holder has its own type, so a `Consuming` function type reaching MIR is an
+/// ICE.
 pub(crate) fn to_mir_fn_kind(k: kestrel_ast::FnTypeKind) -> FnKind {
     match k {
         kestrel_ast::FnTypeKind::Normal => FnKind::Normal,
         kestrel_ast::FnTypeKind::Mutating => FnKind::Mutating,
-        kestrel_ast::FnTypeKind::Consuming => FnKind::Consuming,
-        kestrel_ast::FnTypeKind::Escaping => FnKind::Escaping,
+        kestrel_ast::FnTypeKind::Consuming => {
+            unreachable!("ICE: a `consuming` function type is never a value type")
+        },
         kestrel_ast::FnTypeKind::C => unreachable!("C function types lower to MirTy::FuncC"),
     }
 }
@@ -323,6 +326,21 @@ pub fn lower_resolved_ty_preserving(ctx: &mut LowerCtx, ty: &ResolvedTy) -> TyId
             let lowered_ret = lower_resolved_ty_preserving(ctx, ret);
             intern_fn_ty(ctx, *kind, lowered_params, lowered_ret)
         },
+        // A closure literal's own type is its environment struct, generic
+        // over its owner's params in `origin_type_params` order.
+        ResolvedTy::Closure {
+            owner, expr, args, ..
+        } => {
+            let entity = ctx.closure_type_entity(*owner, *expr);
+            let type_args: Vec<TyId> = origin_type_params(&ctx.query, *owner, ctx.root)
+                .into_iter()
+                .map(|param| match args.iter().find(|(p, _)| *p == param) {
+                    Some((_, arg)) => lower_resolved_ty_preserving(ctx, arg),
+                    None => ctx.intern(MirTy::TypeParam(param)),
+                })
+                .collect();
+            ctx.module.ty_arena.named(entity, type_args)
+        },
         ResolvedTy::Opaque {
             origin,
             origin_args,
@@ -340,7 +358,7 @@ pub fn lower_resolved_ty_preserving(ctx: &mut LowerCtx, ty: &ResolvedTy) -> TyId
                 // lets the rest of the module lower.
                 return ctx.module.ty_arena.error();
             };
-            let type_params = origin_type_params(&ctx.query, *origin);
+            let type_params = origin_type_params(&ctx.query, *origin, ctx.root);
             let substituted = substitute_resolved_ty(&concrete, &type_params, origin_args);
             lower_resolved_ty_preserving(ctx, &substituted)
         },
@@ -476,6 +494,20 @@ fn try_lang_primitive(ctx: &mut LowerCtx, entity: Entity, type_args: &[TyId]) ->
         // are the type args.
         LangType::Tuple(arity) if type_args.len() == arity => arena.tuple(type_args.to_vec()),
         LangType::Tuple(_) => return None,
+        // Synthetic function-type extension targets: the params (owned, the
+        // default convention) then the result.
+        LangType::Function { kind, arity } if type_args.len() == arity + 1 => {
+            let params = type_args[..arity]
+                .iter()
+                .map(|&t| (t, ParamConvention::Consuming))
+                .collect();
+            arena.intern(MirTy::FuncThick {
+                kind: to_mir_fn_kind(kind),
+                params,
+                ret: type_args[arity],
+            })
+        },
+        LangType::Function { .. } => return None,
     })
 }
 
@@ -705,6 +737,7 @@ mod tests {
                 origin_args: vec![ResolvedTy::Param { entity: param }],
                 index: 3,
                 not_copyable: true,
+                bindings: Vec::new(),
             },
             &params,
             &args,

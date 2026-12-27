@@ -15,7 +15,7 @@ struct Res: not Copyable {
     deinit { }
 }
 
-func onDone(consuming f: consuming () -> ()) { f(); }
+func onDone(consuming f: any consuming () -> ()) { f(); }
 
 func main() -> lang.i64 {
     let r = Res(id: 1);

@@ -121,7 +121,11 @@ public protocol ExpressibleByArrayLiteral: _ExpressibleByArrayLiteral {
 // type can adopt ExpressibleByArrayLiteral on its own.
 extend ExpressibleByArrayLiteral {
     public init(consuming _arrayLiteralPointer _arrayLiteralPointer: lang.ptr[Element], consuming _arrayLiteralCount _arrayLiteralCount: lang.i64) {
-        self.init(arrayLiteral: LiteralSlice(pointer: _arrayLiteralPointer, count: _arrayLiteralCount))
+        // The literal's elements are ours; the slice clones what it reads,
+        // so release the originals once the init is done with them.
+        let elements = LiteralSlice(pointer: _arrayLiteralPointer, count: _arrayLiteralCount);
+        self.init(arrayLiteral: elements);
+        unsafe elements.dropElements()
     }
 }
 
@@ -162,7 +166,11 @@ public protocol ExpressibleByDictionaryLiteral: _ExpressibleByDictionaryLiteral 
 // so a type can adopt ExpressibleByDictionaryLiteral on its own.
 extend ExpressibleByDictionaryLiteral {
     public init(consuming _dictionaryLiteralPointer: lang.ptr[(Key, Value)], consuming _dictionaryLiteralCount: lang.i64) {
-        self.init(dictionaryLiteral: LiteralSlice(pointer: _dictionaryLiteralPointer, count: _dictionaryLiteralCount))
+        // The literal's elements are ours; the slice clones what it reads,
+        // so release the originals once the init is done with them.
+        let elements = LiteralSlice(pointer: _dictionaryLiteralPointer, count: _dictionaryLiteralCount);
+        self.init(dictionaryLiteral: elements);
+        unsafe elements.dropElements()
     }
 }
 

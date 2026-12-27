@@ -23,7 +23,7 @@ for dir in /usr/local/bin /usr/bin /bin; do
     for tool in "$dir"/*; do
         name=$(basename "$tool")
         case "$name" in tar|bsdtar|gzip|gunzip|zcat) continue ;; esac
-        [ -e "$out/bin/$name" ] || ln -s "$tool" "$out/bin/$name"
+        [ -e "$out/bin/$name" ] || [ -L "$out/bin/$name" ] || ln -s "$tool" "$out/bin/$name"
     done
 done
 ln -s "$repo/target/release/kestrel" "$out/bin/kestrel"

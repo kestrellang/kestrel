@@ -258,6 +258,39 @@ fn resolve_explicit_where_clauses(
                         Err(None) => {},
                     }
                 },
+                // The signature half of `some (A) -> R`: `T.Args = (A,)` and
+                // `T.Result = R`, with the associated types named by tag.
+                WhereConstraint::CallableSignature {
+                    subject,
+                    args,
+                    result: ret,
+                    ..
+                } => {
+                    let Some(base) = resolve_bound_subject(ctx, subject, entity, root) else {
+                        continue;
+                    };
+                    for (builtin, ty) in [
+                        (kestrel_ast::Builtin::CallableArgs, args),
+                        (kestrel_ast::Builtin::CallableResult, ret),
+                    ] {
+                        let Some(assoc) =
+                            ctx.query(kestrel_name_res::ResolveBuiltin { builtin, root })
+                        else {
+                            continue;
+                        };
+                        let rhs = kestrel_hir_lower::reject_ref_types_allowing_top_ref(
+                            ctx,
+                            kestrel_hir_lower::lower_ast_type(ctx, entity, root, ty),
+                        );
+                        result.push(WhereClause::Equality {
+                            subject: WhereSubject::Projection {
+                                base: Box::new(base.clone()),
+                                assoc,
+                            },
+                            rhs,
+                        });
+                    }
+                },
                 // `T: not P` — the same subject resolution a bound gets.
                 WhereConstraint::NegativeBound {
                     subject, protocol, ..

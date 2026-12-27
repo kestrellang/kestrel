@@ -1,379 +1,174 @@
-// GitHub Releases API client
+// GitHub Releases: finding the release for a channel, and downloading and
+// verifying its assets.
 //
-// Queries the GitHub Releases API to find kestrel toolchain releases
-// and download URLs for the current platform.
+// `JESSUP_GITHUB_API` replaces the releases endpoint
+// (https://api.github.com/repos/kestrellang/kestrel/releases), which the
+// tests use to point jessup at a local server.
 
 module jessup.github
 
 import swoop.swoop.(Swoop)
 import quill.value.(Value)
+import crypto.digest.(SHA256)
 import jessup.error.(JessupError)
-import jessup.platform.(Platform)
+import jessup.platform.(Target)
+import jessup.version.(jessupVersion)
 
 // ============================================================================
-// RELEASE INFO
+// RELEASES
 // ============================================================================
 
-/// A GitHub release with its tag and matching asset URL.
+/// One downloadable asset of a release.
 public struct Release: Cloneable {
     public var tagName: String
+    /// The asset's download URL.
     public var assetUrl: String
-
-    public init(tagName tagName: String, assetUrl assetUrl: String) {
-        self.tagName = tagName;
-        self.assetUrl = assetUrl;
-    }
+    /// `sha256:<hex>`, or "" when GitHub didn't publish one.
+    public var digest: String
+    /// The release's publication date, `YYYY-MM-DD`, or "".
+    public var publishedOn: String
 
     public func clone() -> Release {
-        Release(tagName: self.tagName.clone(), assetUrl: self.assetUrl.clone())
+        Release(tagName: self.tagName.clone(), assetUrl: self.assetUrl.clone(), digest: self.digest.clone(), publishedOn: self.publishedOn.clone())
     }
 }
 
-// ============================================================================
-// API
-// ============================================================================
-
-func repoApi() -> String {
-    "https://api.github.com/repos/kestrellang/kestrel/releases"
+public func releasesApi() -> String {
+    Environment.variable("JESSUP_GITHUB_API") ?? "https://api.github.com/repos/kestrellang/kestrel/releases"
 }
 
-/// Builds a Swoop client with GitHub API headers and optional auth.
-/// Reads GITHUB_TOKEN from the environment for private repo access.
-func githubClient() -> Swoop {
-    var client = Swoop();
-    client = client.header("Accept", "application/vnd.github+json");
-    client = client.header("User-Agent", "jessup/0.1.0");
-    match Environment.variable("GITHUB_TOKEN") {
-        .Some(token) => {
-            if token.bytes.count > 0 {
-                var auth = String();
-                auth.append("Bearer ");
-                auth.append(token);
-                client = client.header("Authorization", auth);
-            }
-        },
-        .None => {}
+/// A client with GitHub's headers, redirects followed (asset downloads
+/// redirect to a CDN), and `GITHUB_TOKEN` when set. swoop drops the token
+/// when a redirect leaves the host.
+public func githubClient() -> Swoop {
+    var client = Swoop()
+        .followingRedirects(max: 5)
+        .header("Accept", "application/vnd.github+json")
+        .header("User-Agent", "jessup/\(jessupVersion)");
+    if let some token = Environment.variable("GITHUB_TOKEN") {
+        if not token.isEmpty { client = client.header("Authorization", "Bearer \(token)"); }
     }
     client
 }
 
-/// Fetches the latest release matching the given channel and platform.
-///
-/// For "stable": finds the latest non-prerelease release.
-/// For "nightly": finds the latest release tagged "nightly".
-/// For a specific version like "1.0.0": finds that exact tag.
-public func fetchRelease(channel channel: String, platform platform: Platform) -> Release throws JessupError {
-    let client = githubClient();
-
-    // A named channel (stable/preview/beta/nightly) resolves to the most recent
-    // release whose tag matches that channel's convention — see
-    // `tagMatchesChannel`. Anything else is treated as an explicit version tag
-    // (`v<channel>`) and fetched directly, which is reliable regardless of how
-    // many newer releases exist.
-    if isNamedChannel(channel: channel) {
-        let url = repoApi() + "?per_page=100";
-        match client.fetch(url) {
-            .Err(_) => throw JessupError.NetworkError("failed to fetch releases"),
-            .Ok(resp) => {
-                if not resp.status.isSuccess() {
-                    throw JessupError.NetworkError("GitHub API returned status \(resp.status.code)")
-                }
-                match resp.json() {
-                    .Err(_) => throw JessupError.ParseError("invalid JSON in releases response"),
-                    .Ok(json) => return findChannelRelease(json: json, channel: channel, platform: platform)
-                }
-            }
-        }
-    } else {
-        // Specific version tag
-        let url = repoApi() + "/tags/v" + channel;
-        match client.fetch(url) {
-            .Err(_) => throw JessupError.NetworkError("failed to fetch release v" + channel),
-            .Ok(resp) => {
-                if not resp.status.isSuccess() {
-                    throw JessupError.NotFound("release v" + channel + " not found")
-                }
-                match resp.json() {
-                    .Err(_) => throw JessupError.ParseError("invalid JSON in release response"),
-                    .Ok(json) => return findAssetInRelease(json: json, platform: platform)
-                }
-            }
-        }
+/// GETs `url` and parses the JSON body.
+func fetchJson(url: String, what what: String) -> Value throws JessupError {
+    let response = match githubClient().fetch(url) {
+        .Ok(r) => r,
+        .Err(e) => throw JessupError.NetworkError("cannot fetch \(what): \(e)")
     };
-
-    throw JessupError.NotFound("no matching release found for channel: " + channel)
+    if response.status.code == 404 { throw JessupError.NotFound(what) }
+    if not response.status.isSuccess() {
+        throw JessupError.NetworkError("GitHub returned \(response.status.code) for \(what)")
+    }
+    match response.json() {
+        .Ok(json) => .Ok(json),
+        .Err(_) => throw JessupError.ParseError("invalid JSON for \(what)")
+    }
 }
 
-/// Fetches all available release tags from GitHub.
-public func fetchAllReleases() -> Array[String] throws JessupError {
-    let client = githubClient();
-
-    match client.fetch(repoApi()) {
-        .Err(_) => throw JessupError.NetworkError("failed to fetch releases"),
-        .Ok(resp) => {
-            if not resp.status.isSuccess() {
-                throw JessupError.NetworkError("GitHub API returned status \(resp.status.code)")
-            };
-            match resp.json() {
-                .Err(_) => throw JessupError.ParseError("invalid JSON in releases response"),
-                .Ok(json) => parseReleaseTags(json: json)
-            }
+/// The newest toolchain release for `channel` (stable, preview, beta,
+/// nightly) that has an asset for `target`, or the release tagged
+/// `v<channel>` when `channel` is a version.
+public func fetchRelease(channel: String, target: Target) -> Release throws JessupError {
+    let pattern = ["kestrel-", target.assetTarget(), ".tar.gz"];
+    if not isNamedChannel(channel) {
+        let json = try fetchJson("\(releasesApi())/tags/v\(channel)", what: "release v\(channel)");
+        guard let some release = releaseAsset(json, pattern) else {
+            throw JessupError.NotFound("release v\(channel) has no toolchain for \(target.assetTarget())")
         }
+        return .Ok(release)
     }
-}
-
-/// Fetches the latest jessup binary URL for self-update.
-public func fetchJessupRelease(platform platform: Platform) -> String throws JessupError {
-    let client = githubClient();
-
-    let url = repoApi() + "/latest";
-    match client.fetch(url) {
-        .Err(_) => throw JessupError.NetworkError("failed to fetch latest release"),
-        .Ok(resp) => {
-            if not resp.status.isSuccess() {
-                throw JessupError.NotFound("no release found")
-            };
-            match resp.json() {
-                .Err(_) => throw JessupError.ParseError("invalid JSON in release response"),
-                .Ok(json) => findJessupAsset(json: json, platform: platform)
-            }
-        }
-    }
-}
-
-// ============================================================================
-// JSON PARSING
-// ============================================================================
-
-/// Finds the matching kestrel toolchain asset in a release JSON object.
-/// Looks for an asset whose name contains the platform target string.
-/// Expected asset name pattern: kestrel-<target>.tar.gz
-func findAssetInRelease(json json: Value, platform platform: Platform) -> Release throws JessupError {
-    let tagName = try requireString(json, "tag_name", missing: "missing tag_name in release", wrongType: "tag_name is not a string");
-    let target = platform.assetTarget();
-
-    // Match the kestrel toolchain tarball specifically. Releases also carry a
-    // `jessup-<target>.tar.gz`, which shares the same target suffix — require the
-    // `kestrel` prefix so we don't grab the jessup binary by mistake.
-    if let some url = try findAssetUrl(json: json, matching: ["kestrel", target, ".tar.gz"]) {
-        return .Ok(Release(tagName: tagName, assetUrl: url))
-    }
-
-    throw JessupError.NotFound("no asset found for platform " + target + " in release " + tagName)
-}
-
-/// Reads a required string field, keeping the "missing" and "wrong type"
-/// diagnostics distinct.
-func requireString(
-    parent: Value,
-    key: String,
-    missing missing: String,
-    wrongType wrongType: String
-) -> String throws JessupError {
-    guard let some raw = parent.value(for: key) else {
-        throw JessupError.ParseError(missing)
-    }
-
-    guard let some text = raw.asString() else {
-        throw JessupError.ParseError(wrongType)
-    }
-
-    .Ok(text)
-}
-
-/// Reads an optional string field — `.None` for both "absent" and "not a string".
-func stringField(parent: Value, key: String) -> String? {
-    guard let some raw = parent.value(for: key) else { return .None }
-    raw.asString()
-}
-
-/// Scans a `/releases` array (newest first) and returns the most recent
-/// release whose tag matches `channel` *and* carries an asset for this
-/// platform. Releases that match the channel but lack a platform asset are
-/// skipped, so we land on the newest actually-installable one.
-func findChannelRelease(json json: Value, channel channel: String, platform platform: Platform) -> Release throws JessupError {
+    let json = try fetchJson("\(releasesApi())?per_page=100", what: "the release list");
     guard let some releases = json.asArray() else {
-        throw JessupError.ParseError("releases response is not an array")
+        throw JessupError.ParseError("the release list is not an array")
     }
-
+    // Newest first; a channel release without an asset for this target is
+    // skipped so we land on the newest installable one.
     for release in releases {
-        guard let some tag = stringField(release, "tag_name") else { continue }
-        if not tagMatchesChannel(tag: tag, channel: channel) { continue }
-
-        // A release can match the channel but carry no asset for this platform;
-        // keep scanning so we land on the newest installable one.
-        match findAssetInRelease(json: release, platform: platform) {
-            .Ok(found) => return .Ok(found),
-            .Err(_) => {}
-        }
+        let tag = stringField(release, "tag_name") ?? "";
+        if not tagMatchesChannel(tag, channel) { continue }
+        if let some found = releaseAsset(release, pattern) { return .Ok(found) }
     }
-
-    .Err(JessupError.NotFound("no " + channel + " release found for platform " + platform.assetTarget()))
+    throw JessupError.NotFound("no \(channel) release for \(target.assetTarget())")
 }
 
-/// Scans a release's `assets` array for the first asset whose name contains
-/// every fragment in `matching`, and returns its download URL.
-///
-/// Shared by the toolchain, jessup-binary, and .vsix lookups — they differ only
-/// in which name fragments they require.
-func findAssetUrl(json json: Value, matching fragments: [String]) -> String? throws JessupError {
-    guard let some assetsVal = json.value(for: "assets") else {
-        throw JessupError.ParseError("missing assets in release")
+/// The jessup binary in the latest release, for `self update`.
+public func fetchJessupRelease(target: Target) -> Release throws JessupError {
+    let json = try fetchJson("\(releasesApi())/latest", what: "the latest release");
+    guard let some release = releaseAsset(json, ["jessup-", target.assetTarget()]) else {
+        throw JessupError.NotFound("no jessup binary for \(target.assetTarget()) in the latest release")
     }
+    .Ok(release)
+}
 
-    guard let some assets = assetsVal.asArray() else {
-        throw JessupError.ParseError("assets is not an array")
+/// Downloads `release`'s asset and checks it against the published digest.
+/// An asset with no published digest is accepted, with a note from the
+/// caller.
+public func downloadAsset(release: Release) -> Array[UInt8] throws JessupError {
+    let response = match githubClient().header("Accept", "application/octet-stream").fetch(release.assetUrl) {
+        .Ok(r) => r,
+        .Err(e) => throw JessupError.NetworkError("cannot download \(release.assetUrl): \(e)")
+    };
+    if not response.status.isSuccess() {
+        throw JessupError.NetworkError("download returned \(response.status.code): \(release.assetUrl)")
     }
-
-    for asset in assets {
-        guard let some name = stringField(asset, "name") else { continue }
-
-        var matchesAll = true;
-        for fragment in fragments {
-            if not stringContains(haystack: name, needle: fragment) {
-                matchesAll = false
-            }
+    let bytes = response.bodyBytes;
+    if not release.digest.isEmpty {
+        let actual = sha256Of(bytes);
+        if actual != release.digest {
+            throw JessupError.DigestMismatch("\(release.assetUrl)\n  expected \(release.digest)\n  got      \(actual)")
         }
-        if not matchesAll { continue }
+    }
+    .Ok(bytes)
+}
 
+/// `sha256:<hex>` of `bytes`, in the form GitHub publishes digests.
+public func sha256Of(bytes: Array[UInt8]) -> String {
+    "sha256:\(SHA256.hash(bytes).hexString)"
+}
+
+// ============================================================================
+// JSON
+// ============================================================================
+
+/// The first asset of `release` whose name contains every fragment.
+func releaseAsset(release: Value, fragments: Array[String]) -> Release? {
+    let tag = stringField(release, "tag_name") ?? "";
+    let published = stringField(release, "published_at") ?? "";
+    let day = if published.bytes.count >= 10 { published.asSlice().subslice(from: 0, to: 10).toOwned() } else { "" };
+    for asset in release.value(for: "assets").andThen({ it.asArray() }) ?? [] {
+        let name = stringField(asset, "name") ?? "";
+        if not fragments.iter().all(where: { name.contains(it) }) { continue }
         guard let some url = stringField(asset, "browser_download_url") else { continue }
-        return .Ok(.Some(url))
+        return Release(tagName: tag, assetUrl: url, digest: stringField(asset, "digest") ?? "", publishedOn: day)
     }
-
-    .Ok(.None)
+    null
 }
 
-/// Finds the jessup binary asset in a release (for self-update).
-func findJessupAsset(json json: Value, platform platform: Platform) -> String throws JessupError {
-    let target = platform.assetTarget();
-
-    guard let some url = try findAssetUrl(json: json, matching: ["jessup", target]) else {
-        throw JessupError.NotFound("no jessup binary found for platform " + target)
-    }
-
-    .Ok(url)
-}
-
-func vsixRepoApi() -> String {
-    "https://api.github.com/repos/kestrellang/kestrel-vscode/releases"
-}
-
-/// Fetches the VS Code extension (.vsix) URL for the given platform from the latest release.
-public func fetchVsixRelease(channel channel: String, platform platform: Platform) -> String throws JessupError {
-    let client = githubClient();
-
-    // The VSIX is published on the kestrel-vscode repo.
-    var url = vsixRepoApi() + "/latest";
-
-    match client.fetch(url) {
-        .Err(_) => throw JessupError.NetworkError("failed to fetch release for extension"),
-        .Ok(resp) => {
-            if not resp.status.isSuccess() {
-                throw JessupError.NotFound("no release found")
-            };
-            match resp.json() {
-                .Err(_) => throw JessupError.ParseError("invalid JSON in release response"),
-                .Ok(json) => findVsixAsset(json: json, platform: platform)
-            }
-        }
-    }
-}
-
-/// Finds the .vsix asset in a release for the given platform.
-/// VSIX files use VS Code target names (e.g. darwin-arm64, linux-x64).
-func findVsixAsset(json json: Value, platform platform: Platform) -> String throws JessupError {
-    let target = platform.vsceTarget();
-
-    guard let some url = try findAssetUrl(json: json, matching: [".vsix", target]) else {
-        throw JessupError.NotFound("no .vsix extension found for platform " + target)
-    }
-
-    .Ok(url)
-}
-
-/// Parses an array of releases and extracts tag names.
-func parseReleaseTags(json json: Value) -> Array[String] throws JessupError {
-    match json.asArray() {
-        .None => throw JessupError.ParseError("releases response is not an array"),
-        .Some(arr) => {
-            var tags = [];
-            for release in arr {
-                match release.value(for: "tag_name") {
-                    .Some(tagVal) => {
-                        match tagVal.asString() {
-                            .Some(tag) => tags.append(tag),
-                            .None => {}
-                        }
-                    },
-                    .None => {}
-                }
-            }
-            .Ok(tags)
-        }
-    }
+func stringField(parent: Value, key: String) -> String? {
+    parent.value(for: key).andThen({ it.asString() })
 }
 
 // ============================================================================
-// HELPERS
+// CHANNELS
 // ============================================================================
 
-/// True for the four rolling/branch channels resolved by scanning the release
-/// list. Any other string is an explicit version tag.
-func isNamedChannel(channel channel: String) -> Bool {
-    channel == "stable" or channel == "preview" or channel == "beta" or channel == "nightly"
+/// The four channels resolved by scanning the release list. Any other
+/// string is a version.
+public let namedChannels: Array[String] = ["stable", "preview", "beta", "nightly"]
+
+public func isNamedChannel(channel: String) -> Bool {
+    namedChannels.contains(channel)
 }
 
-/// Decides whether a release `tag` belongs to a named `channel`, by the tag
-/// naming convention each branch publishes under:
-///   - stable:  `v1.X.Y`+ from main   — major >= 1, no prerelease suffix
-///   - preview: `v0.X.Y` from main    — major 0, no prerelease suffix
-///   - beta:    the rolling `beta` tag (republished from the beta branch)
-///   - nightly: the rolling `nightly` tag (republished from the nightly branch)
-func tagMatchesChannel(tag tag: String, channel channel: String) -> Bool {
-    if channel == "nightly" {
-        return tag == "nightly"
-    }
-    if channel == "beta" {
-        return tag == "beta"
-    }
-    if channel == "preview" {
-        return tag.starts(with: "v0.") and not stringContains(haystack: tag, needle: "-")
-    }
-    if channel == "stable" {
-        return tag.starts(with: "v")
-            and not tag.starts(with: "v0.")
-            and not stringContains(haystack: tag, needle: "-")
-    }
-    false
-}
-
-/// Checks if haystack contains needle (simple byte search).
-func stringContains(haystack haystack: String, needle needle: String) -> Bool {
-    let hLen = haystack.bytes.count;
-    let nLen = needle.bytes.count;
-    if nLen > hLen {
-        return false
-    }
-    if nLen == 0 {
-        return true
-    }
-
-    var i: Int64 = 0;
-    while i <= hLen - nLen {
-        var matched = true;
-        var j: Int64 = 0;
-        while j < nLen {
-            if unsafe haystack.bytes(unchecked: i + j) != unsafe needle.bytes(unchecked: j) {
-                matched = false;
-                j = nLen
-            } else {
-                j = j + 1
-            }
-        }
-        if matched {
-            return true
-        }
-        i = i + 1
-    }
-    false
+/// Whether release `tag` belongs to `channel`, by each branch's tag naming:
+///   - stable:  `v1.X.Y` and up, no prerelease suffix
+///   - preview: `v0.X.Y`, no prerelease suffix
+///   - beta, nightly: the rolling tag of the same name
+func tagMatchesChannel(tag: String, channel: String) -> Bool {
+    if channel == "nightly" or channel == "beta" { return tag == channel }
+    if not tag.starts(with: "v") or tag.contains("-") { return false }
+    if channel == "preview" { return tag.starts(with: "v0.") }
+    channel == "stable" and not tag.starts(with: "v0.")
 }

@@ -57,7 +57,7 @@ fn required_convention(kind: FnTypeKind) -> Option<&'static str> {
     match kind {
         FnTypeKind::Mutating => Some("mutating"),
         FnTypeKind::Consuming => Some("consuming"),
-        FnTypeKind::Normal | FnTypeKind::Escaping | FnTypeKind::C => None,
+        FnTypeKind::Normal | FnTypeKind::C => None,
     }
 }
 
@@ -85,29 +85,39 @@ impl DeclCheck for ClosureKindConventionAnalyzer {
         };
         let mut out = Vec::new();
         for param in &callable.params {
-            let Some(AstType::Function { kind, .. }) = &param.ty else {
+            let Some(AstType::Function { kind, erased, .. }) = &param.ty else {
                 continue;
             };
             let Some(required) = required_convention(*kind) else {
                 continue;
             };
             let declared = declared_convention(param);
-            if declared == required {
+            // An owned `any mutating` handle is exclusive too: taking it
+            // `consuming` (to store it) satisfies the pairing.
+            let owned_erased = *erased && *kind == FnTypeKind::Mutating && declared == "consuming";
+            if declared == required || owned_erased {
                 continue;
             }
             let name = &param.name;
+            // The type's spelling (`mutating`, `any mutating`, `any
+            // consuming`), distinct from the access-mode keyword the
+            // parameter needs.
+            let spelled = match (*kind, *erased) {
+                (FnTypeKind::Mutating, true) => "any mutating",
+                _ => kind.keyword().unwrap_or(required),
+            };
             out.push(AnalyzeDiagnostic {
                 descriptor_id: DESCRIPTORS[0].id,
                 severity: DESCRIPTORS[0].default_severity,
                 message: format!(
-                    "a '{required}' closure parameter must have the '{required}' access mode"
+                    "a '{spelled}' closure parameter must have the '{required}' access mode"
                 ),
                 labels: vec![DiagLabel {
                     // Params carry no span of their own; anchor on the
                     // declaration (a synthetic span renders as nothing).
                     span: util::entity_span(cx.query, cx.entity),
                     message: format!(
-                        "parameter '{name}' has type '{required} (…) -> …' but is declared \
+                        "parameter '{name}' has type '{spelled} (…) -> …' but is declared \
                          {declared}"
                     ),
                     is_primary: true,
@@ -118,8 +128,9 @@ impl DeclCheck for ClosureKindConventionAnalyzer {
                          holds it"
                             .into()
                     },
-                    _ => "calling a 'consuming' closure consumes it, so the callee must own it"
-                        .into(),
+                    _ => "calling an 'any consuming' closure consumes it, so the callee must own \
+                          it"
+                    .into(),
                 }],
             });
         }

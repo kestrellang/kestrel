@@ -595,11 +595,14 @@ impl Recorder<'_> {
             },
             HirExpr::Closure { body, .. } => {
                 // Nested closure: its uses of our roots force whole-local.
-                let owning = matches!(
-                    self.typed.expr_types.get(&expr_id),
-                    Some(ResolvedTy::Function { kind, .. })
-                        if matches!(kind, FnTypeKind::Consuming | FnTypeKind::Escaping)
-                );
+                // Owning: a closure with its own type that holds its
+                // captures by value (an `any` box's literal, a returned or
+                // `some consuming` one), or a `consuming` tier.
+                let owning = match self.typed.expr_types.get(&expr_id) {
+                    Some(ResolvedTy::Closure { owned, .. }) => *owned,
+                    Some(ResolvedTy::Function { kind, .. }) => *kind == FnTypeKind::Consuming,
+                    _ => false,
+                };
                 let outer = self.in_owning;
                 self.in_owning |= owning;
                 self.walk_block(body, true);
@@ -659,9 +662,8 @@ impl Recorder<'_> {
             HirExpr::ImplicitMember {
                 args: Some(args), ..
             } => {
-                for arg in args {
-                    self.walk_expr(arg.value, force_whole);
-                }
+                let operands: Vec<HirExprId> = args.iter().map(|a| a.value).collect();
+                self.walk_operands(expr_id, &operands, force_whole);
             },
             HirExpr::Sugar { inner, .. } => self.walk_expr(*inner, force_whole),
             // `&place` reads the place; `&mutating place` writes through it,

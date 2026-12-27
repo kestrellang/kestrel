@@ -19,7 +19,6 @@
 module quill.cursor
 
 import quill.error.(SyntaxError)
-import std.text.(decodeUtf8)
 
 // ============================================================================
 // TEXT CURSOR
@@ -108,11 +107,11 @@ public struct TextCursor {
     /// Decodes and consumes the next character, or `null` at the end or
     /// on invalid UTF-8.
     public mutating func nextChar() -> Char? {
-        guard let some decoded = decodeUtf8(self.source.bytes.asRaw(), self.len, at: self.pos) else {
+        guard let some c = Char(fromUtf8: self.source.bytes, at: self.pos) else {
             return null;
         }
-        self.pos = self.pos + decoded.bytesConsumed;
-        .Some(decoded.char)
+        self.pos = self.pos + c.utf8Length();
+        .Some(c)
     }
 
     /// The text from byte `start` up to the cursor.

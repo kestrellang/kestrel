@@ -8,8 +8,9 @@
 //! asks for `g`: the cycle falls back to [`OpaqueConcrete::Cyclic`] for every
 //! member, and the analyzer reports it (E408).
 
-use kestrel_ast_builder::TypeParams;
+use kestrel_ast_builder::{NodeKind, TypeParams};
 use kestrel_hecs::{CycleMode, Entity, QueryContext, QueryFn};
+use kestrel_name_res::{ExtensionOwnTypeParams, ExtensionTargetEntity};
 
 use crate::InferBody;
 use crate::result::ResolvedTy;
@@ -66,13 +67,39 @@ impl QueryFn for OpaqueConcreteTy {
 /// The params an opaque's `origin_args` are parallel to: the origin's own
 /// type params, then those of each enclosing container. A method's `some P`
 /// underlier can mention the enclosing type's params
-/// (`Factory[T].makeOne() -> some Counter { self.proto }`, underlier `T`).
-pub fn origin_type_params(ctx: &QueryContext<'_>, origin: Entity) -> Vec<Entity> {
-    let mut params = Vec::new();
+/// (`Factory[T].makeOne() -> some Counter { self.proto }`, underlier `T`),
+/// and in a protocol its `Self`, which the protocol entity stands for.
+///
+/// An extension member sees the params of the extension's target as well as
+/// the extension's own.
+///
+/// A closure literal's own type (and its call witness) is generic over the
+/// same list, taken at its owner.
+pub fn origin_type_params(ctx: &QueryContext<'_>, origin: Entity, root: Entity) -> Vec<Entity> {
+    let declared = |entity: Entity| {
+        let params = ctx.get::<TypeParams>(entity).map(|tp| tp.0.clone());
+        let is_protocol = ctx.get::<NodeKind>(entity) == Some(&NodeKind::Protocol);
+        params
+            .unwrap_or_default()
+            .into_iter()
+            .chain(is_protocol.then_some(entity))
+    };
+    let mut params: Vec<Entity> = Vec::new();
     let mut cur = Some(origin);
     while let Some(entity) = cur {
-        if let Some(tp) = ctx.get::<TypeParams>(entity) {
-            params.extend(tp.0.iter().copied());
+        if ctx.get::<NodeKind>(entity) == Some(&NodeKind::Extension) {
+            params.extend(ctx.query(ExtensionOwnTypeParams {
+                extension: entity,
+                root,
+            }));
+            if let Some(target) = ctx.query(ExtensionTargetEntity {
+                extension: entity,
+                root,
+            }) {
+                params.extend(declared(target));
+            }
+        } else {
+            params.extend(declared(entity));
         }
         cur = ctx.parent_of(entity);
     }
@@ -100,9 +127,11 @@ fn expand(
                 origin: *origin,
                 root,
             }) {
-                OpaqueConcrete::Resolved(concrete) => {
-                    substitute_resolved_ty(&concrete, &origin_type_params(ctx, *origin), &args)
-                },
+                OpaqueConcrete::Resolved(concrete) => substitute_resolved_ty(
+                    &concrete,
+                    &origin_type_params(ctx, *origin, root),
+                    &args,
+                ),
                 failure => return Err(failure),
             }
         },
@@ -125,6 +154,22 @@ fn expand(
         ResolvedTy::AssocProjection { base, assoc } => ResolvedTy::AssocProjection {
             base: Box::new(expand(ctx, base, root)?),
             assoc: *assoc,
+        },
+        ResolvedTy::Closure {
+            owner,
+            expr,
+            sig,
+            owned,
+            args,
+        } => ResolvedTy::Closure {
+            owner: *owner,
+            expr: *expr,
+            sig: Box::new(expand(ctx, sig, root)?),
+            owned: *owned,
+            args: args
+                .iter()
+                .map(|(p, t)| Ok((*p, expand(ctx, t, root)?)))
+                .collect::<Result<_, OpaqueConcrete>>()?,
         },
         ResolvedTy::Ref { pointee, mutating } => ResolvedTy::Ref {
             pointee: Box::new(expand(ctx, pointee, root)?),
@@ -162,7 +207,8 @@ pub fn substitute_resolved_ty(
     args: &[ResolvedTy],
 ) -> ResolvedTy {
     match ty {
-        ResolvedTy::Param { entity } => {
+        // A protocol's `Self` is the param its entity stands for.
+        ResolvedTy::Param { entity } | ResolvedTy::SelfType { entity } => {
             for (i, tp) in type_params.iter().enumerate() {
                 if tp == entity
                     && let Some(arg) = args.get(i)
@@ -206,6 +252,22 @@ pub fn substitute_resolved_ty(
             base: Box::new(substitute_resolved_ty(base, type_params, args)),
             assoc: *assoc,
         },
+        ResolvedTy::Closure {
+            owner,
+            expr,
+            sig,
+            owned,
+            args: closure_args,
+        } => ResolvedTy::Closure {
+            owner: *owner,
+            expr: *expr,
+            sig: Box::new(substitute_resolved_ty(sig, type_params, args)),
+            owned: *owned,
+            args: closure_args
+                .iter()
+                .map(|(p, t)| (*p, substitute_resolved_ty(t, type_params, args)))
+                .collect(),
+        },
         ResolvedTy::Ref { pointee, mutating } => ResolvedTy::Ref {
             pointee: Box::new(substitute_resolved_ty(pointee, type_params, args)),
             mutating: *mutating,
@@ -213,11 +275,16 @@ pub fn substitute_resolved_ty(
         ResolvedTy::Opaque {
             origin,
             bounds,
+            bindings,
             origin_args,
             index,
             not_copyable,
         } => ResolvedTy::Opaque {
             origin: *origin,
+            bindings: bindings
+                .iter()
+                .map(|(e, t)| (*e, substitute_resolved_ty(t, type_params, args)))
+                .collect(),
             // A bound's own arguments can mention the params being substituted
             // (`some Collection[T]`), as can the args the opaque was produced
             // with. The bound protocol entity itself is not a type.
@@ -259,6 +326,6 @@ pub fn substitute_resolved_ty(
                 .collect(),
         },
         // Leaves: no nested types to walk into.
-        ResolvedTy::SelfType { .. } | ResolvedTy::Never | ResolvedTy::Error => ty.clone(),
+        ResolvedTy::Never | ResolvedTy::Error => ty.clone(),
     }
 }

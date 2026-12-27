@@ -1,15 +1,10 @@
-// Package source abstraction and path-based implementation
-//
-// PackageSource protocol enables dependency inversion:
-// - PathSource resolves local path dependencies (MVP)
-// - Future: RegistrySource, GitSource
+// Resolved packages and path helpers.
 
 module flock.source
 
 import flock.error.(FlockError)
 import semver.(Version)
-import flock.dependency.(DependencySpec)
-import flock.manifest.(Manifest, PackageInfo, parseManifest)
+import flock.manifest.(Manifest)
 
 // ============================================================================
 // RESOLVED PACKAGE
@@ -31,65 +26,6 @@ public struct ResolvedPackage: Cloneable {
 
     public func clone() -> ResolvedPackage {
         ResolvedPackage(name: self.name.clone(), version: self.version.clone(), rootDir: self.rootDir.clone(), manifest: self.manifest.clone())
-    }
-}
-
-// ============================================================================
-// PACKAGE SOURCE PROTOCOL
-// ============================================================================
-
-/// Abstraction for resolving package dependencies from different sources.
-///
-/// Implementations:
-/// - PathSource: resolves local path dependencies
-/// - (future) RegistrySource: resolves from a package registry
-public protocol PackageSource {
-    func resolve(name name: String, spec spec: DependencySpec, baseDir baseDir: String) -> ResolvedPackage throws FlockError
-}
-
-// ============================================================================
-// PATH SOURCE
-// ============================================================================
-
-/// Resolves dependencies from local filesystem paths.
-public struct PathSource: PackageSource {
-    public init() {}
-
-    public func resolve(name name: String, spec spec: DependencySpec, baseDir baseDir: String) -> ResolvedPackage throws FlockError {
-        match spec {
-            .Path(relPath) => {
-                let pkgDir = joinPath(base: baseDir, rel: relPath);
-                let manifestPath = joinPath(base: pkgDir, rel: "flock.toml");
-
-                if not Path(manifestPath).exists() {
-                    throw FlockError.ManifestNotFound(manifestPath)
-                }
-
-                match File.readText(Path(manifestPath)) {
-                    .Err(e) => {
-                        var msg = String(); msg.append("cannot read "); msg.append(manifestPath);
-                        throw FlockError.IoError(msg)
-                    },
-                    .Ok(source) => {
-                        match parseManifest(source: source) {
-                            .Err(e) => throw e,
-                            .Ok(manifest) => {
-                                .Ok(ResolvedPackage(
-                                    name: manifest.package.name,
-                                    version: manifest.package.version,
-                                    rootDir: pkgDir,
-                                    manifest: manifest
-                                ))
-                            }
-                        }
-                    }
-                }
-            },
-            .Registry(_) => {
-                var msg = String(); msg.append(name); msg.append(" (registry dependencies not yet supported)");
-                .Err(FlockError.DependencyNotFound(msg))
-            }
-        }
     }
 }
 

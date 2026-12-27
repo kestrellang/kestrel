@@ -1,5 +1,5 @@
 // test: diagnostics
-// stdlib: false
+// stdlib: true
 
 // A stored field or enum payload cannot hold a view-kind closure (normal or
 // `mutating`), directly, inside a tuple, or through a plain type alias: a
@@ -27,11 +27,11 @@ struct ViaAlias {
 }
 
 struct Owning {
-    var e: escaping () -> lang.i64;
-    var c: consuming () -> lang.i64;
+    var e: any () -> lang.i64;
+    var c: any consuming () -> lang.i64;
 }
 
 enum Event {
     case click(() -> ()) // ERROR(E626)
-    case owned(escaping () -> ())
+    case owned(any () -> ())
 }

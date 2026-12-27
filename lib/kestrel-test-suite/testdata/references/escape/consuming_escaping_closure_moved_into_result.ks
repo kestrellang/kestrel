@@ -13,10 +13,10 @@ module Test
 
 struct Holder: not Static {
     let r: &Int64
-    let f: escaping (Int64) -> Bool
+    let f: any (Int64) -> Bool
 }
 
-func make(x: Int64, consuming f: escaping (Int64) -> Bool) -> Holder {
+func make(x: Int64, consuming f: any (Int64) -> Bool) -> Holder {
     let r = &x;
     Holder(r: r, f: f)
 }

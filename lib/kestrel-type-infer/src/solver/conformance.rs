@@ -938,6 +938,8 @@ impl kestrel_semantics::CopyShapeLayer for SolverCopyLayer<'_, '_> {
                 CopyShape::RawExistential(bounds.iter().map(|(protocol, _)| *protocol).collect())
             },
             TyKind::Function { kind, .. } => CopyShape::Function(*kind),
+            // A closure literal's own type: move-only (see `copy_semantics_of`).
+            TyKind::Closure { .. } => CopyShape::Leaf(CopySemantics::NotCopyable),
             // Protocol existentials are Copyable (not known Cloneable); an
             // associated projection (`I.Item`) is Copyable-by-default
             // (implicit bound), like a type param.
@@ -1038,6 +1040,7 @@ impl kestrel_semantics::SizedLayer for SolverSizedLayer<'_, '_> {
             | TyKind::TypeAlias { .. }
             | TyKind::Tuple(_)
             | TyKind::Function { .. }
+            | TyKind::Closure { .. }
             | TyKind::Ref { .. }
             | TyKind::Opaque { .. }
             | TyKind::Never
@@ -1138,6 +1141,10 @@ impl StaticLayer for SolverStaticLayer<'_, '_> {
             TyKind::Function { kind, .. } => StaticShape::Function {
                 is_view: kind.is_view(),
             },
+            // A closure that views its frame is frame-bound; an owned one is
+            // judged like an owning closure (its captures were checked when
+            // they moved in).
+            TyKind::Closure { owned, .. } => StaticShape::Function { is_view: !owned },
             TyKind::Error
             | TyKind::Protocol { .. }
             | TyKind::Opaque { .. }

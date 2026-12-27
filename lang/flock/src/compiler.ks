@@ -1,190 +1,84 @@
-// Compiler invocation
+// Compiler invocation.
 //
-// The kestrel binary only exposes `build` and `dump` subcommands, so flock
-// synthesizes `run` (build to a temp file + exec) and `check` (dump
-// diagnostics) on top of those.
+// The kestrel binary has `build` and `dump`; flock builds `run` (build to a
+// temporary file, then run it) and `check` (`dump diagnostics`) on top.
+// The compiler is `$KESTREL` when set, else `kestrel` from PATH.
 
 module flock.compiler
 
-import clutch.shell.(runShell, shellOutput)
-
 import flock.error.(FlockError)
+import flock.process.(runProgram, programOutput)
+import semver.(Version, VersionReq)
 
-// ============================================================================
-// COMPILER INVOCATION
-// ============================================================================
+/// What to compile and link.
+public struct CompileUnit: Cloneable {
+    /// Every .ks file, dependencies first.
+    public var sources: Array[String]
+    /// Libraries to link (`-l`); a leading `:` names an object file.
+    public var linkLibs: Array[String]
+    /// Library search paths (`-L`).
+    public var linkPaths: Array[String]
+    /// macOS frameworks (`--framework`).
+    public var frameworks: Array[String]
 
-/// Invokes the kestrel compiler with the given mode, sources, and optional output.
-///
-/// mode: "build", "run", or "check"
-/// sources: all .ks files to compile (in dependency order)
-/// output: output binary name (only used with "build"; ignored for run/check)
-/// linkLibs: libraries and object files to link (-l flags)
-/// linkPaths: library search paths (-L flags)
-/// frameworks: macOS frameworks (--framework flags)
-/// release: when true, build optimized (passes `-O 2`); ignored for check
-public func invokeCompiler(
-    mode mode: String,
-    sources sources: Array[String],
-    output output: String?,
-    linkLibs linkLibs: Array[String],
-    linkPaths linkPaths: Array[String],
-    frameworks frameworks: Array[String],
-    release release: Bool
-) -> () throws FlockError {
-    if mode == "run" {
-        return invokeRun(sources: sources, linkLibs: linkLibs, linkPaths: linkPaths, frameworks: frameworks, release: release)
+    public init(sources sources: Array[String], linkLibs linkLibs: Array[String], linkPaths linkPaths: Array[String], frameworks frameworks: Array[String]) {
+        self.sources = sources;
+        self.linkLibs = linkLibs;
+        self.linkPaths = linkPaths;
+        self.frameworks = frameworks;
     }
-    if mode == "check" {
-        return invokeCheck(sources: sources)
+
+    public func clone() -> CompileUnit {
+        CompileUnit(sources: self.sources.clone(), linkLibs: self.linkLibs.clone(), linkPaths: self.linkPaths.clone(), frameworks: self.frameworks.clone())
     }
-    invokeBuild(sources: sources, output: output, linkLibs: linkLibs, linkPaths: linkPaths, frameworks: frameworks, release: release)
 }
 
-// ----------------------------------------------------------------------------
-// build: `kestrel build ... -o <out>`
-// ----------------------------------------------------------------------------
+/// The compiler to run.
+public func compilerPath() -> String {
+    Environment.variable("KESTREL") ?? "kestrel"
+}
 
-func invokeBuild(
-    sources sources: Array[String],
-    output output: String?,
-    linkLibs linkLibs: Array[String],
-    linkPaths linkPaths: Array[String],
-    frameworks frameworks: Array[String],
-    release release: Bool
-) -> () throws FlockError {
-    var cmd = String();
-    cmd.append(compilerPath());
-    cmd.append(" build");
+/// The compiler's version from `kestrel --version` ("kestrel 0.20.0"),
+/// without its pre-release part, so a nightly of 0.21.0 counts as 0.21.0
+/// (as Cargo treats `rust-version`). Null when it can't be run or read;
+/// then nothing is checked.
+public func compilerVersion() -> Version? {
+    guard let .Ok(text) = programOutput(compilerPath(), ["--version"]) else { return null }
+    for word in text.words {
+        guard let .Ok(v) = Version.parse(word) else { continue }
+        return Version(major: v.major, minor: v.minor, patch: v.patch)
+    }
+    null
+}
 
-    // `--release` maps to the compiler's `-O 2`, an optimized LLVM build.
-    // Default (debug) builds omit the flag, leaving the compiler at -O 0.
+/// Whether `compiler` satisfies a package's `kestrel` requirement.
+public func compilerSatisfies(requirement: VersionReq, compiler: Version) -> Bool {
+    requirement.matches(compiler)
+}
+
+/// Builds `unit` into the executable `output`. `release` passes `-O 2`.
+public func build(unit: CompileUnit, output output: String, release release: Bool) -> () throws FlockError {
+    var args = ["build"];
     if release {
-        cmd.append(" -O 2")
+        args.append("-O");
+        args.append("2");
     }
-
-    for source in sources {
-        cmd.append(" ");
-        cmd.append(quoteArg(source))
-    }
-
-    match output {
-        .Some(out) => { cmd.append(" -o "); cmd.append(quoteArg(out)) },
-        .None => {}
-    }
-
-    for lib in linkLibs {
-        cmd.append(" -l ");
-        cmd.append(quoteArg(lib))
-    }
-    for path in linkPaths {
-        cmd.append(" -L ");
-        cmd.append(quoteArg(path))
-    }
-    for framework in frameworks {
-        cmd.append(" --framework ");
-        cmd.append(quoteArg(framework))
-    }
-
-    let exitCode = runShell(cmd);
-    if exitCode != 0 {
-        throw FlockError.CompilerFailed(exitCode)
-    }
+    for s in unit.sources { args.append(s.clone()); }
+    args.append("-o");
+    args.append(output);
+    for lib in unit.linkLibs { args.append("-l"); args.append(lib.clone()); }
+    for path in unit.linkPaths { args.append("-L"); args.append(path.clone()); }
+    for fw in unit.frameworks { args.append("--framework"); args.append(fw.clone()); }
+    let code = try runProgram(compilerPath(), args);
+    if code != 0 { throw FlockError.CompilerFailed(code) }
     .Ok(())
 }
 
-// ----------------------------------------------------------------------------
-// run: build to a temp path, exec it, clean up
-// ----------------------------------------------------------------------------
-
-func invokeRun(
-    sources sources: Array[String],
-    linkLibs linkLibs: Array[String],
-    linkPaths linkPaths: Array[String],
-    frameworks frameworks: Array[String],
-    release release: Bool
-) -> () throws FlockError {
-    // An explicit template works on both macOS and GNU mktemp; GNU's `-t`
-    // rejects a template without `XXX`.
-    let tempPath = shellOutput("mktemp \"${TMPDIR:-/tmp}/flock-run.XXXXXX\"");
-    if tempPath.bytes.count == 0 {
-        throw FlockError.IoError("failed to create temp file for run")
-    }
-
-    match invokeBuild(sources: sources, output: .Some(tempPath), linkLibs: linkLibs, linkPaths: linkPaths, frameworks: frameworks, release: release) {
-        .Err(e) => {
-            cleanupTemp(path: tempPath);
-            throw e
-        },
-        .Ok(_) => {}
-    }
-
-    let exitCode = runShell(quoteArg(tempPath));
-    cleanupTemp(path: tempPath);
-
-    if exitCode != 0 {
-        throw FlockError.CompilerFailed(exitCode)
-    }
+/// Type-checks `sources` without building (`kestrel dump diagnostics`).
+public func check(sources: Array[String]) -> () throws FlockError {
+    var args = ["dump", "diagnostics"];
+    for s in sources { args.append(s.clone()); }
+    let code = try runProgram(compilerPath(), args);
+    if code != 0 { throw FlockError.CompilerFailed(code) }
     .Ok(())
-}
-
-func cleanupTemp(path path: String) {
-    var rm = String();
-    rm.append("rm -f ");
-    rm.append(quoteArg(path));
-     runShell(rm);
-}
-
-// ----------------------------------------------------------------------------
-// check: `kestrel dump diagnostics ...` (exits non-zero if any errors)
-// ----------------------------------------------------------------------------
-
-func invokeCheck(sources sources: Array[String]) -> () throws FlockError {
-    var cmd = String();
-    cmd.append(compilerPath());
-    cmd.append(" dump diagnostics");
-
-    for source in sources {
-        cmd.append(" ");
-        cmd.append(quoteArg(source))
-    }
-
-    let exitCode = runShell(cmd);
-    if exitCode != 0 {
-        throw FlockError.CompilerFailed(exitCode)
-    }
-    .Ok(())
-}
-
-// ----------------------------------------------------------------------------
-// Helpers
-// ----------------------------------------------------------------------------
-
-func compilerPath() -> String {
-    match Environment.variable("KESTREL") {
-        .Some(path) => path,
-        .None => "kestrel"
-    }
-}
-
-/// Quotes a shell argument if it contains spaces.
-func quoteArg(s: String) -> String {
-    if containsSpace(s) {
-        var q = String();
-        q.append("\"");
-        q.append(s);
-        q.append("\"");
-        q
-    } else {
-        s
-    }
-}
-
-func containsSpace(s: String) -> Bool {
-    for element in s.bytes {
-        if element == 32 { // space
-            return true
-        }
-    }
-    false
 }

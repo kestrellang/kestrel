@@ -943,6 +943,32 @@ fn deep_resolve(arena: &mut TyArena, witnesses: &[WitnessDef], ty: TyId, depth: 
                 .collect();
             if new != elems { arena.tuple(new) } else { ty }
         },
+        // An erased closure's `Args` / `Result` pins (`any () -> I.Item`)
+        // carry projections too.
+        MirTy::RawExistential { bounds, bindings } => {
+            let new_bounds: Vec<(Entity, Vec<TyId>)> = bounds
+                .iter()
+                .map(|(p, args)| {
+                    let args = args
+                        .iter()
+                        .map(|&a| deep_resolve(arena, witnesses, a, depth + 1))
+                        .collect();
+                    (*p, args)
+                })
+                .collect();
+            let new_bindings: Vec<(Entity, TyId)> = bindings
+                .iter()
+                .map(|&(a, t)| (a, deep_resolve(arena, witnesses, t, depth + 1)))
+                .collect();
+            if new_bounds != bounds || new_bindings != bindings {
+                arena.intern(MirTy::RawExistential {
+                    bounds: new_bounds,
+                    bindings: new_bindings,
+                })
+            } else {
+                ty
+            }
+        },
         MirTy::FuncC {
             params,
             ret,
