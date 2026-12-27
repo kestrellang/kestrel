@@ -137,6 +137,9 @@ public struct HPKEPreSharedKey {
 /// The sending half of an HPKE conversation: encrypts any number of
 /// messages to one recipient, who must open them in the same order.
 ///
+/// It can't be copied: two copies would encrypt different messages under
+/// the same nonces.
+///
 /// # Examples
 ///
 /// ```
@@ -145,7 +148,7 @@ public struct HPKEPreSharedKey {
 /// send(try sender.seal("first".bytes));
 /// send(try sender.seal("second".bytes));
 /// ```
-public struct HPKESender[K, H, A] where K: HPKEKey, H: HPKEDigest, A: HPKECipher {
+public struct HPKESender[K, H, A]: not Copyable where K: HPKEKey, K: Copyable, H: HPKEDigest, H: Copyable, A: HPKECipher {
     private var context: HPKEContext[H, A];
     private var encapsulated: Array[UInt8];
 
@@ -199,7 +202,7 @@ public struct HPKESender[K, H, A] where K: HPKEKey, H: HPKEDigest, A: HPKECipher
 ///     encapsulatedKey: receive(), key: myKey, info: "chat v1".bytes);
 /// let first = try recipient.open(receive());
 /// ```
-public struct HPKERecipient[K, H, A] where K: HPKEKey, H: HPKEDigest, A: HPKECipher {
+public struct HPKERecipient[K, H, A]: not Copyable where K: HPKEKey, K: Copyable, H: HPKEDigest, H: Copyable, A: HPKECipher {
     private var context: HPKEContext[H, A];
 
     /// Sets up the half that matches the sender's `encapsulatedKey`.

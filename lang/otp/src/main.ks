@@ -8,7 +8,7 @@ module otp
 import crypto.digest.(SHA1, SHA256, SHA512)
 import crypto.key.(SymmetricKey)
 import crypto.mac.(HMAC)
-import encoding.(Percent, PercentEncodeSet)
+import encoding.(Base32, Percent, PercentEncodeSet)
 
 /// The hash under a one-time password. Authenticator apps are only sure to
 /// support `SHA1`, whose weakness against collisions doesn't matter here.
@@ -36,10 +36,14 @@ public struct HOTP {
     private var hash: OTPAlgorithm;
     private var length: Int64;
 
-    /// Creates a generator. Returns null if the secret is empty or
+    /// Creates a generator. Returns null if the secret is under 10 bytes or
     /// `digits` is not 6, 7 or 8.
+    ///
+    /// RFC 4226 asks for 16 bytes, but many services hand out 10 (16
+    /// characters in base32), and an app has to work with those. Make your
+    /// own with `TOTP.randomSecret`.
     public init(secret secret: SymmetricKey, algorithm algorithm: OTPAlgorithm = .SHA1, digits digits: Int64 = 6)? {
-        if secret.count == 0 or digits < 6 or digits > 8 { return null; }
+        if secret.count < 10 or digits < 6 or digits > 8 { return null; }
         self.key = secret;
         self.hash = algorithm;
         self.length = digits;
@@ -120,8 +124,8 @@ public struct TOTP {
 
     /// Creates a generator whose codes change every `period` seconds. The
     /// defaults are what every authenticator app supports; some ignore any
-    /// others and show wrong codes. Returns null if the secret is empty,
-    /// `digits` is not 6, 7 or 8, or `period` is below 1.
+    /// others and show wrong codes. Returns null if the secret is under 10
+    /// bytes, `digits` is not 6, 7 or 8, or `period` is below 1.
     public init(
         secret secret: SymmetricKey, algorithm algorithm: OTPAlgorithm = .SHA1, digits digits: Int64 = 6, period period: Int64 = 30
     )? {
@@ -151,8 +155,8 @@ public struct TOTP {
     /// The code for `time`, in seconds since 1970 (UTC).
     public func code(at time: Int64) -> String { self.hotp.code(for: self.step(at: time)) }
 
-    /// Checks `code` against the current time. See `verify(_:at:)`.
-    public func verify(code: String, after lastStep: Int64? = null, window window: Int64 = 1) -> Int64? {
+    /// Checks `code` against the current time. See the version with `at`.
+    public func verify(code: String, after lastStep: Int64?, window window: Int64 = 1) -> Int64? {
         self.verify(code, at: currentUnixTime(), after: lastStep, window: window)
     }
 
@@ -161,10 +165,11 @@ public struct TOTP {
     /// who type slowly. Returns the number of the period it matched, or
     /// null.
     ///
-    /// Store that number and pass it as `after` next time: codes of that
-    /// period and earlier are then refused, so nobody who saw a code can
-    /// use it a second time. Limit the attempts too.
-    public func verify(code: String, at time: Int64, after lastStep: Int64? = null, window window: Int64 = 1) -> Int64? {
+    /// Store that number and pass it as `after` next time, or null if the
+    /// user never logged in: codes of that period and earlier are then
+    /// refused, so nobody who saw a code can use it a second time. Limit
+    /// the attempts too.
+    public func verify(code: String, at time: Int64, after lastStep: Int64?, window window: Int64 = 1) -> Int64? {
         let current = self.step(at: time);
         for step in (current - window)..=(current + window) {
             if let some last = lastStep {
@@ -190,9 +195,12 @@ public struct TOTP {
 }
 
 /// Compares two codes without giving away through timing how many digits
-/// were right.
+/// were right. Apps show codes in groups, so spaces are ignored.
 func codesMatch(given: String, expected: String) -> Bool {
-    let a = given.toBytes();
+    var a: [UInt8] = [];
+    for c in given.toBytes() {
+        if c != 0x20 { a.append(c); }
+    }
     let b = expected.toBytes();
     if a.count != b.count { return false; }
     var difference: UInt8 = 0;
@@ -204,77 +212,8 @@ func otpauthURI(kind: String, hotp: HOTP, issuer: String, account: String, last:
     let service = Percent.encode(issuer, set: PercentEncodeSet.component);
     let name = Percent.encode(account, set: PercentEncodeSet.component);
     let algorithm = match hotp.algorithm { .SHA1 => "SHA1", .SHA256 => "SHA256", .SHA512 => "SHA512" };
-    let secret = Base32.encode(hotp.secret.bytes);
+    let secret = Base32.encode(hotp.secret.bytes, padded: false);
     "otpauth://\(kind)/\(service):\(name)?secret=\(secret)&issuer=\(service)&algorithm=\(algorithm)&digits=\(hotp.digits)&\(last)"
-}
-
-/// Base32 (RFC 4648 §6), the form secrets are shown and typed in.
-///
-/// # Examples
-///
-/// ```
-/// let shown = Base32.encode(secret.bytes);          // "JBSWY3DPEHPK3PXP"
-/// guard let some bytes = Base32.decode("jbsw y3dp ehpk 3pxp") else { … }
-/// let secret = SymmetricKey(bytes: bytes);
-/// ```
-public struct Base32 {
-    /// Encodes without `=` padding, which authenticator apps don't want.
-    public static func encode(bytes: &Slice[UInt8]) -> String {
-        var out: [UInt8] = [];
-        var buffer: UInt64 = 0;
-        var bits: Int64 = 0;
-        for byte in bytes {
-            buffer = ((buffer << 8) | UInt64(from: byte)) & 0xffff;
-            bits += 8;
-            while bits >= 5 {
-                bits -= 5;
-                out.append(Base32.digit((buffer >> bits) & 31));
-            }
-        }
-        if bits > 0 { out.append(Base32.digit((buffer << (5 - bits)) & 31)); }
-        String(fromUtf8Unchecked: out)
-    }
-
-    /// Decodes either case, ignoring spaces, hyphens and trailing `=`, as
-    /// people type secrets in groups. Returns null for any other character
-    /// or an impossible length.
-    public static func decode(text: String) -> Array[UInt8]? {
-        var out: [UInt8] = [];
-        var buffer: UInt64 = 0;
-        var bits: Int64 = 0;
-        var count: Int64 = 0;
-        var hasEnded = false;
-        for c in text.toBytes() {
-            if c == 0x20 or c == 0x2d { continue; }
-            if c == 0x3d { hasEnded = true; continue; }
-            if hasEnded { return null; }
-            guard let some value = Base32.value(c) else { return null; }
-            buffer = ((buffer << 5) | value) & 0xffff;
-            bits += 5;
-            count += 1;
-            if bits >= 8 {
-                bits -= 8;
-                out.append(UInt8(truncating: buffer >> bits));
-            }
-        }
-        // 1, 3 and 6 characters past a multiple of 8 hold no whole byte
-        // more than one fewer would.
-        let rest = count % 8;
-        if rest == 1 or rest == 3 or rest == 6 { return null; }
-        .Some(out)
-    }
-
-    static func digit(value: UInt64) -> UInt8 {
-        // A–Z, then 2–7.
-        UInt8(truncating: if value < 26 { value + 0x41 } else { value - 26 + 0x32 })
-    }
-
-    static func value(c: UInt8) -> UInt64? {
-        if c >= 0x41 and c <= 0x5a { return .Some(UInt64(from: c - 0x41)); }
-        if c >= 0x61 and c <= 0x7a { return .Some(UInt64(from: c - 0x61)); }
-        if c >= 0x32 and c <= 0x37 { return .Some(UInt64(from: c - 0x32) + 26); }
-        null
-    }
 }
 
 @extern(.C, mangleName: "time")

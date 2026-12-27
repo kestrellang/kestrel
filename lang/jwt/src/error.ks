@@ -4,7 +4,8 @@ module jwt
 ///
 /// To the outside, answer all of these the same way: which check failed
 /// helps an attacker more than a user.
-public enum JWTError: Formattable, Equatable {
+@derive(Equatable)
+public enum JWTError {
     /// Not three base64url parts, or a part isn't the JSON it should be.
     case Malformed
 
@@ -48,8 +49,9 @@ public enum JWTError: Formattable, Equatable {
     /// A JWK or JWK set can't be read.
     case InvalidKey
 
-    public func format(mutating into writer: some Formatter, options: FormatOptions = FormatOptions.default()) {
-        let text = match self {
+    /// A short lowercase message, such as `"token expired"`.
+    public func description() -> String {
+        match self {
             .Malformed => "malformed token",
             .AlgorithmMismatch => "algorithm mismatch",
             .UnsupportedExtension => "unsupported critical extension",
@@ -63,9 +65,13 @@ public enum JWTError: Formattable, Equatable {
             .AudienceMismatch => "audience mismatch",
             .TypeMismatch => "token type mismatch",
             .InvalidKey => "invalid key"
-        };
-        text.format(into: writer, options);
+        }
     }
+}
 
-    public func isEqual(to other: JWTError) -> Bool { "\(self)" == "\(other)" }
+extend JWTError: Error {
+    /// Writes `description()`.
+    public func format(mutating into writer: some Formatter, options: FormatOptions = FormatOptions.default()) {
+        writer.pad(self.description(), options)
+    }
 }

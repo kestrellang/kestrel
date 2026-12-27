@@ -228,3 +228,11 @@ func tagsMatch(received: &Slice[UInt8], computed: Array[UInt8]) -> Bool {
     for i in 0..<16 { diff = diff | (received(i) ^ computed(i)); }
     diff == 0
 }
+
+/// Checks the key size and that the message fits the cipher's counter,
+/// which would otherwise start again and encrypt with the same key stream.
+func checkSizes(key: SymmetricKey, keySize: Int64, count: Int64, limit: Int64) -> () throws CryptoError {
+    if key.count != keySize { throw CryptoError.InvalidKeySize; }
+    if count > limit { throw CryptoError.InvalidLength; }
+    return .Ok(());
+}

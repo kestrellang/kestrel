@@ -54,6 +54,22 @@ func main() {
     let h13 = PasswordHash.hash("roundtrip", with: .Scrypt(logN: 6, blockSize: 8, parallelism: 1)).expect("h"); check("roundtrip .Scrypt(l", "\(PasswordHash(encoded: h13.encoded).expect("p").verify("roundtrip")) \(h13.needsRehash())", "true true");
     let h14 = PasswordHash.hash("roundtrip", with: .PBKDF2(iterations: 100)).expect("h"); check("roundtrip .PBKDF2(i", "\(PasswordHash(encoded: h14.encoded).expect("p").verify("roundtrip")) \(h14.needsRehash())", "true true");
     let h15 = PasswordHash.hash("roundtrip", with: .Bcrypt(cost: 4)).expect("h"); check("roundtrip .Bcrypt(c", "\(PasswordHash(encoded: h15.encoded).expect("p").verify("roundtrip")) \(h15.needsRehash())", "true true");
+    // A stored hash can't ask for more than a login is worth.
+    let salt16 = "c29tZXNhbHRzb21lc2FsdA";
+    let key16 = "Gpj7qOY5RCXJvcMzqcdQqvgR3wcPX7SleI4c9NtXk6E";
+    for (scheme, want) in [
+        ("$argon2id$v=19$m=1048576,t=1,p=1", "true"), ("$argon2id$v=19$m=4294967295,t=1,p=1", "false"),
+        ("$argon2id$v=19$m=64,t=4294967295,p=1", "false"), ("$argon2id$v=19$m=0,t=1,p=1", "false"),
+        ("$scrypt$ln=17,r=8,p=1", "true"), ("$scrypt$ln=30,r=8,p=1", "false"), ("$scrypt$ln=1,r=4294967296,p=4294967296", "false"),
+        ("$scrypt$ln=17,r=8,p=100000", "false"), ("$pbkdf2-sha256$i=600000", "true"), ("$pbkdf2-sha256$i=9000000000000", "false")
+    ] {
+        check("parse \(scheme)", "\(PasswordHash(encoded: "\(scheme)$\(salt16)$\(key16)").isSome)", want);
+    }
+    check("bcrypt cost 31 refused", "\(PasswordHash(encoded: "$2b$31$yon/rJEYgXg7O/dAZDAv8.K/NqcXjPw.s071a4RhjjTUDWQZfD47O").isSome)", "false");
+    check("bcrypt cost 31 refused when hashing", "\(PasswordHash.hash("x", with: .Bcrypt(cost: 31)).isErr)", "true");
+    check("short derived key refused", "\(PasswordHash(encoded: "$pbkdf2-sha256$i=1000$\(salt16)$AA").isSome)", "false");
+    check("bcrypt password with NUL never matches", "\(PasswordHash.hash("ab", with: .Bcrypt(cost: 4)).expect("h").verify("ab\0c"))", "false");
+    check("scrypt parameters that overflow", "\(Scrypt.deriveKey("x".bytes, salt: "y".bytes, logN: 1, blockSize: 4294967296, parallelism: 4294967296, length: 32).isErr)", "true");
     check("recommended needsRehash false", "\(PasswordHash(encoded: PasswordHash.hash("x", with: PasswordScheme.recommended).expect("r").encoded).expect("p").needsRehash())", "false");
     match PasswordHash.hash("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", with: .Bcrypt(cost: 4)) { .Err(.InvalidLength) => { print("PASS bcrypt 73 bytes -> InvalidLength\n"); }, _ => { print("FAIL bcrypt 73\n"); } }
     check("bcrypt 72 bytes ok", "\(PasswordHash.hash("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", with: .Bcrypt(cost: 4)).isOk)", "true");

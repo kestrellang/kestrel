@@ -76,7 +76,7 @@ func decryptedDocument(text: String, password: String) -> PEMDocument throws Cry
 struct PBES2 {
     /// Limits on the cost parameters a file can ask for, so that loading
     /// a hostile key can't hang the process or exhaust its memory.
-    static var maximumIterations: Int64 { 10000000 }
+    static var maximumIterations: Int64 { 2000000 }
     static var maximumScryptMemory: Int64 { 1 << 30 }
 
     // Object identifiers, DER-encoded without tag and length.

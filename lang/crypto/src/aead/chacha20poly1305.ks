@@ -24,7 +24,7 @@ public struct ChaCha20Poly1305: AEAD {
         nonce nonce: Nonce,
         authenticating aad: &Slice[UInt8]
     ) -> (Array[UInt8], Array[UInt8]) throws CryptoError {
-        if key.count != ChaCha20Poly1305.keySize { throw CryptoError.InvalidKeySize; }
+        try checkSizes(key, ChaCha20Poly1305.keySize, message.count, ChaCha20Poly1305.maximumCount);
         return .Ok(ChaCha20Poly1305.sealWith(message.asUnsafeSlice(), key.bytes, nonce.bytes, aad.asUnsafeSlice()));
     }
 
@@ -35,11 +35,15 @@ public struct ChaCha20Poly1305: AEAD {
         nonce nonce: Nonce,
         authenticating aad: &Slice[UInt8]
     ) -> Array[UInt8] throws CryptoError {
-        if key.count != ChaCha20Poly1305.keySize { throw CryptoError.InvalidKeySize; }
+        try checkSizes(key, ChaCha20Poly1305.keySize, ciphertext.count, ChaCha20Poly1305.maximumCount);
         return ChaCha20Poly1305.openWith(ciphertext.asUnsafeSlice(), tag, key.bytes, nonce.bytes, aad.asUnsafeSlice());
     }
 
     // --- internals, shared with XChaCha20Poly1305 ---
+
+    /// The longest message in bytes: a 32-bit counter of 64-byte blocks,
+    /// whose first block makes the Poly1305 key.
+    static var maximumCount: Int64 { 274877906880 }
 
     /// RFC 8439 §2.8 with a 32-byte key and 12-byte nonce already
     /// checked: returns (ciphertext, tag).
@@ -337,7 +341,7 @@ public struct XChaCha20Poly1305: AEAD {
         nonce nonce: XNonce,
         authenticating aad: &Slice[UInt8]
     ) -> (Array[UInt8], Array[UInt8]) throws CryptoError {
-        if key.count != XChaCha20Poly1305.keySize { throw CryptoError.InvalidKeySize; }
+        try checkSizes(key, XChaCha20Poly1305.keySize, message.count, ChaCha20Poly1305.maximumCount);
         let (subkey, inner) = XChaCha20Poly1305.derive(key.bytes, nonce.bytes);
         return .Ok(ChaCha20Poly1305.sealWith(message.asUnsafeSlice(), subkey, inner, aad.asUnsafeSlice()));
     }
@@ -349,7 +353,7 @@ public struct XChaCha20Poly1305: AEAD {
         nonce nonce: XNonce,
         authenticating aad: &Slice[UInt8]
     ) -> Array[UInt8] throws CryptoError {
-        if key.count != XChaCha20Poly1305.keySize { throw CryptoError.InvalidKeySize; }
+        try checkSizes(key, XChaCha20Poly1305.keySize, ciphertext.count, ChaCha20Poly1305.maximumCount);
         let (subkey, inner) = XChaCha20Poly1305.derive(key.bytes, nonce.bytes);
         return ChaCha20Poly1305.openWith(ciphertext.asUnsafeSlice(), tag, subkey, inner, aad.asUnsafeSlice());
     }

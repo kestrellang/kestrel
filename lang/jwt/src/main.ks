@@ -33,7 +33,7 @@ public struct JWTHeader {
 /// claims.issuer = "https://example.com";
 /// claims.audience = ["my-api"];
 /// claims.subject = "user-17";
-/// claims.expire(after: 3600);
+/// claims.setLifetime(.hours(1));
 /// let token = try JWT.sign(claims, with: key);
 ///
 /// let expected = JWTExpectations(issuer: "https://example.com", audience: "my-api");
@@ -108,6 +108,11 @@ public struct JWT {
 
 /// A token taken apart but not yet verified.
 struct ParsedToken {
+    /// The longest header read, in encoded characters. The header comes
+    /// before the signature check, so anyone can make this package parse
+    /// one. Real ones are a few hundred characters at most.
+    static var maxHeaderCount: Int64 { 8192 }
+
     var header: JWTHeader
     /// The first two parts and the dot between them, which the signature
     /// covers.
@@ -123,7 +128,7 @@ struct ParsedToken {
         for i in 0..<bytes.count {
             if bytes(i) == 0x2e { dots.append(i); }
         }
-        if dots.count != 2 { throw JWTError.Malformed; }
+        if dots.count != 2 or dots(0) > ParsedToken.maxHeaderCount { throw JWTError.Malformed; }
         let headerPart = String(fromUtf8Unchecked: bytes(0..<dots(0)).toOwned());
         let payloadPart = String(fromUtf8Unchecked: bytes((dots(0) + 1)..<dots(1)).toOwned());
         let signaturePart = String(fromUtf8Unchecked: bytes((dots(1) + 1)..<bytes.count).toOwned());

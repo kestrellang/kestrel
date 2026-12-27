@@ -17,7 +17,7 @@ public enum PasswordScheme: Equatable {
     case Scrypt(logN: Int64, blockSize: Int64, parallelism: Int64)
     /// PBKDF2-HMAC-SHA256. OWASP minimum 600,000 iterations.
     case PBKDF2(iterations: Int64)
-    /// bcrypt, cost 4–31. Only reads 72 bytes of password; OWASP minimum cost 10.
+    /// bcrypt, cost 4–20. Only reads 72 bytes of password; OWASP minimum cost 10.
     case Bcrypt(cost: Int64)
 
     /// OWASP's 2023 Argon2id minimum: 19 MiB, 2 passes, 1 lane.
@@ -28,6 +28,20 @@ public enum PasswordScheme: Equatable {
     /// Schemes are equal when their algorithm and every cost parameter match.
     public func isEqual(to other: PasswordScheme) -> Bool {
         self.identifier == other.identifier and self.parameters == other.parameters
+    }
+
+    /// Whether checking one password stays within 1 GiB of memory and very
+    /// roughly a minute. Beyond that a stored hash, wherever it came from,
+    /// could stall or crash a server that only wanted to check a login.
+    var isAffordable: Bool {
+        match self {
+            .Argon2id(memory: m, iterations: t, parallelism: _) => m >= 1 and m <= 1048576 and t >= 1 and t <= 16777216 / m,
+            // Blocks of memory (128 bytes each), then the same `p` times over.
+            .Scrypt(logN: n, blockSize: r, parallelism: p) =>
+                n >= 1 and n <= 23 and r >= 1 and p >= 1 and r <= (8388608 >> n) and p <= 134217728 / (r << n),
+            .PBKDF2(iterations: i) => i <= 10000000,
+            .Bcrypt(cost: c) => c <= 20
+        }
     }
 
     /// The PHC algorithm id (bcrypt's is `2b`).
@@ -98,7 +112,9 @@ public struct PasswordHash {
     /// Hashes `password` with a fresh random salt and the given scheme.
     ///
     /// Throws the underlying KDF's error for out-of-range costs
-    /// (`.InvalidParameter`, `.InvalidIterationCount`). For bcrypt, also
+    /// (`.InvalidParameter`, `.InvalidIterationCount`), and
+    /// `.InvalidParameter` for ones that need more than 1 GiB of memory or
+    /// take about a minute or longer. For bcrypt, also
     /// throws `.InvalidLength` for a password over 72 bytes and
     /// `.InvalidParameter` for one containing a NUL byte, rather than
     /// silently hashing only part of it.
@@ -106,10 +122,8 @@ public struct PasswordHash {
         if let .Bcrypt(cost: _) = scheme {
             let bytes = password.toBytes();
             if bytes.count > 72 { throw CryptoError.InvalidLength; }
-            for b in bytes {
-                if b == 0 { throw CryptoError.InvalidParameter; }
-            }
         }
+        if not scheme.isAffordable { throw CryptoError.InvalidParameter; }
         let salt = Salt.random();
         let derivedKey = try PasswordHash.derive(password, salt, scheme, PasswordHash.keyLength(scheme));
         .Ok(PasswordHash(scheme: scheme, salt: salt, derivedKey: derivedKey))
@@ -117,7 +131,9 @@ public struct PasswordHash {
 
     /// Parses any format `encoded` produces (plus bcrypt's `$2a$`/`$2y$`).
     /// Returns null for anything else, including unknown or missing
-    /// parameters and a PBKDF2 `l` that doesn't match the key.
+    /// parameters, a PBKDF2 `l` that doesn't match the key, a key under 16
+    /// bytes, which some wrong passwords would match, and costs that
+    /// `hash(_:with:)` refuses.
     public init(encoded encoded: String)? {
         guard let some parsed = PasswordHash.parse(encoded) else { return null; }
         self.schemeValue = parsed.schemeValue;
@@ -146,6 +162,10 @@ public struct PasswordHash {
     public var scheme: PasswordScheme { self.schemeValue }
 
     /// Whether `password` matches. The final comparison is constant-time.
+    ///
+    /// bcrypt reads only the first 72 bytes, so a longer password matches a
+    /// hash that another library made of it. One with a NUL byte never
+    /// matches, because bcrypt would stop reading there.
     public func verify(password: String) -> Bool {
         guard let .Ok(candidate) = PasswordHash.derive(password, self.salt, self.schemeValue, self.derivedKey.count) else {
             return false;
@@ -184,7 +204,11 @@ public struct PasswordHash {
     static func bcrypt(password: String, salt: Salt, cost: Int64) -> SymmetricKey throws CryptoError {
         if cost < 4 or cost > 31 { throw CryptoError.InvalidParameter; }
         if salt.bytes.count != 16 { throw CryptoError.InvalidParameter; }
-        .Ok(SymmetricKey(bytes: Bcrypt.digest(password.toBytes(), salt.bytes, cost)))
+        let bytes = password.toBytes();
+        for b in bytes {
+            if b == 0 { throw CryptoError.InvalidParameter; }
+        }
+        .Ok(SymmetricKey(bytes: Bcrypt.digest(bytes, salt.bytes, cost)))
     }
 
     static func parse(encoded: String) -> PasswordHash? {
@@ -206,7 +230,7 @@ public struct PasswordHash {
         guard let some params = PHCParameters.parse(parts(field).toOwned()) else { return null; }
         guard let some salt = Salt(base64: parts(field + 1).toOwned()) else { return null; }
         guard let some derivedKey = SymmetricKey(base64: parts(field + 2).toOwned()) else { return null; }
-        if derivedKey.count == 0 { return null; }
+        if derivedKey.count < 16 { return null; }
 
         var scheme = PasswordScheme.recommended;
         if id == "argon2id" {
@@ -232,6 +256,7 @@ public struct PasswordHash {
         } else {
             return null;
         }
+        if not scheme.isAffordable { return null; }
         PasswordHash(scheme: scheme, salt: salt, derivedKey: derivedKey)
     }
 
@@ -239,7 +264,7 @@ public struct PasswordHash {
     static func parseBcrypt(costText: String, rest: String, partCount: Int64) -> PasswordHash? {
         if partCount != 4 or costText.toBytes().count != 2 or rest.toBytes().count != 53 { return null; }
         guard let some cost = Int64(parsing: costText) else { return null; }
-        if cost < 4 or cost > 31 { return null; }
+        if cost < 4 or cost > 31 or not PasswordScheme.Bcrypt(cost: cost).isAffordable { return null; }
         let chars = rest.toBytes();
         var saltChars: [UInt8] = [];
         saltChars.append(contentsOf: chars.asUnsafeSlice().prefix(22));

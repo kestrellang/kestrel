@@ -21,7 +21,7 @@ var claims = JWTClaims();
 claims.issuer = "https://example.com";
 claims.audience = ["my-api"];
 claims.subject = user.id;
-claims.expire(after: 3600);
+claims.setLifetime(.hours(1));
 claims("role") = .Some(.Str("admin"));
 
 let token = try JWT.sign(claims, with: key, keyID: "2026-12");
@@ -40,6 +40,13 @@ let claims = try JWT.verify(token, withAnyOf: keys, expecting: expected);
 ```
 
 With a single key: `JWT.verify(token, with: .RS256(publicKey), expecting: expected)`.
+
+`issuer` and `audience` must be given, if only as null, so that neither is
+forgotten. If one issuer makes several kinds of token, tell them apart by
+type: sign with `tokenType: "at+jwt"` and expect the same.
+
+When a verification throws `.UnknownKey`, the issuer may have a new key: fetch
+the set again, though not more than once every few minutes.
 
 What is refused, besides a wrong signature:
 

@@ -133,6 +133,10 @@ public struct Ed25519PublicKey: VerifyingKey, ByteValue, Equatable, Hashable, DE
 
     /// Creates a key from its 32-byte encoding. Returns null unless the
     /// bytes are the canonical encoding of a point on the curve.
+    ///
+    /// That includes the few points of small order, as in the RFC. For such
+    /// a key anyone can make signatures that match many messages, so a
+    /// valid signature says nothing about who holds an untrusted key.
     public init(bytes bytes: &Slice[UInt8])? {
         let encoded = bytes.toOwned();
         if not EdwardsPoint.decoding(encoded).isSome { return null; }

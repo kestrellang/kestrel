@@ -19,7 +19,7 @@ func expect(name: String, got: Bool, want: Bool) { check(name, "\(got)", "\(want
 func hex(bytes: Array[UInt8]) -> String { DigestOutput(bytes: bytes).hexString }
 func unhex(text: String) -> Array[UInt8] { DigestOutput(hex: text).expect("hex").bytes }
 
-func failure[T](result: T throws CryptoError) -> String {
+func failure[T](result: &(T throws CryptoError)) -> String where T: not Copyable {
     match result {
         .Ok(_) => "accepted",
         .Err(.AuthenticationFailure) => "AuthenticationFailure",

@@ -22,7 +22,7 @@ import quill.value.(Value)
 ///
 /// // Publishing your own
 /// var keys = JWTKeySet();
-/// keys.add(signingKey.verifyingKey, id: "2026-12");
+/// keys.add(signingKey.verifyingKey, keyID: "2026-12");
 /// respond(try keys.json());
 /// ```
 public struct JWTKeySet {
@@ -58,8 +58,16 @@ public struct JWTKeySet {
     public var count: Int64 { self.entries.count }
 
     /// Adds a key. Give each an ID of its own and sign with the same ID.
-    public mutating func add(key: JWTVerifyingKey, id id: String?) {
-        self.entries.append((id, key));
+    public mutating func add(key: JWTVerifyingKey, keyID keyID: String?) {
+        self.entries.append((keyID, key));
+    }
+
+    /// Removes the keys with this ID, so that their tokens are refused.
+    /// Returns whether there were any.
+    public mutating func remove(keyID keyID: String) -> Bool {
+        let before = self.entries.count;
+        self.entries = self.entries.filter(where: { entry in entry.0 != .Some(keyID) });
+        self.entries.count < before
     }
 
     /// The set as JSON, to publish. Throws `.InvalidKey` if it holds an
@@ -95,6 +103,13 @@ public struct JWTKeySet {
 struct JWK {
     /// The key in a JWK, or null if it isn't one for verifying tokens.
     static func decode(jwk: Value) -> JWTVerifyingKey? {
+        // A member of the wrong type can't be told from one that rules the
+        // key out, so it does.
+        for name in ["kid", "use", "alg"] {
+            if let some value = jwk.value(for: name) {
+                if not value.asString().isSome { return null; }
+            }
+        }
         if let some usage = JWK.text(jwk, "use") {
             if usage != "sig" { return null; }
         }

@@ -28,7 +28,7 @@ public struct AES128GCM: AEAD {
     public static func encrypt(
         message: &Slice[UInt8], using key: SymmetricKey, nonce nonce: Nonce, authenticating aad: &Slice[UInt8]
     ) -> (Array[UInt8], Array[UInt8]) throws CryptoError {
-        if key.count != AES128GCM.keySize { throw CryptoError.InvalidKeySize; }
+        try checkSizes(key, AES128GCM.keySize, message.count, GCM.maximumCount);
         return .Ok(GCM.seal(message, AESKey(bytes: key.bytes), nonce.bytes, aad));
     }
 
@@ -36,7 +36,7 @@ public struct AES128GCM: AEAD {
         ciphertext: &Slice[UInt8], tag tag: &Slice[UInt8], using key: SymmetricKey, nonce nonce: Nonce,
         authenticating aad: &Slice[UInt8]
     ) -> Array[UInt8] throws CryptoError {
-        if key.count != AES128GCM.keySize { throw CryptoError.InvalidKeySize; }
+        try checkSizes(key, AES128GCM.keySize, ciphertext.count, GCM.maximumCount);
         return GCM.open(ciphertext, tag, AESKey(bytes: key.bytes), nonce.bytes, aad);
     }
 }
@@ -51,7 +51,7 @@ public struct AES192GCM: AEAD {
     public static func encrypt(
         message: &Slice[UInt8], using key: SymmetricKey, nonce nonce: Nonce, authenticating aad: &Slice[UInt8]
     ) -> (Array[UInt8], Array[UInt8]) throws CryptoError {
-        if key.count != AES192GCM.keySize { throw CryptoError.InvalidKeySize; }
+        try checkSizes(key, AES192GCM.keySize, message.count, GCM.maximumCount);
         return .Ok(GCM.seal(message, AESKey(bytes: key.bytes), nonce.bytes, aad));
     }
 
@@ -59,7 +59,7 @@ public struct AES192GCM: AEAD {
         ciphertext: &Slice[UInt8], tag tag: &Slice[UInt8], using key: SymmetricKey, nonce nonce: Nonce,
         authenticating aad: &Slice[UInt8]
     ) -> Array[UInt8] throws CryptoError {
-        if key.count != AES192GCM.keySize { throw CryptoError.InvalidKeySize; }
+        try checkSizes(key, AES192GCM.keySize, ciphertext.count, GCM.maximumCount);
         return GCM.open(ciphertext, tag, AESKey(bytes: key.bytes), nonce.bytes, aad);
     }
 }
@@ -75,7 +75,7 @@ public struct AES256GCM: AEAD {
     public static func encrypt(
         message: &Slice[UInt8], using key: SymmetricKey, nonce nonce: Nonce, authenticating aad: &Slice[UInt8]
     ) -> (Array[UInt8], Array[UInt8]) throws CryptoError {
-        if key.count != AES256GCM.keySize { throw CryptoError.InvalidKeySize; }
+        try checkSizes(key, AES256GCM.keySize, message.count, GCM.maximumCount);
         return .Ok(GCM.seal(message, AESKey(bytes: key.bytes), nonce.bytes, aad));
     }
 
@@ -83,7 +83,7 @@ public struct AES256GCM: AEAD {
         ciphertext: &Slice[UInt8], tag tag: &Slice[UInt8], using key: SymmetricKey, nonce nonce: Nonce,
         authenticating aad: &Slice[UInt8]
     ) -> Array[UInt8] throws CryptoError {
-        if key.count != AES256GCM.keySize { throw CryptoError.InvalidKeySize; }
+        try checkSizes(key, AES256GCM.keySize, ciphertext.count, GCM.maximumCount);
         return GCM.open(ciphertext, tag, AESKey(bytes: key.bytes), nonce.bytes, aad);
     }
 }
@@ -136,6 +136,10 @@ struct Block128 {
 /// Galois/Counter Mode over an expanded AES key (SP 800-38D §7), for
 /// 96-bit nonces.
 struct GCM {
+    /// The longest message in bytes: 2³² blocks, less the two that the
+    /// counter block and the tag use.
+    static var maximumCount: Int64 { 68719476704 }
+
     static func seal(
         plaintext: &Slice[UInt8], key: AESKey, nonce: Array[UInt8], aad: &Slice[UInt8]
     ) -> (Array[UInt8], Array[UInt8]) {

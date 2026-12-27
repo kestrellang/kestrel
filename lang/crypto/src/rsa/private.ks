@@ -81,15 +81,22 @@ struct RSAPrivateCore: not Copyable {
     }
 
     /// Checks the eight integers and prepares them. Throws `.InvalidKey`
-    /// unless n = p·q with p and q odd and distinct, the CRT values are
-    /// in range, and a trial private operation undoes under e.
+    /// unless n = p·q with p and q distinct primes of at least 512 bits,
+    /// e·dP ≡ 1 and d ≡ dP mod p-1, the same for q, and q·qInv ≡ 1 mod p.
+    ///
+    /// All of that together means that the private operation is right for
+    /// every input, so a key from an untrusted source can't make a later
+    /// signature fail.
     static func validated(fields: Array[Array[UInt8]], publicKey: RSAPublicKey) -> RSAPrivateCore throws CryptoError {
         let n = fields(0);
         let d = fields(2);
         let p = fields(3);
         let q = fields(4);
+        // The sizes come first: n has a limit, and everything below takes
+        // time by the size of p and q.
+        if p.count < 64 or q.count < 64 or bytesEqual(p, q) { throw CryptoError.InvalidKey; }
+        if p.count + q.count != n.count and p.count + q.count != n.count + 1 { throw CryptoError.InvalidKey; }
         if p(p.count - 1) & 1 == 0 or q(q.count - 1) & 1 == 0 { throw CryptoError.InvalidKey; }
-        if p.count < 2 or q.count < 2 or bytesEqual(p, q) { throw CryptoError.InvalidKey; }
         let pCount = limbCount(p);
         let qCount = limbCount(q);
         let nCount = limbCount(n);
@@ -105,6 +112,13 @@ struct RSAPrivateCore: not Copyable {
         let qInverse = limbsFromBytes(fields(7), pCount);
         if limbsAreLess(dP, pModulus.limbs) != 1 or limbsAreLess(dQ, qModulus.limbs) != 1 { throw CryptoError.InvalidKey; }
         if limbsAreLess(qInverse, pModulus.limbs) != 1 { throw CryptoError.InvalidKey; }
+        if not isProbablePrime(pModulus.limbs) or not isProbablePrime(qModulus.limbs) { throw CryptoError.InvalidKey; }
+        let dLimbs = limbsFromBytes(d, nCount);
+        if not isExponentPair(dP, dLimbs, publicKey.publicExponent, pModulus.limbs) { throw CryptoError.InvalidKey; }
+        if not isExponentPair(dQ, dLimbs, publicKey.publicExponent, qModulus.limbs) { throw CryptoError.InvalidKey; }
+        let encodedInverse = pModulus.encoded(qInverse);
+        let unit = pModulus.multiplied(pModulus.reduced(wide: qModulus.limbs), encodedInverse);
+        if limbsAreEqual(unit, pModulus.one) != 1 { throw CryptoError.InvalidKey; }
 
         let core = RSAPrivateCore(
             n: publicKey.montgomeryModulus,
@@ -113,15 +127,37 @@ struct RSAPrivateCore: not Copyable {
             e: publicKey.publicExponent,
             dP: dP,
             dQ: dQ,
-            qInverse: pModulus.encoded(qInverse),
+            qInverse: encodedInverse,
             fields: fields
         );
-        // dP, dQ and qInv are right exactly when the CRT result undoes
-        // under e, which the private operation checks for itself.
-        let two: [UInt8] = [2];
-        if not core.privateOperation(limbsFromBytes(two, nCount)).isSome { throw CryptoError.InvalidKey; }
         return .Ok(core);
     }
+}
+
+/// Whether `exponent`, d reduced modulo prime - 1, undoes e there and
+/// matches d.
+func isExponentPair(exponent: Array[UInt64], d: Array[UInt64], e: UInt64, prime: Array[UInt64]) -> Bool {
+    var even = prime;
+    even(0) = even(0) ^ 1;
+    let product = multiplyAddLimbs(exponent, [e], Array[UInt64]());
+    areCongruent(product, [1], even) and areCongruent(d, exponent, even)
+}
+
+/// Whether a ≡ b modulo an even number. Montgomery arithmetic needs an odd
+/// modulus, so this compares modulo the odd part and modulo the power of
+/// two, which together decide it.
+func areCongruent(a: Array[UInt64], b: Array[UInt64], modulus: Array[UInt64]) -> Bool {
+    let (odd, shift) = withoutTwos(modulus);
+    let oddModulus = Modulus(limbs: odd);
+    if limbsAreEqual(oddModulus.reduced(wide: a), oddModulus.reduced(wide: b)) != 1 { return false; }
+    let all: UInt64 = !UInt64.zero;
+    for i in 0..=(shift / 64) {
+        let mask = if i < shift / 64 { all } else { !(all << (shift % 64)) };
+        let left = if i < a.count { a(i) } else { 0 };
+        let right = if i < b.count { b(i) } else { 0 };
+        if (left ^ right) & mask != 0 { return false; }
+    }
+    true
 }
 
 /// An RSA private key (RFC 8017): the modulus, both exponents, the two
@@ -131,8 +167,8 @@ struct RSAPrivateCore: not Copyable {
 /// and hash open. Bind it with `RSAPKCS1SigningKey[H]`,
 /// `RSAPSSSigningKey[H]` or `RSAOAEPDecryptingKey[H]`.
 ///
-/// `RSAPrivateKey.random()` generates a key. Loading one validates it and
-/// costs about one signature. Only two-prime keys of at least 2048 bits
+/// `RSAPrivateKey.random()` generates a key. Loading one validates it,
+/// primes included, which costs about ten signatures. Only two-prime keys of at least 2048 bits
 /// are accepted.
 ///
 /// The private exponentiation is constant-time for a given key size:

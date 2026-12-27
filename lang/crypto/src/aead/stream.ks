@@ -76,7 +76,8 @@ struct StreamKey[A] where A: AEAD {
 /// 64 KiB. A stream that never got its `finish` is rejected by
 /// `OpeningStream`, so an interrupted write can't pass for a complete one.
 ///
-/// Any number of streams can share a key.
+/// Any number of streams can share a key. A stream can't be copied: two
+/// copies would encrypt different data under the same nonces.
 ///
 /// # Examples
 ///
@@ -85,7 +86,7 @@ struct StreamKey[A] where A: AEAD {
 /// while let some piece = input.next() { output.write(try stream.update(piece)); }
 /// output.write(try stream.finish());
 /// ```
-public struct SealingStream[A] where A: AEAD {
+public struct SealingStream[A]: not Copyable where A: AEAD {
     private var state: StreamKey[A];
     /// Plaintext not yet sealed: at most one chunk between calls, because
     /// a full chunk could still turn out to be the last.
@@ -156,7 +157,7 @@ public struct SealingStream[A] where A: AEAD {
 /// while let some piece = input.next() { output.write(try stream.update(piece)); }
 /// output.write(try stream.finish());   // throws if the stream was cut short
 /// ```
-public struct OpeningStream[A] where A: AEAD {
+public struct OpeningStream[A]: not Copyable where A: AEAD {
     private var key: SymmetricKey;
     private var aad: Array[UInt8];
     /// Null until the whole header has arrived.

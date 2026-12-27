@@ -26,7 +26,8 @@ user.lastStep = step;
 rest of the minute. Limit the number of attempts: a six-digit code falls
 quickly to someone who may keep guessing.
 
-`Base32` converts a secret to and from the form that people type.
+For users who can't scan the code, `Base32.encode(secret.bytes, padded: false)`
+from the `encoding` package is the secret in the form that apps let them type.
 
 Tests: build `tests/checks.ks` with the sources of `otp`, `encoding` and
 `crypto`.

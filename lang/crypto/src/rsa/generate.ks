@@ -209,28 +209,47 @@ func setBit(mutating limbs: Array[UInt64], bit: Int64) {
     limbs(bit / 64) = limbs(bit / 64) | (one << (bit % 64));
 }
 
-/// The Miller-Rabin test for a number that is 3 mod 4: with n - 1 = 2m
-/// and m odd, n is probably prime if b^m is 1 or -1 for random b.
+/// `value` without its factors of two, and how many there were. For an
+/// even number above 0.
+func withoutTwos(value: Array[UInt64]) -> (Array[UInt64], Int64) {
+    var shift: Int64 = 0;
+    while (value(shift / 64) >> (shift % 64)) & 1 == 0 { shift += 1; }
+    var odd = Array[UInt64](repeating: 0, count: value.count);
+    for i in 0..<(value.count - shift / 64) {
+        let from = i + shift / 64;
+        let above: UInt64 = if from + 1 < value.count and shift % 64 > 0 { value(from + 1) << (64 - shift % 64) } else { 0 };
+        odd(i) = (value(from) >> (shift % 64)) | above;
+    }
+    (odd, shift)
+}
+
+/// The Miller-Rabin test: with n - 1 = 2^s·m and m odd, n is probably prime
+/// if for random b, b^m is 1 or squaring it fewer than s times gives -1.
 ///
 /// Eight rounds are more than FIPS 186-5 asks (table B.1: four or five
-/// from 1024 bits up) for an error below 2⁻¹²⁸ on random candidates. The
-/// test stops at the first failure and otherwise takes constant time.
+/// from 1024 bits up) for an error below 2⁻¹²⁸ on random candidates, and
+/// let a number chosen to deceive pass one time in 65,536 at most. The test
+/// stops at the first failure and otherwise takes the same time for every
+/// n with the same s, which is 1 for the primes generated here.
 func isProbablePrime(n: Array[UInt64]) -> Bool {
     let modulus = Modulus(limbs: n);
     let zero = Array[UInt64](repeating: 0, count: n.count);
     let minusOne = modulus.subtracted(zero, modulus.one);
-    // m = (n - 1) / 2 = n >> 1, as n is odd.
-    var m = n;
-    for i in 0..<n.count {
-        let above: UInt64 = if i + 1 < n.count { n(i + 1) } else { 0 };
-        m(i) = (n(i) >> 1) | (above << 63);
-    }
+    // n is odd, so subtracting 1 clears the low bit.
+    var even = n;
+    even(0) = even(0) ^ 1;
+    let (m, s) = withoutTwos(even);
     for _ in 0..<8 {
         // Twice the width keeps the bias of the reduction negligible. A
         // base of 0, 1 or -1 says nothing, and never comes up in practice.
         let base = modulus.reduced(wide: limbsFromBytes(randomBytes(count: 16 * n.count), 2 * n.count));
-        let power = modulus.power(base, m);
-        if (limbsAreEqual(power, modulus.one) | limbsAreEqual(power, minusOne)) != 1 { return false; }
+        var power = modulus.power(base, m);
+        var passes = limbsAreEqual(power, modulus.one) | limbsAreEqual(power, minusOne);
+        for _ in 1..<s {
+            power = modulus.multiplied(power, power);
+            passes = passes | limbsAreEqual(power, minusOne);
+        }
+        if passes != 1 { return false; }
     }
     true
 }

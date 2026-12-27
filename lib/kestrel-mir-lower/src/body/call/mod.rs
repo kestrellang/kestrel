@@ -490,22 +490,23 @@ impl OssaBodyCtx<'_, '_> {
             };
             let mut a = vec![receiver_arg];
             // `receiver_ty` still holds the field's owner for a subscript on
-            // a field, so it says nothing about the callee's params there.
+            // a field, where the callee's params stand for the field's.
             let on_field = self
                 .typed
                 .as_ref()
                 .is_some_and(|t| t.field_subscripts.contains_key(&expr_id));
-            let subst = if on_field {
-                Default::default()
+            let callee_ty = if on_field {
+                self.stored_receiver_field_ty(receiver_ty, method_name)
             } else {
-                let callee = self.method_callee(
-                    resolved,
-                    &witness_key,
-                    receiver_ty,
-                    method_type_args.clone(),
-                );
-                self.callee_subst(resolved, &callee)
+                Some(receiver_ty)
             };
+            let subst = callee_ty
+                .map(|ty| {
+                    let callee =
+                        self.method_callee(resolved, &witness_key, ty, method_type_args.clone());
+                    self.callee_subst(resolved, &callee)
+                })
+                .unwrap_or_default();
             a.extend(self.lower_call_args_bound(
                 args,
                 resolved,
@@ -626,6 +627,41 @@ impl OssaBodyCtx<'_, '_> {
             type_args.truncate(mir_func.type_params.len());
         }
         Callee::direct_with_args(method, type_args, None)
+    }
+
+    /// The type of stored field `idx` of `owner_ty`, with the owner's type
+    /// arguments filled in.
+    fn stored_field_ty(&mut self, owner_ty: TyId, idx: FieldIdx) -> Option<TyId> {
+        let MirTy::Named { entity, type_args } = self.ctx.module.ty_arena.get(owner_ty) else {
+            return None;
+        };
+        let type_args = type_args.clone();
+        let def = self.ctx.module.structs.get(entity)?;
+        let field_ty = def.fields.get(idx.index())?.ty;
+        let mut subst = kestrel_mir::substitute::SubstMap::new();
+        for (param, arg) in def.type_params.iter().zip(type_args) {
+            subst.type_params.insert(param.entity, arg);
+        }
+        Some(kestrel_mir::substitute::substitute(
+            &mut self.ctx.module.ty_arena,
+            field_ty,
+            &subst,
+        ))
+    }
+
+    /// The receiver type a subscript on the stored field `name` of
+    /// `owner_ty` dispatches on: the field's type, or its referent for a
+    /// reference field. `None` when the field isn't stored.
+    fn stored_receiver_field_ty(&mut self, owner_ty: TyId, name: &str) -> Option<TyId> {
+        let MirTy::Named { entity, .. } = *self.ctx.module.ty_arena.get(owner_ty) else {
+            return None;
+        };
+        let idx = self.ctx.resolve_field_idx(entity, name)?;
+        let field_ty = self.stored_field_ty(owner_ty, idx)?;
+        Some(match *self.ctx.module.ty_arena.get(field_ty) {
+            MirTy::Ref { pointee, .. } => pointee,
+            _ => field_ty,
+        })
     }
 
     /// True when `receiver_expr` is exactly the enclosing init's `self` (the
@@ -750,32 +786,9 @@ impl OssaBodyCtx<'_, '_> {
 
         // Stored field: extract the field value and use it as the receiver
         if let Some(field_idx) = self.ctx.resolve_field_idx(recv_entity, field_name) {
-            let field_ty = self
-                .ctx
-                .module
-                .structs
-                .get(&recv_entity)
-                .and_then(|s| s.fields.get(field_idx.index()))
-                .map(|f| f.ty);
-
-            let Some(mut field_ty) = field_ty else {
+            let Some(field_ty) = self.stored_field_ty(receiver_ty, field_idx) else {
                 return (receiver_ty, call_args);
             };
-
-            if let MirTy::Named { type_args, .. } = self.ctx.module.ty_arena.get(receiver_ty) {
-                let type_args = type_args.clone();
-                if let Some(sdef) = self.ctx.module.structs.get(&recv_entity) {
-                    let mut subst = kestrel_mir::substitute::SubstMap::new();
-                    for (tp, &arg) in sdef.type_params.iter().zip(type_args.iter()) {
-                        subst.type_params.insert(tp.entity, arg);
-                    }
-                    field_ty = kestrel_mir::substitute::substitute(
-                        &mut self.ctx.module.ty_arena,
-                        field_ty,
-                        &subst,
-                    );
-                }
-            }
 
             // A stored REFERENCE field (`let base: &Array[T]`) subscripted in
             // place (`s.base(i)`): the receiver is the referent, not the

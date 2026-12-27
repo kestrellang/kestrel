@@ -205,7 +205,13 @@ impl OssaBodyCtx<'_, '_> {
     /// take it (`emit_success_leaf`). `None` keeps the whole-value move, which
     /// is the same thing when every arm moves or nothing reads the local
     /// again, and lets arms move Cloneable payloads instead of cloning them.
-    /// So does a guard: it can write the local between the test and the take.
+    /// So does a guard: it can write the local between the test and the take,
+    /// and a binding whose type is only known after monomorphization, which
+    /// may or may not move.
+    ///
+    /// A `var` slot this body doesn't own (a `mutating` parameter, a captured
+    /// local) can't be moved out of at all, so there every match that moves
+    /// nothing has to stay in place.
     fn plan_late_take(
         &mut self,
         scrutinee_expr: HirExprId,
@@ -214,7 +220,8 @@ impl OssaBodyCtx<'_, '_> {
         let HirExpr::Local(local, _) = self.hir.exprs[scrutinee_expr] else {
             return None;
         };
-        let owned = if self.is_var_local(&local) {
+        let is_var = self.is_var_local(&local);
+        let owned = if is_var {
             matches!(
                 self.var_entry(local),
                 Some(super::ScopeEntry::Var {
@@ -226,29 +233,39 @@ impl OssaBodyCtx<'_, '_> {
             let value = self.map_local(local);
             self.body.value(value).ownership == Ownership::Owned
         };
-        if !owned {
-            return None;
-        }
         let read_again = !self.is_single_use(local) || !self.loop_stack.is_empty();
         let ty = self.resolve_local_type(local);
-        if !read_again || !self.is_non_copyable(ty) || arms.iter().any(|a| a.guard.is_some()) {
+        let lent = is_var && !owned;
+        if !self.is_non_copyable(ty) || !(owned || lent) {
             return None;
         }
-        let moves: Vec<bool> = arms
-            .iter()
-            .map(|arm| {
-                let mut bound = Default::default();
-                kestrel_type_infer::captures::collect_pat_bindings(
-                    &self.hir,
-                    arm.pattern,
-                    &mut bound,
-                );
-                bound.into_iter().any(|b| {
-                    let ty = self.resolve_local_type(b);
-                    !self.local_is_ref(b) && self.is_non_copyable(ty)
-                })
-            })
-            .collect();
+        if owned && (!read_again || arms.iter().any(|a| a.guard.is_some())) {
+            return None;
+        }
+        let mut moves = Vec::with_capacity(arms.len());
+        for arm in arms {
+            let mut bound = Default::default();
+            kestrel_type_infer::captures::collect_pat_bindings(
+                &self.hir,
+                arm.pattern,
+                &mut bound,
+            );
+            let mut arm_moves = false;
+            for binding in bound {
+                if self.local_is_ref(binding) {
+                    continue;
+                }
+                let ty = self.resolve_local_type(binding);
+                if self.copy_behavior_is_mono_dependent(ty) {
+                    return None;
+                }
+                arm_moves |= self.is_non_copyable(ty);
+            }
+            moves.push(arm_moves);
+        }
+        if lent && moves.contains(&true) {
+            return None;
+        }
         (!moves.iter().all(|&m| m)).then_some((scrutinee_expr, moves))
     }
 

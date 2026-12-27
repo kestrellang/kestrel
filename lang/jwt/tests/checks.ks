@@ -64,7 +64,7 @@ func bytesTo(count: Int64) -> SymmetricKey {
 }
 
 func examples() {
-    let expected = JWTExpectations(issuer: "joe", leeway: 0);
+    let expected = JWTExpectations(issuer: "joe", audience: null, leeway: .seconds(0));
     let hs256 = JWTVerifyingKey.HS256(SymmetricKey(bytes: decodeBase64URL(rfcHS256Key).expect("key")));
     check("RFC 7515 A.1", outcome(JWT.verify(rfcHS256Token, with: hs256, expecting: expected, at: 1300819379)), "ok joe");
     check("RFC 7515 A.1 at exp", outcome(JWT.verify(rfcHS256Token, with: hs256, expecting: expected, at: 1300819380)), "token expired");
@@ -107,7 +107,7 @@ func fromPython() {
 
 func refused() {
     let key = JWTVerifyingKey.HS256(bytesTo(32));
-    let open = JWTExpectations(audience: "api");
+    let open = JWTExpectations(issuer: null, audience: "api");
     let attempt: (String) -> String = { token in outcome(JWT.verify(token, with: key, expecting: open, at: 1999999999)) };
     check("crit", attempt(critToken), "unsupported critical extension");
     check("exp as string", attempt(stringExpToken), "missing or invalid claim 'exp'");
@@ -124,13 +124,17 @@ func refused() {
         check("malformed '\(bad)'", attempt(bad), "malformed token");
     }
 
-    let expiring = JWTExpectations(tokenType: "at+jwt", requiresExpiration: false);
+    let expiring = JWTExpectations(issuer: null, audience: null, tokenType: "at+jwt", requiresExpiration: false);
     check("typ matches, exp not required", outcome(JWT.verify(noExpToken, with: key, expecting: expiring)), "ok py");
-    let other = JWTExpectations(tokenType: "JWT", requiresExpiration: false);
+    let other = JWTExpectations(issuer: null, audience: null, tokenType: "JWT", requiresExpiration: false);
     check("typ differs", outcome(JWT.verify(noExpToken, with: key, expecting: other)), "token type mismatch");
     let short = bytesTo(31);
     check("short key signs", match JWT.sign(JWTClaims(), with: .HS256(short)) { .Ok(_) => "ok", .Err(error) => "\(error)" }, "HMAC key too short");
     check("short key verifies", outcome(JWT.verify(nullExpToken, with: .HS256(short), expecting: open)), "HMAC key too short");
+    for member in ["", ",\"kid\":7", ",\"use\":null", ",\"alg\":[]"] {
+        let jwks = "{\"keys\":[{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"\(rfcEdDSAPublic)\"\(member)}]}";
+        check("keys kept with '\(member)'", "\(JWTKeySet(json: jwks).expect("set").count)", if member == "" { "1" } else { "0" });
+    }
     check("not a key set", match JWTKeySet(json: "{}") { .Ok(_) => "ok", .Err(error) => "\(error)" }, "invalid key");
 }
 
@@ -176,26 +180,39 @@ func roundTrips() {
     check("exp", at(2060), "token expired");
     let with: (JWTExpectations) -> String = { expected in outcome(JWT.verify(token, with: key.verifyingKey, expecting: expected, at: 1500)) };
     check("issuer", with(JWTExpectations(issuer: "you", audience: "a")), "issuer mismatch");
-    check("audience", with(JWTExpectations(audience: "c")), "audience mismatch");
-    check("audience not expected", with(JWTExpectations()), "audience mismatch");
+    check("audience", with(JWTExpectations(issuer: null, audience: "c")), "audience mismatch");
+    check("audience not expected", with(JWTExpectations(issuer: null, audience: null)), "audience mismatch");
 
     // Rotation: the token says which key it needs
     var keys = JWTKeySet();
-    keys.add(JWTSigningKey.EdDSA(Ed25519PrivateKey.random()).verifyingKey, id: "old");
+    keys.add(JWTSigningKey.EdDSA(Ed25519PrivateKey.random()).verifyingKey, keyID: "old");
     let fromSet: (JWTKeySet) -> String = { keys in outcome(JWT.verify(token, withAnyOf: keys, expecting: expected, at: 1500)) };
     check("kid not in set", fromSet(keys), "unknown key");
-    keys.add(JWTSigningKey.EdDSA(Ed25519PrivateKey.random()).verifyingKey, id: null);
+    keys.add(JWTSigningKey.EdDSA(Ed25519PrivateKey.random()).verifyingKey, keyID: null);
     check("key without ID is tried", fromSet(keys), "invalid signature");
-    keys.add(key.verifyingKey, id: "k");
+    keys.add(key.verifyingKey, keyID: "k");
     check("kid in set", fromSet(keys), "ok me");
-    keys.add(.HS256(bytesTo(32)), id: "secret");
+    keys.add(.HS256(bytesTo(32)), keyID: "secret");
     check("HMAC keys aren't published", match keys.json() { .Ok(_) => "ok", .Err(error) => "\(error)" }, "invalid key");
 
     claims.audience = [];
     claims.subject = null;
     check("removed claims", "\(claims("aud").isSome) \(claims("sub").isSome)", "false false");
-    claims.expire(after: 100);
-    check("expire(after:)", text(claims.expiration), "\((claims.issuedAt ?? 0) + 100)");
+    claims.setLifetime(.seconds(100));
+    check("lifetime", text(claims.expiration), "\((claims.issuedAt ?? 0) + 100)");
+    claims.setLifetime(Duration(seconds: 9223372036854775807));
+    check("endless lifetime", text(claims.expiration), "9223372036854775807");
+    let patient = JWTExpectations(issuer: "me", audience: "b", leeway: Duration(seconds: 9223372036854775807));
+    check("endless leeway", with(patient), "ok me");
+
+    check("remove", "\(keys.remove(keyID: "k")) \(keys.remove(keyID: "k")) \(keys.count)", "true false 3");
+
+    // A header is parsed before anything is known about the sender.
+    let sevens = String(fromUtf8Unchecked: Array[UInt8](repeating: 0x37, count: 1000000));
+    let long = "{\"alg\":\"EdDSA\",\"x\":0.\(sevens)}";
+    let started = Stopwatch.start();
+    check("oversized header", outcome(JWT.verify("\(base64URL(long.toBytes())).e30.AA", with: key.verifyingKey, expecting: expected)), "malformed token");
+    check("oversized header is cheap", "\(started.elapsed < .seconds(2))", "true");
 }
 
 /// The token with one character of its claims changed.

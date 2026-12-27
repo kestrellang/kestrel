@@ -15,7 +15,7 @@ import quill.value.(Value)
 /// var claims = JWTClaims();
 /// claims.issuer = "https://example.com";
 /// claims.subject = user.id;
-/// claims.expire(after: 3600);
+/// claims.setLifetime(.hours(1));
 /// claims("role") = .Some(.Str("admin"));
 /// ```
 public struct JWTClaims {
@@ -92,11 +92,11 @@ public struct JWTClaims {
         set { self.setTime("iat", newValue); }
     }
 
-    /// Sets `iat` to now and `exp` to `seconds` from now.
-    public mutating func expire(after seconds: Int64) {
+    /// Sets `iat` to now and `exp` to `lifetime` from now.
+    public mutating func setLifetime(lifetime: Duration) {
         let now = currentUnixTime();
         self.issuedAt = .Some(now);
-        self.expiration = .Some(now + seconds);
+        self.expiration = .Some(now.addSaturating(lifetime.totalSeconds));
     }
 
     func text(name: String) -> String? {
@@ -148,6 +148,10 @@ func audienceNames(claim: Value?) -> Array[String]? {
 
 /// What a token must say to be accepted.
 ///
+/// `issuer` and `audience` have no defaults, because leaving one out by
+/// mistake would accept tokens made by or for someone else. Pass null if
+/// your tokens don't have one.
+///
 /// # Examples
 ///
 /// ```
@@ -167,17 +171,17 @@ public struct JWTExpectations {
     /// be used as another (RFC 8725 §3.11).
     public var tokenType: String?
 
-    /// How many seconds the clocks of the two sides may differ.
-    public var leeway: Int64
+    /// How far apart the clocks of the two sides may be.
+    public var leeway: Duration
 
     /// Whether to refuse tokens without `exp`, which never expire.
     public var requiresExpiration: Bool
 
     public init(
-        issuer issuer: String? = null,
-        audience audience: String? = null,
+        issuer issuer: String?,
+        audience audience: String?,
         tokenType tokenType: String? = null,
-        leeway leeway: Int64 = 60,
+        leeway leeway: Duration = .seconds(60),
         requiresExpiration requiresExpiration: Bool = true
     ) {
         self.issuer = issuer;
@@ -193,15 +197,16 @@ public struct JWTExpectations {
             if not isSameType(header.tokenType ?? "", wanted) { throw JWTError.TypeMismatch; }
         }
 
+        let leeway = self.leeway.totalSeconds;
         if let some value = claims("exp") {
             guard let some expiration = numericDate(value) else { throw JWTError.InvalidClaim("exp"); }
-            if now - self.leeway >= expiration { throw JWTError.Expired; }
+            if now.subtractSaturating(leeway) >= expiration { throw JWTError.Expired; }
         } else if self.requiresExpiration {
             throw JWTError.InvalidClaim("exp");
         }
         if let some value = claims("nbf") {
             guard let some start = numericDate(value) else { throw JWTError.InvalidClaim("nbf"); }
-            if now + self.leeway < start { throw JWTError.NotYetValid; }
+            if now.addSaturating(leeway) < start { throw JWTError.NotYetValid; }
         }
 
         if let some wanted = self.issuer {
