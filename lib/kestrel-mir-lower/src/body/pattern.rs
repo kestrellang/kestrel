@@ -196,6 +196,62 @@ impl OssaBodyCtx<'_, '_> {
         self.pin_view_address(view)
     }
 
+    /// Which arms of a match on a non-Copyable local move it, when the match
+    /// has to leave the local in place on the other arms.
+    ///
+    /// The move checker charges an arm with the move only if it binds a
+    /// non-Copyable part by value, so `if let .Err(e) = r { return }` leaves
+    /// `r` usable. The match then tests `r` in place, and only the moving arms
+    /// take it (`emit_success_leaf`). `None` keeps the whole-value move, which
+    /// is the same thing when every arm moves or nothing reads the local
+    /// again, and lets arms move Cloneable payloads instead of cloning them.
+    /// So does a guard: it can write the local between the test and the take.
+    fn plan_late_take(
+        &mut self,
+        scrutinee_expr: HirExprId,
+        arms: &[HirMatchArm],
+    ) -> Option<(HirExprId, Vec<bool>)> {
+        let HirExpr::Local(local, _) = self.hir.exprs[scrutinee_expr] else {
+            return None;
+        };
+        let owned = if self.is_var_local(&local) {
+            matches!(
+                self.var_entry(local),
+                Some(super::ScopeEntry::Var {
+                    borrowed: false,
+                    ..
+                })
+            )
+        } else {
+            let value = self.map_local(local);
+            self.body.value(value).ownership == Ownership::Owned
+        };
+        if !owned {
+            return None;
+        }
+        let read_again = !self.is_single_use(local) || !self.loop_stack.is_empty();
+        let ty = self.resolve_local_type(local);
+        if !read_again || !self.is_non_copyable(ty) || arms.iter().any(|a| a.guard.is_some()) {
+            return None;
+        }
+        let moves: Vec<bool> = arms
+            .iter()
+            .map(|arm| {
+                let mut bound = Default::default();
+                kestrel_type_infer::captures::collect_pat_bindings(
+                    &self.hir,
+                    arm.pattern,
+                    &mut bound,
+                );
+                bound.into_iter().any(|b| {
+                    let ty = self.resolve_local_type(b);
+                    !self.local_is_ref(b) && self.is_non_copyable(ty)
+                })
+            })
+            .collect();
+        (!moves.iter().all(|&m| m)).then_some((scrutinee_expr, moves))
+    }
+
     pub fn lower_match(
         &mut self,
         expr_id: HirExprId,
@@ -258,6 +314,12 @@ impl OssaBodyCtx<'_, '_> {
             (None, Some(_)) => Some(false),
             (mode, _) => mode,
         };
+        let late_take = match place_mode {
+            None => self.plan_late_take(scrutinee_expr, arms),
+            Some(_) => None,
+        };
+        let place_mode = place_mode.or(late_take.as_ref().map(|_| false));
+        let saved_late_take = std::mem::replace(&mut self.active_late_take, late_take);
         let saved_match_moves = std::mem::replace(&mut self.active_match_moves, part_moves);
         let (scrutinee_val, place_mode) = match place_mode {
             Some(mutating) => (
@@ -376,6 +438,7 @@ impl OssaBodyCtx<'_, '_> {
         }
 
         self.active_match_moves = saved_match_moves;
+        self.active_late_take = saved_late_take;
         // Reconcile conditional moves of `var` slots across the match arms.
         let reaching: Vec<&super::ArmExit> = exits.iter().collect();
         self.fold_var_inits(&reaching);
@@ -1031,7 +1094,14 @@ impl OssaBodyCtx<'_, '_> {
         exits: &mut Vec<super::ArmExit>,
     ) {
         self.push_scope();
-        if place {
+        let late_take = match &self.active_late_take {
+            Some((expr, moves)) if moves[arm_index] => Some(*expr),
+            _ => None,
+        };
+        if let Some(expr) = late_take {
+            let taken = self.lower_expr(expr);
+            self.emit_bindings(bindings, taken, scrutinee_ty);
+        } else if place {
             self.emit_bindings_place(bindings, scrutinee, scrutinee_ty);
         } else {
             self.emit_bindings(bindings, scrutinee, scrutinee_ty);

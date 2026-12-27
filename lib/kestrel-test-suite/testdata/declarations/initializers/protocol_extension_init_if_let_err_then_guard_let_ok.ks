@@ -4,11 +4,8 @@
 
 // A throwing init in a protocol extension that decodes with another init of
 // `Self`, rethrows the error with `if let .Err`, then takes the value with
-// `guard let .Ok` from the same `Result[Self, E]`. The second match on
-// `decoded` fails OSSA verification ("address ... already uninit"). Dropping
-// the `if let` line makes it build and run.
-// Found while writing `crypto.der.DERRepresentable`, which works around it
-// with a `match` into two `var`s.
+// `guard let .Ok` from the same `Result[Self, E]`, which isn't Copyable: the
+// first match must leave it in place when it isn't an `.Err`.
 
 module Test
 

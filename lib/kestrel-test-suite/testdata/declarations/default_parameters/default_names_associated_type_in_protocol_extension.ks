@@ -3,12 +3,8 @@
 // expect-exit: 0
 
 // A default argument in a protocol extension that names an associated type
-// (`mark: Mark = Mark.fresh()`). The default is evaluated at the call site, but
-// its `Mark` is left as a projection on the protocol's `Self` instead of being
-// substituted with the conforming type's `Tick`, so the build fails post-mono
-// verification ("AssociatedProjection in value") and the call to `fresh` finds
-// no conformance. Found while writing `crypto.aead.AEAD.seal`, whose nonce
-// default was `Nonce.random()`; it is two overloads there instead.
+// (`mark: Mark = Mark.fresh()`). It is evaluated at the call site, where
+// `Mark` is the conforming type's `Tick`.
 
 module Test
 
