@@ -10,7 +10,7 @@ module crypto.tests.modular
 
 import crypto.digest.(DigestOutput)
 import crypto.modular.(Modulus, limbsFromBytes, bytesFromLimbs, limbsAreLess, limbsAreEqual, limbsAreZero, selectLimbs)
-import crypto.p256.(P256FieldElement, P256Point, P256Scalar)
+import crypto.ec.(P256, P256Field, CurvePoint, CurveScalar)
 
 func hex(b: Array[UInt8]) -> String { DigestOutput(bytes: b).hexString }
 func unhex(s: String) -> Array[UInt8] { DigestOutput(hex: s).expect("hex").bytes }
@@ -35,8 +35,8 @@ func modularCase(name: String, m: Modulus, a: String, b: String, product: String
 }
 
 func fieldCase(name: String, a: String, b: String, product: String, sum: String, difference: String, inverse: String) {
-    let x = P256FieldElement(bytes: unhex(a));
-    let y = P256FieldElement(bytes: unhex(b));
+    let x = P256Field(bytes: unhex(a));
+    let y = P256Field(bytes: unhex(b));
     check("field \(name): round trip", hex(x.toBytes()), a);
     check("field \(name): product", hex(x.multiplied(by: y).toBytes()), product);
     check("field \(name): sum", hex(x.added(to: y).toBytes()), sum);
@@ -47,10 +47,10 @@ func fieldCase(name: String, a: String, b: String, product: String, sum: String,
 }
 
 /// k · G for a 32-byte big-endian scalar in hex.
-func scaled(k: String) -> P256Point { P256Point.generator.multiplied(by: unhex(k)) }
+func scaled(k: String) -> CurvePoint[P256] { CurvePoint[P256].generator.multiplied(by: unhex(k)) }
 
 /// Affine x ‖ y in hex.
-func affineHex(point: P256Point) -> String {
+func affineHex(point: CurvePoint[P256]) -> String {
     let (x, y) = point.affine();
     hex(x) + hex(y)
 }
@@ -59,7 +59,7 @@ func pointCase(name: String, k: String, want: String) {
     let point = scaled(k);
     check("point \(name) · G", affineHex(point), want);
     let (x, y) = point.affine();
-    expect("point \(name) · G is on the curve", P256Point.decoding(x: x, y: y).isSome, true);
+    expect("point \(name) · G is on the curve", CurvePoint[P256].decoding(x: x, y: y).isSome, true);
 }
 
 @main
@@ -88,10 +88,10 @@ func main() {
     fieldCase("zero and one", "0000000000000000000000000000000000000000000000000000000000000000", "0000000000000000000000000000000000000000000000000000000000000001", "0000000000000000000000000000000000000000000000000000000000000000", "0000000000000000000000000000000000000000000000000000000000000001", "ffffffff00000001000000000000000000000000fffffffffffffffffffffffe", "0000000000000000000000000000000000000000000000000000000000000000");
     fieldCase("one and largest", "0000000000000000000000000000000000000000000000000000000000000001", "ffffffff00000001000000000000000000000000fffffffffffffffffffffffe", "ffffffff00000001000000000000000000000000fffffffffffffffffffffffe", "0000000000000000000000000000000000000000000000000000000000000000", "0000000000000000000000000000000000000000000000000000000000000002", "0000000000000000000000000000000000000000000000000000000000000001");
     fieldCase("2^255 and 2^255", "8000000000000000000000000000000000000000000000000000000000000000", "8000000000000000000000000000000000000000000000000000000000000000", "c0000000800000003fffffffffffffffbfffffffbfffffffc000000000000000", "00000000fffffffeffffffffffffffffffffffff000000000000000000000001", "0000000000000000000000000000000000000000000000000000000000000000", "fffffffd00000006fffffffa0000000400000002fffffffc0000000600000001");
-    check("field bytes above p reduce", hex(P256FieldElement(bytes: unhex("ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff")).toBytes()), "00000000fffffffeffffffffffffffffffffffff000000000000000000000000");
-    expect("field decoding rejects p", P256FieldElement.decoding(unhex("ffffffff00000001000000000000000000000000ffffffffffffffffffffffff")).isSome, false);
-    expect("field decoding accepts p - 1", P256FieldElement.decoding(unhex("ffffffff00000001000000000000000000000000fffffffffffffffffffffffe")).isSome, true);
-    expect("field decoding rejects 31 bytes", P256FieldElement.decoding(unhex("00000000000000000000000000000000000000000000000000000000000005")).isSome, false);
+    check("field bytes above p reduce", hex(P256Field(bytes: unhex("ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff")).toBytes()), "00000000fffffffeffffffffffffffffffffffff000000000000000000000000");
+    expect("field decoding rejects p", P256Field.decoding(unhex("ffffffff00000001000000000000000000000000ffffffffffffffffffffffff")).isSome, false);
+    expect("field decoding accepts p - 1", P256Field.decoding(unhex("ffffffff00000001000000000000000000000000fffffffffffffffffffffffe")).isSome, true);
+    expect("field decoding rejects 31 bytes", P256Field.decoding(unhex("00000000000000000000000000000000000000000000000000000000000005")).isSome, false);
 
     // --- curve points ---
     pointCase("1", "0000000000000000000000000000000000000000000000000000000000000001", "6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c2964fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5");
@@ -107,28 +107,28 @@ func main() {
     check("P + Q", affineHex(scaled("bde13a4d9261df129337945fd249eda9ced2a78ac86a67d8e9b0ba9c50b488ce").added(to: scaled("522b2639b00f6248e95ff0761ea70f457bb2fc0f5699b3e0473594bd4508c72d"))), "a1045ce68d2daaf06d222b658eb54f89848d6d5e19567c282cd910067774f8ab784f40d559f72edd9ddb62a5387bd149347b3ba1927da16a47a6bc82f5f02fa8");
     check("P + P by the addition formula", affineHex(scaled("bde13a4d9261df129337945fd249eda9ced2a78ac86a67d8e9b0ba9c50b488ce").added(to: scaled("bde13a4d9261df129337945fd249eda9ced2a78ac86a67d8e9b0ba9c50b488ce"))), "2a9544e7553dd089152b83472decbefafbdf5855a1e92569d39983dd03b85413969cc8a1eda0f7bc8664bb401b6d9e4b85362c8196f1a69d8f6cd0f22b7733b8");
     check("2P by the doubling formula", affineHex(scaled("bde13a4d9261df129337945fd249eda9ced2a78ac86a67d8e9b0ba9c50b488ce").doubled()), "2a9544e7553dd089152b83472decbefafbdf5855a1e92569d39983dd03b85413969cc8a1eda0f7bc8664bb401b6d9e4b85362c8196f1a69d8f6cd0f22b7733b8");
-    check("P + infinity", affineHex(scaled("bde13a4d9261df129337945fd249eda9ced2a78ac86a67d8e9b0ba9c50b488ce").added(to: P256Point.infinity)), "214bb4eb1fe2dbd2dbb0a735242e508b8232c194877a30d5fee3e6d69757c6bf937b1d899af9c3246b190f1901184b4ed37f3ae6fb6fd61a37f26ee7a8b4c0a0");
-    check("infinity + P", affineHex(P256Point.infinity.added(to: scaled("bde13a4d9261df129337945fd249eda9ced2a78ac86a67d8e9b0ba9c50b488ce"))), "214bb4eb1fe2dbd2dbb0a735242e508b8232c194877a30d5fee3e6d69757c6bf937b1d899af9c3246b190f1901184b4ed37f3ae6fb6fd61a37f26ee7a8b4c0a0");
+    check("P + infinity", affineHex(scaled("bde13a4d9261df129337945fd249eda9ced2a78ac86a67d8e9b0ba9c50b488ce").added(to: CurvePoint[P256].infinity)), "214bb4eb1fe2dbd2dbb0a735242e508b8232c194877a30d5fee3e6d69757c6bf937b1d899af9c3246b190f1901184b4ed37f3ae6fb6fd61a37f26ee7a8b4c0a0");
+    check("infinity + P", affineHex(CurvePoint[P256].infinity.added(to: scaled("bde13a4d9261df129337945fd249eda9ced2a78ac86a67d8e9b0ba9c50b488ce"))), "214bb4eb1fe2dbd2dbb0a735242e508b8232c194877a30d5fee3e6d69757c6bf937b1d899af9c3246b190f1901184b4ed37f3ae6fb6fd61a37f26ee7a8b4c0a0");
     expect("P + (-P) is infinity", scaled("bde13a4d9261df129337945fd249eda9ced2a78ac86a67d8e9b0ba9c50b488ce").added(to: scaled("421ec5b16d9e20ee6cc86ba02db61255ee145322dead36ac0a091026abae9c83")).isInfinity == 1, true);
-    expect("infinity + infinity is infinity", P256Point.infinity.added(to: P256Point.infinity).isInfinity == 1, true);
-    expect("2 · infinity is infinity", P256Point.infinity.doubled().isInfinity == 1, true);
+    expect("infinity + infinity is infinity", CurvePoint[P256].infinity.added(to: CurvePoint[P256].infinity).isInfinity == 1, true);
+    expect("2 · infinity is infinity", CurvePoint[P256].infinity.doubled().isInfinity == 1, true);
     expect("0 · G is infinity", scaled("0000000000000000000000000000000000000000000000000000000000000000").isInfinity == 1, true);
     expect("n · G is infinity", scaled("ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551").isInfinity == 1, true);
-    expect("k · infinity is infinity", P256Point.infinity.multiplied(by: unhex("bde13a4d9261df129337945fd249eda9ced2a78ac86a67d8e9b0ba9c50b488ce")).isInfinity == 1, true);
+    expect("k · infinity is infinity", CurvePoint[P256].infinity.multiplied(by: unhex("bde13a4d9261df129337945fd249eda9ced2a78ac86a67d8e9b0ba9c50b488ce")).isInfinity == 1, true);
     check("k2 · (k1 · G)", affineHex(scaled("bde13a4d9261df129337945fd249eda9ced2a78ac86a67d8e9b0ba9c50b488ce").multiplied(by: unhex("522b2639b00f6248e95ff0761ea70f457bb2fc0f5699b3e0473594bd4508c72d"))), "40f308d0779bfae687cb3c88cdb0251c955efcd97c33c57f5bc572df6ef3cd668e16586d0cb5b18302a33a0fd60d4887741887d12b0191805be92f900a56fddb");
     check("(n + 1) · G wraps to G", affineHex(scaled("ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632552")), "6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c2964fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5");
 
     // --- scalars mod n ---
-    check("scalar product", hex(P256Scalar(reducing: unhex("bb5eb375e63f97c6016529d120a77e3fdcc5d2c6c43f264c0a0bf4981ad350d9")).multiplied(by: P256Scalar(reducing: unhex("4569a4c10c7f16bc6061891fa721cb4c2d81e0effa51d7bc9c972d32227e79ba"))).toBytes()), "f9d5dcec411eefaf7323efa413e6a571fe934490a83e26e97941c0a08516512a");
-    check("scalar sum", hex(P256Scalar(reducing: unhex("ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632550")).added(to: P256Scalar(reducing: unhex("4569a4c10c7f16bc6061891fa721cb4c2d81e0effa51d7bc9c972d32227e79ba"))).toBytes()), "4569a4c10c7f16bc6061891fa721cb4c2d81e0effa51d7bc9c972d32227e79b9");
-    check("scalar inverse", hex(P256Scalar(reducing: unhex("bb5eb375e63f97c6016529d120a77e3fdcc5d2c6c43f264c0a0bf4981ad350d9")).inverted().toBytes()), "ca6ab16552411979972e794a42d0184aa5eb582a5e1e285391db0c0a9105f037");
-    check("scalar reduces a value above n", hex(P256Scalar(reducing: unhex("ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff")).toBytes()), "00000000ffffffff00000000000000004319055258e8617b0c46353d039cdaae");
-    check("scalar from 20 bytes", hex(P256Scalar(reducing: unhex("abababababababababababababababababababab")).toBytes()), "000000000000000000000000abababababababababababababababababababab");
-    expect("scalar n reduces to zero", P256Scalar(reducing: unhex("ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551")).isZero, true);
-    expect("scalar canonical: 1", P256Scalar.isCanonical(unhex("0000000000000000000000000000000000000000000000000000000000000001")), true);
-    expect("scalar canonical: n - 1", P256Scalar.isCanonical(unhex("ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632550")), true);
-    expect("scalar canonical: 0", P256Scalar.isCanonical(unhex("0000000000000000000000000000000000000000000000000000000000000000")), false);
-    expect("scalar canonical: n", P256Scalar.isCanonical(unhex("ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551")), false);
+    check("scalar product", hex(CurveScalar[P256](reducing: unhex("bb5eb375e63f97c6016529d120a77e3fdcc5d2c6c43f264c0a0bf4981ad350d9")).multiplied(by: CurveScalar[P256](reducing: unhex("4569a4c10c7f16bc6061891fa721cb4c2d81e0effa51d7bc9c972d32227e79ba"))).toBytes()), "f9d5dcec411eefaf7323efa413e6a571fe934490a83e26e97941c0a08516512a");
+    check("scalar sum", hex(CurveScalar[P256](reducing: unhex("ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632550")).added(to: CurveScalar[P256](reducing: unhex("4569a4c10c7f16bc6061891fa721cb4c2d81e0effa51d7bc9c972d32227e79ba"))).toBytes()), "4569a4c10c7f16bc6061891fa721cb4c2d81e0effa51d7bc9c972d32227e79b9");
+    check("scalar inverse", hex(CurveScalar[P256](reducing: unhex("bb5eb375e63f97c6016529d120a77e3fdcc5d2c6c43f264c0a0bf4981ad350d9")).inverted().toBytes()), "ca6ab16552411979972e794a42d0184aa5eb582a5e1e285391db0c0a9105f037");
+    check("scalar reduces a value above n", hex(CurveScalar[P256](reducing: unhex("ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff")).toBytes()), "00000000ffffffff00000000000000004319055258e8617b0c46353d039cdaae");
+    check("scalar from 20 bytes", hex(CurveScalar[P256](reducing: unhex("abababababababababababababababababababab")).toBytes()), "000000000000000000000000abababababababababababababababababababab");
+    expect("scalar n reduces to zero", CurveScalar[P256](reducing: unhex("ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551")).isZero, true);
+    expect("scalar canonical: 1", CurveScalar[P256].isCanonical(unhex("0000000000000000000000000000000000000000000000000000000000000001")), true);
+    expect("scalar canonical: n - 1", CurveScalar[P256].isCanonical(unhex("ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632550")), true);
+    expect("scalar canonical: 0", CurveScalar[P256].isCanonical(unhex("0000000000000000000000000000000000000000000000000000000000000000")), false);
+    expect("scalar canonical: n", CurveScalar[P256].isCanonical(unhex("ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551")), false);
 
     // --- limb helpers and the precomputed order ---
     let small: [UInt64] = [5, 0, 0, 0];
@@ -137,8 +137,8 @@ func main() {
     expect("limbsAreEqual", limbsAreEqual(small, small) == 1 and limbsAreEqual(small, large) == 0, true);
     expect("limbsAreZero", limbsAreZero(Array[UInt64](repeating: 0, count: 4)) == 1 and limbsAreZero(large) == 0, true);
     expect("selectLimbs", limbsAreEqual(selectLimbs(small, large, 1), large) == 1 and limbsAreEqual(selectLimbs(small, large, 0), small) == 1, true);
-    let computed = Modulus(limbs: P256Scalar.order.limbs);
-    expect("precomputed order constants match the computed ones", computed.negativeInverse == P256Scalar.order.negativeInverse and limbsAreEqual(computed.one, P256Scalar.order.one) == 1 and limbsAreEqual(computed.rSquared, P256Scalar.order.rSquared) == 1, true);
+    let computed = Modulus(limbs: P256.order.limbs);
+    expect("precomputed order constants match the computed ones", computed.negativeInverse == P256.order.negativeInverse and limbsAreEqual(computed.one, P256.order.one) == 1 and limbsAreEqual(computed.rSquared, P256.order.rSquared) == 1, true);
     let off = unhex("6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296");
-    expect("point decoding rejects (Gx, Gx)", P256Point.decoding(x: off, y: off).isSome, false);
+    expect("point decoding rejects (Gx, Gx)", CurvePoint[P256].decoding(x: off, y: off).isSome, false);
 }

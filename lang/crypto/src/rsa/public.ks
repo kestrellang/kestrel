@@ -1,28 +1,36 @@
-module crypto.signature
+module crypto.rsa
 
-import bignum.(BigInt)
 import crypto.bytes.(constantTimeEquals)
-import crypto.der.(DERRepresentable, DERReader, DER, KeyEnvelope, bytesEqual)
-import crypto.digest.(Digest, PKCS1Digest)
+import crypto.der.(DERRepresentable, DERReader, DER, KeyEnvelope, bytesEqual, unexpectedLabel)
+import crypto.digest.(Digest, SignatureDigest, PKCS1Digest)
 import crypto.error.(CryptoError)
+import crypto.modular.(Modulus, bitLength, limbsFromBytes, bytesFromLimbs, limbsAreEqual, limbsAreLess)
 import crypto.pem.(PEMDocument)
+import crypto.signature.(Signature, VerifyingKey)
 
 /// The rsaEncryption OID 1.2.840.113549.1.1.1 (RFC 8017), DER-encoded.
 func rsaEncryptionOID() -> Array[UInt8] { [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01] }
 
+/// `bytes` without leading zero bytes; zero itself is one `0x00`.
+func withoutLeadingZeros(bytes: &Slice[UInt8]) -> Array[UInt8] {
+    if bytes.count == 0 { return [0]; }
+    var start = 0;
+    while start < bytes.count - 1 and bytes(start) == 0 { start += 1; }
+    bytes(start..<bytes.count).toOwned()
+}
+
+/// The number of 64-bit limbs that hold `bytes`.
+func limbCount(bytes: &Slice[UInt8]) -> Int64 { (bytes.count + 7) / 8 }
+
 /// An RSA public key: a modulus and a public exponent.
 ///
-/// The key alone can't verify anything: RSA signatures come in two
-/// paddings and with a choice of hash, and accepting whichever one a
-/// message claims is how algorithm-confusion attacks work. Bind the key
-/// to one scheme first, with `RSAPKCS1VerifyingKey[H]` or
-/// `RSAPSSVerifyingKey[H]`.
+/// The key alone can't verify or encrypt anything: RSA comes with a
+/// choice of padding and hash, and accepting whichever one a message
+/// claims is how algorithm-confusion attacks work. Bind the key to one
+/// scheme first, with `RSAPKCS1VerifyingKey[H]`, `RSAPSSVerifyingKey[H]`
+/// or `RSAOAEPEncryptingKey[H]`.
 ///
-/// Keys shorter than 2048 bits are rejected.
-///
-/// The arithmetic here is variable-time, which is safe because a public
-/// key only ever meets public data. Signing is `RSAPrivateKey`'s job and
-/// uses separate constant-time code.
+/// Keys shorter than 2048 or longer than 16384 bits are rejected.
 ///
 /// # Examples
 ///
@@ -35,39 +43,47 @@ func rsaEncryptionOID() -> Array[UInt8] { [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0
 /// let key = try RSAPublicKey(modulus: n, exponent: e);
 /// ```
 public struct RSAPublicKey: DERRepresentable, Equatable, Hashable {
-    private var n: BigInt;
-    private var e: BigInt;
+    private var n: Modulus;
+    private var e: UInt64;
 
     /// The smallest modulus accepted, in bits.
     public static var minimumBitCount: Int64 { 2048 }
 
+    /// The largest modulus accepted, in bits. Verification time grows with
+    /// the square of the size, so an unbounded key would let whoever
+    /// supplies it stall the process.
+    public static var maximumBitCount: Int64 { 16384 }
+
     /// Creates a key from big-endian `modulus` and `exponent` bytes, the
     /// form JWK's `n` and `e` take. Throws `.InvalidKey` if the modulus
-    /// is under 2048 bits or even, or the exponent is even, below 3 or
-    /// over 64 bits.
+    /// is even or not 2048 to 16384 bits, or the exponent is even, below 3
+    /// or over 64 bits.
     public init(modulus modulus: &Slice[UInt8], exponent exponent: &Slice[UInt8]) throws CryptoError {
-        let n = BigInt(fromBytesBigEndian: modulus);
-        let e = BigInt(fromBytesBigEndian: exponent);
-        if n.bitLength < RSAPublicKey.minimumBitCount or n.isEven { throw CryptoError.InvalidKey; }
-        if e.isEven or e.bitLength < 2 or e.bitLength > 64 { throw CryptoError.InvalidKey; }
-        self.n = n;
-        self.e = e;
+        let n = withoutLeadingZeros(modulus);
+        let e = withoutLeadingZeros(exponent);
+        if n.count > RSAPublicKey.maximumBitCount / 8 or e.count > 8 { throw CryptoError.InvalidKey; }
+        let nLimbs = limbsFromBytes(n, limbCount(n));
+        let eLimb = limbsFromBytes(e, 1)(0);
+        if bitLength(nLimbs) < RSAPublicKey.minimumBitCount or nLimbs(0) & 1 == 0 { throw CryptoError.InvalidKey; }
+        if eLimb < 3 or eLimb & 1 == 0 { throw CryptoError.InvalidKey; }
+        self.n = Modulus(limbs: nLimbs);
+        self.e = eLimb;
     }
 
     /// The modulus as big-endian bytes with no leading zero.
-    public var modulus: Array[UInt8] { self.n.toBytesBigEndian() }
+    public var modulus: Array[UInt8] { withoutLeadingZeros(bytesFromLimbs(self.n.limbs)) }
 
     /// The public exponent as big-endian bytes with no leading zero.
-    public var exponent: Array[UInt8] { self.e.toBytesBigEndian() }
+    public var exponent: Array[UInt8] { withoutLeadingZeros(self.e.toBytesBigEndian()) }
 
     /// The size of the modulus in bits, such as 2048.
-    public var bitCount: Int64 { self.n.bitLength }
+    public var bitCount: Int64 { bitLength(self.n.limbs) }
 
     /// The size of the modulus, and so of every signature, in bytes.
-    public var byteCount: Int64 { (self.n.bitLength + 7) / 8 }
+    public var byteCount: Int64 { (self.bitCount + 7) / 8 }
 
     public func isEqual(to other: RSAPublicKey) -> Bool {
-        self.n == other.n and self.e == other.e
+        bytesEqual(self.modulus, other.modulus) and self.e == other.e
     }
 
     public func hash[H](mutating into hasher: H) where H: Hasher {
@@ -75,19 +91,21 @@ public struct RSAPublicKey: DERRepresentable, Equatable, Hashable {
         hasher.write(self.exponent.asSlice());
     }
 
-    /// The RSA verification primitive (RFC 8017 §5.2.2): `signature^e
-    /// mod n` as `length` big-endian bytes. Null if the signature is not
-    /// exactly one modulus long, is not below the modulus, or the result
-    /// doesn't fit `length` bytes.
-    func recovered(from signature: &Slice[UInt8], length length: Int64) -> Array[UInt8]? {
-        if signature.count != self.byteCount { return null; }
-        let s = BigInt(fromBytesBigEndian: signature);
-        if s >= self.n { return null; }
-        let m = s.modPow(self.e, modulus: self.n).toBytesBigEndian();
-        if m.count > length { return null; }
-        var out = Array[UInt8](repeating: 0, count: length - m.count);
-        out.append(contentsOf: m);
-        out
+    /// The modulus and exponent, ready for arithmetic.
+    var montgomeryModulus: Modulus { self.n }
+    var publicExponent: UInt64 { self.e }
+
+    /// The public operation (RFC 8017 §5.1.1, §5.2.2): `input^e mod n` as
+    /// `byteCount` big-endian bytes. Null unless `input` is exactly one
+    /// modulus long and below the modulus. Its time depends on e, and on
+    /// nothing about the input.
+    func publicOperation(input: &Slice[UInt8]) -> Array[UInt8]? {
+        let length = self.byteCount;
+        if input.count != length { return null; }
+        let value = limbsFromBytes(input, self.n.count);
+        if limbsAreLess(value, self.n.limbs) != 1 { return null; }
+        let result = bytesFromLimbs(self.n.decoded(self.n.publicPower(self.n.encoded(value), self.e)));
+        result((result.count - length)..<result.count).toOwned()
     }
 
     /// `"PUBLIC KEY"` (X.509 SubjectPublicKeyInfo).
@@ -116,7 +134,7 @@ public struct RSAPublicKey: DERRepresentable, Equatable, Hashable {
 
     /// Accepts `PUBLIC KEY` and the older PKCS #1 `RSA PUBLIC KEY`.
     public init(pemDocument document: PEMDocument) throws CryptoError {
-        var decoded: RSAPublicKey throws CryptoError = .Err(CryptoError.InvalidEncoding);
+        var decoded: RSAPublicKey throws CryptoError = .Err(unexpectedLabel(document.label, "PUBLIC KEY"));
         if document.label == "PUBLIC KEY" { decoded = RSAPublicKey.decoding(document.bytes); }
         if document.label == "RSA PUBLIC KEY" { decoded = RSAPublicKey.decodingPKCS1(document.bytes); }
         if let .Err(error) = decoded { throw error; }
@@ -136,9 +154,7 @@ public struct RSAPublicKey: DERRepresentable, Equatable, Hashable {
     }
 
     static func decodingPKCS1(der: &Slice[UInt8]) -> RSAPublicKey throws CryptoError {
-        var copy: [UInt8] = [];
-        copy.append(contentsOf: der);
-        var outer = DERReader(bytes: copy);
+        var outer = DERReader(bytes: der);
         var fields = try outer.readSequence();
         try outer.finish();
         let modulus = try fields.readUnsignedInteger();
@@ -188,7 +204,7 @@ public struct RSAPKCS1VerifyingKey[H]: VerifyingKey where H: PKCS1Digest {
 
     public func isValidSignature(signature: Signature, for message: &Slice[UInt8]) -> Bool {
         let length = self.storage.byteCount;
-        guard let some encoded = self.storage.recovered(from: signature.bytes, length: length) else { return false; }
+        guard let some encoded = self.storage.publicOperation(signature.bytes) else { return false; }
 
         // Build the one valid encoding and compare, instead of parsing.
         guard let some expected = pkcs1Encoded[H](message, length) else { return false; }
@@ -208,7 +224,7 @@ public struct RSAPKCS1VerifyingKey[H]: VerifyingKey where H: PKCS1Digest {
 /// let ps256 = RSAPSSVerifyingKey[SHA256](key: rsaKey);
 /// let ok = ps256.isValidSignature(signature, for: message);
 /// ```
-public struct RSAPSSVerifyingKey[H]: VerifyingKey where H: Digest {
+public struct RSAPSSVerifyingKey[H]: VerifyingKey where H: SignatureDigest {
     private var storage: RSAPublicKey;
     private var saltCount: Int64;
 
@@ -219,9 +235,18 @@ public struct RSAPSSVerifyingKey[H]: VerifyingKey where H: Digest {
     }
 
     /// Binds `key` to PSS with a salt of exactly `saltLength` bytes.
-    public init(key key: RSAPublicKey, saltLength saltLength: Int64) {
+    /// Throws `.InvalidLength` if it is negative or more than the modulus
+    /// has room for.
+    public init(key key: RSAPublicKey, saltLength saltLength: Int64) throws CryptoError {
+        if saltLength < 0 or saltLength > longestSalt[H](key.bitCount) { throw CryptoError.InvalidLength; }
         self.storage = key;
-        self.saltCount = if saltLength < 0 { 0 } else { saltLength };
+        self.saltCount = saltLength;
+    }
+
+    /// Binds `key` to a salt length already checked.
+    init(key key: RSAPublicKey, validSaltLength saltLength: Int64) {
+        self.storage = key;
+        self.saltCount = saltLength;
     }
 
     /// The underlying RSA key.
@@ -236,7 +261,11 @@ public struct RSAPSSVerifyingKey[H]: VerifyingKey where H: Digest {
         // The encoded message is one bit shorter than the modulus.
         let encodedBits = self.storage.bitCount - 1;
         let length = (encodedBits + 7) / 8;
-        guard let some encoded = self.storage.recovered(from: signature.bytes, length: length) else { return false; }
+        guard let some recovered = self.storage.publicOperation(signature.bytes) else { return false; }
+        // One byte shorter when that bit starts a byte of its own, which
+        // must then be zero.
+        if recovered.count > length and recovered(0) != 0 { return false; }
+        let encoded = recovered((recovered.count - length)..<recovered.count).toOwned();
         if length < hashCount + self.saltCount + 2 { return false; }
         if encoded(length - 1) != 0xbc { return false; }
 
@@ -268,6 +297,11 @@ public struct RSAPSSVerifyingKey[H]: VerifyingKey where H: Digest {
     }
 }
 
+/// The longest PSS salt a modulus of `modulusBits` bits has room for.
+func longestSalt[H](modulusBits: Int64) -> Int64 where H: Digest {
+    (modulusBits - 1 + 7) / 8 - H.digestSize - 2
+}
+
 /// MGF1 (RFC 8017 §B.2.1): `length` bytes of
 /// `Hash(seed ‖ counter)` for counter = 0, 1, 2, …
 func maskGeneration[H](seed: &Slice[UInt8], length: Int64) -> Array[UInt8] where H: Digest {
@@ -280,7 +314,5 @@ func maskGeneration[H](seed: &Slice[UInt8], length: Int64) -> Array[UInt8] where
         out.append(contentsOf: hasher.finalize().bytes);
         counter += 1;
     }
-    var mask: [UInt8] = [];
-    mask.append(contentsOf: out(0..<length));
-    mask
+    out(0..<length).toOwned()
 }

@@ -7,13 +7,14 @@
 
 module crypto_tests_publickey
 
-import crypto.signature.(Signature, VerifyingKey, SigningKey, Ed25519PrivateKey, Ed25519PublicKey)
-import crypto.signature.(RSAPublicKey, RSAPKCS1VerifyingKey, RSAPSSVerifyingKey, ECDSAVerifyingKey, ECDSASigningKey)
-import crypto.p256.(P256PublicKey, P256PrivateKey)
-import crypto.agreement.(SharedSecret, KeyAgreementKey, X25519PrivateKey, X25519PublicKey)
+import crypto.signature.(Signature, VerifyingKey, SigningKey)
+import crypto.rsa.(RSAPublicKey, RSAPKCS1VerifyingKey, RSAPSSVerifyingKey)
+import crypto.ec.(P256, ECPublicKey, ECPrivateKey, ECDSAVerifyingKey, ECDSASigningKey)
+import crypto.agreement.(SharedSecret, KeyAgreementKey)
+import crypto.curve25519.(Ed25519PrivateKey, Ed25519PublicKey, X25519PrivateKey, X25519PublicKey)
 import crypto.der.(DERRepresentable, DERReader, DER, DERTag)
 import crypto.pem.(PEMDocument)
-import crypto.digest.(Digest, DigestOutput, SHA1, SHA224, SHA256, SHA384, SHA512)
+import crypto.digest.(Digest, SignatureDigest, DigestOutput, SHA1, SHA224, SHA256, SHA384, SHA512)
 import crypto.kdf.(HKDF)
 import crypto.error.(CryptoError)
 
@@ -76,8 +77,8 @@ func roundTrip[K](key: K, message: Array[UInt8]) -> Bool where K: SigningKey {
 
 /// Signs deterministically, compares with the expected `r ‖ s`, and
 /// verifies it.
-func ecdsaVector[H](name: String, key: P256PrivateKey, message: String, signature: String) where H: Digest {
-    let signer = ECDSASigningKey[H](key: key);
+func ecdsaVector[H](name: String, key: ECPrivateKey[P256], message: String, signature: String) where H: SignatureDigest {
+    let signer = ECDSASigningKey[P256, H](key: key);
     let made = signer.signature(for: bytes(message));
     check("ecdsa \(name) signature", made.hexString, signature);
     expect("ecdsa \(name) verifies", signer.publicKey.isValidSignature(made, for: bytes(message)), true);
@@ -90,15 +91,13 @@ func agree[K](key: K, peer: K.PublicKey) -> String where K: KeyAgreementKey {
 
 /// P-256 private keys: RFC 6979 signing, key formats, ECDH.
 func p256PrivateKeyChecks() {
-    let rfcKey = P256PrivateKey(hex: "c9afa9d845ba75166b5c215767b1d6934e50c3db36e89b127b8a622b120f6721").expect("rfc key");
+    let rfcKey = ECPrivateKey[P256](hex: "c9afa9d845ba75166b5c215767b1d6934e50c3db36e89b127b8a622b120f6721").expect("rfc key");
     check("p256 public key from private", hex(rfcKey.publicKey.x963Representation), "0460fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb67903fe1008b8bc99a41ae9e95628bc64f2f1b20c2d7e9f5177a3c294d4462299");
     // RFC 6979 §A.2.5: deterministic signatures for the messages "sample" and "test"
-    ecdsaVector[SHA1]("rfc6979 sha1 sample", rfcKey, "sample", "61340c88c3aaebeb4f6d667f672ca9759a6ccaa9fa8811313039ee4a35471d326d7f147dac089441bb2e2fe8f7a3fa264b9c475098fdcf6e00d7c996e1b8b7eb");
     ecdsaVector[SHA224]("rfc6979 sha224 sample", rfcKey, "sample", "53b2fff5d1752b2c689df257c04c40a587fababb3f6fc2702f1343af7ca9aa3fb9afb64fdc03dc1a131c7d2386d11e349f070aa432a4acc918bea988bf75c74c");
     ecdsaVector[SHA256]("rfc6979 sha256 sample", rfcKey, "sample", "efd48b2aacb6a8fd1140dd9cd45e81d69d2c877b56aaf991c34d0ea84eaf3716f7cb1c942d657c41d436c7a1b6e29f65f3e900dbb9aff4064dc4ab2f843acda8");
     ecdsaVector[SHA384]("rfc6979 sha384 sample", rfcKey, "sample", "0eafea039b20e9b42309fb1d89e213057cbf973dc0cfc8f129edddc800ef77194861f0491e6998b9455193e34e7b0d284ddd7149a74b95b9261f13abde940954");
     ecdsaVector[SHA512]("rfc6979 sha512 sample", rfcKey, "sample", "8496a60b5e9b47c825488827e0495b0e3fa109ec4568fd3f8d1097678eb97f002362ab1adbe2b8adf9cb9edab740ea6049c028114f2460f96554f61fae3302fe");
-    ecdsaVector[SHA1]("rfc6979 sha1 test", rfcKey, "test", "0cbcc86fd6abd1d99e703e1ec50069ee5c0b4ba4b9ac60e409e8ec5910d81a8901b9d7b73dfaa60d5651ec4591a0136f87653e0fd780c3b1bc872ffdeae479b1");
     ecdsaVector[SHA224]("rfc6979 sha224 test", rfcKey, "test", "c37edb6f0ae79d47c3c27e962fa269bb4f441770357e114ee511f662ec34a692c820053a05791e521fcaad6042d40aea1d6b1a540138558f47d0719800e18f2d");
     ecdsaVector[SHA256]("rfc6979 sha256 test", rfcKey, "test", "f1abb023518351cd71d881567b1ea663ed3efcf6c5132b354f28d3b0b7d38367019f4113742a2b14bd25926b49c649155f267e60d3814b4c0cc84250e46f0083");
     ecdsaVector[SHA384]("rfc6979 sha384 test", rfcKey, "test", "83910e8b48bb0c74244ebdf7f07a1c5413d61472bd941ef3920e623fbccebeb68ddbec54cf8cd5874883841d712142a56a8d0f218f5003cb0296b6b509619f2c");
@@ -125,60 +124,60 @@ func p256PrivateKeyChecks() {
     let nMinusOnePublic = "046b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296b01cbd1c01e58065711814b583f061e9d431cca994cea1313449bf97c840ae0a";
 
     // Scalar range: [1, n-1]
-    expect("p256 scalar 0 rejected", P256PrivateKey(hex: "0000000000000000000000000000000000000000000000000000000000000000").isSome, false);
-    expect("p256 scalar n rejected", P256PrivateKey(hex: "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551").isSome, false);
-    expect("p256 scalar n + 1 rejected", P256PrivateKey(hex: "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632552").isSome, false);
-    expect("p256 scalar 2^256 - 1 rejected", P256PrivateKey(hex: "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff").isSome, false);
-    expect("p256 31-byte scalar rejected", P256PrivateKey(hex: "c9afa9d845ba75166b5c215767b1d6934e50c3db36e89b127b8a622b120f67").isSome, false);
-    expect("p256 33-byte scalar rejected", P256PrivateKey(hex: "00c9afa9d845ba75166b5c215767b1d6934e50c3db36e89b127b8a622b120f6721").isSome, false);
-    check("p256 scalar 1 gives the generator", hex(P256PrivateKey(hex: "0000000000000000000000000000000000000000000000000000000000000001").expect("one").publicKey.x963Representation), "046b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c2964fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5");
-    check("p256 scalar n - 1 public key", hex(P256PrivateKey(hex: "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632550").expect("n-1").publicKey.x963Representation), nMinusOnePublic);
+    expect("p256 scalar 0 rejected", ECPrivateKey[P256](hex: "0000000000000000000000000000000000000000000000000000000000000000").isSome, false);
+    expect("p256 scalar n rejected", ECPrivateKey[P256](hex: "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551").isSome, false);
+    expect("p256 scalar n + 1 rejected", ECPrivateKey[P256](hex: "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632552").isSome, false);
+    expect("p256 scalar 2^256 - 1 rejected", ECPrivateKey[P256](hex: "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff").isSome, false);
+    expect("p256 31-byte scalar rejected", ECPrivateKey[P256](hex: "c9afa9d845ba75166b5c215767b1d6934e50c3db36e89b127b8a622b120f67").isSome, false);
+    expect("p256 33-byte scalar rejected", ECPrivateKey[P256](hex: "00c9afa9d845ba75166b5c215767b1d6934e50c3db36e89b127b8a622b120f6721").isSome, false);
+    check("p256 scalar 1 gives the generator", hex(ECPrivateKey[P256](hex: "0000000000000000000000000000000000000000000000000000000000000001").expect("one").publicKey.x963Representation), "046b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c2964fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5");
+    check("p256 scalar n - 1 public key", hex(ECPrivateKey[P256](hex: "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632550").expect("n-1").publicKey.x963Representation), nMinusOnePublic);
 
     // Key formats, against OpenSSL's own encodings of the same key
-    let formatKey = P256PrivateKey(hex: formatScalar).expect("format key");
+    let formatKey = ECPrivateKey[P256](hex: formatScalar).expect("format key");
     check("p256 format key public", hex(formatKey.publicKey.x963Representation), formatX963);
     check("p256 private key to PKCS #8 DER", hex(formatKey.derRepresentation), pkcs8DER);
     check("p256 private key to PKCS #8 PEM", formatKey.pemRepresentation, pkcs8PEM);
     check("p256 private key to SEC 1 DER", hex(formatKey.sec1Representation), sec1DER);
     check("p256 private key to SEC 1 PEM", PEMDocument(label: "EC PRIVATE KEY", bytes: formatKey.sec1Representation).text, sec1PEM);
-    match P256PrivateKey(pemRepresentation: pkcs8PEM) { .Ok(k) => expect("p256 private key from PKCS #8 PEM", k == formatKey, true), .Err(e) => fail("p256 private key from PKCS #8 PEM", e) };
-    match P256PrivateKey(pemRepresentation: sec1PEM) { .Ok(k) => expect("p256 private key from EC PRIVATE KEY PEM", k == formatKey, true), .Err(e) => fail("p256 private key from EC PRIVATE KEY PEM", e) };
-    match P256PrivateKey(derRepresentation: unhex(pkcs8DER)) { .Ok(k) => expect("p256 private key from PKCS #8 DER", k == formatKey, true), .Err(e) => fail("p256 private key from PKCS #8 DER", e) };
-    match P256PrivateKey(sec1Representation: unhex(sec1DER)) { .Ok(k) => expect("p256 private key from SEC 1 DER", k == formatKey, true), .Err(e) => fail("p256 private key from SEC 1 DER", e) };
-    match P256PrivateKey(sec1Representation: unhex(sec1Minimal)) { .Ok(k) => expect("p256 SEC 1 without optional fields", k == formatKey, true), .Err(e) => fail("p256 SEC 1 without optional fields", e) };
-    match P256PrivateKey(sec1Representation: unhex(sec1WrongPublic)) { .Err(.InvalidKey) => pass("p256 SEC 1 with another key's public point -> InvalidKey"), _ => failed("p256 SEC 1 with another key's public point") };
-    match P256PrivateKey(sec1Representation: unhex(pkcs8DER)) { .Err(.InvalidEncoding) => pass("p256 PKCS #8 as SEC 1 -> InvalidEncoding"), _ => failed("p256 PKCS #8 as SEC 1") };
-    match P256PrivateKey(derRepresentation: unhex(sec1DER)) { .Err(.InvalidEncoding) => pass("p256 SEC 1 as PKCS #8 -> InvalidEncoding"), _ => failed("p256 SEC 1 as PKCS #8") };
-    match P256PrivateKey(pemRepresentation: p384PKCS8) { .Err(.UnsupportedAlgorithm) => pass("p384 PKCS #8 as p256 key -> UnsupportedAlgorithm"), _ => failed("p384 PKCS #8 as p256 key") };
-    match P256PrivateKey(pemRepresentation: p384SEC1) { .Err(.InvalidEncoding) => pass("p384 SEC 1 as p256 key -> InvalidEncoding"), _ => failed("p384 SEC 1 as p256 key") };
-    match P256PrivateKey(pemRepresentation: Ed25519PrivateKey.random().pemRepresentation) { .Err(.UnsupportedAlgorithm) => pass("ed25519 PKCS #8 as p256 key -> UnsupportedAlgorithm"), _ => failed("ed25519 PKCS #8 as p256 key") };
+    match ECPrivateKey[P256](pemRepresentation: pkcs8PEM) { .Ok(k) => expect("p256 private key from PKCS #8 PEM", k == formatKey, true), .Err(e) => fail("p256 private key from PKCS #8 PEM", e) };
+    match ECPrivateKey[P256](pemRepresentation: sec1PEM) { .Ok(k) => expect("p256 private key from EC PRIVATE KEY PEM", k == formatKey, true), .Err(e) => fail("p256 private key from EC PRIVATE KEY PEM", e) };
+    match ECPrivateKey[P256](derRepresentation: unhex(pkcs8DER)) { .Ok(k) => expect("p256 private key from PKCS #8 DER", k == formatKey, true), .Err(e) => fail("p256 private key from PKCS #8 DER", e) };
+    match ECPrivateKey[P256](sec1Representation: unhex(sec1DER)) { .Ok(k) => expect("p256 private key from SEC 1 DER", k == formatKey, true), .Err(e) => fail("p256 private key from SEC 1 DER", e) };
+    match ECPrivateKey[P256](sec1Representation: unhex(sec1Minimal)) { .Ok(k) => expect("p256 SEC 1 without optional fields", k == formatKey, true), .Err(e) => fail("p256 SEC 1 without optional fields", e) };
+    match ECPrivateKey[P256](sec1Representation: unhex(sec1WrongPublic)) { .Err(.InvalidKey) => pass("p256 SEC 1 with another key's public point -> InvalidKey"), _ => failed("p256 SEC 1 with another key's public point") };
+    match ECPrivateKey[P256](sec1Representation: unhex(pkcs8DER)) { .Err(.InvalidEncoding) => pass("p256 PKCS #8 as SEC 1 -> InvalidEncoding"), _ => failed("p256 PKCS #8 as SEC 1") };
+    match ECPrivateKey[P256](derRepresentation: unhex(sec1DER)) { .Err(.InvalidEncoding) => pass("p256 SEC 1 as PKCS #8 -> InvalidEncoding"), _ => failed("p256 SEC 1 as PKCS #8") };
+    match ECPrivateKey[P256](pemRepresentation: p384PKCS8) { .Err(.UnsupportedAlgorithm) => pass("p384 PKCS #8 as p256 key -> UnsupportedAlgorithm"), _ => failed("p384 PKCS #8 as p256 key") };
+    match ECPrivateKey[P256](pemRepresentation: p384SEC1) { .Err(.InvalidEncoding) => pass("p384 SEC 1 as p256 key -> InvalidEncoding"), _ => failed("p384 SEC 1 as p256 key") };
+    match ECPrivateKey[P256](pemRepresentation: Ed25519PrivateKey.random().pemRepresentation) { .Err(.UnsupportedAlgorithm) => pass("ed25519 PKCS #8 as p256 key -> UnsupportedAlgorithm"), _ => failed("ed25519 PKCS #8 as p256 key") };
     match Ed25519PrivateKey(pemRepresentation: pkcs8PEM) { .Err(.UnsupportedAlgorithm) => pass("p256 PKCS #8 as ed25519 key -> UnsupportedAlgorithm"), _ => failed("p256 PKCS #8 as ed25519 key") };
-    match P256PrivateKey(pemRepresentation: formatKey.publicKey.pemRepresentation) { .Err(.InvalidEncoding) => pass("p256 public PEM as private key -> InvalidEncoding"), _ => failed("p256 public PEM as private key") };
-    match P256PrivateKey(derRepresentation: unhex(pkcs8DER + "00")) { .Err(.InvalidEncoding) => pass("p256 PKCS #8 with trailing byte -> InvalidEncoding"), _ => failed("p256 PKCS #8 with trailing byte") };
+    match ECPrivateKey[P256](pemRepresentation: formatKey.publicKey.pemRepresentation) { .Err(.UnexpectedPEMLabel) => pass("p256 public PEM as private key -> UnexpectedPEMLabel"), _ => failed("p256 public PEM as private key") };
+    match ECPrivateKey[P256](derRepresentation: unhex(pkcs8DER + "00")) { .Err(.InvalidEncoding) => pass("p256 PKCS #8 with trailing byte -> InvalidEncoding"), _ => failed("p256 PKCS #8 with trailing byte") };
 
     // Signing: OpenSSL's signature verifies, ours matches RFC 6979 and
     // was checked by OpenSSL when the vector was made.
-    let formatSigner = ECDSASigningKey[SHA256](key: formatKey);
+    let formatSigner = ECDSASigningKey[P256, SHA256](key: formatKey);
     let osslMessage = bytes("signed by openssl");
     expect("ecdsa openssl signature under generated key", formatSigner.publicKey.isValidSignature(Signature(hex: osslSignature).expect("s"), for: osslMessage), true);
     check("ecdsa deterministic signature", formatSigner.signature(for: osslMessage).hexString, formatSignature);
     check("ecdsa signature as DER", hex(formatSigner.signature(for: osslMessage).ecdsaDERRepresentation.expect("der")), formatSignatureDER);
-    expect("ecdsa signature under another key rejected", ECDSAVerifyingKey[SHA256](key: rfcKey.publicKey).isValidSignature(formatSigner.signature(for: osslMessage), for: osslMessage), false);
+    expect("ecdsa signature under another key rejected", ECDSAVerifyingKey[P256, SHA256](key: rfcKey.publicKey).isValidSignature(formatSigner.signature(for: osslMessage), for: osslMessage), false);
     expect("ecdsa empty message round trip", roundTrip(formatSigner, bytes("")), true);
-    expect("ecdsa 1000-byte message round trip", roundTrip(ECDSASigningKey[SHA512](key: formatKey), Array[UInt8](repeating: 0x61, count: 1000)), true);
-    let freshKey = P256PrivateKey.random();
-    expect("p256 random keys differ", P256PrivateKey.random() == freshKey, false);
-    expect("generic SigningKey round trip: ecdsa", roundTrip(ECDSASigningKey[SHA256](key: freshKey), bytes("generic")), true);
-    expect("ecdsa signing key exposes its key", ECDSASigningKey[SHA256](key: freshKey).key == freshKey, true);
-    match P256PrivateKey(pemRepresentation: freshKey.pemRepresentation) { .Ok(k) => expect("p256 random key PEM round trip", k == freshKey, true), .Err(e) => fail("p256 random key PEM round trip", e) };
+    expect("ecdsa 1000-byte message round trip", roundTrip(ECDSASigningKey[P256, SHA512](key: formatKey), Array[UInt8](repeating: 0x61, count: 1000)), true);
+    let freshKey = ECPrivateKey[P256].random();
+    expect("p256 random keys differ", ECPrivateKey[P256].random() == freshKey, false);
+    expect("generic SigningKey round trip: ecdsa", roundTrip(ECDSASigningKey[P256, SHA256](key: freshKey), bytes("generic")), true);
+    expect("ecdsa signing key exposes its key", ECDSASigningKey[P256, SHA256](key: freshKey).key == freshKey, true);
+    match ECPrivateKey[P256](pemRepresentation: freshKey.pemRepresentation) { .Ok(k) => expect("p256 random key PEM round trip", k == freshKey, true), .Err(e) => fail("p256 random key PEM round trip", e) };
 
     // ECDH
-    let peerKey = P256PrivateKey(hex: peerScalar).expect("peer");
+    let peerKey = ECPrivateKey[P256](hex: peerScalar).expect("peer");
     check("p256 ecdh peer public", hex(peerKey.publicKey.x963Representation), peerX963);
     check("p256 ecdh matches openssl", agree(formatKey, peerKey.publicKey), ecdhShared);
     check("p256 ecdh is symmetric", agree(peerKey, formatKey.publicKey), ecdhShared);
-    check("p256 ecdh rfc5903 §8.1", agree(P256PrivateKey(hex: rfc5903Initiator).expect("i"), P256PublicKey(x963Representation: unhex(rfc5903ResponderX963)).expect("r")), rfc5903Shared);
-    let freshPeer = P256PrivateKey.random();
+    check("p256 ecdh rfc5903 §8.1", agree(ECPrivateKey[P256](hex: rfc5903Initiator).expect("i"), ECPublicKey[P256](x963Representation: unhex(rfc5903ResponderX963)).expect("r")), rfc5903Shared);
+    let freshPeer = ECPrivateKey[P256].random();
     check("p256 ecdh random keys agree", agree(freshKey, freshPeer.publicKey), agree(freshPeer, freshKey.publicKey));
     let derived = HKDF[SHA256].deriveKey(from: formatKey.sharedSecret(with: peerKey.publicKey).expect("ecdh"), length: 32, salt: bytes(""), info: bytes("p256")).expect("hkdf");
     let derivedBack = HKDF[SHA256].deriveKey(from: peerKey.sharedSecret(with: formatKey.publicKey).expect("ecdh"), length: 32, salt: bytes(""), info: bytes("p256")).expect("hkdf");
@@ -269,9 +268,9 @@ func main() {
     let ps512 = Signature(hex: "80dae27ea86a9cf6479636d27c007ff93b8af393e8fb100451729610787fba816be178ed93039dedfc57e2793bf3efedaed059ee9d2f5ead7997e0b52588307eafcc4406a8429e57133cc00db843f6222704a7306224395b2aebdf25e40aa93311ba1c576a15566ca5d87308109405eb4dac4a8c8d646d2a90c245eac87c2275b5be7acc0d91d08d9d7393ab3c2a89f95068424090bae7175c0815b179e0bc7faa813b57b72019b35f403459b834fcf2cbf141d7f37a81a701a09ca0db96b6e9f65f87f2e1929044778bee6d12242dad891fe5a41fa96fc4074ad50bbbbd343f1777f54dde1d2f61b47f57d35acb5c03f84df52965a4ef53ad7212617ab0cc90").expect("ps512");
     expect("rsa pss sha512 (PS512)", RSAPSSVerifyingKey[SHA512](key: rsaKey).isValidSignature(ps512, for: rsaMessage), true);
     let pssSalt20 = Signature(hex: "687fb74823c0308ab33d19f1e23a5836a97ff7b98cf8dd03913a0cf50e0c28dae0d993bc2908768263095b3e5ce5413656501753474be216c63ac7b8a3e20725b49e2086c59eb30f25cdb46293fa20f584ceb92ae3e2238912c8e60114f54e93de594eb3e2ffdf794ae582a66f79c403b1c6cd0be818fcc3eaff6cc0dee7076167969c07f609c6d90be6a092e8fbfeb04d28c62b7a76594cad5c2e4b5285f8da649e7ae38ea437cc0c855223802cce8c78241d7bf5d85cc82bfc64bdbc27eb7fce25e18c331db340251f603437f960978fdff94cff6b51d76c302bcfe109cf124d220e8dc4fd47fb768e2eb8eb1376d7ccf1926ba34d30fe7fbcd5351083d53c").expect("salt20");
-    expect("rsa pss salt length 20, expected 20", RSAPSSVerifyingKey[SHA256](key: rsaKey, saltLength: 20).isValidSignature(pssSalt20, for: rsaMessage), true);
+    expect("rsa pss salt length 20, expected 20", RSAPSSVerifyingKey[SHA256](key: rsaKey, saltLength: 20).expect("salt").isValidSignature(pssSalt20, for: rsaMessage), true);
     expect("rsa pss salt length 20, expected 32 rejected", RSAPSSVerifyingKey[SHA256](key: rsaKey).isValidSignature(pssSalt20, for: rsaMessage), false);
-    expect("rsa pss salt length 0", RSAPSSVerifyingKey[SHA256](key: rsaKey, saltLength: 0).isValidSignature(Signature(hex: "097f839697f0fd827c45f47ad4dec3328b81605d0c15428c5e316db36d70d1efc054b98898b6d32a5446603de7744ec7fdffaca49c3c922280c11ef18f2f82b29f94217558cb369e364655d41090ec497cc19460e744ffc23f889b0d893d486f13a3a806598b8a3f64364aa2bca8d51427b3164f0cfc6daeea0fbdc4b9699018e4a588f30415d1f8dafc03b07be0d1423779f82ac42e0d8dd62ba67d58561a57b503c295ed6ad49867416cc2d76e30af4a6b6f450093c1d60ba5d38f66db259d9dde08d346672b4a87cffdeed5258ed4e26a8dfeda73f1883c80519c2af86d87ee63e6785b8f149a730219da4751c999436b01853320a567a5300efad127d528").expect("salt0"), for: rsaMessage), true);
+    expect("rsa pss salt length 0", RSAPSSVerifyingKey[SHA256](key: rsaKey, saltLength: 0).expect("salt").isValidSignature(Signature(hex: "097f839697f0fd827c45f47ad4dec3328b81605d0c15428c5e316db36d70d1efc054b98898b6d32a5446603de7744ec7fdffaca49c3c922280c11ef18f2f82b29f94217558cb369e364655d41090ec497cc19460e744ffc23f889b0d893d486f13a3a806598b8a3f64364aa2bca8d51427b3164f0cfc6daeea0fbdc4b9699018e4a588f30415d1f8dafc03b07be0d1423779f82ac42e0d8dd62ba67d58561a57b503c295ed6ad49867416cc2d76e30af4a6b6f450093c1d60ba5d38f66db259d9dde08d346672b4a87cffdeed5258ed4e26a8dfeda73f1883c80519c2af86d87ee63e6785b8f149a730219da4751c999436b01853320a567a5300efad127d528").expect("salt0"), for: rsaMessage), true);
     let rs256Key = RSAPKCS1VerifyingKey[SHA256](key: rsaKey);
     let ps256Key = RSAPSSVerifyingKey[SHA256](key: rsaKey);
     expect("rsa pkcs1 wrong message rejected", rs256Key.isValidSignature(rs256, for: bytes("The quick brown fox jumps over the lazy cog")), false);
@@ -298,15 +297,15 @@ func main() {
     // prefix followed by garbage. A verifier that parses instead of comparing accepts it.
     expect("rsa pkcs1 e=3 cube-root forgery rejected", RSAPKCS1VerifyingKey[SHA256](key: rsaE3).isValidSignature(Signature(hex: "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000032cbfd4a7adc7905583d767520f51640759176d37826f2ef63ae3dc7ad3fb642faa0753aa915dd1f3f182f883c1ac9914681c895eea6f109bccc13ed845b7f677909da861b2e2df8525e692c38ed080387014373e1").expect("s"), for: rsaMessage), false);
     // ECDSA P-256: RFC 6979 §A.2.5, message "sample"
-    let p256Key = P256PublicKey(x: unhex("60fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb6"), y: unhex("7903fe1008b8bc99a41ae9e95628bc64f2f1b20c2d7e9f5177a3c294d4462299")).expect("p256");
+    let p256Key = ECPublicKey[P256](x: unhex("60fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb6"), y: unhex("7903fe1008b8bc99a41ae9e95628bc64f2f1b20c2d7e9f5177a3c294d4462299")).expect("p256");
     let sample = bytes("sample");
-    expect("ecdsa p256 sha256 rfc6979", ECDSAVerifyingKey[SHA256](key: p256Key).isValidSignature(Signature(hex: "efd48b2aacb6a8fd1140dd9cd45e81d69d2c877b56aaf991c34d0ea84eaf3716f7cb1c942d657c41d436c7a1b6e29f65f3e900dbb9aff4064dc4ab2f843acda8").expect("s"), for: sample), true);
-    expect("ecdsa p256 sha384 rfc6979", ECDSAVerifyingKey[SHA384](key: p256Key).isValidSignature(Signature(hex: "0eafea039b20e9b42309fb1d89e213057cbf973dc0cfc8f129edddc800ef77194861f0491e6998b9455193e34e7b0d284ddd7149a74b95b9261f13abde940954").expect("s"), for: sample), true);
-    expect("ecdsa p256 sha512 rfc6979", ECDSAVerifyingKey[SHA512](key: p256Key).isValidSignature(Signature(hex: "8496a60b5e9b47c825488827e0495b0e3fa109ec4568fd3f8d1097678eb97f002362ab1adbe2b8adf9cb9edab740ea6049c028114f2460f96554f61fae3302fe").expect("s"), for: sample), true);
-    let es256 = ECDSAVerifyingKey[SHA256](key: p256Key);
+    expect("ecdsa p256 sha256 rfc6979", ECDSAVerifyingKey[P256, SHA256](key: p256Key).isValidSignature(Signature(hex: "efd48b2aacb6a8fd1140dd9cd45e81d69d2c877b56aaf991c34d0ea84eaf3716f7cb1c942d657c41d436c7a1b6e29f65f3e900dbb9aff4064dc4ab2f843acda8").expect("s"), for: sample), true);
+    expect("ecdsa p256 sha384 rfc6979", ECDSAVerifyingKey[P256, SHA384](key: p256Key).isValidSignature(Signature(hex: "0eafea039b20e9b42309fb1d89e213057cbf973dc0cfc8f129edddc800ef77194861f0491e6998b9455193e34e7b0d284ddd7149a74b95b9261f13abde940954").expect("s"), for: sample), true);
+    expect("ecdsa p256 sha512 rfc6979", ECDSAVerifyingKey[P256, SHA512](key: p256Key).isValidSignature(Signature(hex: "8496a60b5e9b47c825488827e0495b0e3fa109ec4568fd3f8d1097678eb97f002362ab1adbe2b8adf9cb9edab740ea6049c028114f2460f96554f61fae3302fe").expect("s"), for: sample), true);
+    let es256 = ECDSAVerifyingKey[P256, SHA256](key: p256Key);
     let es256Signature = Signature(hex: "efd48b2aacb6a8fd1140dd9cd45e81d69d2c877b56aaf991c34d0ea84eaf3716f7cb1c942d657c41d436c7a1b6e29f65f3e900dbb9aff4064dc4ab2f843acda8").expect("s");
     expect("ecdsa wrong message rejected", es256.isValidSignature(es256Signature, for: bytes("sampl")), false);
-    expect("ecdsa sha256 signature under sha384 key rejected", ECDSAVerifyingKey[SHA384](key: p256Key).isValidSignature(es256Signature, for: sample), false);
+    expect("ecdsa sha256 signature under sha384 key rejected", ECDSAVerifyingKey[P256, SHA384](key: p256Key).isValidSignature(es256Signature, for: sample), false);
     expect("ecdsa n - s also verifies", es256.isValidSignature(Signature(hex: "efd48b2aacb6a8fd1140dd9cd45e81d69d2c877b56aaf991c34d0ea84eaf37160834e36ad29a83bf2bc9385e491d6099c8fdf9d1ed67aa7ea5f51f93782857a9").expect("s"), for: sample), true);
     expect("ecdsa r = 0 rejected", es256.isValidSignature(Signature(hex: "0000000000000000000000000000000000000000000000000000000000000000f7cb1c942d657c41d436c7a1b6e29f65f3e900dbb9aff4064dc4ab2f843acda8").expect("s"), for: sample), false);
     expect("ecdsa s = 0 rejected", es256.isValidSignature(Signature(hex: "efd48b2aacb6a8fd1140dd9cd45e81d69d2c877b56aaf991c34d0ea84eaf37160000000000000000000000000000000000000000000000000000000000000000").expect("s"), for: sample), false);
@@ -314,22 +313,22 @@ func main() {
     expect("ecdsa r + n rejected", es256.isValidSignature(Signature(hex: "fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7cb1c942d657c41d436c7a1b6e29f65f3e900dbb9aff4064dc4ab2f843acda8").expect("s"), for: sample), false);
     expect("ecdsa r and s swapped rejected", es256.isValidSignature(Signature(hex: "f7cb1c942d657c41d436c7a1b6e29f65f3e900dbb9aff4064dc4ab2f843acda8efd48b2aacb6a8fd1140dd9cd45e81d69d2c877b56aaf991c34d0ea84eaf3716").expect("s"), for: sample), false);
     expect("ecdsa 63-byte signature rejected", es256.isValidSignature(Signature(hex: "efd48b2aacb6a8fd1140dd9cd45e81d69d2c877b56aaf991c34d0ea84eaf3716f7cb1c942d657c41d436c7a1b6e29f65f3e900dbb9aff4064dc4ab2f843acd").expect("s"), for: sample), false);
-    check("ecdsa signature from DER", Signature(ecdsaDERRepresentation: unhex("3046022100efd48b2aacb6a8fd1140dd9cd45e81d69d2c877b56aaf991c34d0ea84eaf3716022100f7cb1c942d657c41d436c7a1b6e29f65f3e900dbb9aff4064dc4ab2f843acda8")).expect("der").hexString, "efd48b2aacb6a8fd1140dd9cd45e81d69d2c877b56aaf991c34d0ea84eaf3716f7cb1c942d657c41d436c7a1b6e29f65f3e900dbb9aff4064dc4ab2f843acda8");
+    check("ecdsa signature from DER", Signature(ecdsaDERRepresentation: unhex("3046022100efd48b2aacb6a8fd1140dd9cd45e81d69d2c877b56aaf991c34d0ea84eaf3716022100f7cb1c942d657c41d436c7a1b6e29f65f3e900dbb9aff4064dc4ab2f843acda8"), coordinateSize: 32).expect("der").hexString, "efd48b2aacb6a8fd1140dd9cd45e81d69d2c877b56aaf991c34d0ea84eaf3716f7cb1c942d657c41d436c7a1b6e29f65f3e900dbb9aff4064dc4ab2f843acda8");
     check("ecdsa signature to DER", hex(es256Signature.ecdsaDERRepresentation.expect("der")), "3046022100efd48b2aacb6a8fd1140dd9cd45e81d69d2c877b56aaf991c34d0ea84eaf3716022100f7cb1c942d657c41d436c7a1b6e29f65f3e900dbb9aff4064dc4ab2f843acda8");
-    check("ecdsa short r is left-padded from DER", Signature(ecdsaDERRepresentation: unhex("3026020105022100f7cb1c942d657c41d436c7a1b6e29f65f3e900dbb9aff4064dc4ab2f843acda8")).expect("der").hexString, "0000000000000000000000000000000000000000000000000000000000000005f7cb1c942d657c41d436c7a1b6e29f65f3e900dbb9aff4064dc4ab2f843acda8");
-    expect("ecdsa DER with trailing byte rejected", Signature(ecdsaDERRepresentation: unhex("3046022100efd48b2aacb6a8fd1140dd9cd45e81d69d2c877b56aaf991c34d0ea84eaf3716022100f7cb1c942d657c41d436c7a1b6e29f65f3e900dbb9aff4064dc4ab2f843acda800")).isSome, false);
+    check("ecdsa short r is left-padded from DER", Signature(ecdsaDERRepresentation: unhex("3026020105022100f7cb1c942d657c41d436c7a1b6e29f65f3e900dbb9aff4064dc4ab2f843acda8"), coordinateSize: 32).expect("der").hexString, "0000000000000000000000000000000000000000000000000000000000000005f7cb1c942d657c41d436c7a1b6e29f65f3e900dbb9aff4064dc4ab2f843acda8");
+    expect("ecdsa DER with trailing byte rejected", Signature(ecdsaDERRepresentation: unhex("3046022100efd48b2aacb6a8fd1140dd9cd45e81d69d2c877b56aaf991c34d0ea84eaf3716022100f7cb1c942d657c41d436c7a1b6e29f65f3e900dbb9aff4064dc4ab2f843acda800"), coordinateSize: 32).isSome, false);
     let p256PEM = "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEYP7UuiVanTHJYet0xjVtaMBJuJI7\nYfps5mliLmDyn7Z5A/4QCLi8maQa6elWKLxk8vGyDC1+n1F3o8KU1EYimQ==\n-----END PUBLIC KEY-----\n";
     check("p256 key to PEM", p256Key.pemRepresentation, p256PEM);
-    match P256PublicKey(pemRepresentation: p256PEM) { .Ok(k) => expect("p256 key from PEM", k == p256Key, true), .Err(e) => fail("p256 key from PEM", e) };
+    match ECPublicKey[P256](pemRepresentation: p256PEM) { .Ok(k) => expect("p256 key from PEM", k == p256Key, true), .Err(e) => fail("p256 key from PEM", e) };
     check("p256 x963 representation", hex(p256Key.x963Representation), "0460fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb67903fe1008b8bc99a41ae9e95628bc64f2f1b20c2d7e9f5177a3c294d4462299");
-    match P256PublicKey(x963Representation: unhex("0460fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb67903fe1008b8bc99a41ae9e95628bc64f2f1b20c2d7e9f5177a3c294d4462299")) { .Ok(k) => expect("p256 key from x963", k == p256Key, true), .Err(e) => fail("p256 key from x963", e) };
-    match P256PublicKey(x: unhex("60fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb6"), y: unhex("7903fe1008b8bc99a41ae9e95628bc64f2f1b20c2d7e9f5177a3c294d4462298")) { .Err(.InvalidKey) => pass("p256 point off the curve -> InvalidKey"), _ => failed("p256 point off the curve accepted") };
-    match P256PublicKey(x: unhex("0000000000000000000000000000000000000000000000000000000000000000"), y: unhex("0000000000000000000000000000000000000000000000000000000000000000")) { .Err(.InvalidKey) => pass("p256 (0, 0) -> InvalidKey"), _ => failed("p256 (0, 0) accepted") };
-    match P256PublicKey(x963Representation: unhex("0260fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb6")) { .Err(.InvalidEncoding) => pass("p256 compressed point -> InvalidEncoding"), _ => failed("p256 compressed point accepted") };
-    match P256PublicKey(pemRepresentation: "-----BEGIN PUBLIC KEY-----\nMHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEAUYBRnGzWVDqSEV4N6nJg0Pxqegne1iJ\n3SEXXJxPLPDI+K369K8ZU4pp3qq5FmQYeImGzL5Fewf1Xo/rY0CekRvXlEe4PpcG\nDy5GWozSpidFGi1EIIT0b1oYeQS5+6c/\n-----END PUBLIC KEY-----\n") { .Err(.UnsupportedAlgorithm) => pass("p384 PEM as p256 key -> UnsupportedAlgorithm"), _ => failed("p384 PEM as p256 key") };
-    match P256PublicKey(pemRepresentation: rsaPEM) { .Err(.UnsupportedAlgorithm) => pass("rsa PEM as p256 key -> UnsupportedAlgorithm"), _ => failed("rsa PEM as p256 key") };
+    match ECPublicKey[P256](x963Representation: unhex("0460fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb67903fe1008b8bc99a41ae9e95628bc64f2f1b20c2d7e9f5177a3c294d4462299")) { .Ok(k) => expect("p256 key from x963", k == p256Key, true), .Err(e) => fail("p256 key from x963", e) };
+    match ECPublicKey[P256](x: unhex("60fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb6"), y: unhex("7903fe1008b8bc99a41ae9e95628bc64f2f1b20c2d7e9f5177a3c294d4462298")) { .Err(.InvalidKey) => pass("p256 point off the curve -> InvalidKey"), _ => failed("p256 point off the curve accepted") };
+    match ECPublicKey[P256](x: unhex("0000000000000000000000000000000000000000000000000000000000000000"), y: unhex("0000000000000000000000000000000000000000000000000000000000000000")) { .Err(.InvalidKey) => pass("p256 (0, 0) -> InvalidKey"), _ => failed("p256 (0, 0) accepted") };
+    match ECPublicKey[P256](x963Representation: unhex("0260fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb6")) { .Err(.InvalidEncoding) => pass("p256 compressed point -> InvalidEncoding"), _ => failed("p256 compressed point accepted") };
+    match ECPublicKey[P256](pemRepresentation: "-----BEGIN PUBLIC KEY-----\nMHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEAUYBRnGzWVDqSEV4N6nJg0Pxqegne1iJ\n3SEXXJxPLPDI+K369K8ZU4pp3qq5FmQYeImGzL5Fewf1Xo/rY0CekRvXlEe4PpcG\nDy5GWozSpidFGi1EIIT0b1oYeQS5+6c/\n-----END PUBLIC KEY-----\n") { .Err(.UnsupportedAlgorithm) => pass("p384 PEM as p256 key -> UnsupportedAlgorithm"), _ => failed("p384 PEM as p256 key") };
+    match ECPublicKey[P256](pemRepresentation: rsaPEM) { .Err(.UnsupportedAlgorithm) => pass("rsa PEM as p256 key -> UnsupportedAlgorithm"), _ => failed("rsa PEM as p256 key") };
     // Signatures made by OpenSSL 3 with a fresh key
-    let osslKey = ECDSAVerifyingKey[SHA256](key: P256PublicKey(pemRepresentation: "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEqnaUNfsWKzLnRGk+Ce202PFwB2GZ\n4RalxQR0cVzZ0eMSIktW1bQiBWQ0JnQjSh6UHgxZu+Cmu6t90SuuWZd5tQ==\n-----END PUBLIC KEY-----\n").expect("ossl"));
+    let osslKey = ECDSAVerifyingKey[P256, SHA256](key: ECPublicKey[P256](pemRepresentation: "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEqnaUNfsWKzLnRGk+Ce202PFwB2GZ\n4RalxQR0cVzZ0eMSIktW1bQiBWQ0JnQjSh6UHgxZu+Cmu6t90SuuWZd5tQ==\n-----END PUBLIC KEY-----\n").expect("ossl"));
     expect("ecdsa openssl signature 1", osslKey.isValidSignature(Signature(hex: "0b732c8466ffa6d0eaf6a1ac48b169ac9011e52d6128305b967796a74cfe138d3a37ccfe2e0784dc8a2ec9e615569a903dc3e370c03fd1902a9f2674d96bacb6").expect("s"), for: unhex("00010203040506070809")), true);
     expect("ecdsa openssl signature 2", osslKey.isValidSignature(Signature(hex: "009dc194155c0ce5d9a24762b9fb4f9e7ea5dadce3439b6308ecc2702fa52eda6b1f3beaa125f58fb6b23fb37ed1a607af3cec46647ac7bae68dfa6f1ea31c35").expect("s"), for: unhex("1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a")), true);
     expect("ecdsa openssl signature 3", osslKey.isValidSignature(Signature(hex: "4a6b1413fa3dc132cc651ba9152faff25731bbef66b71e7346b4200c8ac4dab4cfef1a3b2eaa6bb11e0a5db93f20b69b65e917fa7ef3e307328e58b0f3019616").expect("s"), for: unhex("3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaab")), true);

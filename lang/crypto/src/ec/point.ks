@@ -1,9 +1,8 @@
-module crypto.p256
+module crypto.ec
 
 import crypto.modular.(wordsAreEqual)
 
-// The NIST P-256 curve y² = x³ - 3x + b (FIPS 186-4 §D.1.2.3), in
-// constant time.
+// Points on the NIST curves y² = x³ - 3x + b, in constant time.
 //
 // Points are in homogeneous projective coordinates (X : Y : Z) with
 // x = X/Z, y = Y/Z and Z = 0 for the point at infinity. Addition and
@@ -14,48 +13,48 @@ import crypto.modular.(wordsAreEqual)
 // infinity. The textbook formulas need a branch for each of those
 // cases, and a branch on a secret-dependent point is a side channel.
 
-/// A point on P-256. Internal to the package.
-struct P256Point {
-    var x: P256FieldElement
-    var y: P256FieldElement
-    var z: P256FieldElement
+/// A point on the curve `C`. Internal to the package.
+struct CurvePoint[C]: Copyable where C: NISTCurve {
+    var x: C.Field
+    var y: C.Field
+    var z: C.Field
 
     /// The point at infinity (0 : 1 : 0).
-    static var infinity: P256Point {
-        P256Point(x: P256FieldElement.zero, y: P256FieldElement.one, z: P256FieldElement.zero)
+    static var infinity: CurvePoint[C] {
+        CurvePoint[C](x: C.Field.zero, y: C.Field.one, z: C.Field.zero)
     }
 
     /// The standard base point G.
-    static var generator: P256Point {
-        P256Point(x: P256FieldElement.generatorX, y: P256FieldElement.generatorY, z: P256FieldElement.one)
+    static var generator: CurvePoint[C] {
+        CurvePoint[C](x: C.generatorX, y: C.generatorY, z: C.Field.one)
     }
 
-    /// The point with the given affine coordinates (32 big-endian bytes
-    /// each), or null if a coordinate is not below p or the point is not
-    /// on the curve. For public values: it may branch.
-    static func decoding(x xBytes: &Slice[UInt8], y yBytes: &Slice[UInt8]) -> P256Point? {
-        guard let some x = P256FieldElement.decoding(xBytes) else { return null; }
-        guard let some y = P256FieldElement.decoding(yBytes) else { return null; }
+    /// The point with the given affine coordinates (big-endian bytes), or
+    /// null if a coordinate is not below p or the point is not on the
+    /// curve. For public values: it may branch.
+    static func decoding(x xBytes: &Slice[UInt8], y yBytes: &Slice[UInt8]) -> CurvePoint[C]? {
+        guard let some x = C.Field.decoding(xBytes) else { return null; }
+        guard let some y = C.Field.decoding(yBytes) else { return null; }
         // y² = x³ - 3x + b
         let three = x.added(to: x).added(to: x);
-        let right = x.squared().multiplied(by: x).subtracting(three).added(to: P256FieldElement.curveB);
+        let right = x.squared().multiplied(by: x).subtracting(three).added(to: C.curveB);
         if y.squared().isEqual(to: right) != 1 { return null; }
-        P256Point(x: x, y: y, z: P256FieldElement.one)
+        CurvePoint[C](x: x, y: y, z: C.Field.one)
     }
 
     /// 1 if this is the point at infinity, else 0. Constant-time.
     var isInfinity: UInt64 { self.z.isZero }
 
-    /// The affine coordinates as 32 big-endian bytes each. For the
-    /// point at infinity both are zero; check `isInfinity`.
+    /// The affine coordinates as big-endian bytes. For the point at
+    /// infinity both are zero; check `isInfinity`.
     func affine() -> (Array[UInt8], Array[UInt8]) {
         let zInverse = self.z.inverted();
         (self.x.multiplied(by: zInverse).toBytes(), self.y.multiplied(by: zInverse).toBytes())
     }
 
     /// `self + o` (Renes–Costello–Batina Algorithm 4, for a = -3).
-    func added(to o: P256Point) -> P256Point {
-        let b = P256FieldElement.curveB;
+    func added(to o: CurvePoint[C]) -> CurvePoint[C] {
+        let b = C.curveB;
         var t0 = self.x.multiplied(by: o.x);
         var t1 = self.y.multiplied(by: o.y);
         var t2 = self.z.multiplied(by: o.z);
@@ -93,12 +92,12 @@ struct P256Point {
         z3 = t4.multiplied(by: z3);
         t1 = t3.multiplied(by: t0);
         z3 = z3.added(to: t1);
-        P256Point(x: x3, y: y3, z: z3)
+        CurvePoint[C](x: x3, y: y3, z: z3)
     }
 
     /// `2 · self` (Renes–Costello–Batina Algorithm 6, for a = -3).
-    func doubled() -> P256Point {
-        let b = P256FieldElement.curveB;
+    func doubled() -> CurvePoint[C] {
+        let b = C.curveB;
         var t0 = self.x.squared();
         let t1 = self.y.squared();
         var t2 = self.z.squared();
@@ -133,29 +132,28 @@ struct P256Point {
         z3 = t0.multiplied(by: t1);
         z3 = z3.added(to: z3);
         z3 = z3.added(to: z3);
-        P256Point(x: x3, y: y3, z: z3)
+        CurvePoint[C](x: x3, y: y3, z: z3)
     }
 
     /// `other` when `choice` is 1, `self` when it is 0, without branching.
-    func selected(other: P256Point, when choice: UInt64) -> P256Point {
-        P256Point(
+    func selected(other: CurvePoint[C], when choice: UInt64) -> CurvePoint[C] {
+        CurvePoint[C](
             x: self.x.selected(other.x, when: choice),
             y: self.y.selected(other.y, when: choice),
             z: self.z.selected(other.z, when: choice)
         )
     }
 
-    /// `scalar · self` for a 32-byte big-endian scalar, which may be
-    /// secret. Fixed 4-bit windows: sixteen multiples are precomputed,
+    /// `scalar · self` for a big-endian scalar, which may be secret. Fixed 4-bit windows: sixteen multiples are precomputed,
     /// then each nibble costs four doublings and one addition. The table
     /// entry is picked by scanning all sixteen and keeping one by mask,
     /// so neither the memory accesses nor the sequence of operations
     /// depend on the scalar.
-    func multiplied(by scalar: &Slice[UInt8]) -> P256Point {
-        var table: [P256Point] = [P256Point.infinity, self];
+    func multiplied(by scalar: &Slice[UInt8]) -> CurvePoint[C] {
+        var table: [CurvePoint[C]] = [CurvePoint[C].infinity, self];
         for i in 2..<16 { table.append(table(i - 1).added(to: self)); }
 
-        var result = P256Point.infinity;
+        var result = CurvePoint[C].infinity;
         for byte in scalar {
             for shift in [4, 0] {
                 for _ in 0..<4 { result = result.doubled(); }

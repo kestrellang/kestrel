@@ -3,7 +3,14 @@ module crypto.aead
 import crypto.bytes.(ByteValue)
 import crypto.key.(SymmetricKey)
 import crypto.error.(CryptoError)
-import crypto.random.(RandomByteValue)
+import crypto.random.(RandomlyGenerated, randomBytes)
+
+/// What `AEAD` needs from a cipher's nonce type: a fixed length, and a
+/// `random()` whose results are good enough never to repeat.
+public protocol AEADNonce: ByteValue, RandomlyGenerated {
+    /// The nonce length in bytes.
+    static var byteCount: Int64 { get }
+}
 
 /// A 12-byte nonce (number used once), the size ChaCha20-Poly1305 and
 /// AES-GCM take.
@@ -13,17 +20,21 @@ import crypto.random.(RandomByteValue)
 /// can't be coordinated, use `XChaCha20Poly1305` and its 24-byte `XNonce`.
 ///
 /// `hexString`, `init(hex:)?` and a constant-time `==` come from `ByteValue`.
-public struct Nonce: ByteValue, RandomByteValue, Equatable {
+public struct Nonce: AEADNonce, Equatable {
     private var storage: Array[UInt8];
 
     /// Creates a nonce from exactly 12 bytes. Returns null if wrong length.
-    public init(bytes bytes: Array[UInt8])? {
+    public init(bytes bytes: &Slice[UInt8])? {
         if bytes.count != 12 { return null; }
-        self.storage = bytes;
+        self.storage = bytes.toOwned();
     }
 
-    /// `Nonce.random()` makes the required 12 bytes.
-    public static var randomCount: Int64 { 12 }
+    public static var byteCount: Int64 { 12 }
+
+    /// 12 fresh random bytes.
+    public static func random() -> Nonce {
+        Nonce(bytes: randomBytes(count: 12)).expect("12 bytes is a valid nonce")
+    }
 
     /// The raw nonce bytes.
     public var bytes: Array[UInt8] { self.storage }
@@ -32,17 +43,21 @@ public struct Nonce: ByteValue, RandomByteValue, Equatable {
 /// A 24-byte nonce for `XChaCha20Poly1305`. It is long enough that
 /// random nonces never collide in practice, however many messages a key
 /// seals.
-public struct XNonce: ByteValue, RandomByteValue, Equatable {
+public struct XNonce: AEADNonce, Equatable {
     private var storage: Array[UInt8];
 
     /// Creates a nonce from exactly 24 bytes. Returns null if wrong length.
-    public init(bytes bytes: Array[UInt8])? {
+    public init(bytes bytes: &Slice[UInt8])? {
         if bytes.count != 24 { return null; }
-        self.storage = bytes;
+        self.storage = bytes.toOwned();
     }
 
-    /// `XNonce.random()` makes the required 24 bytes.
-    public static var randomCount: Int64 { 24 }
+    public static var byteCount: Int64 { 24 }
+
+    /// 24 fresh random bytes.
+    public static func random() -> XNonce {
+        XNonce(bytes: randomBytes(count: 24)).expect("24 bytes is a valid nonce")
+    }
 
     /// The raw nonce bytes.
     public var bytes: Array[UInt8] { self.storage }
@@ -58,7 +73,7 @@ public struct XNonce: ByteValue, RandomByteValue, Equatable {
 /// # Examples
 ///
 /// ```
-/// let key = SymmetricKey.random();
+/// let key = ChaCha20Poly1305.randomKey();
 /// let sealed = try ChaCha20Poly1305.seal(message, using: key);
 /// let message = try ChaCha20Poly1305.open(sealed, using: key);
 ///
@@ -70,7 +85,7 @@ public struct XNonce: ByteValue, RandomByteValue, Equatable {
 /// ```
 public protocol AEAD: Copyable {
     /// The nonce type, which fixes the nonce length.
-    type Nonce: RandomByteValue
+    type Nonce: AEADNonce
 
     /// The required key length in bytes.
     static var keySize: Int64 { get }
@@ -101,6 +116,12 @@ public protocol AEAD: Copyable {
 extend AEAD {
     /// The length of the authentication tag in bytes.
     public static var tagSize: Int64 { 16 }
+
+    /// The length of the nonce in bytes.
+    public static var nonceSize: Int64 { Nonce.byteCount }
+
+    /// A fresh random key of the length this cipher takes.
+    public static func randomKey() -> SymmetricKey { SymmetricKey(bytes: randomBytes(count: Self.keySize)) }
 
     /// Encrypts `message` under a fresh random nonce, and authenticates
     /// (without encrypting) `aad` when given. Throws `.InvalidKeySize`
@@ -154,29 +175,23 @@ public struct SealedBox[A] where A: AEAD {
     private var tagStorage: Array[UInt8];
 
     /// Creates a box from its parts. Returns null if `tag` is not 16 bytes.
-    public init(nonce nonce: A.Nonce, ciphertext ciphertext: Array[UInt8], tag tag: Array[UInt8])? {
+    public init(nonce nonce: A.Nonce, ciphertext ciphertext: &Slice[UInt8], tag tag: &Slice[UInt8])? {
         if tag.count != 16 { return null; }
         self.nonceStorage = nonce;
-        self.ciphertextStorage = ciphertext;
-        self.tagStorage = tag;
+        self.ciphertextStorage = ciphertext.toOwned();
+        self.tagStorage = tag.toOwned();
     }
 
     /// Reconstructs from combined bytes (nonce ‖ ciphertext ‖ tag).
     /// Returns null if too short to hold a nonce and a tag.
-    public init(combined combined: Array[UInt8])? {
-        let nonceCount = A.Nonce.randomCount;
+    public init(combined combined: &Slice[UInt8])? {
+        let nonceCount = A.Nonce.byteCount;
         if combined.count < nonceCount + 16 { return null; }
-        var nonceBytes: [UInt8] = [];
-        nonceBytes.append(contentsOf: combined(0..<nonceCount));
-        guard let some nonce = A.Nonce(bytes: nonceBytes) else { return null; }
+        guard let some nonce = A.Nonce(bytes: combined(0..<nonceCount)) else { return null; }
         let tagStart = combined.count - 16;
-        var ciphertext: [UInt8] = [];
-        ciphertext.append(contentsOf: combined(nonceCount..<tagStart));
-        var tag: [UInt8] = [];
-        tag.append(contentsOf: combined(tagStart..));
         self.nonceStorage = nonce;
-        self.ciphertextStorage = ciphertext;
-        self.tagStorage = tag;
+        self.ciphertextStorage = combined(nonceCount..<tagStart).toOwned();
+        self.tagStorage = combined(tagStart..<combined.count).toOwned();
     }
 
     /// Builds a box from a tag `seal` just computed, which is 16 bytes

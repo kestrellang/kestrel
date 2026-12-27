@@ -4,8 +4,8 @@ import crypto.bytes.(bitMask)
 
 // Constant-time modular arithmetic on fixed-width integers.
 //
-// `bignum.BigInt` is variable-time: its limb count follows the value and
-// its algorithms branch on the bits. That is fine for public data and
+// A general big integer such as `bignum.BigInt` is variable-time: its limb
+// count follows the value and its algorithms branch on the bits. That is
 // useless for private keys. Everything here instead works on a limb count
 // fixed by the modulus, runs the same instructions whatever the values
 // are, and selects results by mask.
@@ -107,6 +107,18 @@ func multiplyAddLimbs(a: Array[UInt64], b: Array[UInt64], addend: Array[UInt64])
     out
 }
 
+/// The size of a number in bits; 0 for zero. The time depends on the
+/// result, so only the size of a secret may be public, not its value.
+func bitLength(limbs: Array[UInt64]) -> Int64 {
+    var i = limbs.count - 1;
+    while i >= 0 and limbs(i) == 0 { i -= 1; }
+    if i < 0 { return 0; }
+    var bits: Int64 = 0;
+    var top = limbs(i);
+    while top != 0 { top = top >> 1; bits += 1; }
+    64 * i + bits
+}
+
 /// 1 if every limb is zero, else 0. Constant-time.
 func limbsAreZero(a: Array[UInt64]) -> UInt64 {
     var acc: UInt64 = 0;
@@ -152,7 +164,8 @@ struct Modulus {
     /// The width of every number, in limbs.
     var count: Int64 { self.limbs.count }
 
-    /// Prepares an odd modulus given as little-endian limbs.
+    /// Prepares an odd modulus above 1 given as little-endian limbs. The
+    /// time depends on its size in bits, and on nothing else.
     init(limbs limbs: Array[UInt64]) {
         self.limbs = limbs;
         // Newton's iteration doubles the correct low bits each round;
@@ -164,16 +177,20 @@ struct Modulus {
         }
         self.negativeInverse = UInt64.zero.subtractWrapping(inverse);
 
-        // R mod n and R² mod n by doubling 1 modulo n: 64·count
-        // doublings reach R, as many again reach R².
-        var value = Modulus.plainOne(limbs.count);
+        // R mod n: start from the highest power of two below n, which
+        // takes no reduction, and double it modulo n up to R = 2^(64·count).
+        let bits = bitLength(limbs);
+        let topBit: UInt64 = 1;
+        var value = Array[UInt64](repeating: 0, count: limbs.count);
+        value((bits - 1) / 64) = topBit << ((bits - 1) % 64);
+        for _ in (bits - 1)..<(64 * limbs.count) { value = Modulus.doubled(value, limbs); }
         self.one = value;
         self.rSquared = value;
-        for step in 0..<(128 * limbs.count) {
-            value = Modulus.doubled(value, limbs);
-            if step == 64 * limbs.count - 1 { self.one = value; }
-        }
-        self.rSquared = value;
+
+        // R² mod n is the Montgomery form of R = 2^(64·count): raise the
+        // Montgomery form of 2 to that power.
+        let montgomeryTwo = Modulus.doubled(value, limbs);
+        self.rSquared = self.publicPower(montgomeryTwo, UInt64(truncating: 64 * limbs.count));
     }
 
     /// A modulus whose Montgomery constants are already known, for a
@@ -375,7 +392,7 @@ struct Modulus {
     /// exponent's bits, so it must never be given a secret one.
     func publicPower(base: Array[UInt64], exponent: UInt64) -> Array[UInt64] {
         var result = self.one;
-        var bit: Int64 = 63;
+        var bit = bitLength([exponent]) - 1;
         while bit >= 0 {
             result = self.multiplied(result, result);
             if (exponent >> bit) & 1 == 1 { result = self.multiplied(result, base); }

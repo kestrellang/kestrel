@@ -8,8 +8,8 @@ import crypto.bytes.(ByteValue)
 public struct DigestOutput: ByteValue, Equatable, Hashable {
     private var storage: Array[UInt8];
 
-    public init(bytes bytes: Array[UInt8]) {
-        self.storage = bytes;
+    public init(bytes bytes: &Slice[UInt8]) {
+        self.storage = bytes.toOwned();
     }
 
     /// The raw digest bytes.

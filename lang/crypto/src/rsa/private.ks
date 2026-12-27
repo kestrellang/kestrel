@@ -1,31 +1,22 @@
-module crypto.signature
+module crypto.rsa
 
+import std.memory.(RcBox)
 import crypto.bytes.(constantTimeEquals)
-import crypto.der.(DERRepresentable, DERReader, DER, KeyEnvelope, bytesEqual)
-import crypto.digest.(Digest, PKCS1Digest)
+import crypto.der.(PrivateKeyRepresentable, DERReader, DER, KeyEnvelope, bytesEqual, unexpectedLabel)
+import crypto.digest.(Digest, SignatureDigest, PKCS1Digest)
 import crypto.error.(CryptoError)
 import crypto.modular.(Modulus, limbsFromBytes, bytesFromLimbs, limbsAreEqual, limbsAreLess, multiplyAddLimbs)
 import crypto.pem.(PEMDocument)
 import crypto.random.(randomBytes)
-
-/// `bytes` without leading zero bytes; zero itself is one `0x00`.
-func withoutLeadingZeros(bytes: &Slice[UInt8]) -> Array[UInt8] {
-    var start = 0;
-    while start < bytes.count - 1 and bytes(start) == 0 { start += 1; }
-    var out: [UInt8] = [];
-    if bytes.count == 0 { out.append(0); }
-    out.append(contentsOf: bytes(start..<bytes.count));
-    out
-}
-
-/// The number of 64-bit limbs that hold `bytes`.
-func limbCount(bytes: &Slice[UInt8]) -> Int64 { (bytes.count + 7) / 8 }
+import crypto.secret.(wipe, wipeLimbs)
+import crypto.signature.(Signature, SigningKey)
 
 /// The private half of an RSA key, ready to compute with: the three
 /// moduli with their Montgomery constants and the CRT values as limbs.
 /// Everything here runs in constant time for a given key size; the
-/// sizes of n, p and q are treated as public.
-struct RSAPrivateCore {
+/// sizes of n, p and q are treated as public. Dropping it overwrites the
+/// secret values.
+struct RSAPrivateCore: not Copyable {
     var n: Modulus
     var p: Modulus
     var q: Modulus
@@ -39,6 +30,20 @@ struct RSAPrivateCore {
     /// The eight integers of PKCS #1's RSAPrivateKey as minimal
     /// big-endian bytes, in order: n, e, d, p, q, dP, dQ, qInv.
     var fields: Array[Array[UInt8]]
+
+    deinit {
+        wipeLimbs(self.p.limbs);
+        wipeLimbs(self.q.limbs);
+        wipeLimbs(self.p.one);
+        wipeLimbs(self.q.one);
+        wipeLimbs(self.p.rSquared);
+        wipeLimbs(self.q.rSquared);
+        wipeLimbs(self.dP);
+        wipeLimbs(self.dQ);
+        wipeLimbs(self.qInverse);
+        // n and e, at 0 and 1, are public.
+        for i in 2..<self.fields.count { wipe(self.fields(i)); }
+    }
 
     /// `c^d mod n` for `c < n`, by the Chinese remainder theorem
     /// (RFC 8017 §5.1.2): two half-size exponentiations mod p and mod q,
@@ -66,24 +71,19 @@ struct RSAPrivateCore {
         s
     }
 
-    /// The private operation on an encoded message of at most the
-    /// modulus's length whose value is below n, giving a signature
-    /// exactly as long as the modulus.
-    func signed(encoded: &Slice[UInt8]) -> Array[UInt8]? {
-        guard let some s = self.privateOperation(limbsFromBytes(encoded, self.n.count)) else { return null; }
+    /// The private operation on big-endian bytes of at most the modulus's
+    /// length whose value is below n. The result is exactly as long as
+    /// the modulus.
+    func privateOperation(bytes input: &Slice[UInt8]) -> Array[UInt8]? {
+        guard let some s = self.privateOperation(limbsFromBytes(input, self.n.count)) else { return null; }
         let padded = bytesFromLimbs(s);
-        let length = self.fields(0).count;
-        var out: [UInt8] = [];
-        out.append(contentsOf: padded((padded.count - length)..<padded.count));
-        out
+        padded((padded.count - self.fields(0).count)..<padded.count).toOwned()
     }
 
     /// Checks the eight integers and prepares them. Throws `.InvalidKey`
     /// unless n = p·q with p and q odd and distinct, the CRT values are
     /// in range, and a trial private operation undoes under e.
-    static func validated(values: Array[Array[UInt8]], publicKey: RSAPublicKey) -> RSAPrivateCore throws CryptoError {
-        var fields: [Array[UInt8]] = [];
-        for value in values { fields.append(withoutLeadingZeros(value)); }
+    static func validated(fields: Array[Array[UInt8]], publicKey: RSAPublicKey) -> RSAPrivateCore throws CryptoError {
         let n = fields(0);
         let d = fields(2);
         let p = fields(3);
@@ -107,10 +107,10 @@ struct RSAPrivateCore {
         if limbsAreLess(qInverse, pModulus.limbs) != 1 { throw CryptoError.InvalidKey; }
 
         let core = RSAPrivateCore(
-            n: Modulus(limbs: limbsFromBytes(n, nCount)),
+            n: publicKey.montgomeryModulus,
             p: pModulus,
             q: qModulus,
-            e: limbsFromBytes(publicKey.exponent, 1)(0),
+            e: publicKey.publicExponent,
             dP: dP,
             dQ: dQ,
             qInverse: pModulus.encoded(qInverse),
@@ -127,19 +127,20 @@ struct RSAPrivateCore {
 /// An RSA private key (RFC 8017): the modulus, both exponents, the two
 /// primes and the CRT values, as in PKCS #1's `RSAPrivateKey`.
 ///
-/// The key alone can't sign, because RSA leaves the padding and hash
-/// open. Bind it with `RSAPKCS1SigningKey[H]` or `RSAPSSSigningKey[H]`.
+/// The key alone can't sign or decrypt, because RSA leaves the padding
+/// and hash open. Bind it with `RSAPKCS1SigningKey[H]`,
+/// `RSAPSSSigningKey[H]` or `RSAOAEPDecryptingKey[H]`.
 ///
-/// Keys are loaded, not generated: make one with
-/// `openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048`.
-/// Loading validates the key and costs about one signature. Only
-/// two-prime keys of at least 2048 bits are accepted.
+/// `RSAPrivateKey.random()` generates a key. Loading one validates it and
+/// costs about one signature. Only two-prime keys of at least 2048 bits
+/// are accepted.
 ///
 /// The private exponentiation is constant-time for a given key size:
 /// fixed-window Montgomery exponentiation with every table lookup done
 /// by mask. There is no blinding. `d` itself is kept only to write the
 /// key back out; signing uses the CRT values, whose result is verified
-/// against the public key before it is released.
+/// against the public key before it is released. The secret values are
+/// overwritten when the last copy of the key is dropped.
 ///
 /// # Examples
 ///
@@ -148,8 +149,8 @@ struct RSAPrivateCore {
 /// let rs256 = RSAPKCS1SigningKey[SHA256](key: key);
 /// let signature = rs256.signature(for: signingInput);
 /// ```
-public struct RSAPrivateKey: DERRepresentable, Equatable {
-    private var core: RSAPrivateCore;
+public struct RSAPrivateKey: PrivateKeyRepresentable, Equatable {
+    private var core: RcBox[RSAPrivateCore];
     private var derived: RSAPublicKey;
 
     /// Creates a key from big-endian integers, the eight fields of a JWK
@@ -167,14 +168,14 @@ public struct RSAPrivateKey: DERRepresentable, Equatable {
         coefficient coefficient: &Slice[UInt8]
     ) throws CryptoError {
         var values: [Array[UInt8]] = [];
-        values.append(withoutLeadingZeros(modulus));
-        values.append(withoutLeadingZeros(exponent));
-        values.append(withoutLeadingZeros(privateExponent));
-        values.append(withoutLeadingZeros(prime1));
-        values.append(withoutLeadingZeros(prime2));
-        values.append(withoutLeadingZeros(exponent1));
-        values.append(withoutLeadingZeros(exponent2));
-        values.append(withoutLeadingZeros(coefficient));
+        values.append(modulus.toOwned());
+        values.append(exponent.toOwned());
+        values.append(privateExponent.toOwned());
+        values.append(prime1.toOwned());
+        values.append(prime2.toOwned());
+        values.append(exponent1.toOwned());
+        values.append(exponent2.toOwned());
+        values.append(coefficient.toOwned());
         let decoded = RSAPrivateKey.assembling(values);
         if let .Err(error) = decoded { throw error; }
         guard let .Ok(key) = decoded else { throw CryptoError.InvalidKey; }
@@ -182,14 +183,16 @@ public struct RSAPrivateKey: DERRepresentable, Equatable {
         self.derived = key.derived;
     }
 
-    init(core core: RSAPrivateCore, publicKey publicKey: RSAPublicKey) {
-        self.core = core;
+    init(consuming core core: RSAPrivateCore, publicKey publicKey: RSAPublicKey) {
+        self.core = RcBox(core);
         self.derived = publicKey;
     }
 
     static func assembling(values: Array[Array[UInt8]]) -> RSAPrivateKey throws CryptoError {
         let publicKey = try RSAPublicKey(modulus: values(0), exponent: values(1));
-        let core = try RSAPrivateCore.validated(values, publicKey);
+        var fields: [Array[UInt8]] = [];
+        for value in values { fields.append(withoutLeadingZeros(value)); }
+        let core = try RSAPrivateCore.validated(fields, publicKey);
         return .Ok(RSAPrivateKey(core: core, publicKey: publicKey));
     }
 
@@ -199,12 +202,12 @@ public struct RSAPrivateKey: DERRepresentable, Equatable {
     /// The size of the modulus in bits.
     public var bitCount: Int64 { self.derived.bitCount }
 
-    /// The private operation on an encoded message, or a trap if its
+    /// The private operation on a value below n, or a trap if its
     /// self-check fails. The key was validated when it was loaded, so
     /// that takes a hardware fault, and releasing nothing is the only
     /// safe response to one.
-    func signed(encoded: &Slice[UInt8]) -> Array[UInt8] {
-        self.core.signed(encoded).expect("RSA private operation failed its self-check")
+    func privateOperation(input: &Slice[UInt8]) -> Array[UInt8] {
+        self.core.value.privateOperation(bytes: input).expect("RSA private operation failed its self-check")
     }
 
     /// Constant-time over the whole key.
@@ -238,7 +241,7 @@ public struct RSAPrivateKey: DERRepresentable, Equatable {
 
     /// Accepts `PRIVATE KEY` (PKCS #8) and `RSA PRIVATE KEY` (PKCS #1).
     public init(pemDocument document: PEMDocument) throws CryptoError {
-        var decoded: RSAPrivateKey throws CryptoError = .Err(CryptoError.InvalidEncoding);
+        var decoded: RSAPrivateKey throws CryptoError = .Err(unexpectedLabel(document.label, "PRIVATE KEY"));
         if document.label == "PRIVATE KEY" { decoded = RSAPrivateKey.decoding(document.bytes); }
         if document.label == "RSA PRIVATE KEY" { decoded = RSAPrivateKey.decodingPKCS1(document.bytes); }
         if let .Err(error) = decoded { throw error; }
@@ -257,9 +260,7 @@ public struct RSAPrivateKey: DERRepresentable, Equatable {
     }
 
     static func decodingPKCS1(der: &Slice[UInt8]) -> RSAPrivateKey throws CryptoError {
-        var copy: [UInt8] = [];
-        copy.append(contentsOf: der);
-        var outer = DERReader(bytes: copy);
+        var outer = DERReader(bytes: der);
         var fields = try outer.readSequence();
         try outer.finish();
         // Version 0 is two primes; version 1 (multi-prime) is not supported.
@@ -283,7 +284,7 @@ public struct RSAPrivateKey: DERRepresentable, Equatable {
     /// older tools expect.
     public var pkcs1DERRepresentation: Array[UInt8] {
         var fields = DER.unsignedInteger(Array[UInt8](repeating: 0, count: 1));
-        for value in self.core.fields { fields.append(contentsOf: DER.unsignedInteger(value)); }
+        for value in self.core.value.fields { fields.append(contentsOf: DER.unsignedInteger(value)); }
         DER.sequence(fields)
     }
 }
@@ -365,7 +366,7 @@ public struct RSAPKCS1SigningKey[H]: SigningKey where H: PKCS1Digest {
     public func signature(for message: &Slice[UInt8]) -> Signature {
         // A 2048-bit modulus has room for every SHA-2 DigestInfo.
         let encoded: Array[UInt8] = pkcs1Encoded[H](message, self.storage.publicKey.byteCount).expect("modulus holds the digest");
-        Signature(bytes: self.storage.signed(encoded))
+        Signature(bytes: self.storage.privateOperation(encoded))
     }
 }
 
@@ -375,8 +376,7 @@ public struct RSAPKCS1SigningKey[H]: SigningKey where H: PKCS1Digest {
 ///
 /// Each signature draws a fresh random salt, so signing the same
 /// message twice gives different signatures. The salt length defaults
-/// to the digest size, as JWT requires, and is capped at what the
-/// modulus has room for.
+/// to the digest size, as JWT requires.
 ///
 /// # Examples
 ///
@@ -385,7 +385,7 @@ public struct RSAPKCS1SigningKey[H]: SigningKey where H: PKCS1Digest {
 /// let signature = ps256.signature(for: signingInput);
 /// let ok = ps256.publicKey.isValidSignature(signature, for: signingInput);
 /// ```
-public struct RSAPSSSigningKey[H]: SigningKey where H: Digest {
+public struct RSAPSSSigningKey[H]: SigningKey where H: SignatureDigest {
     private var storage: RSAPrivateKey;
     private var saltCount: Int64;
 
@@ -397,12 +397,13 @@ public struct RSAPSSSigningKey[H]: SigningKey where H: Digest {
         self.saltCount = H.digestSize;
     }
 
-    /// Signs with a salt of `saltLength` bytes, capped at the longest
-    /// the modulus allows; 0 makes signatures deterministic.
-    public init(key key: RSAPrivateKey, saltLength saltLength: Int64) {
-        let longest = (key.bitCount - 1 + 7) / 8 - H.digestSize - 2;
+    /// Signs with a salt of `saltLength` bytes; 0 makes signatures
+    /// deterministic. Throws `.InvalidLength` if it is negative or more
+    /// than the modulus has room for.
+    public init(key key: RSAPrivateKey, saltLength saltLength: Int64) throws CryptoError {
+        if saltLength < 0 or saltLength > longestSalt[H](key.bitCount) { throw CryptoError.InvalidLength; }
         self.storage = key;
-        self.saltCount = if saltLength < 0 { 0 } else if saltLength > longest { longest } else { saltLength };
+        self.saltCount = saltLength;
     }
 
     /// The underlying private key.
@@ -412,7 +413,7 @@ public struct RSAPSSSigningKey[H]: SigningKey where H: Digest {
     public var saltLength: Int64 { self.saltCount }
 
     public var publicKey: RSAPSSVerifyingKey[H] {
-        RSAPSSVerifyingKey[H](key: self.storage.publicKey, saltLength: self.saltCount)
+        RSAPSSVerifyingKey[H](key: self.storage.publicKey, validSaltLength: self.saltCount)
     }
 
     public func signature(for message: &Slice[UInt8]) -> Signature {
@@ -423,6 +424,6 @@ public struct RSAPSSSigningKey[H]: SigningKey where H: Digest {
     /// reproducing test vectors.
     func signature(for message: &Slice[UInt8], salt salt: &Slice[UInt8]) -> Signature {
         let encoded: Array[UInt8] = pssEncoded[H](message, salt, self.storage.bitCount).expect("modulus holds the hash and salt");
-        Signature(bytes: self.storage.signed(encoded))
+        Signature(bytes: self.storage.privateOperation(encoded))
     }
 }

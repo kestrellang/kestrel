@@ -1,10 +1,11 @@
-module crypto.agreement
+module crypto.curve25519
 
+import crypto.agreement.(KeyAgreementKey, KeyAgreementPublicKey, SharedSecret)
 import crypto.bytes.(ByteValue)
-import crypto.curve25519.(montgomeryLadder)
-import crypto.der.(DERRepresentable, DERReader, DER, KeyEnvelope)
+import crypto.der.(DERRepresentable, PrivateKeyRepresentable, DERReader, DER, KeyEnvelope)
 import crypto.error.(CryptoError)
-import crypto.random.(RandomByteValue)
+import crypto.random.(RandomlyGenerated, randomBytes)
+import crypto.secret.(SecretBytes)
 
 /// The X25519 OID 1.3.101.110 (RFC 8410), DER-encoded.
 func x25519OID() -> Array[UInt8] { [0x2b, 0x65, 0x6e] }
@@ -21,7 +22,8 @@ func x25519BasePoint() -> Array[UInt8] {
 /// The key is stored as given and clamped when used, as the RFC
 /// specifies. The scalar multiplication is a constant-time Montgomery
 /// ladder. Like `SymmetricKey`, a private key is not `Hashable` and not
-/// formattable; `==` is constant-time.
+/// formattable; `==` is constant-time, and the bytes are overwritten when
+/// the last copy is dropped.
 ///
 /// # Examples
 ///
@@ -32,32 +34,34 @@ func x25519BasePoint() -> Array[UInt8] {
 /// let b = try bob.sharedSecret(with: alice.publicKey);
 /// // a == b
 /// ```
-public struct X25519PrivateKey: KeyAgreementKey, ByteValue, RandomByteValue, Equatable, DERRepresentable {
-    private var storage: Array[UInt8];
+public struct X25519PrivateKey: KeyAgreementKey, ByteValue, Equatable, PrivateKeyRepresentable {
+    private var storage: SecretBytes;
 
     public type PublicKey = X25519PublicKey
 
     /// Creates a key from 32 bytes. Returns null for any other length.
-    public init(bytes bytes: Array[UInt8])? {
+    public init(bytes bytes: &Slice[UInt8])? {
         if bytes.count != 32 { return null; }
-        self.storage = bytes;
+        self.storage = SecretBytes(copying: bytes);
     }
 
-    /// `X25519PrivateKey.random()` makes a fresh 32-byte key.
-    public static var randomCount: Int64 { 32 }
+    /// A fresh random key.
+    public static func random() -> X25519PrivateKey {
+        X25519PrivateKey(bytes: randomBytes(count: 32)).expect("32 bytes is a valid key")
+    }
 
     /// The 32 key bytes.
-    public var bytes: Array[UInt8] { self.storage }
+    public var bytes: Array[UInt8] { self.storage.bytes }
 
     public var publicKey: X25519PublicKey {
-        X25519PublicKey(valid: montgomeryLadder(self.storage, x25519BasePoint()))
+        X25519PublicKey(valid: montgomeryLadder(self.storage.bytes, x25519BasePoint()))
     }
 
     /// X25519 with `peer`'s public key (RFC 7748 §6.1). Throws
     /// `.InvalidKey` if the result is all zero, which happens exactly
     /// when the peer sent a low-order point to force a known secret.
     public func sharedSecret(with peer: X25519PublicKey) -> SharedSecret throws CryptoError {
-        let shared = montgomeryLadder(self.storage, peer.bytes);
+        let shared = montgomeryLadder(self.storage.bytes, peer.bytes);
         var acc: UInt8 = 0;
         for b in shared { acc = acc | b; }
         if acc == 0 { throw CryptoError.InvalidKey; }
@@ -88,7 +92,7 @@ public struct X25519PrivateKey: KeyAgreementKey, ByteValue, RandomByteValue, Equ
 
     /// The key as PKCS #8 DER (RFC 8410 §7).
     public var derRepresentation: Array[UInt8] {
-        KeyEnvelope.privateKeyInfo(KeyEnvelope.bareAlgorithm(x25519OID()), DER.octetString(self.storage))
+        KeyEnvelope.privateKeyInfo(KeyEnvelope.bareAlgorithm(x25519OID()), DER.octetString(self.storage.bytes))
     }
 }
 
@@ -96,19 +100,29 @@ public struct X25519PrivateKey: KeyAgreementKey, ByteValue, RandomByteValue, Equ
 ///
 /// Every 32-byte string is accepted, as the RFC requires; a low-order
 /// point is caught by `sharedSecret(with:)` instead.
-public struct X25519PublicKey: ByteValue, Equatable, Hashable, DERRepresentable {
+public struct X25519PublicKey: KeyAgreementPublicKey, ByteValue, Equatable, Hashable, DERRepresentable {
     private var storage: Array[UInt8];
 
     /// Creates a key from 32 bytes. Returns null for any other length.
-    public init(bytes bytes: Array[UInt8])? {
+    public init(bytes bytes: &Slice[UInt8])? {
         if bytes.count != 32 { return null; }
-        self.storage = bytes;
+        self.storage = bytes.toOwned();
     }
 
     /// Wraps bytes already known to be 32 long.
     init(valid bytes: Array[UInt8]) {
         self.storage = bytes;
     }
+
+    /// Creates a key from the 32 bytes a peer sent. Throws
+    /// `.InvalidEncoding` for any other length.
+    public init(wireBytes bytes: &Slice[UInt8]) throws CryptoError {
+        if bytes.count != 32 { throw CryptoError.InvalidEncoding; }
+        self.storage = bytes.toOwned();
+    }
+
+    /// The bytes to send to a peer: the 32 key bytes.
+    public var wireBytes: Array[UInt8] { self.storage }
 
     /// The 32 key bytes.
     public var bytes: Array[UInt8] { self.storage }

@@ -2,6 +2,8 @@ module crypto.agreement
 
 import crypto.bytes.(constantTimeEquals)
 import crypto.error.(CryptoError)
+import crypto.random.(RandomlyGenerated)
+import crypto.secret.(SecretBytes)
 
 /// The result of a key agreement: bytes both sides computed and nobody
 /// else can.
@@ -13,22 +15,36 @@ import crypto.error.(CryptoError)
 ///
 /// It has no `bytes`, `hexString` or formatting on purpose.
 /// `unsafeRawBytes` exists for standards that prescribe a different KDF
-/// (JWE's Concat KDF, for one). `==` is constant-time.
+/// (JWE's Concat KDF, for one). `==` is constant-time, and the bytes are
+/// overwritten when the last copy is dropped.
 public struct SharedSecret: Equatable {
-    private var storage: Array[UInt8];
+    private var storage: SecretBytes;
 
     /// Wraps the output of an agreement function.
-    public init(unsafeRawBytes bytes: Array[UInt8]) {
-        self.storage = bytes;
+    public init(unsafeRawBytes bytes: &Slice[UInt8]) {
+        self.storage = SecretBytes(copying: bytes);
     }
 
     /// The raw agreement output. Feed it to a KDF; never use it as a key
     /// directly.
-    public var unsafeRawBytes: Array[UInt8] { self.storage }
+    public var unsafeRawBytes: Array[UInt8] { self.storage.bytes }
 
     public func isEqual(to other: SharedSecret) -> Bool {
-        constantTimeEquals(self.storage, other.storage)
+        constantTimeEquals(self.storage.bytes, other.storage.bytes)
     }
+}
+
+/// A public key that travels to the other side of a key agreement.
+///
+/// `wireBytes` is the encoding protocols put on the wire: 32 bytes for
+/// X25519, the uncompressed point for the NIST curves.
+public protocol KeyAgreementPublicKey {
+    /// Creates a key from the bytes a peer sent. Throws
+    /// `.InvalidEncoding` or `.InvalidKey` if they aren't a usable key.
+    init(wireBytes bytes: &Slice[UInt8]) throws CryptoError
+
+    /// The bytes to send to the peer.
+    var wireBytes: Array[UInt8] { get }
 }
 
 /// A private key that can agree on a shared secret with the holder of
@@ -38,13 +54,14 @@ public struct SharedSecret: Equatable {
 ///
 /// ```
 /// let mine = X25519PrivateKey.random();
-/// // … exchange public keys …
+/// send(mine.publicKey.wireBytes);
+/// let theirPublicKey = try X25519PublicKey(wireBytes: receive());
 /// let secret = try mine.sharedSecret(with: theirPublicKey);
-/// let key = try HKDF[SHA256].deriveKey(from: secret, length: 32, info: "app v1".asByteSlice());
+/// let key = try HKDF[SHA256].deriveKey(from: secret, length: 32, info: "app v1".bytes);
 /// ```
-public protocol KeyAgreementKey {
+public protocol KeyAgreementKey: RandomlyGenerated {
     /// The matching public key type, which is also what the peer sends.
-    type PublicKey
+    type PublicKey: KeyAgreementPublicKey
 
     /// The public key to send to the peer.
     var publicKey: PublicKey { get }

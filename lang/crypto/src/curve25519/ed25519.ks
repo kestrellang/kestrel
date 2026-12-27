@@ -1,11 +1,12 @@
-module crypto.signature
+module crypto.curve25519
 
 import crypto.bytes.(ByteValue, constantTimeEquals)
-import crypto.curve25519.(EdwardsPoint, reduceScalar, multiplyAddScalars, isCanonicalScalar)
-import crypto.der.(DERRepresentable, DERReader, DER, KeyEnvelope)
+import crypto.der.(DERRepresentable, PrivateKeyRepresentable, DERReader, DER, KeyEnvelope)
 import crypto.digest.(SHA512)
 import crypto.error.(CryptoError)
-import crypto.random.(RandomByteValue)
+import crypto.random.(RandomlyGenerated, randomBytes)
+import crypto.secret.(SecretBytes)
+import crypto.signature.(Signature, SigningKey, VerifyingKey)
 
 /// The Ed25519 OID 1.3.101.112 (RFC 8410), DER-encoded.
 func ed25519OID() -> Array[UInt8] { [0x2b, 0x65, 0x70] }
@@ -18,25 +19,26 @@ func ed25519OID() -> Array[UInt8] { [0x2b, 0x65, 0x70] }
 ///
 /// Like `SymmetricKey`, a private key is not `Hashable` and not
 /// formattable, so it can't end up in a dictionary or a log line by
-/// accident. `==` is constant-time.
+/// accident. `==` is constant-time, and the secret is overwritten when
+/// the last copy is dropped.
 ///
 /// # Examples
 ///
 /// ```
 /// let key = Ed25519PrivateKey.random();
-/// let signature = key.signature(for: "hello".asByteSlice());
-/// let ok = key.publicKey.isValidSignature(signature, for: "hello".asByteSlice());
+/// let signature = key.signature(for: "hello".bytes);
+/// let ok = key.publicKey.isValidSignature(signature, for: "hello".bytes);
 ///
 /// // Store and reload
 /// let pem = key.pemRepresentation;
 /// let same = try Ed25519PrivateKey(pemRepresentation: pem);
 /// ```
-public struct Ed25519PrivateKey: SigningKey, ByteValue, RandomByteValue, Equatable, DERRepresentable {
-    private var seed: Array[UInt8];
+public struct Ed25519PrivateKey: SigningKey, ByteValue, RandomlyGenerated, Equatable, PrivateKeyRepresentable {
+    private var seed: SecretBytes;
     /// The clamped secret scalar: the first half of SHA-512(seed).
-    private var scalar: Array[UInt8];
+    private var scalar: SecretBytes;
     /// The nonce prefix: the second half of SHA-512(seed).
-    private var prefix: Array[UInt8];
+    private var prefix: SecretBytes;
     /// The encoded public point, computed once so signing needs only one
     /// scalar multiplication.
     private var publicBytes: Array[UInt8];
@@ -45,26 +47,25 @@ public struct Ed25519PrivateKey: SigningKey, ByteValue, RandomByteValue, Equatab
 
     /// Creates a key from its 32-byte seed. Returns null for any other
     /// length.
-    public init(bytes bytes: Array[UInt8])? {
+    public init(bytes bytes: &Slice[UInt8])? {
         if bytes.count != 32 { return null; }
         let expanded = SHA512.hash(bytes).bytes;
-        var scalar: [UInt8] = [];
-        scalar.append(contentsOf: expanded(0..<32));
+        var scalar = expanded(0..<32).toOwned();
         scalar(0) = scalar(0) & 248;
         scalar(31) = (scalar(31) & 127) | 64;
-        var prefix: [UInt8] = [];
-        prefix.append(contentsOf: expanded(32..<64));
-        self.seed = bytes;
+        self.seed = SecretBytes(copying: bytes);
         self.publicBytes = EdwardsPoint.basePoint.multiplied(by: scalar).encoded();
-        self.scalar = scalar;
-        self.prefix = prefix;
+        self.scalar = SecretBytes(copying: scalar);
+        self.prefix = SecretBytes(copying: expanded(32..<64));
     }
 
-    /// `Ed25519PrivateKey.random()` makes a fresh 32-byte seed.
-    public static var randomCount: Int64 { 32 }
+    /// A fresh key from a random 32-byte seed.
+    public static func random() -> Ed25519PrivateKey {
+        Ed25519PrivateKey(bytes: randomBytes(count: 32)).expect("32 bytes is a valid seed")
+    }
 
     /// The 32-byte seed.
-    public var bytes: Array[UInt8] { self.seed }
+    public var bytes: Array[UInt8] { self.seed.bytes }
 
     public var publicKey: Ed25519PublicKey { Ed25519PublicKey(valid: self.publicBytes) }
 
@@ -72,14 +73,14 @@ public struct Ed25519PrivateKey: SigningKey, ByteValue, RandomByteValue, Equatab
     public func signature(for message: &Slice[UInt8]) -> Signature {
         // r = SHA-512(prefix ‖ M) mod L, R = r·B
         var nonceHash = SHA512();
-        nonceHash.update(self.prefix);
+        nonceHash.update(self.prefix.bytes);
         nonceHash.update(message);
         let r = reduceScalar(nonceHash.finalize().bytes);
         let encodedR = EdwardsPoint.basePoint.multiplied(by: r).encoded();
 
         // k = SHA-512(R ‖ A ‖ M) mod L, S = (r + k·a) mod L
         let k = challenge(encodedR, self.publicBytes, message);
-        let s = multiplyAddScalars(k, self.scalar, r);
+        let s = multiplyAddScalars(k, self.scalar.bytes, r);
 
         var out: [UInt8] = [];
         out.append(contentsOf: encodedR);
@@ -115,7 +116,7 @@ public struct Ed25519PrivateKey: SigningKey, ByteValue, RandomByteValue, Equatab
 
     /// The key as PKCS #8 DER (RFC 8410 §7).
     public var derRepresentation: Array[UInt8] {
-        KeyEnvelope.privateKeyInfo(KeyEnvelope.bareAlgorithm(ed25519OID()), DER.octetString(self.seed))
+        KeyEnvelope.privateKeyInfo(KeyEnvelope.bareAlgorithm(ed25519OID()), DER.octetString(self.seed.bytes))
     }
 }
 
@@ -132,9 +133,10 @@ public struct Ed25519PublicKey: VerifyingKey, ByteValue, Equatable, Hashable, DE
 
     /// Creates a key from its 32-byte encoding. Returns null unless the
     /// bytes are the canonical encoding of a point on the curve.
-    public init(bytes bytes: Array[UInt8])? {
-        if not EdwardsPoint.decoding(bytes).isSome { return null; }
-        self.storage = bytes;
+    public init(bytes bytes: &Slice[UInt8])? {
+        let encoded = bytes.toOwned();
+        if not EdwardsPoint.decoding(encoded).isSome { return null; }
+        self.storage = encoded;
     }
 
     /// Wraps bytes already known to be a valid encoding.

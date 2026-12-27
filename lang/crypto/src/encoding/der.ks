@@ -39,8 +39,8 @@ public struct DERReader {
     private var position: Int64;
 
     /// A reader over all of `bytes`.
-    public init(bytes bytes: Array[UInt8]) {
-        self.data = bytes;
+    public init(bytes bytes: &Slice[UInt8]) {
+        self.data = bytes.toOwned();
         self.position = 0;
     }
 

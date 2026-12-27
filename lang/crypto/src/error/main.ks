@@ -10,8 +10,9 @@ public enum CryptoError {
     /// needs exactly 32 bytes).
     case InvalidKeySize
 
-    /// A requested output length is negative or exceeds the algorithm's
-    /// limit (HKDF: 255 × digest size).
+    /// A length is out of range: an output longer than the algorithm can
+    /// produce (HKDF: 255 × digest size), a salt that is too short or too
+    /// long, or a message too long to encrypt (RSA-OAEP, bcrypt).
     case InvalidLength
 
     /// An iteration count is less than 1.
@@ -22,9 +23,21 @@ public enum CryptoError {
     case InvalidParameter
 
     /// Encoded input is malformed: DER that isn't strictly canonical, a
-    /// PEM block with the wrong label or bad base64, or a key or
-    /// signature of the wrong length.
+    /// PEM block with bad base64, or a key or signature of the wrong
+    /// length.
     case InvalidEncoding
+
+    /// The PEM block holds something else, such as a public key where a
+    /// private one was expected.
+    case UnexpectedPEMLabel
+
+    /// The private key is encrypted. Load it with
+    /// `init(pemRepresentation:password:)`.
+    case PasswordRequired
+
+    /// The password doesn't decrypt the private key, or the encrypted key
+    /// is damaged; the format can't tell the two apart.
+    case IncorrectPassword
 
     /// The encoded key names an algorithm or curve other than the one
     /// the type implements.
@@ -43,10 +56,13 @@ extend CryptoError: Error {
         match self {
             .AuthenticationFailure => "authentication failed",
             .InvalidKeySize => "invalid key size",
-            .InvalidLength => "invalid output length",
+            .InvalidLength => "invalid length",
             .InvalidIterationCount => "invalid iteration count",
             .InvalidParameter => "invalid cost parameter",
             .InvalidEncoding => "invalid encoding",
+            .UnexpectedPEMLabel => "unexpected PEM label",
+            .PasswordRequired => "password required",
+            .IncorrectPassword => "incorrect password",
             .UnsupportedAlgorithm => "unsupported algorithm",
             .InvalidKey => "invalid key"
         }

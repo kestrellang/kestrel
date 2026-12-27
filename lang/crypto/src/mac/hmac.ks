@@ -11,13 +11,12 @@ import crypto.key.(SymmetricKey)
 public struct AuthenticationCode: ByteValue, Equatable, Hashable {
     private var storage: Array[UInt8];
 
-    public init(bytes bytes: Array[UInt8]) {
-        self.storage = bytes;
+    public init(bytes bytes: &Slice[UInt8]) {
+        self.storage = bytes.toOwned();
     }
 
     /// The raw tag bytes.
     public var bytes: Array[UInt8] { self.storage }
-
 
     public func hash[H](mutating into hasher: H) where H: Hasher {
         hasher.write(self.storage.asSlice());
@@ -40,29 +39,29 @@ public struct AuthenticationCode: ByteValue, Equatable, Hashable {
 /// mac.update(chunk2);
 /// let tag = mac.finalize();
 ///
-/// // Verify (constant-time)
-/// if tag == expected { ... }
+/// // Verify a tag that arrived with the message (constant-time)
+/// if HMAC[SHA256].isValidAuthenticationCode(received, for: data, using: key) { ... }
 /// ```
 public struct HMAC[H] where H: Digest {
-    var inner: H;
-    var base: H;
-    var opadKey: Array[UInt8];
+    /// Hashers already fed the inner and outer padded key, so a copy of a
+    /// fresh HMAC starts a new message without processing the key again.
+    private var inner: H;
+    private var outer: H;
 
-    /// Creates an HMAC using a fresh hasher for the given digest type.
+    /// Starts an HMAC under `key`.
     public init(key key: SymmetricKey) {
-        let hasher = H();
-        self.opadKey = Array[UInt8]();
-        self.inner = hasher;
-        self.base = hasher;
-        HMAC.setup(hasher, key.bytes, self.inner, self.base, self.opadKey);
-    }
+        // A key longer than one block is hashed first (RFC 2104 §2).
+        var block = if key.count > H.blockSize { H.hash(key.bytes).bytes } else { key.bytes };
+        while block.count < H.blockSize { block.append(0); }
 
-    /// Creates an HMAC using the provided hasher instance.
-    public init(hasher: H, key key: SymmetricKey) {
-        self.opadKey = Array[UInt8]();
-        self.inner = hasher;
-        self.base = hasher;
-        HMAC.setup(hasher, key.bytes, self.inner, self.base, self.opadKey);
+        var inner = H();
+        var outer = H();
+        for i in 0..<block.count { block(i) = block(i) ^ 0x36; }
+        inner.update(block);
+        for i in 0..<block.count { block(i) = block(i) ^ 0x36 ^ 0x5c; }
+        outer.update(block);
+        self.inner = inner;
+        self.outer = outer;
     }
 
     public mutating func update(bytes: &Slice[UInt8]) {
@@ -70,12 +69,9 @@ public struct HMAC[H] where H: Digest {
     }
 
     public func finalize() -> AuthenticationCode {
-        let innerDigest = self.inner.finalize();
-        var outer = self.base;
-        outer.update(self.opadKey);
-        outer.update(innerDigest.bytes);
-        let result = outer.finalize();
-        return AuthenticationCode(bytes: result.bytes);
+        var outer = self.outer;
+        outer.update(self.inner.finalize().bytes);
+        AuthenticationCode(bytes: outer.finalize().bytes)
     }
 
     /// One-shot authentication.
@@ -85,39 +81,14 @@ public struct HMAC[H] where H: Digest {
         return mac.finalize();
     }
 
-    // --- internals ---
-
-    static func setup(
-        hasher: H,
-        keyBytes: Array[UInt8],
-        mutating inner: H,
-        mutating base: H,
-        mutating opadKey: Array[UInt8]
-    ) {
-        let bs = H.blockSize;
-
-        var normKey: [UInt8] = [];
-        if keyBytes.count > bs {
-            var h = hasher;
-            h.update(keyBytes);
-            normKey = h.finalize().bytes;
-        } else {
-            normKey.append(contentsOf: keyBytes.asUnsafeSlice());
-        }
-
-        while normKey.count < bs {
-            normKey.append(0);
-        }
-
-        var ipad: [UInt8] = [];
-        opadKey = [];
-        for i in 0..<bs {
-            ipad.append(normKey(i) ^ 0x36);
-            opadKey.append(normKey(i) ^ 0x5c);
-        }
-
-        inner = hasher;
-        inner.update(ipad);
-        base = hasher;
+    /// Whether `code` is the authentication code of `message` under
+    /// `key`, compared in constant time. This is how to check a tag or
+    /// webhook signature that arrived as bytes: `==` on raw arrays leaks
+    /// how much of a forged tag was right. A code of the wrong length is
+    /// just invalid.
+    public static func isValidAuthenticationCode(
+        code: &Slice[UInt8], for message: &Slice[UInt8], using key: SymmetricKey
+    ) -> Bool {
+        AuthenticationCode(bytes: code) == HMAC[H].authenticate(message, using: key)
     }
 }

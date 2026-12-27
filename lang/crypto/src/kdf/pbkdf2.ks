@@ -40,15 +40,14 @@ public struct PBKDF2[H] where H: Digest {
         if iterations < 1 { throw CryptoError.InvalidIterationCount; }
         if length < 0 or length > 4294967295 * hashLen { throw CryptoError.InvalidLength; }
         let blocks = (length + hashLen - 1) / hashLen;
-        var passwordBytes: [UInt8] = [];
-        passwordBytes.append(contentsOf: password.asUnsafeSlice());
-        let passwordKey = SymmetricKey(bytes: passwordBytes);
+        // Keyed once and copied for each block, which halves the hashing.
+        let keyed = HMAC[H](key: SymmetricKey(bytes: password));
 
         var okm: [UInt8] = [];
 
         for blockIndex in 1..=blocks {
             // U_1 = HMAC(password, salt || INT_32_BE(blockIndex))
-            var mac = HMAC[H](key: passwordKey);
+            var mac = keyed;
             mac.update(salt.asUnsafeSlice());
             let be = UInt32(truncating: blockIndex).toBytesBigEndian();
             mac.update(be);
@@ -57,7 +56,7 @@ public struct PBKDF2[H] where H: Digest {
 
             // U_2 .. U_c: each is HMAC(password, U_prev), XOR into result
             for iter in 1..<iterations {
-                var iterMac = HMAC[H](key: passwordKey);
+                var iterMac = keyed;
                 iterMac.update(u);
                 u = iterMac.finalize().bytes;
 

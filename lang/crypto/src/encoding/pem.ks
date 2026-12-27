@@ -28,9 +28,9 @@ public struct PEMDocument {
     private var storage: Array[UInt8];
 
     /// A block with `label` (such as `"PUBLIC KEY"`) around `bytes`.
-    public init(label label: String, bytes bytes: Array[UInt8]) {
+    public init(label label: String, bytes bytes: &Slice[UInt8]) {
         self.labelStorage = label;
-        self.storage = bytes;
+        self.storage = bytes.toOwned();
     }
 
     /// Parses the single PEM block in `text`. Throws `.InvalidEncoding`
@@ -63,12 +63,10 @@ public struct PEMDocument {
         var body: [UInt8] = [];
         for i in bodyStart..<bodyEnd {
             let c = input(i);
-            if isWhitespace(c) { continue; }
-            if not isStandardBase64(c) { throw CryptoError.InvalidEncoding; }
-            body.append(c);
+            if not isWhitespace(c) { body.append(c); }
         }
         if body.count % 4 != 0 { throw CryptoError.InvalidEncoding; }
-        guard let some decoded = decodeBase64(String(fromUtf8Unchecked: body)) else {
+        guard let some decoded = decodeBase64(String(fromUtf8Unchecked: body), standardOnly: true) else {
             throw CryptoError.InvalidEncoding;
         }
         self.labelStorage = String(fromUtf8Unchecked: label);
@@ -100,14 +98,6 @@ public struct PEMDocument {
 
 func isWhitespace(c: UInt8) -> Bool {
     c == 0x20 or c == 0x09 or c == 0x0a or c == 0x0d
-}
-
-/// `A–Z a–z 0–9 + / =`: the only characters a PEM body may hold.
-func isStandardBase64(c: UInt8) -> Bool {
-    if c >= 0x41 and c <= 0x5a { return true; }
-    if c >= 0x61 and c <= 0x7a { return true; }
-    if c >= 0x30 and c <= 0x39 { return true; }
-    c == 0x2b or c == 0x2f or c == 0x3d
 }
 
 func trimWhitespace(bytes: Array[UInt8]) -> Array[UInt8] {

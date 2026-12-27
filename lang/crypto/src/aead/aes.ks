@@ -1,7 +1,7 @@
 module crypto.aead
 
-// The AES block cipher (FIPS 197), encryption direction only, which is
-// all that counter modes such as GCM need.
+// The AES block cipher (FIPS 197). Counter modes such as GCM only need the
+// encryption direction; decryption is here for CBC.
 //
 // The usual table-driven AES indexes a lookup table by secret bytes,
 // and the cache then leaks the key through timing. This implementation
@@ -73,6 +73,27 @@ struct AESKey {
         state = AES.subBytes(state);
         AES.shiftRows(state);
         AES.addRoundKey(state, self.roundKeys(self.rounds));
+        AES.unpacked(state)
+    }
+
+    /// Decrypts four 16-byte blocks at once (FIPS 197 §5.3): the rounds of
+    /// `encrypting` undone in reverse order.
+    func decrypting(blocks: Array[UInt8]) -> Array[UInt8] {
+        var state = AES.packed(blocks);
+        AES.addRoundKey(state, self.roundKeys(self.rounds));
+        var round = self.rounds - 1;
+        while round >= 0 {
+            // Three more ShiftRows bring each row full circle.
+            for _ in 0..<3 { AES.shiftRows(state); }
+            state = AES.inverseSubBytes(state);
+            AES.addRoundKey(state, self.roundKeys(round));
+            if round > 0 {
+                // MixColumns multiplies by a matrix whose fourth power is
+                // the identity, so three more times inverts it.
+                for _ in 0..<3 { AES.mixColumns(state); }
+            }
+            round -= 1;
+        }
         AES.unpacked(state)
     }
 }
@@ -147,8 +168,8 @@ struct AES {
         c
     }
 
-    /// SubBytes: x → x^254 (the inverse, with 0 → 0), then the affine map.
-    static func subBytes(x: Array[UInt64]) -> Array[UInt64] {
+    /// x → x^254, the inverse in GF(2^8), with 0 → 0.
+    static func inverted(x: Array[UInt64]) -> Array[UInt64] {
         let x2 = AES.squared(x);
         let x3 = AES.multiplied(x2, x);
         let x6 = AES.squared(x3);
@@ -159,8 +180,12 @@ struct AES {
         let x120 = AES.squared(x60);
         let x126 = AES.multiplied(x120, x6);
         let x127 = AES.multiplied(x126, x);
-        let inverse = AES.squared(x127);
+        AES.squared(x127)
+    }
 
+    /// SubBytes: the inverse, then the affine map.
+    static func subBytes(x: Array[UInt64]) -> Array[UInt64] {
+        let inverse = AES.inverted(x);
         // s_i = b_i ^ b_(i+4) ^ b_(i+5) ^ b_(i+6) ^ b_(i+7) ^ c_i, c = 0x63.
         var out = Array[UInt64](repeating: 0, count: 8);
         for i in 0..<8 {
@@ -172,6 +197,18 @@ struct AES {
         out(5) = !out(5);
         out(6) = !out(6);
         out
+    }
+
+    /// InvSubBytes: the inverse affine map, then the inverse.
+    static func inverseSubBytes(x: Array[UInt64]) -> Array[UInt64] {
+        // b_i = s_(i+2) ^ s_(i+5) ^ s_(i+7) ^ d_i, d = 0x05.
+        var out = Array[UInt64](repeating: 0, count: 8);
+        for i in 0..<8 {
+            out(i) = x((i + 2) % 8) ^ x((i + 5) % 8) ^ x((i + 7) % 8);
+        }
+        out(0) = !out(0);
+        out(2) = !out(2);
+        AES.inverted(out)
     }
 
     /// ShiftRows: row r rotates left by r columns. Within each 16-bit

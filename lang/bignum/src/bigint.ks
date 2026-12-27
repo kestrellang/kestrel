@@ -18,6 +18,13 @@ module bignum
 /// "\(p + 1:#x)";                            // "0x1000000000000000000000000"
 /// ```
 ///
+/// # Not for secrets
+///
+/// How long an operation takes depends on the values: small numbers have
+/// fewer limbs, and `modPow` branches on the exponent's bits. Don't compute
+/// with private keys, nonces or anything else an attacker shouldn't learn
+/// by timing; the `crypto` package has constant-time types for those.
+///
 /// # Representation
 ///
 /// A sign flag and a magnitude of base-2^32 limbs, least significant first,

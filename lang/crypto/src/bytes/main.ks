@@ -6,8 +6,9 @@ module crypto.bytes
 /// `base64String`), decoding (`init(hex:)?`, `init(base64:)?`) and a
 /// constant-time `isEqual(to:)` from one shared
 /// implementation, so declaring `: ByteValue, Equatable` makes `==`
-/// timing-safe. Comparing `.bytes` or `.hexString` directly is NOT
-/// timing-safe — compare the typed values.
+/// timing-safe. The encoders and
+/// decoders are constant-time too. Comparing `.bytes` or `.hexString`
+/// directly is NOT timing-safe — compare the typed values.
 public protocol ByteValue {
     /// The raw bytes.
     var bytes: Array[UInt8] { get }
@@ -15,7 +16,7 @@ public protocol ByteValue {
     /// Builds a value from raw bytes, or null if they are invalid for
     /// this type (e.g. a nonce of the wrong length). A type that accepts
     /// any bytes can declare a plain `init(bytes:)`.
-    init(bytes bytes: Array[UInt8])?
+    init(bytes bytes: &Slice[UInt8])?
 }
 
 extend ByteValue {
@@ -81,110 +82,134 @@ func bitMask(bit: UInt64) -> UInt64 {
     UInt64.zero.subtractWrapping(bit)
 }
 
+// Hex and base64 are used on keys as well as on digests, so these work by
+// arithmetic on each character instead of with lookup tables or range
+// branches: neither the memory accesses nor the control flow depend on
+// the data, only on its length and on whether it is valid.
+
+/// All ones when `low <= c <= high`, else zero.
+func rangeMask(c: UInt64, low: UInt64, high: UInt64) -> UInt64 {
+    // Each difference wraps, setting bit 63, exactly when its bound holds.
+    let aboveLow = low.subtractWrapping(1).subtractWrapping(c);
+    let belowHigh = c.subtractWrapping(high.addWrapping(1));
+    bitMask((aboveLow & belowHigh) >> 63)
+}
+
 func encodeHex(bytes: Array[UInt8]) -> String {
-    let digits = "0123456789abcdef".toBytes();
     var ascii: [UInt8] = [];
     for b in bytes {
-        ascii.append(digits(Int64(from: b >> 4)));
-        ascii.append(digits(Int64(from: b & 0x0f)));
+        ascii.append(hexDigit(UInt64(from: b >> 4)));
+        ascii.append(hexDigit(UInt64(from: b & 0x0f)));
     }
     String(fromUtf8Unchecked: ascii)
+}
+
+/// '0' + n, plus the 39 that separates '9' + 1 from 'a' when n > 9.
+func hexDigit(n: UInt64) -> UInt8 {
+    UInt8(truncating: n.addWrapping(0x30).addWrapping(rangeMask(n, 10, 15) & 39))
 }
 
 func decodeHex(hex: String) -> Array[UInt8]? {
     let digits = hex.toBytes();
-    if digits.count % 2 != 0 {
-        return null;
-    }
+    if digits.count % 2 != 0 { return null; }
     var result: [UInt8] = [];
+    var invalid: UInt64 = 0;
     for i in 0..<(digits.count / 2) {
-        guard let some high = hexValue(digits(2 * i)) else { return null; }
-        guard let some low = hexValue(digits(2 * i + 1)) else { return null; }
-        result.append((high << 4) | low);
+        let high = hexValue(UInt64(from: digits(2 * i)));
+        let low = hexValue(UInt64(from: digits(2 * i + 1)));
+        invalid = invalid | high | low;
+        result.append(UInt8(truncating: (high << 4) | (low & 0x0f)));
     }
-    return result;
+    // An invalid digit sets bits above the low four.
+    if invalid >> 4 != 0 { return null; }
+    result
 }
 
-/// The value of one ASCII hex digit, or null if `c` isn't one.
-func hexValue(c: UInt8) -> UInt8? {
-    if c >= 0x30 and c <= 0x39 { return c.subtractWrapping(0x30); }        // 0-9
-    if c >= 0x61 and c <= 0x66 { return c.subtractWrapping(0x61).addWrapping(10); }   // a-f
-    if c >= 0x41 and c <= 0x46 { return c.subtractWrapping(0x41).addWrapping(10); }   // A-F
-    return null;
+/// The value of one ASCII hex digit (either case); all ones if `c` isn't
+/// one.
+func hexValue(c: UInt64) -> UInt64 {
+    let digit = rangeMask(c, 0x30, 0x39);
+    let lower = rangeMask(c, 0x61, 0x66);
+    let upper = rangeMask(c, 0x41, 0x46);
+    (digit & c.subtractWrapping(0x30)) | (lower & c.subtractWrapping(0x57)) | (upper & c.subtractWrapping(0x37))
+        | !(digit | lower | upper)
 }
 
 func encodeBase64(bytes: Array[UInt8], style: Base64Style) -> String {
-    let alphabet = match style {
-        .URLSafe => "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_".toBytes(),
-        _ => "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".toBytes()
-    };
-    let padded = match style { .Standard => true, _ => false };
+    let isURLSafe = match style { .URLSafe => true, _ => false };
+    let isPadded = match style { .Standard => true, _ => false };
 
     var ascii: [UInt8] = [];
     var i: Int64 = 0;
     // Each 3 input bytes become 4 output characters of 6 bits each.
-    while i + 3 <= bytes.count {
-        let group = (Int64(from: bytes(i)) << 16) | (Int64(from: bytes(i + 1)) << 8) | Int64(from: bytes(i + 2));
-        ascii.append(alphabet((group >> 18) & 63));
-        ascii.append(alphabet((group >> 12) & 63));
-        ascii.append(alphabet((group >> 6) & 63));
-        ascii.append(alphabet(group & 63));
-        i = i + 3;
-    }
-
-    // A 1- or 2-byte tail becomes 2 or 3 characters, plus `=` to fill 4.
-    let tail = bytes.count - i;
-    if tail > 0 {
-        var group = Int64(from: bytes(i)) << 16;
-        if tail == 2 { group = group | (Int64(from: bytes(i + 1)) << 8); }
-        ascii.append(alphabet((group >> 18) & 63));
-        ascii.append(alphabet((group >> 12) & 63));
-        if tail == 2 { ascii.append(alphabet((group >> 6) & 63)); }
-        if padded {
-            for _ in tail..<3 { ascii.append(0x3d); }   // '='
-        }
+    while i < bytes.count {
+        let available = bytes.count - i;
+        var group = UInt64(from: bytes(i)) << 16;
+        if available > 1 { group = group | (UInt64(from: bytes(i + 1)) << 8); }
+        if available > 2 { group = group | UInt64(from: bytes(i + 2)); }
+        ascii.append(base64Digit((group >> 18) & 63, isURLSafe));
+        ascii.append(base64Digit((group >> 12) & 63, isURLSafe));
+        // A 1- or 2-byte tail becomes 2 or 3 characters, plus `=` to fill 4.
+        if available > 1 { ascii.append(base64Digit((group >> 6) & 63, isURLSafe)); }
+        else if isPadded { ascii.append(0x3d); }
+        if available > 2 { ascii.append(base64Digit(group & 63, isURLSafe)); }
+        else if isPadded { ascii.append(0x3d); }
+        i += 3;
     }
     String(fromUtf8Unchecked: ascii)
+}
+
+/// The base64 character for a 6-bit value.
+func base64Digit(n: UInt64, isURLSafe: Bool) -> UInt8 {
+    let upper = rangeMask(n, 0, 25) & n.addWrapping(0x41);
+    let lower = rangeMask(n, 26, 51) & n.addWrapping(0x61 - 26);
+    let digit = rangeMask(n, 52, 61) & n.subtractWrapping(52 - 0x30);
+    let (char62, char63): (UInt64, UInt64) = if isURLSafe { (0x2d, 0x5f) } else { (0x2b, 0x2f) };
+    UInt8(truncating: upper | lower | digit | (rangeMask(n, 62, 62) & char62) | (rangeMask(n, 63, 63) & char63))
 }
 
 /// Decodes any `Base64Style`. Rejects characters outside both alphabets,
 /// misplaced or excess `=`, impossible lengths, and non-zero leftover bits
 /// (so each byte string has exactly one accepted encoding per style).
-func decodeBase64(text: String) -> Array[UInt8]? {
+/// `standardOnly` also rejects the URL-safe `-` and `_`.
+func decodeBase64(text: String, standardOnly standardOnly: Bool = false) -> Array[UInt8]? {
     let chars = text.toBytes();
     var end = chars.count;
-    var padding: Int64 = 0;
-    while end > 0 and chars(end - 1) == 0x3d {
-        end = end - 1;
-        padding = padding + 1;
-    }
+    while end > 0 and chars.count - end < 3 and chars(end - 1) == 0x3d { end -= 1; }
+    let padding = chars.count - end;
     if padding > 2 { return null; }
     if padding > 0 and chars.count % 4 != 0 { return null; }
     if end % 4 == 1 { return null; }
 
     var result: [UInt8] = [];
-    var buffer: Int64 = 0;
+    var invalid: UInt64 = 0;
+    var buffer: UInt64 = 0;
     var bits: Int64 = 0;
     for i in 0..<end {
-        guard let some value = base64Value(chars(i)) else { return null; }
-        buffer = (buffer << 6) | value;
-        bits = bits + 6;
+        let value = base64Value(UInt64(from: chars(i)), standardOnly);
+        invalid = invalid | value;
+        buffer = (buffer << 6) | (value & 63);
+        bits += 6;
         if bits >= 8 {
-            bits = bits - 8;
-            result.append(UInt8(truncating: (buffer >> bits) & 0xff));
-            buffer = buffer & ((1 << bits) - 1);
+            bits -= 8;
+            result.append(UInt8(truncating: buffer >> bits));
+            buffer = buffer & !((!UInt64.zero) << bits);
         }
     }
-    if buffer != 0 { return null; }
-    return result;
+    if invalid >> 6 != 0 or buffer != 0 { return null; }
+    result
 }
 
-/// The 6-bit value of one base64 character from either alphabet, or null.
-func base64Value(c: UInt8) -> Int64? {
-    if c >= 0x41 and c <= 0x5a { return Int64(from: c.subtractWrapping(0x41)); }        // A-Z
-    if c >= 0x61 and c <= 0x7a { return Int64(from: c.subtractWrapping(0x61)) + 26; }   // a-z
-    if c >= 0x30 and c <= 0x39 { return Int64(from: c.subtractWrapping(0x30)) + 52; }   // 0-9
-    if c == 0x2b or c == 0x2d { return 62; }                             // + or -
-    if c == 0x2f or c == 0x5f { return 63; }                             // / or _
-    return null;
+/// The 6-bit value of one base64 character from either alphabet; all ones
+/// if `c` isn't one.
+func base64Value(c: UInt64, standardOnly: Bool) -> UInt64 {
+    let upper = rangeMask(c, 0x41, 0x5a);
+    let lower = rangeMask(c, 0x61, 0x7a);
+    let digit = rangeMask(c, 0x30, 0x39);
+    let urlSafe: UInt64 = if standardOnly { 0 } else { !UInt64.zero };
+    let is62 = rangeMask(c, 0x2b, 0x2b) | (rangeMask(c, 0x2d, 0x2d) & urlSafe);
+    let is63 = rangeMask(c, 0x2f, 0x2f) | (rangeMask(c, 0x5f, 0x5f) & urlSafe);
+    (upper & c.subtractWrapping(0x41)) | (lower & c.subtractWrapping(0x61 - 26)) | (digit & c.addWrapping(52 - 0x30))
+        | (is62 & 62) | (is63 & 63)
+        | !(upper | lower | digit | is62 | is63)
 }

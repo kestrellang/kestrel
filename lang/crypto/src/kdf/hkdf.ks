@@ -97,7 +97,7 @@ public struct HKDF[H] where H: Digest {
     ///
     /// ```
     /// let secret = try mine.sharedSecret(with: theirs);
-    /// let key = try HKDF[SHA256].deriveKey(from: secret, length: 32, info: "chat v1 a->b".asByteSlice());
+    /// let key = try HKDF[SHA256].deriveKey(from: secret, length: 32, info: "chat v1 a->b".bytes);
     /// ```
     public static func deriveKey(
         from secret: SharedSecret,

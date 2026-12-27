@@ -200,7 +200,7 @@ import crypto.digest.(SHA256)
 let mine = X25519PrivateKey.random();
 send(mine.publicKey.bytes);
 let secret = try mine.sharedSecret(with: theirPublicKey);
-let key = try HKDF[SHA256].deriveKey(from: secret, length: 32, info: "chat v1".asByteSlice());
+let key = try HKDF[SHA256].deriveKey(from: secret, length: 32, info: "chat v1".bytes);
 ```
 
 ### `crypto.der`, `crypto.pem` — key formats

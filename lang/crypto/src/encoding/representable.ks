@@ -34,13 +34,14 @@ public protocol DERRepresentable {
     var derRepresentation: Array[UInt8] { get }
 
     /// Decodes a key from a parsed PEM block. The default accepts only
-    /// `pemLabel`.
+    /// `pemLabel` and throws `.UnexpectedPEMLabel` for any other, or
+    /// `.PasswordRequired` for an encrypted private key.
     init(pemDocument document: PEMDocument) throws CryptoError
 }
 
 extend DERRepresentable {
     public init(pemDocument document: PEMDocument) throws CryptoError {
-        if document.label != Self.pemLabel { throw CryptoError.InvalidEncoding; }
+        if document.label != Self.pemLabel { throw unexpectedLabel(document.label, Self.pemLabel); }
         var failure = CryptoError.InvalidEncoding;
         var decoded: Self? = null;
         match Self(derRepresentation: document.bytes) {
@@ -72,6 +73,14 @@ extend DERRepresentable {
     }
 }
 
+/// The error for a PEM block labelled `found` where `expected` was
+/// wanted. An encrypted private key gets its own, so the caller knows to
+/// ask for the password.
+func unexpectedLabel(found: String, expected: String) -> CryptoError {
+    if expected == "PRIVATE KEY" and found == encryptedPrivateKeyLabel { return CryptoError.PasswordRequired; }
+    CryptoError.UnexpectedPEMLabel
+}
+
 /// DER shapes shared by every key type: the two envelopes that wrap an
 /// algorithm identifier around key bytes.
 struct KeyEnvelope {
@@ -87,9 +96,7 @@ struct KeyEnvelope {
     /// Splits a `SubjectPublicKeyInfo` into a reader over the
     /// AlgorithmIdentifier's fields and the key bytes.
     static func readPublicKeyInfo(der: &Slice[UInt8]) -> (DERReader, Array[UInt8]) throws CryptoError {
-        var copy: [UInt8] = [];
-        copy.append(contentsOf: der);
-        var outer = DERReader(bytes: copy);
+        var outer = DERReader(bytes: der);
         var info = try outer.readSequence();
         try outer.finish();
         let algorithm = try info.readSequence();
@@ -113,9 +120,7 @@ struct KeyEnvelope {
     /// public key) are both accepted; the trailing optional fields are
     /// not interpreted.
     static func readPrivateKeyInfo(der: &Slice[UInt8]) -> (DERReader, Array[UInt8]) throws CryptoError {
-        var copy: [UInt8] = [];
-        copy.append(contentsOf: der);
-        var outer = DERReader(bytes: copy);
+        var outer = DERReader(bytes: der);
         var info = try outer.readSequence();
         try outer.finish();
         let version = try info.readSmallInteger();

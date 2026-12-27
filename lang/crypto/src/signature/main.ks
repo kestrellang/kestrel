@@ -8,8 +8,8 @@ import crypto.bytes.(ByteValue)
 /// One type serves every algorithm, so code that picks the algorithm at
 /// run time (a JWT `alg` header) can carry a signature without knowing
 /// which kind it is. The bytes are the algorithm's fixed-size form: 64
-/// bytes for Ed25519 (`R ‖ S`) and for ECDSA P-256 (`r ‖ s`), the modulus
-/// length for RSA. A signature of the wrong length or kind simply fails
+/// bytes for Ed25519 (`R ‖ S`), two coordinates for ECDSA (`r ‖ s`), the
+/// modulus length for RSA. A signature of the wrong length or kind simply fails
 /// to verify.
 ///
 /// `hexString`, `base64String`, `init(hex:)?`, `init(base64:)?` and `==`
@@ -17,8 +17,8 @@ import crypto.bytes.(ByteValue)
 public struct Signature: ByteValue, Equatable, Hashable {
     private var storage: Array[UInt8];
 
-    public init(bytes bytes: Array[UInt8]) {
-        self.storage = bytes;
+    public init(bytes bytes: &Slice[UInt8]) {
+        self.storage = bytes.toOwned();
     }
 
     /// The raw signature bytes.

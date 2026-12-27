@@ -6,12 +6,13 @@
 
 module crypto.tests.aead
 
-import crypto.aead.(AEAD, SealedBox, Nonce, XNonce, ChaCha20Poly1305, XChaCha20Poly1305)
+import crypto.bytes.(ByteValue)
+import crypto.random.(RandomlyGenerated)
+import crypto.aead.(AEAD, AEADNonce, SealedBox, Nonce, XNonce, ChaCha20Poly1305, XChaCha20Poly1305)
 import crypto.aead.(AES128GCM, AES192GCM, AES256GCM, AESKey)
 import crypto.key.(SymmetricKey)
 import crypto.digest.(DigestOutput)
 import crypto.error.(CryptoError)
-import crypto.random.(RandomByteValue)
 
 func bytes(s: String) -> Array[UInt8] { s.toBytes() }
 func hex(b: Array[UInt8]) -> String { DigestOutput(bytes: b).hexString }
@@ -54,7 +55,7 @@ func protocolChecks[A](name: String) where A: AEAD {
     let message = bytes("attack at dawn");
     let aad = bytes("header");
     let box = A.seal(message, using: key, authenticating: aad).expect("seal");
-    check("\(name) sizes", "\(box.nonce.bytes.count) \(box.ciphertext.count) \(box.tag.count)", "\(A.Nonce.randomCount) 14 \(A.tagSize)");
+    check("\(name) sizes", "\(box.nonce.bytes.count) \(box.ciphertext.count) \(box.tag.count)", "\(A.nonceSize) 14 \(A.tagSize)");
     match A.open(box, using: key, authenticating: aad) { .Ok(p) => check("\(name) round trip", hex(p), hex(message)), .Err(_) => failed("\(name) round trip") };
     match A.open(box, using: key) { .Err(.AuthenticationFailure) => pass("\(name) missing aad rejected"), _ => failed("\(name) missing aad accepted") };
     match A.open(box, using: SymmetricKey.random(count: A.keySize).expect("k2"), authenticating: aad) { .Err(.AuthenticationFailure) => pass("\(name) wrong key rejected"), _ => failed("\(name) wrong key accepted") };
@@ -72,9 +73,9 @@ func protocolChecks[A](name: String) where A: AEAD {
 
     // combined = nonce ‖ ciphertext ‖ tag
     let combined = box.combined;
-    check("\(name) combined length", "\(combined.count)", "\(A.Nonce.randomCount + 14 + 16)");
+    check("\(name) combined length", "\(combined.count)", "\(A.nonceSize + 14 + 16)");
     match A.open(SealedBox[A](combined: combined).expect("combined"), using: key, authenticating: aad) { .Ok(p) => check("\(name) combined round trip", hex(p), hex(message)), .Err(_) => failed("\(name) combined round trip") };
-    check("\(name) combined too short -> null", "\(SealedBox[A](combined: Array[UInt8](repeating: 0, count: A.Nonce.randomCount + 15)).isSome)", "false");
+    check("\(name) combined too short -> null", "\(SealedBox[A](combined: Array[UInt8](repeating: 0, count: A.nonceSize + 15)).isSome)", "false");
     check("\(name) 15-byte tag -> null", "\(SealedBox[A](nonce: box.nonce, ciphertext: [], tag: Array[UInt8](repeating: 0, count: 15)).isSome)", "false");
 
     // Fresh nonce per seal; empty and multi-block messages.

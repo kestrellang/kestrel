@@ -3,7 +3,6 @@ module crypto.aead
 import crypto.bytes.(ByteValue)
 import crypto.key.(SymmetricKey)
 import crypto.error.(CryptoError)
-import crypto.random.(RandomByteValue)
 
 /// ChaCha20-Poly1305 authenticated encryption (RFC 8439).
 ///
