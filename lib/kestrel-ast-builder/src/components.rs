@@ -10,6 +10,8 @@ use kestrel_syntax_tree::{GreenNode, SyntaxNode, SyntaxNodePtr};
 
 use kestrel_ast::AstType;
 
+use crate::arg_binding::{BindArg, BindParam, Binding, bind_arguments};
+
 // ===== Identity (on every declaration entity) =====
 
 /// What kind of declaration this entity represents.
@@ -203,6 +205,26 @@ pub enum InitEffect {
 pub struct Callable {
     pub params: Vec<AstParam>,
     pub receiver: Option<ReceiverKind>,
+}
+
+impl Callable {
+    /// The parameter each of a call's `args` fills, in argument order
+    /// (defaulted parameters may be skipped anywhere). `None` for every
+    /// argument of a call that doesn't bind, which is an error already.
+    pub fn arg_params(&self, args: &[BindArg<'_>]) -> Vec<Option<&AstParam>> {
+        let mut out = vec![None; args.len()];
+        let params: Vec<BindParam> = self.params.iter().map(BindParam::of).collect();
+        for (param, binding) in self
+            .params
+            .iter()
+            .zip(bind_arguments(&params, args).unwrap_or_default())
+        {
+            if let Binding::Arg(i) = binding {
+                out[i] = Some(param);
+            }
+        }
+        out
+    }
 }
 
 /// A single parameter in a callable signature.
