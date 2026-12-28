@@ -42,7 +42,8 @@ public struct Certificate: DERRepresentable, Equatable, Hashable {
     }
 
     /// Reads every certificate in PEM text, such as a server's chain file or
-    /// a bundle of authorities. Blocks of other kinds are skipped.
+    /// a bundle of authorities. Blocks of other kinds are skipped, so text
+    /// without any certificates gives an empty array.
     public static func all(in pem: String) -> Array[Certificate] throws CryptoError {
         var certificates: [Certificate] = [];
         for document in try PEMDocument.all(in: pem) {
@@ -55,7 +56,8 @@ public struct Certificate: DERRepresentable, Equatable, Hashable {
     /// The certificate as DER, exactly as it was read.
     public var derRepresentation: Array[UInt8] { self.encoded }
 
-    /// SHA-256 of the whole certificate, which identifies it.
+    /// SHA-256 of the whole certificate, which identifies it. A renewed
+    /// certificate has another one; see `publicKeyFingerprint`.
     public var fingerprint: DigestOutput { SHA256.hash(self.encoded) }
 
     /// 1, or 3 for a certificate with extensions, as all current ones are.
@@ -79,6 +81,15 @@ public struct Certificate: DERRepresentable, Equatable, Hashable {
     /// The key it vouches for. Throws for a key that `AnyPublicKey` doesn't
     /// support.
     public var publicKey: AnyPublicKey throws CryptoError { AnyPublicKey(derRepresentation: self.fields.publicKey) }
+
+    /// The key and its algorithm as they stand in the certificate, a
+    /// SubjectPublicKeyInfo in DER. Also there for keys that `publicKey`
+    /// doesn't support.
+    public var publicKeyInfo: Array[UInt8] { self.fields.publicKey }
+
+    /// SHA-256 of `publicKeyInfo`. It stays the same when a certificate is
+    /// renewed for the same key.
+    public var publicKeyFingerprint: DigestOutput { SHA256.hash(self.fields.publicKey) }
 
     /// How it was signed, or null for an algorithm that isn't supported.
     public var signatureAlgorithm: SignatureAlgorithm? { SignatureAlgorithm.named(self.fields.algorithm) }
@@ -105,6 +116,24 @@ public struct Certificate: DERRepresentable, Equatable, Hashable {
         out
     }
 
+    /// The mail addresses it is for.
+    public var emailAddresses: Array[String] {
+        var out: [String] = [];
+        for name in self.fields.names {
+            if let .Email(address) = name { out.append(address); }
+        }
+        out
+    }
+
+    /// The URIs it is for, such as a service's SPIFFE identity.
+    public var uris: Array[String] {
+        var out: [String] = [];
+        for name in self.fields.names {
+            if let .URI(uri) = name { out.append(uri); }
+        }
+        out
+    }
+
     /// Whether and how far it may issue others, if it says.
     public var basicConstraints: BasicConstraints? { self.fields.basicConstraints }
 
@@ -114,8 +143,8 @@ public struct Certificate: DERRepresentable, Equatable, Hashable {
     /// What its key may do, if it says.
     public var keyUsage: KeyUsage? { self.fields.keyUsage }
 
-    /// What it may be used for, if it says. Compare with `KeyPurpose`.
-    public var purposes: Array[ObjectIdentifier]? { self.fields.purposes }
+    /// What it may be used for, if it says.
+    public var purposes: Array[KeyPurpose]? { self.fields.purposes }
 
     /// Every extension, including the ones with a property of their own.
     public var extensions: Array[CertificateExtension] { self.fields.extensions }
@@ -147,13 +176,10 @@ public struct Certificate: DERRepresentable, Equatable, Hashable {
 
     // --- for TrustStore ---
 
-    /// The key as SubjectPublicKeyInfo DER.
-    var publicKeyBytes: Array[UInt8] { self.fields.publicKey }
-
     var nameConstraints: NameConstraints? { self.fields.nameConstraints }
 
     /// What is wrong with the validity at `time`, if anything.
-    func validity(at time: Instant) -> CertificateError? {
+    func validity(at time: Instant) -> CertificateProblem? {
         if time < self.fields.notBefore { return .NotYetValid; }
         // `notAfter` includes the whole second it names.
         if time.secondsSinceEpoch > self.fields.notAfter.secondsSinceEpoch { return .Expired; }
@@ -161,15 +187,17 @@ public struct Certificate: DERRepresentable, Equatable, Hashable {
     }
 
     /// What is wrong with the signature if `issuer` made it, if anything.
-    func signature(by issuer: Certificate) -> CertificateError? {
+    func signature(by issuer: Certificate) -> CertificateProblem? {
         guard let some algorithm = self.signatureAlgorithm else { return .UnsupportedAlgorithm; }
         guard let .Ok(key) = issuer.publicKey else { return .UnsupportedAlgorithm; }
+        // Larger keys than any authority has only serve to waste time.
+        if let .RSA(rsa) = key, rsa.bitCount > 8192 or rsa.exponent.count > 4 { return .UnsupportedAlgorithm; }
         if algorithm.isValid(self.fields.signature, for: self.fields.signedPart, by: key) { return null; }
         .InvalidSignature
     }
 
     /// Whether it may be used for `purpose`: it says so, or doesn't say.
-    func allows(purpose: ObjectIdentifier) -> Bool {
+    func allows(purpose: KeyPurpose) -> Bool {
         guard let some purposes = self.fields.purposes else { return true; }
         purposes.contains(purpose) or purposes.contains(KeyPurpose.any)
     }
@@ -218,10 +246,11 @@ struct CertificateFields {
     var publicKey: Array[UInt8]
 
     var extensions: Array[CertificateExtension] = []
+    var identifiers: Set[ObjectIdentifier] = Set[ObjectIdentifier]()
     var names: Array[AlternativeName] = []
     var basicConstraints: BasicConstraints? = null
     var keyUsage: KeyUsage? = null
-    var purposes: Array[ObjectIdentifier]? = null
+    var purposes: Array[KeyPurpose]? = null
     var nameConstraints: NameConstraints? = null
 
     static func decoding(der: &Slice[UInt8]) -> CertificateFields throws CryptoError {
@@ -279,9 +308,7 @@ struct CertificateFields {
 
     /// Takes in one extension. A second one of the same kind is malformed.
     mutating func add(item: CertificateExtension) -> () throws CryptoError {
-        for other in self.extensions {
-            if other.identifier == item.identifier { throw CryptoError.InvalidEncoding; }
-        }
+        if not self.identifiers.insert(item.identifier) { throw CryptoError.InvalidEncoding; }
         let name = item.identifier;
         if name == standardExtension(15) { self.keyUsage = .Some(try KeyUsage.decoding(item.value)); }
         if name == standardExtension(17) { self.names = try decodedNames(item.value); }

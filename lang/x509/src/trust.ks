@@ -1,6 +1,5 @@
 module x509
 
-import crypto.error.(CryptoError)
 import crypto.pem.(PEMDocument)
 import datetime.(Instant)
 
@@ -26,21 +25,25 @@ import datetime.(Instant)
 public struct TrustStore {
     /// By subject, since that is what a certificate names its issuer by.
     private var authorities: Dictionary[DistinguishedName, Array[Certificate]]
+    /// Certificates trusted for themselves alone.
+    private var servers: Set[Certificate]
     private var total: Int64
 
-    /// A store that trusts exactly `certificates`.
+    /// A store that trusts exactly these authorities.
     public init(certificates certificates: Array[Certificate] = []) {
         self.authorities = [:];
+        self.servers = Set[Certificate]();
         self.total = 0;
         for certificate in certificates { self.add(certificate); }
     }
 
-    /// A store that trusts every certificate in PEM text.
-    public init(pemRepresentation text: String) throws CryptoError {
-        let decoded = Certificate.all(in: text);
-        if let .Err(error) = decoded { throw error; }
-        guard let .Ok(certificates) = decoded else { throw CryptoError.InvalidEncoding; }
+    /// A store that trusts every certificate in PEM text as an authority.
+    /// Throws `.NoCertificates` if there are none.
+    public init(pemRepresentation text: String) throws TrustStoreError {
+        guard let .Ok(certificates) = Certificate.all(in: text) else { throw TrustStoreError.Malformed; }
+        if certificates.isEmpty { throw TrustStoreError.NoCertificates; }
         self.authorities = [:];
+        self.servers = Set[Certificate]();
         self.total = 0;
         for certificate in certificates { self.add(certificate); }
     }
@@ -59,18 +62,29 @@ public struct TrustStore {
         for document in documents {
             if let .Ok(certificate) = Certificate(pemDocument: document) { store.add(certificate); }
         }
-        if store.count == 0 { throw TrustStoreError.Empty(path); }
+        if store.count == 0 { throw TrustStoreError.NoCertificates; }
         return .Ok(store);
     }
 
-    /// Trusts `certificate` from now on. A server's own certificate works
-    /// too, and then stands for that server alone.
+    /// Trusts `certificate` as an authority: it vouches for any name in any
+    /// certificate issued with its key, unless it says it doesn't issue.
+    ///
+    /// That includes most self-signed certificates, since `openssl req -x509`
+    /// makes authorities. To trust one server and nobody else, use
+    /// `add(server:)`.
     public mutating func add(certificate: Certificate) {
         var named = self.authorities(certificate.subject) ?? [];
         if named.contains(certificate) { return; }
         named.append(certificate);
         self.authorities(certificate.subject) = named;
         self.total += 1;
+    }
+
+    /// Trusts a server's or client's own `certificate`, such as a
+    /// self-signed one, and nothing issued with its key. The other checks
+    /// still apply: its dates, its purpose, and for a server its host.
+    public mutating func add(server certificate: Certificate) {
+        if self.servers.insert(certificate) { self.total += 1; }
     }
 
     /// How many certificates it trusts.
@@ -90,34 +104,59 @@ public struct TrustStore {
         host host: String,
         at time: Instant = Instant.now()
     ) -> Array[Certificate] throws CertificateError {
-        let path = try self.verify(chain, purpose: KeyPurpose.serverAuthentication, at: time);
-        if not path(0).matches(host: host) { throw CertificateError.WrongHost; }
+        self.verify(chain, purpose: KeyPurpose.serverAuthentication, host: host, at: time)
+    }
+
+    /// Checks a certificate that a TLS client sent: that a trusted authority
+    /// vouches for it. `chain` and the result are as for `verifyServer`.
+    ///
+    /// This says that the names in the certificate are real, not who to let
+    /// in. Decide that by the names in the first certificate, such as its
+    /// `uris` or `subject`.
+    public func verifyClient(chain: Array[Certificate], at time: Instant = Instant.now()) -> Array[Certificate] throws CertificateError {
+        self.verify(chain, purpose: KeyPurpose.clientAuthentication, host: null, at: time)
+    }
+
+    /// Checks a certificate for any `purpose`. Pass null for `host` if it
+    /// isn't for one: the names in the certificate are then real, but it is
+    /// up to you which ones to accept.
+    public func verify(
+        chain: Array[Certificate],
+        purpose purpose: KeyPurpose,
+        host host: String?,
+        at time: Instant = Instant.now()
+    ) -> Array[Certificate] throws CertificateError {
+        guard let some leaf = chain.first else { throw CertificateError(reason: .NoCertificate, certificate: null); }
+        if let some problem = leafProblem(leaf, purpose, time) { throw CertificateError(reason: problem, certificate: .Some(leaf)); }
+        let path = try self.path(chain, leaf, purpose, time);
+        if let some host = host, not leaf.matches(host: host) {
+            throw CertificateError(reason: .WrongHost, certificate: .Some(leaf));
+        }
         return .Ok(path);
     }
 
-    /// Checks a certificate that a TLS client sent, or one for any other
-    /// `purpose`: that a trusted authority vouches for it.
-    ///
-    /// This says that the names in the certificate are real, not which ones
-    /// to let in. Decide that from the first certificate returned.
-    public func verify(
-        chain: Array[Certificate],
-        purpose purpose: ObjectIdentifier,
-        at time: Instant = Instant.now()
-    ) -> Array[Certificate] throws CertificateError {
-        guard let some leaf = chain.first else { throw CertificateError.NoCertificate; }
-        if leaf.hasUnknownCriticalExtension { throw CertificateError.UnsupportedExtension; }
-        if let some problem = leaf.validity(at: time) { throw problem; }
-        if not leaf.allows(purpose) { throw CertificateError.WrongPurpose; }
-        if self.trusted(leaf.subject).contains(leaf) { return .Ok([leaf]); }
-
+    private func path(chain: Array[Certificate], leaf: Certificate, purpose: KeyPurpose, time: Instant) -> Array[Certificate] throws CertificateError {
+        if self.servers.contains(leaf) or self.trusted(leaf.subject).contains(leaf) { return .Ok([leaf]); }
         var search = PathSearch(store: self, others: chain(1..).toOwned(), purpose: purpose, time: time);
         if let some path = search.completed([leaf]) { return .Ok(path); }
-        throw search.failure;
+        throw CertificateError(reason: search.failure, certificate: search.culprit);
     }
 
     /// The trusted certificates about `subject`.
     func trusted(subject: DistinguishedName) -> Array[Certificate] { self.authorities(subject) ?? [] }
+}
+
+/// What is wrong with the first certificate of a chain by itself, if
+/// anything.
+func leafProblem(leaf: Certificate, purpose: KeyPurpose, time: Instant) -> CertificateProblem? {
+    if leaf.hasUnknownCriticalExtension { return .UnsupportedExtension; }
+    if let some problem = leaf.validity(at: time) { return problem; }
+    if not leaf.allows(purpose) { return .WrongPurpose; }
+    // A key that can't be used is no use, and may be a weak one.
+    if leaf.publicKey.isErr { return .UnsupportedAlgorithm; }
+    let isHandshake = purpose == KeyPurpose.serverAuthentication or purpose == KeyPurpose.clientAuthentication;
+    if let some usage = leaf.keyUsage, isHandshake and not usage.fitsHandshake { return .WrongPurpose; }
+    null
 }
 
 /// The first file that exists of those that systems keep authorities in.
@@ -145,18 +184,19 @@ let maximumPathLength: Int64 = 10
 struct PathSearch {
     var store: TrustStore
     var others: Array[Certificate]
-    var purpose: ObjectIdentifier
+    var purpose: KeyPurpose
     var time: Instant
     var signaturesLeft: Int64 = 100
     var nameChecksLeft: Int64 = 250000
     /// The problem met furthest along, and how far that was.
-    var failure: CertificateError = CertificateError.UnknownIssuer
+    var failure: CertificateProblem = CertificateProblem.UnknownIssuer
+    var culprit: Certificate? = null
     var failureLength: Int64 = 0
 
     /// `path` continued to a trusted authority, or null.
     mutating func completed(path: Array[Certificate]) -> Array[Certificate]? {
         let last = path(path.count - 1);
-        self.note(.UnknownIssuer, path.count);
+        self.note(CertificateError(reason: .UnknownIssuer, certificate: .Some(last)), path.count);
         for issuer in self.store.trusted(last.issuer) {
             if self.accepts(issuer, path) { return .Some(extended(path, issuer)); }
         }
@@ -180,21 +220,40 @@ struct PathSearch {
         false
     }
 
-    private mutating func note(problem: CertificateError, length: Int64) {
+    /// Keeps `error` if no other was met this far along.
+    private mutating func note(error: CertificateError, length: Int64) {
         if self.failure == .TooComplex or length <= self.failureLength { return; }
-        self.failure = problem;
+        self.failure = error.reason;
+        self.culprit = error.certificate;
         self.failureLength = length;
     }
 
     private mutating func signatureProblem(issuer: Certificate, last: Certificate) -> CertificateError? {
-        if self.signaturesLeft == 0 { self.failureLength = 0; return .TooComplex; }
+        if self.signaturesLeft == 0 { return self.tooComplex(last); }
         self.signaturesLeft -= 1;
-        last.signature(by: issuer)
+        last.signature(by: issuer).map { CertificateError(reason: it, certificate: .Some(last)) }
+    }
+
+    /// Gives up. This error stays, however far others got.
+    private mutating func tooComplex(certificate: Certificate) -> CertificateError? {
+        self.failureLength = 0;
+        .Some(CertificateError(reason: .TooComplex, certificate: .Some(certificate)))
     }
 
     /// What keeps `issuer` from having issued `path`, apart from the
     /// signature (RFC 5280 §6.1).
     private mutating func problem(issuer: Certificate, path: Array[Certificate]) -> CertificateError? {
+        if let some reason = self.issuerProblem(issuer, path) { return .Some(CertificateError(reason: reason, certificate: .Some(issuer))); }
+        guard let some names = issuer.nameConstraints else { return null; }
+        for i in 0..<path.count {
+            // An authority reissuing itself isn't bound by its own rules.
+            if i > 0 and path(i).isSelfIssued { continue; }
+            if let some problem = self.nameProblem(names, path(i)) { return problem; }
+        }
+        null
+    }
+
+    private func issuerProblem(issuer: Certificate, path: Array[Certificate]) -> CertificateProblem? {
         if path.count >= maximumPathLength { return .ChainTooLong; }
         if issuer.hasUnknownCriticalExtension { return .UnsupportedExtension; }
         if let some problem = issuer.validity(at: self.time) { return problem; }
@@ -203,12 +262,6 @@ struct PathSearch {
         if let some usage = issuer.keyUsage, not usage.certificateSigning { return .NotAnAuthority; }
         if not issuer.allows(self.purpose) { return .WrongPurpose; }
         if let some limit = constraints.maximumDepth, authorityCount(path) > limit { return .ChainTooLong; }
-        guard let some names = issuer.nameConstraints else { return null; }
-        for i in 0..<path.count {
-            // An authority reissuing itself isn't bound by its own rules.
-            if i > 0 and path(i).isSelfIssued { continue; }
-            if let some problem = self.nameProblem(names, path(i)) { return problem; }
-        }
         null
     }
 
@@ -219,10 +272,12 @@ struct PathSearch {
         for (attribute, value) in certificate.subject.attributes {
             if attribute == emailAttribute { names.append(.Email(value)); }
         }
-        self.nameChecksLeft -= names.count * (constraints.permitted.count + constraints.excluded.count);
-        if self.nameChecksLeft < 0 { self.failureLength = 0; return .TooComplex; }
+        // The attributes were read above, so they count as well.
+        let rules = constraints.permitted.count + constraints.excluded.count;
+        self.nameChecksLeft -= names.count * rules + certificate.subject.attributes.count;
+        if self.nameChecksLeft < 0 { return self.tooComplex(certificate); }
         for name in names {
-            if not constraints.permits(name) { return .NameNotPermitted; }
+            if not constraints.permits(name) { return .Some(CertificateError(reason: .NameNotPermitted, certificate: .Some(certificate))); }
         }
         null
     }
@@ -248,7 +303,7 @@ func authorityCount(path: Array[Certificate]) -> Int64 {
 /// another certificate.
 func isInPath(certificate: Certificate, path: Array[Certificate]) -> Bool {
     for other in path {
-        if other.subject == certificate.subject and other.publicKeyBytes == certificate.publicKeyBytes { return true; }
+        if other.subject == certificate.subject and other.publicKeyInfo == certificate.publicKeyInfo { return true; }
     }
     false
 }

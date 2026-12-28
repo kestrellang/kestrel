@@ -7,7 +7,7 @@ module x509.tests.checks
 import crypto.der.(DER)
 import crypto.digest.(DigestOutput)
 import datetime.(Instant)
-import x509.(Certificate, CertificateError, KeyPurpose, ObjectIdentifier, TrustStore, matchesPattern, ServerName)
+import x509.(AlternativeName, Certificate, CertificateError, ObjectIdentifier, TrustStore, TrustStoreError, matchesPattern, ServerName)
 
 func check(name: String, got: String, want: String) {
     if got == want { print("PASS \(name)\n"); } else { print("FAIL \(name)\n  got  \(got)\n  want \(want)\n"); }
@@ -34,7 +34,7 @@ let now: Instant = Instant(secondsSinceEpoch: 1780272000)
 func outcome(result: Array[Certificate] throws CertificateError) -> String {
     match result {
         .Ok(path) => path.map { it.subject.commonName ?? "?" }.joined(by: " < "),
-        .Err(error) => error.description()
+        .Err(error) => error.reason.description()
     }
 }
 
@@ -59,6 +59,15 @@ func contents(fixtures: Fixtures) {
     check("no constraints", certificate.basicConstraints == null and not certificate.isAuthority);
     check("no key usage", certificate.keyUsage == null);
     check("purposes", certificate.purposes!.map { "\(it)" }.joined(by: " "), "1.3.6.1.5.5.7.3.1 1.3.6.1.5.5.7.3.2");
+    check("purpose by name", certificate.purposes!.contains(.clientAuthentication) and not certificate.purposes!.contains(.codeSigning));
+    check("names print", certificate.alternativeNames.map { "\(it)" }.joined(by: " "), "DNS:example.com DNS:*.wild.example.com IP:192.0.2.1 IP:2001:db8::1");
+    check("names compare", certificate.alternativeNames.contains(.DNS("Example.com")) and not certificate.alternativeNames.contains(.URI("example.com")));
+    check("URIs", fixtures.named("insideURILeaf").uris == ["spiffe://a.example.com/x"]);
+    check("mail addresses", fixtures.named("insideMailLeaf").emailAddresses == ["ann@example.com"]);
+    let sibling = fixtures.named("expired");
+    check("same key", certificate.publicKey.expect("key") == sibling.publicKey.expect("key"));
+    check("another key", not (certificate.publicKey.expect("key") == fixtures.named("middle").publicKey.expect("key")));
+    check("fingerprints", certificate.publicKeyFingerprint == sibling.publicKeyFingerprint and certificate.fingerprint != sibling.fingerprint);
     check("not self-issued", not certificate.isSelfIssued);
     check("round trip", Certificate(pemRepresentation: certificate.pemRepresentation).expect("pem") == certificate);
 
@@ -96,8 +105,8 @@ func ordinary(fixtures: Fixtures) {
     let store = TrustStore(certificates: fixtures.chain(root));
     let chain = fixtures.chain(["server", "middle"]);
     let client = fixtures.chain(["clientOnly", "middle"]);
-    check("client", outcome(store.verify(client, purpose: KeyPurpose.clientAuthentication, at: now)), "Server < Test Middle < Test Root");
-    check("client for code", outcome(store.verify(client, purpose: KeyPurpose.codeSigning, at: now)), "certificate not valid for this purpose");
+    check("client", outcome(store.verifyClient(client, at: now)), "Server < Test Middle < Test Root");
+    check("client for code", outcome(store.verify(client, purpose: .codeSigning, host: null, at: now)), "certificate not valid for this purpose");
     let start: Int64 = 1577836800;
     let end: Int64 = 2208988800;
     for (time, want) in [
@@ -106,9 +115,34 @@ func ordinary(fixtures: Fixtures) {
     ] {
         check("at \(time)", outcome(store.verifyServer(chain, host: "example.com", at: Instant(secondsSinceEpoch: time))), want);
     }
+    match store.verifyServer(fixtures.chain(["expiredMiddleLeaf", "expiredMiddle"]), host: "example.com", at: now) {
+        .Ok(_) => check("which certificate", false),
+        .Err(error) => check("which certificate", "\(error)", "certificate expired: CN=expiredMiddle")
+    };
     var again = store;
     again.add(fixtures.named("root"));
     check("added once", "\(again.count)", "1");
+}
+
+func text(result: TrustStore throws TrustStoreError) -> String {
+    match result { .Ok(store) => "\(store.count)", .Err(error) => "\(error)" }
+}
+
+func stores(fixtures: Fixtures) {
+    check("store from PEM", text(TrustStore(pemRepresentation: fixtures.named("root").pemRepresentation)), "1");
+    check("store from other text", text(TrustStore(pemRepresentation: "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----")), "no certificates found");
+    check("store from broken PEM", text(TrustStore(pemRepresentation: "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----")), "malformed certificates");
+
+    // A server's certificate that could issue others, as OpenSSL makes them.
+    let selfSigned = fixtures.named("selfSigned");
+    var pinned = TrustStore();
+    pinned.add(server: selfSigned);
+    check("trusted server", outcome(pinned.verifyServer([selfSigned], host: "example.com", at: now)), "Self-signed");
+    check("trusted server, other host", outcome(pinned.verifyServer([selfSigned], host: "example.org", at: now)), "certificate not valid for this host");
+    let issued = fixtures.chain(["issuedBySelfSigned", "selfSigned"]);
+    check("trusted server issues nothing", outcome(pinned.verifyServer(issued, host: "example.com", at: now)), "certificate from an unknown issuer");
+    pinned.add(selfSigned);
+    check("trusted authority does", outcome(pinned.verifyServer(issued, host: "example.com", at: now)), "Server < Self-signed");
 }
 
 func issuers(fixtures: Fixtures) {
@@ -145,9 +179,11 @@ func constraints(fixtures: Fixtures) {
     for (label, isPermitted) in [
         ("inside", true), ("outside", false), ("lookalike", false), ("excluded", false), ("wildcardOverExcluded", false),
         ("insideRange", true), ("outsideRange", false), ("insideDirectory", true), ("outsideDirectory", false),
-        ("insideMail", true), ("outsideMail", false), ("insideURI", true), ("outsideURI", false), ("otherKind", false)
+        ("insideMail", true), ("outsideMail", false), ("insideURI", true), ("outsideURI", false), ("otherKind", false),
+        ("sameDirectory", false), ("directoryInOtherForm", false), ("directoryInOtherCase", false), ("otherDirectory", true),
+        ("anyMail", false), ("anyURI", false), ("mailWithDot", false), ("mappedAddress", false), ("schemeWithHost", false)
     ] {
-        let got = outcome(store.verify(fixtures.chain(["\(label)Leaf", label]), purpose: KeyPurpose.serverAuthentication, at: now));
+        let got = outcome(store.verify(fixtures.chain(["\(label)Leaf", label]), purpose: .serverAuthentication, host: null, at: now));
         check("name \(label)", got, if isPermitted { "Server < \(label) < Test Root" } else { "certificate name not permitted by its issuer" });
     }
 }
@@ -161,6 +197,8 @@ func algorithms(fixtures: Fixtures) {
     }
     server(fixtures, trusting: ["rsaRoot"], chain: ["oddSaltLeaf"], gives: "unsupported certificate algorithm");
     server(fixtures, trusting: ["weakRoot"], chain: ["weakLeaf"], gives: "unsupported certificate algorithm");
+    server(fixtures, trusting: ["root"], chain: ["weakKeyLeaf", "middle"], gives: "unsupported certificate algorithm");
+    server(fixtures, trusting: ["root"], chain: ["onlySigns", "middle"], gives: "certificate not valid for this purpose");
 }
 
 func hosts(fixtures: Fixtures) {
@@ -195,6 +233,8 @@ func malformed(fixtures: Fixtures) {
     }
     check("cut short", "\(accepted)", "0");
 
+    check("rule that isn't a host name", Certificate(derRepresentation: fixtures.der("dottedRule")).isErr);
+
     // Whatever one byte is changed to, the certificate is malformed or its
     // signature is wrong.
     let store = TrustStore(certificates: fixtures.chain(["root"]));
@@ -215,9 +255,13 @@ func identifier(numbers: Array[Int64]) -> ObjectIdentifier? {
 
 func identifiers() {
     for (bytes, want) in [
-        ([0x55, 0x1d, 0x11], "2.5.29.17"), ([0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d], "1.2.840.113549"), ([0x00], "0.0"), ([0x88, 0x37], "2.999")
+        ([0x55, 0x1d, 0x11], "2.5.29.17"), ([0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d], "1.2.840.113549"), ([0x00], "0.0"), ([0x88, 0x37], "2.999"), ([0x2b, 0x06, 0x01, 0x04, 0x01, 0x82, 0x37], "1.3.6.1.4.1.311")
     ] {
+        check("identifier from \(want)", ObjectIdentifier(parsing: want) == identifier(bytes));
         check("identifier \(want)", "\(identifier(bytes)!)", want);
+    }
+    for text in ["", "1", "3.1", "1.40", "1..2", "1.2.", "01.2", "1.-2", "1.2.99999999999999999999", "a.b"] {
+        check("identifier from '\(text)'", ObjectIdentifier(parsing: text) == null);
     }
     for bytes in [[], [0x80], [0x55, 0x80, 0x01], [0x2a, 0xff], [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f]] {
         check("identifier of \(bytes.count) bytes", identifier(bytes) == null);
@@ -229,6 +273,7 @@ func main() {
     let fixtures = Fixtures();
     contents(fixtures);
     ordinary(fixtures);
+    stores(fixtures);
     issuers(fixtures);
     constraints(fixtures);
     algorithms(fixtures);

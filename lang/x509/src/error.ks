@@ -1,11 +1,30 @@
 module x509
 
-/// Why a certificate was not accepted.
+/// Why a certificate was not accepted, and which one in its chain is the
+/// cause.
 ///
 /// When several paths to an authority were tried, this is what stopped the
 /// one that got furthest.
 @derive(Equatable)
-public enum CertificateError {
+public struct CertificateError {
+    /// What is wrong.
+    public let reason: CertificateProblem
+
+    /// The certificate it is wrong with, which may be one between the
+    /// server's and the authority. Null if there was none to check.
+    public let certificate: Certificate?
+
+    /// What is wrong and with which certificate, such as `"certificate
+    /// expired: CN=example.com"`.
+    public func description() -> String {
+        guard let some certificate = self.certificate else { return self.reason.description(); }
+        "\(self.reason.description()): \(certificate.subject)"
+    }
+}
+
+/// What can be wrong with a certificate.
+@derive(Equatable)
+public enum CertificateProblem {
     /// There was no certificate to check.
     case NoCertificate
 
@@ -20,7 +39,7 @@ public enum CertificateError {
     /// certificates in between.
     case UnknownIssuer
 
-    /// A signature doesn't match the issuer's key.
+    /// The signature doesn't match the issuer's key.
     case InvalidSignature
 
     /// A signature algorithm or key that this package doesn't support or
@@ -78,24 +97,30 @@ extend CertificateError: Error {
     }
 }
 
-/// Why the system's trusted authorities couldn't be loaded.
+/// Why a trust store couldn't be loaded.
+@derive(Equatable)
 public enum TrustStoreError {
     /// None of the usual files exist. Name one in `SSL_CERT_FILE`, or load
-    /// your own with `TrustStore(certificates:)`.
+    /// your own authorities.
     case NotFound
 
-    /// The file couldn't be read.
+    /// The file at this path couldn't be read.
     case Unreadable(String)
 
-    /// The file holds no certificates.
-    case Empty(String)
+    /// The PEM text or a certificate in it is malformed.
+    case Malformed
 
-    /// A short message, such as `"no certificates in /etc/ssl/cert.pem"`.
+    /// There are no certificates in the text: it may be another file, such
+    /// as a private key.
+    case NoCertificates
+
+    /// A short message, such as `"no certificates found"`.
     public func description() -> String {
         match self {
             .NotFound => "no file of trusted authorities found",
             .Unreadable(path) => "can't read trusted authorities from \(path)",
-            .Empty(path) => "no certificates in \(path)"
+            .Malformed => "malformed certificates",
+            .NoCertificates => "no certificates found"
         }
     }
 }

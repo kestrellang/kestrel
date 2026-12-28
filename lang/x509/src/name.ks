@@ -32,15 +32,8 @@ public struct DistinguishedName: Equatable, Hashable, Formattable {
         var values: [(ObjectIdentifier, String)] = [];
         while not sets.isAtEnd {
             let part = try sets.readRawElement();
-            var partReader = DERReader(bytes: part);
-            var attributes = DERReader(bytes: try partReader.read(DERTag.setOf));
-            if attributes.isAtEnd { throw CryptoError.InvalidEncoding; }
-            while not attributes.isAtEnd {
-                var attribute = try attributes.readSequence();
-                let name = try readIdentifier(attribute);
-                guard let some tag = attribute.nextTag else { throw CryptoError.InvalidEncoding; }
-                values.append((name, attributeText(tag, try attribute.read(tag))));
-                try attribute.finish();
+            for (name, value) in try attributes(of: part) {
+                values.append((name, value.text ?? "#\(DigestOutput(bytes: value.contents).hexString)"));
             }
             parts.append(part);
         }
@@ -94,19 +87,79 @@ public struct DistinguishedName: Equatable, Hashable, Formattable {
     }
 }
 
+/// Whether `rule` might stand for the same part of a name as `part`: every
+/// attribute in it is there, going by what the text means and not how it is
+/// stored. In doubt, such as with other scripts, it is.
+func mayBeSamePart(part: Array[UInt8], rule: Array[UInt8]) -> Bool {
+    guard let .Ok(found) = attributes(of: part) else { return true; }
+    guard let .Ok(needed) = attributes(of: rule) else { return true; }
+    for (name, value) in needed {
+        var isThere = false;
+        for (otherName, other) in found {
+            if name == otherName and mayBeSameText(value.text, other.text) { isThere = true; }
+        }
+        if not isThere { return false; }
+    }
+    true
+}
+
+/// Compares without regard to case and to how many spaces there are. Null
+/// is text in an encoding that isn't read here.
+func mayBeSameText(a: String?, b: String?) -> Bool {
+    guard let some a = a else { return true; }
+    guard let some b = b else { return true; }
+    guard let some first = foldedASCII(a) else { return true; }
+    guard let some second = foldedASCII(b) else { return true; }
+    first == second
+}
+
+/// `text` in lowercase with single spaces and none around it, or null if it
+/// has characters outside ASCII.
+func foldedASCII(text: String) -> Array[UInt8]? {
+    var out: [UInt8] = [];
+    var pendingSpace = false;
+    for c in text.bytes {
+        if c >= 0x80 { return null; }
+        // Control characters are as good as spaces here.
+        if c <= 0x20 or c == 0x7f { pendingSpace = not out.isEmpty; continue; }
+        if pendingSpace { out.append(0x20); pendingSpace = false; }
+        out.append(if c >= 0x41 and c <= 0x5a { c + 0x20 } else { c });
+    }
+    out
+}
+
 /// Reads an OBJECT IDENTIFIER.
 func readIdentifier(mutating reader: DERReader) -> ObjectIdentifier throws CryptoError {
     guard let some identifier = ObjectIdentifier(bytes: try reader.readObjectIdentifier()) else { throw CryptoError.InvalidEncoding; }
     return .Ok(identifier);
 }
 
-/// An attribute's value as text, or `#` and its bytes in hex if it isn't
-/// a kind of text this knows or isn't valid as that kind.
-func attributeText(tag: UInt8, contents: Array[UInt8]) -> String {
-    if tag == DERTag.utf8String or tag == DERTag.printableString or tag == DERTag.ia5String {
-        if let some text = String(fromUtf8: contents) { return text; }
+/// The attributes in one RelativeDistinguishedName.
+func attributes(of part: Array[UInt8]) -> Array[(ObjectIdentifier, AttributeValue)] throws CryptoError {
+    var reader = DERReader(bytes: part);
+    var fields = DERReader(bytes: try reader.read(DERTag.setOf));
+    if fields.isAtEnd { throw CryptoError.InvalidEncoding; }
+    var out: [(ObjectIdentifier, AttributeValue)] = [];
+    while not fields.isAtEnd {
+        var attribute = try fields.readSequence();
+        let name = try readIdentifier(attribute);
+        guard let some tag = attribute.nextTag else { throw CryptoError.InvalidEncoding; }
+        out.append((name, AttributeValue(tag: tag, contents: try attribute.read(tag))));
+        try attribute.finish();
     }
-    "#\(DigestOutput(bytes: contents).hexString)"
+    return .Ok(out);
+}
+
+struct AttributeValue {
+    var tag: UInt8
+    var contents: Array[UInt8]
+
+    /// Null if it isn't a kind of text this knows or isn't valid as that
+    /// kind.
+    var text: String? {
+        if self.tag != DERTag.utf8String and self.tag != DERTag.printableString and self.tag != DERTag.ia5String { return null; }
+        String(fromUtf8: self.contents)
+    }
 }
 
 /// The short names of RFC 4514 §3 and the ones in common use, or the

@@ -40,7 +40,7 @@ class Issuer:
 def certify(
     label, issuer, subject, key,
     years=(2020, 2040), ca=None, depth=None, signs=None, purposes=None,
-    names=None, permitted=None, excluded=None, unknown=None, algorithm="default", pss=None,
+    names=None, permitted=None, excluded=None, unknown=None, algorithm="default", pss=None, digital=True,
 ):
     """Issues a certificate and keeps it as `label`."""
     if not isinstance(subject, x509.Name):
@@ -57,7 +57,7 @@ def certify(
     if ca is not None:
         builder = builder.add_extension(x509.BasicConstraints(ca=ca, path_length=depth), critical=True)
     if signs is not None:
-        usage = x509.KeyUsage(True, False, False, False, False, signs, False, False, False)
+        usage = x509.KeyUsage(digital, False, False, False, False, signs, False, False, False)
         builder = builder.add_extension(usage, critical=True)
     if purposes is not None:
         builder = builder.add_extension(x509.ExtendedKeyUsage(purposes), critical=False)
@@ -172,6 +172,31 @@ constrained("outsideURI", [x509.UniformResourceIdentifier("spiffe://example.org/
             permitted=[x509.UniformResourceIdentifier(".example.com")])
 constrained("otherKind", [x509.RegisteredID(ObjectIdentifier("1.2.3"))], permitted=[x509.RegisteredID(ObjectIdentifier("1.2.3"))])
 
+
+def organization(value, kind):
+    return x509.Name([x509.NameAttribute(NameOID.ORGANIZATION_NAME, value, kind)])
+
+
+# The same name stored differently is still forbidden.
+printable, utf8 = x509.name._ASN1Type.PrintableString, x509.name._ASN1Type.UTF8String
+evil = [x509.DirectoryName(organization("Evil Corp", printable))]
+constrained("sameDirectory", dns("example.com"), organization("Evil Corp", printable), excluded=evil)
+constrained("directoryInOtherForm", dns("example.com"), organization("Evil Corp", utf8), excluded=evil)
+constrained("directoryInOtherCase", dns("example.com"), organization("EVIL  corp", utf8), excluded=evil)
+constrained("otherDirectory", dns("example.com"), x509.Name([
+    x509.NameAttribute(NameOID.ORGANIZATION_NAME, "Good Corp"), x509.NameAttribute(NameOID.COMMON_NAME, "Server")]), excluded=evil)
+constrained("anyMail", [x509.RFC822Name("ann@example.com")], excluded=[x509.RFC822Name._init_without_validation("")])
+constrained("anyURI", [x509.UniformResourceIdentifier("https://example.com/")], excluded=[x509.UniformResourceIdentifier("")])
+constrained("mailWithDot", [x509.RFC822Name("ann@example.com.")], excluded=[x509.RFC822Name("example.com")])
+constrained("mappedAddress", [x509.IPAddress(ipaddress.ip_address("::ffff:10.0.0.1"))], excluded=[ip("10.0.0.0/8")])
+constrained("schemeWithHost", [x509.UniformResourceIdentifier("https:example.org/x://example.com")],
+            permitted=[x509.UniformResourceIdentifier("example.com")])
+# A rule that isn't a host name.
+authority("dottedRule", top, "Dotted", excluded=dns("example.com."))
+
+# A server's own certificate that is also an authority's.
+leaf("issuedBySelfSigned", root("selfSigned", "Self-signed", names=example))
+
 # Every way to sign.
 rsa_key = rsa.generate_private_key(65537, 2048)
 pss = padding.PSS(padding.MGF1(hashes.SHA256()), 32)
@@ -181,6 +206,8 @@ leaf("pssLeaf", Issuer("RSA Root", rsa_key), pss=pss)
 leaf("oddSaltLeaf", Issuer("RSA Root", rsa_key), pss=long_salt)
 weak_key = rsa.generate_private_key(65537, 1024)
 leaf("weakLeaf", root("weakRoot", "Weak Root", weak_key))
+certify("weakKeyLeaf", middle, "Server", weak_key, names=example, purposes=[SERVER])
+leaf("onlySigns", middle, signs=True, digital=False)
 leaf("p384Leaf", root("p384Root", "P-384 Root", ec.generate_private_key(ec.SECP384R1())), algorithm=hashes.SHA384())
 leaf("p521Leaf", root("p521Root", "P-521 Root", ec.generate_private_key(ec.SECP521R1())), algorithm=hashes.SHA512())
 leaf("ed25519Leaf", root("ed25519Root", "Ed25519 Root", ed25519.Ed25519PrivateKey.generate()))

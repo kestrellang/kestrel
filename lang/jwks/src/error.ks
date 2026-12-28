@@ -4,7 +4,7 @@ import jwt.(JWTError)
 
 /// Why `RemoteKeySet` did not accept a token.
 ///
-/// The two cases need different answers. A server should refuse the
+/// The first two need different answers. A server should refuse the
 /// request for the first (401) and ask to try later for the second (503).
 @derive(Equatable)
 public enum RemoteKeyError {
@@ -15,11 +15,16 @@ public enum RemoteKeyError {
     /// about the token. Holds what went wrong.
     case Unavailable(String)
 
+    /// The address isn't an `https` URL, which only a change to the program
+    /// or its configuration can fix. Only the initializers throw this.
+    case InvalidURL(String)
+
     /// A short message, such as `"token expired"`.
     public func description() -> String {
         match self {
             .InvalidToken(error) => error.description(),
-            .Unavailable(reason) => "keys unavailable: \(reason)"
+            .Unavailable(reason) => "keys unavailable: \(reason)",
+            .InvalidURL(url) => "not an https URL: \(url)"
         }
     }
 }

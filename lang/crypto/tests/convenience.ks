@@ -46,6 +46,11 @@ func keySets() {
     let rollout = AEADKeySet[XChaCha20Poly1305](current: old, older: [fresh]).expect("set");
     check("key set during a rollout", text(rollout.open(sealed, authenticating: "a".bytes)), "new");
     check("key set rollout still seals with the old", "\(rollout.isCurrent(fromPython))", "true");
+    var stepwise = AEADKeySet[XChaCha20Poly1305](current: old).expect("set");
+    check("key set adds an older key", "\(stepwise.add(older: fresh).isOk) \(stepwise.isCurrent(fromPython)) \(text(stepwise.open(sealed, authenticating: "a".bytes)))", "true true new");
+    check("key set keeps the current key", "\(stepwise.remove(old))", "false");
+    check("key set removes an older key", "\(stepwise.remove(fresh)) \(stepwise.remove(fresh)) \(text(stepwise.open(sealed, authenticating: "a".bytes)))", "true false authentication failed");
+    check("key set adds the wrong size", "\(stepwise.add(older: AES128GCM.randomKey()).isOk)", "false");
     check("key set damaged", text(keys.open(flipped(sealed, 40), authenticating: "a".bytes)), "authentication failed");
     check("key set too short", text(keys.open(sealed(0..<43))), "invalid encoding");
     check("key set empty input", text(keys.open(Array[UInt8]())), "invalid encoding");

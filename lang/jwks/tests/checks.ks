@@ -71,7 +71,7 @@ func outcome(mutating keys: RemoteKeySet, token: String) -> String {
     match keys.verify(token, expecting: expected) {
         .Ok(claims) => "ok \(claims.subject ?? "-")",
         .Err(.InvalidToken(error)) => "invalid: \(error)",
-        .Err(.Unavailable(_)) => "unavailable"
+        .Err(_) => "unavailable"
     }
 }
 
@@ -109,8 +109,27 @@ func whenKeysAreFetched() {
     world.now = .seconds(4340);
     check("provider back", outcome(keys, token(second, "2")), "ok ana");
 
+    // Junk tokens while the provider is down cause a fetch in 30 seconds,
+    // not one each time the retry delay is over.
+    world.isDown = true;
+    world.requests = 0;
+    for second in 4371..<4431 {
+        world.now = .seconds(second);
+        let _ = outcome(keys, token(first, "1"));
+    }
+    check("unknown keys during an outage", "\(world.requests)", "2");
+    world.isDown = false;
+
+    // Copies and closures share the keys.
+    world.now = .seconds(4470);
+    let _ = keys.refresh();
+    world.requests = 0;
+    let handler: any (String) -> Bool = { keys.verify(it, expecting: expected).isOk };
+    var copy = keys;
+    check("copies share", "\(handler(token(second, "2"))) \(outcome(copy, token(second, "2"))) \(world.requests)", "true ok ana 0");
+
     world.body = "{\"keys\":[]}";
-    world.now = .seconds(5000);
+    world.now = .seconds(5080);
     check("an empty set doesn't replace keys", outcome(keys, token(second, "2")), "ok ana");
 
     world.isDown = true;

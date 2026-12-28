@@ -14,10 +14,10 @@ import crypto.mac.(HMAC)
 ///
 /// To change the key when several servers share it:
 ///
-/// 1. Give every server the new key as an older one, so that all can open
-///    what it seals.
-/// 2. Then make it the current key everywhere.
-/// 3. Drop the old key once nothing sealed with it is left. `isCurrent`
+/// 1. Give every server the new key with `add(older:)`, so that all can
+///    open what it seals.
+/// 2. Then make it the current key everywhere with `rotate(to:)`.
+/// 3. `remove` the old key once nothing sealed with it is left. `isCurrent`
 ///    tells which messages to seal again.
 ///
 /// # Examples
@@ -59,6 +59,30 @@ public struct AEADKeySet[A] where A: AEAD {
         }
         self.entries = entries;
         return .Ok(());
+    }
+
+    /// Adds a key that is only used to open, such as next year's key before
+    /// every server has it. Does nothing if the set has it already. Throws
+    /// `.InvalidKeySize` unless it is `A.keySize` bytes.
+    public mutating func add(older key: SymmetricKey) -> () throws CryptoError {
+        if key.count != A.keySize { throw CryptoError.InvalidKeySize; }
+        for entry in self.entries {
+            if entry.1 == key { return .Ok(()); }
+        }
+        self.entries.append((AEADKeySet[A].identifier(key), key));
+        return .Ok(());
+    }
+
+    /// Drops an older key: what it sealed can't be opened any more. False,
+    /// and nothing changes, if it is the current key or not in the set.
+    public mutating func remove(key: SymmetricKey) -> Bool {
+        for i in 1..<self.entries.count {
+            if self.entries(i).1 == key {
+                let _ = self.entries.remove(at: i);
+                return true;
+            }
+        }
+        false
     }
 
     /// Encrypts `message` with the current key and a random nonce, and

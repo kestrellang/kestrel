@@ -31,7 +31,7 @@ import crypto.rsa.(RSAPrivateKey, RSAPublicKey, rsaEncryptionOID)
 ///     _ => reject()
 /// }
 /// ```
-public enum AnyPublicKey: DERRepresentable {
+public enum AnyPublicKey: DERRepresentable, Equatable, Hashable {
     case RSA(RSAPublicKey)
     case P256(ECPublicKey[crypto.ec.P256])
     case P384(ECPublicKey[crypto.ec.P384])
@@ -84,6 +84,13 @@ public enum AnyPublicKey: DERRepresentable {
             .MLDSA87(key) => key.derRepresentation
         }
     }
+}
+
+extend AnyPublicKey {
+    /// The same kind of key with the same value. A key's DER names both.
+    public func isEqual(to other: AnyPublicKey) -> Bool { bytesEqual(self.derRepresentation, other.derRepresentation) }
+
+    public func hash[H](mutating into hasher: H) where H: Hasher { hasher.write(self.derRepresentation.asSlice()); }
 }
 
 /// A private key of any type this package supports, told apart by the

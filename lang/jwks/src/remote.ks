@@ -6,6 +6,7 @@ module jwks
 import jwt.(JWT, JWTClaims, JWTError, JWTExpectations, JWTKeySet)
 import quill.deserialize.(Deserialize)
 import quill.json.(Json)
+import std.memory.(RcBox)
 import swoop.swoop.(Swoop)
 import swoop.url.(parseClientUrl)
 
@@ -46,21 +47,89 @@ public struct RemoteKeyPolicy {
 /// because providers change keys without notice. `RemoteKeyPolicy` has the
 /// details. Fetching happens inside the call that needs it, which waits.
 ///
-/// Keep one for as long as the program runs: a copy fetches on its own.
+/// Make one when the program starts and use it everywhere. Copies share
+/// the keys, so it can be captured by a request handler. It is for one
+/// thread: another thread needs its own.
 ///
 /// # Examples
 ///
 /// ```
-/// var keys = try RemoteKeySet(issuer: "https://login.example.com");
+/// let keys = try RemoteKeySet(issuer: "https://login.example.com");
 /// let expected = JWTExpectations(issuer: "https://login.example.com", audience: "my-api");
 ///
 /// match keys.verify(token, expecting: expected) {
 ///     .Ok(claims) => serve(claims.subject),
 ///     .Err(.InvalidToken(_)) => respond(401),
-///     .Err(.Unavailable(_)) => respond(503)
+///     .Err(_) => respond(503)
 /// };
 /// ```
-public struct RemoteKeySet {
+public struct RemoteKeySet: Cloneable {
+    /// One cache for all copies.
+    private var cache: RcBox[KeyCache];
+
+    /// The keys at `url`, the provider's `jwks_uri`. Nothing is fetched
+    /// yet. Throws `.InvalidURL` unless it is an `https` URL. `http` is
+    /// only accepted for this computer.
+    public init(url url: String, policy policy: RemoteKeyPolicy = RemoteKeyPolicy()) throws RemoteKeyError {
+        if not isTrustworthy(url) { throw RemoteKeyError.InvalidURL(url); }
+        self.cache = RcBox(KeyCache(keysURL: .Some(url), issuer: null, policy: policy));
+    }
+
+    /// The keys of an OpenID Connect or OAuth provider, found through its
+    /// discovery document at `<issuer>/.well-known/openid-configuration`.
+    /// Nothing is fetched yet. Throws like `init(url:)`.
+    ///
+    /// This doesn't check the `iss` claim of tokens: name the issuer in the
+    /// expectations as well.
+    public init(issuer issuer: String, policy policy: RemoteKeyPolicy = RemoteKeyPolicy()) throws RemoteKeyError {
+        if not isTrustworthy(issuer) { throw RemoteKeyError.InvalidURL(issuer); }
+        self.cache = RcBox(KeyCache(keysURL: null, issuer: .Some(issuer), policy: policy));
+    }
+
+    init(cache cache: RcBox[KeyCache]) { self.cache = cache; }
+
+    /// Another handle on the same keys.
+    public func clone() -> RemoteKeySet { RemoteKeySet(cache: self.cache.clone()) }
+
+    /// Replaces the network and the clock, for tests.
+    func simulate(fetch fetch: any (String) -> String throws RemoteKeyError, clock clock: any () -> Duration) {
+        var cache = self.cache.clone();
+        cache.value.fetch = fetch;
+        cache.value.clock = clock;
+    }
+
+    /// Checks `token` like `JWT.verify` and returns its claims.
+    public func verify(token: String, expecting expected: JWTExpectations) -> JWTClaims throws RemoteKeyError {
+        var cache = self.cache.clone();
+        cache.value.verify(token, expected)
+    }
+
+    /// Like `verify`, returning the claims as a value of your own type.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// let session = try keys.verifyAs[Session](token, expecting: expected);
+    /// ```
+    public func verifyAs[T](token: String, expecting expected: JWTExpectations) -> T throws RemoteKeyError where T: Deserialize {
+        let claims = try self.verify(token, expecting: expected);
+        match claims.decode[T]() {
+            .Ok(value) => .Ok(value),
+            .Err(error) => throw RemoteKeyError.InvalidToken(error)
+        }
+    }
+
+    /// Fetches the keys now, whatever their age. Not needed for `verify`,
+    /// but it finds a wrong URL when the program starts, and spares the
+    /// first user the wait.
+    public func refresh() -> () throws RemoteKeyError {
+        var cache = self.cache.clone();
+        cache.value.refresh()
+    }
+}
+
+/// The keys of a `RemoteKeySet` and when to fetch them.
+struct KeyCache {
     /// Where the keys are, or null until the issuer has said.
     private var keysURL: String?;
     private var issuer: String?;
@@ -72,54 +141,28 @@ public struct RemoteKeySet {
     /// When the last fetch failed, or null if it succeeded.
     private var failedAt: Duration?;
 
+    /// When a fetch was last tried, or null.
+    private var triedAt: Duration?;
+
     /// Returns the body at a URL.
-    private var fetch: any (String) -> String throws RemoteKeyError;
+    var fetch: any (String) -> String throws RemoteKeyError;
     /// The time since some fixed moment.
-    private var clock: any () -> Duration;
+    var clock: any () -> Duration;
 
-    /// The keys at `url`, the provider's `jwks_uri`. Nothing is fetched
-    /// yet. Throws `.Unavailable` unless it is an `https` URL. `http` is
-    /// only accepted for this computer.
-    public init(url url: String, policy policy: RemoteKeyPolicy = RemoteKeyPolicy()) throws RemoteKeyError {
-        if not isTrustworthy(url) { throw RemoteKeyError.Unavailable("not an https URL: \(url)"); }
+    init(keysURL keysURL: String?, issuer issuer: String?, policy policy: RemoteKeyPolicy) {
         let watch = Stopwatch.start();
-        self.keysURL = .Some(url);
-        self.issuer = null;
+        self.keysURL = keysURL;
+        self.issuer = issuer;
         self.policy = policy;
         self.keys = null;
         self.fetchedAt = .seconds(0);
         self.failedAt = null;
+        self.triedAt = null;
         self.fetch = { fetchText(it) };
         self.clock = { watch.elapsed };
     }
 
-    /// The keys of an OpenID Connect or OAuth provider, found through its
-    /// discovery document at `<issuer>/.well-known/openid-configuration`.
-    /// Nothing is fetched yet. Throws like `init(url:)`.
-    ///
-    /// This doesn't check the `iss` claim of tokens: name the issuer in the
-    /// expectations as well.
-    public init(issuer issuer: String, policy policy: RemoteKeyPolicy = RemoteKeyPolicy()) throws RemoteKeyError {
-        if not isTrustworthy(issuer) { throw RemoteKeyError.Unavailable("not an https URL: \(issuer)"); }
-        let watch = Stopwatch.start();
-        self.keysURL = null;
-        self.issuer = .Some(issuer);
-        self.policy = policy;
-        self.keys = null;
-        self.fetchedAt = .seconds(0);
-        self.failedAt = null;
-        self.fetch = { fetchText(it) };
-        self.clock = { watch.elapsed };
-    }
-
-    /// Replaces the network and the clock, for tests.
-    mutating func simulate(fetch fetch: any (String) -> String throws RemoteKeyError, clock clock: any () -> Duration) {
-        self.fetch = fetch;
-        self.clock = clock;
-    }
-
-    /// Checks `token` like `JWT.verify` and returns its claims.
-    public mutating func verify(token: String, expecting expected: JWTExpectations) -> JWTClaims throws RemoteKeyError {
+    mutating func verify(token: String, expected: JWTExpectations) -> JWTClaims throws RemoteKeyError {
         let result = JWT.verify(token, withAnyOf: try self.current(), expecting: expected);
         if let .Err(.UnknownKey) = result {
             if self.mayFetchForUnknownKey() and self.refreshed() {
@@ -129,25 +172,8 @@ public struct RemoteKeySet {
         checked(result)
     }
 
-    /// Like `verify`, returning the claims as a value of your own type.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// let session = try keys.verifyAs[Session](token, expecting: expected);
-    /// ```
-    public mutating func verifyAs[T](token: String, expecting expected: JWTExpectations) -> T throws RemoteKeyError where T: Deserialize {
-        let claims = try self.verify(token, expecting: expected);
-        match claims.decode[T]() {
-            .Ok(value) => .Ok(value),
-            .Err(error) => throw RemoteKeyError.InvalidToken(error)
-        }
-    }
-
-    /// Fetches the keys now, whatever their age. Not needed for `verify`,
-    /// but it finds a wrong URL when the program starts, and spares the
-    /// first user the wait.
-    public mutating func refresh() -> () throws RemoteKeyError {
+    mutating func refresh() -> () throws RemoteKeyError {
+        self.triedAt = .Some(self.clock());
         match self.fetchKeys() {
             .Ok(keys) => {
                 self.keys = .Some(keys);
@@ -187,7 +213,8 @@ public struct RemoteKeySet {
     }
 
     private func mayFetchForUnknownKey() -> Bool {
-        not self.isWaitingToRetry() and self.clock() - self.fetchedAt >= self.policy.cooldown
+        guard let some time = self.triedAt else { return true; }
+        not self.isWaitingToRetry() and self.clock() - time >= self.policy.cooldown
     }
 
     private mutating func fetchKeys() -> JWTKeySet throws RemoteKeyError {

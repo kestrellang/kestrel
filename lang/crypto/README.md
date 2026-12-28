@@ -149,7 +149,7 @@ let wire = sealed.combined;
 guard let some box = SealedBox[XChaCha20Poly1305](combined: wire) else { return; }
 ```
 
-- **AEADKeySet[A]** - several keys for one cipher, so that you can change the key and still open old data. `init(current:, older: = []) throws`, `seal(message, authenticating: aad = [])` with the current key, `open(sealed, authenticating: aad = [])` with whichever fits, `rotate(to:)`, and `isCurrent(sealed)`, which tells what to seal again before dropping an old key
+- **AEADKeySet[A]** - several keys for one cipher, so that you can change the key and still open old data. `init(current:, older: = []) throws`, `seal(message, authenticating: aad = [])` with the current key, `open(sealed, authenticating: aad = [])` with whichever fits, `rotate(to:)` a new current key, `add(older:)`, `remove(key)`, and `isCurrent(sealed)`, which tells what to seal again before removing an old key
 
 ```kestrel
 let keys = try AEADKeySet[XChaCha20Poly1305](current: key2026, older: [key2025]);
@@ -175,6 +175,8 @@ It doesn't say who the sender is: anyone with the public key can encrypt to it. 
 With **XWingPrivateKey** a message recorded today stays unreadable for a quantum computer built later. That costs about 1,100 bytes per message over `X25519PrivateKey`.
 
 ```kestrel
+import crypto.aead.(ChaCha20Poly1305)
+import crypto.digest.(SHA256)
 import crypto.hpke.(HPKE)
 import crypto.kem.(XWingPrivateKey)
 

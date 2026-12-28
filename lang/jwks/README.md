@@ -13,15 +13,18 @@ jwt = { path = "../../lang/jwt" }
 import jwks.(RemoteKeySet)
 import jwt.(JWTExpectations)
 
-var keys = try RemoteKeySet(issuer: "https://login.example.com");
+let keys = try RemoteKeySet(issuer: "https://login.example.com");
 let expected = JWTExpectations(issuer: "https://login.example.com", audience: "my-api");
 
 match keys.verify(token, expecting: expected) {
     .Ok(claims) => serve(claims.subject),
     .Err(.InvalidToken(_)) => respond(401),
-    .Err(.Unavailable(_)) => respond(503)
+    .Err(_) => respond(503)
 };
 ```
+
+Make one when the program starts. A request handler can capture it, and copies
+share the keys. It is for one thread.
 
 `RemoteKeySet(url:)` takes the address of the keys themselves, and
 `verifyAs[Session]` returns your own type instead of `JWTClaims`.

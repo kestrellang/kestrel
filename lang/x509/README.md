@@ -34,19 +34,29 @@ it.
 
 - `verifyServer(chain, host:)` is for a TLS server's certificate. `host` is
   required, and is a name or an address.
-- `verify(chain, purpose:)` is for any other use, such as
-  `KeyPurpose.clientAuthentication`. It says that the names in the
-  certificate are real. Who to let in is up to you.
+- `verifyClient(chain)` is for a TLS client's certificate. It says that the
+  names in the certificate are real. Who to let in is up to you: look at the
+  first certificate's `uris`, `emailAddresses` or `subject`.
+- `verify(chain, purpose:, host:)` is for any other use. `host: null` says that
+  there is no host to check.
 - `at:` checks for another time than now.
 - `TrustStore(certificates:)` or `TrustStore(pemRepresentation:)` trusts your
-  own authorities. A server's own certificate can be trusted directly too.
+  own authorities. An authority vouches for every name it signs, and
+  `openssl req -x509` makes authorities, so use `add(server:)` to trust one
+  self-signed certificate and nothing else signed with its key.
+- To pin a server, compare `publicKeyFingerprint`, which stays the same when
+  the certificate is renewed for the same key, or `fingerprint`, which doesn't.
+
+An error's `reason` is what is wrong, and its `certificate` the one in the chain
+that it is wrong with.
 
 Each certificate on the way to the authority has to be in date, be allowed to
 issue others, issue no longer a chain than it may, be allowed for the purpose,
 and issue only names it is allowed to. If one path fails, others are tried.
 
 Signatures can be RSA (PKCS #1 and PSS), ECDSA on P-256, P-384 and P-521,
-Ed25519 or ML-DSA. SHA-1, MD5 and RSA below 2048 bits are refused.
+Ed25519 or ML-DSA. SHA-1, MD5 and RSA below 2048 or above
+8192 bits are refused.
 
 ## What it doesn't do
 

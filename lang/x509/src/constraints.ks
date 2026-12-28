@@ -94,9 +94,9 @@ enum NameRule {
     }
 
     static func decoding(tag: UInt8, contents: Array[UInt8]) -> NameRule throws CryptoError {
-        if tag == dnsNameTag { return .Ok(.Domain((try asciiText(contents)).lowercased())); }
-        if tag == emailNameTag { return .Ok(.Mail(try asciiText(contents))); }
-        if tag == uriNameTag { return .Ok(.URIHost((try asciiText(contents)).lowercased())); }
+        if tag == dnsNameTag { return .Ok(.Domain(try ruleHost(try asciiText(contents)))); }
+        if tag == emailNameTag { return .Ok(.Mail(try mailRule(try asciiText(contents)))); }
+        if tag == uriNameTag { return .Ok(.URIHost(try ruleHost(try asciiText(contents)))); }
         if tag == directoryNameTag {
             var reader = DERReader(bytes: contents);
             let name = try DistinguishedName.reading(from: reader);
@@ -121,12 +121,22 @@ enum NameRule {
         }
     }
 
-    /// Whether anything `name` stands for is in the subtree. `*.example.com`
-    /// stands for `internal.example.com` too, so a rule against that covers
-    /// it.
+    /// Whether anything `name` stands for may be in the subtree, for rules
+    /// that forbid. `*.example.com` stands for `internal.example.com` too, so
+    /// a rule against that covers it. When it can't be told, the answer is
+    /// yes.
     func mayCover(name: AlternativeName) -> Bool {
         if let .Unknown(_) = self { return true; }
         if self.covers(name) { return true; }
+        if let .Range(range) = self {
+            guard let .IP(address) = name else { return false; }
+            guard let some other = otherForm(addressBytes(address)) else { return false; }
+            return isInRange(other, range);
+        }
+        if let .Directory(parts) = self {
+            guard let .Directory(directory) = name else { return false; }
+            return mayHavePrefix(directory.parts, parts);
+        }
         // A URI without a host name can't be held against the rule.
         if let .URI(uri) = name { return uriHost(uri) == null; }
         guard let .Domain(domain) = self else { return false; }
@@ -143,9 +153,28 @@ func isInDomain(host: String, domain: String) -> Bool {
     host.ends(with: ".\(domain)")
 }
 
+/// The host name in a rule, lowercase, with its leading dot if it has one.
+/// Anything else that isn't a host name is malformed: ignoring what an
+/// authority meant to forbid would be worse than refusing it.
+func ruleHost(text: String) -> String throws CryptoError {
+    if text.isEmpty { return .Ok(text); }
+    let host = if text.starts(with: ".") { String(fromUtf8Unchecked: text.toBytes()(1..)) } else { text };
+    if host.ends(with: ".") { throw CryptoError.InvalidEncoding; }
+    guard let some .Host(_) = ServerName.parsing(host) else { throw CryptoError.InvalidEncoding; }
+    return .Ok(text.lowercased());
+}
+
+/// A mail rule with its host in lowercase.
+func mailRule(text: String) -> String throws CryptoError {
+    guard let some (user, host) = splitAtLast(text, 0x40) else { return ruleHost(text); }
+    if user.isEmpty or host.isEmpty or host.starts(with: ".") { throw CryptoError.InvalidEncoding; }
+    return .Ok("\(user)@\(try ruleHost(host))");
+}
+
 /// Whether `host` is the one `rule` names or, for a rule with a leading
-/// dot, below it.
+/// dot, below it. An empty rule is for every host.
 func isHostCovered(host: String, rule: String) -> Bool {
+    if rule.isEmpty { return true; }
     if rule.starts(with: ".") { return host.ends(with: rule); }
     host == rule
 }
@@ -153,11 +182,11 @@ func isHostCovered(host: String, rule: String) -> Bool {
 func isMailCovered(address: String, rule: String) -> Bool {
     // The part before the @ is case-sensitive, and may be quoted and have
     // an @ of its own.
-    guard let some (user, host) = splitAtLast(address, 0x40) else { return false; }
-    guard let some (ruleUser, ruleHost) = splitAtLast(rule, 0x40) else {
-        return isHostCovered(host.lowercased(), rule.lowercased());
-    }
-    user == ruleUser and host.lowercased() == ruleHost.lowercased()
+    guard let some (user, text) = splitAtLast(address, 0x40) else { return rule.isEmpty; }
+    var host = text.lowercased();
+    if let some .Host(name) = ServerName.parsing(host) { host = name; }
+    guard let some (ruleUser, ruleHost) = splitAtLast(rule, 0x40) else { return isHostCovered(host, rule); }
+    user == ruleUser and host == ruleHost
 }
 
 /// `text` before and after the last `separator`.
@@ -176,7 +205,13 @@ func splitAtLast(text: String, separator: UInt8) -> (String, String)? {
 /// The host name in `scheme://user@host:port/path`, lowercase. Null if
 /// there is none, or an address instead.
 func uriHost(uri: String) -> String? {
-    guard let some (_, rest) = uri.split(once: "://") else { return null; }
+    guard let some (scheme, rest) = uri.split(once: "://") else { return null; }
+    // Or `https:evil.example/x://` would pass for a scheme.
+    for c in scheme.bytes {
+        let isLetter = (c | 0x20) >= 0x61 and (c | 0x20) <= 0x7a;
+        // + - .
+        if not (isLetter or (c >= 0x30 and c <= 0x39) or c == 0x2b or c == 0x2d or c == 0x2e) { return null; }
+    }
     var authority: [UInt8] = [];
     for c in rest.bytes {
         // / ? # end it, and \ does for some readers.
@@ -201,6 +236,20 @@ func isInRange(address: Array[UInt8], range: Array[UInt8]) -> Bool {
     true
 }
 
+/// An IPv4 address as the IPv6 address `::ffff:a.b.c.d`, and the other way
+/// around. Both reach the same computer. Null for other addresses.
+func otherForm(address: Array[UInt8]) -> Array[UInt8]? {
+    var prefix = Array[UInt8](repeating: 0, count: 10);
+    prefix.append(0xff);
+    prefix.append(0xff);
+    if address.count == 4 {
+        prefix.append(contentsOf: address);
+        return .Some(prefix);
+    }
+    if address(0..<12).toOwned() != prefix { return null; }
+    .Some(address(12..<16).toOwned())
+}
+
 /// Whether `mask` is ones followed by zeros.
 func isPrefixMask(mask: &Slice[UInt8]) -> Bool {
     var ended = false;
@@ -218,6 +267,14 @@ func hasPrefix(parts: Array[Array[UInt8]], prefix: Array[Array[UInt8]]) -> Bool 
     if parts.count < prefix.count { return false; }
     for i in 0..<prefix.count {
         if parts(i) != prefix(i) { return false; }
+    }
+    true
+}
+
+func mayHavePrefix(parts: Array[Array[UInt8]], prefix: Array[Array[UInt8]]) -> Bool {
+    if parts.count < prefix.count { return false; }
+    for i in 0..<prefix.count {
+        if not mayBeSamePart(parts(i), prefix(i)) { return false; }
     }
     true
 }

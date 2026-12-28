@@ -1,6 +1,7 @@
 module x509
 
 import crypto.der.(DERReader, DERTag)
+import crypto.digest.(DigestOutput)
 import crypto.error.(CryptoError)
 import std.network.(IpAddress, Ipv4Address, Ipv6Address)
 
@@ -47,6 +48,10 @@ public struct KeyUsage {
     /// Sign lists of revoked certificates.
     public var revocationListSigning: Bool { self.has(6) }
 
+    /// Whether the key can take part in a TLS handshake: by signing it, or
+    /// in older versions by receiving or agreeing on a key.
+    var fitsHandshake: Bool { self.digitalSignature or self.keyEncipherment or self.keyAgreement }
+
     private func has(bit: Int64) -> Bool { (self.bits >> bit) & 1 == 1 }
 
     static func decoding(der: &Slice[UInt8]) -> KeyUsage throws CryptoError {
@@ -67,33 +72,49 @@ public struct KeyUsage {
     }
 }
 
-/// Uses that an extended key usage extension names (RFC 5280 §4.2.1.12).
-public struct KeyPurpose {
+/// A use that a certificate can be limited to (RFC 5280 §4.2.1.12).
+public struct KeyPurpose: Equatable, Hashable, Formattable {
+    /// The identifier that stands for it.
+    public let identifier: ObjectIdentifier
+
+    /// A use that has no name here.
+    public init(identifier identifier: ObjectIdentifier) { self.identifier = identifier; }
+
     /// A TLS server (id-kp-serverAuth).
-    public static var serverAuthentication: ObjectIdentifier { KeyPurpose.numbered(1) }
+    public static var serverAuthentication: KeyPurpose { KeyPurpose.numbered(1) }
     /// A TLS client (id-kp-clientAuth).
-    public static var clientAuthentication: ObjectIdentifier { KeyPurpose.numbered(2) }
+    public static var clientAuthentication: KeyPurpose { KeyPurpose.numbered(2) }
     /// Signed programs (id-kp-codeSigning).
-    public static var codeSigning: ObjectIdentifier { KeyPurpose.numbered(3) }
+    public static var codeSigning: KeyPurpose { KeyPurpose.numbered(3) }
     /// Signed and encrypted mail (id-kp-emailProtection).
-    public static var emailProtection: ObjectIdentifier { KeyPurpose.numbered(4) }
-    /// Any use (anyExtendedKeyUsage).
-    public static var any: ObjectIdentifier { ObjectIdentifier(known: [0x55, 0x1d, 0x25, 0x00]) }
+    public static var emailProtection: KeyPurpose { KeyPurpose.numbered(4) }
+    /// What a certificate says that is for every use (anyExtendedKeyUsage).
+    /// Checking for this finds only such certificates, not all of them.
+    public static var any: KeyPurpose { KeyPurpose(identifier: ObjectIdentifier(known: [0x55, 0x1d, 0x25, 0x00])) }
 
     /// `1.3.6.1.5.5.7.3.number`.
-    static func numbered(number: UInt8) -> ObjectIdentifier {
-        ObjectIdentifier(known: [0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, number])
+    static func numbered(number: UInt8) -> KeyPurpose {
+        KeyPurpose(identifier: ObjectIdentifier(known: [0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, number]))
+    }
+
+    public func isEqual(to other: KeyPurpose) -> Bool { self.identifier == other.identifier }
+
+    public func hash[H](mutating into hasher: H) where H: Hasher { self.identifier.hash(into: hasher); }
+
+    /// Writes the dotted identifier.
+    public func format(mutating into writer: some Formatter, options: FormatOptions = FormatOptions.default()) {
+        writer.pad(self.identifier.description(), options)
     }
 }
 
 /// Reads an ExtKeyUsageSyntax.
-func decodedPurposes(der: &Slice[UInt8]) -> Array[ObjectIdentifier] throws CryptoError {
+func decodedPurposes(der: &Slice[UInt8]) -> Array[KeyPurpose] throws CryptoError {
     var outer = DERReader(bytes: der);
     var fields = try outer.readSequence();
     try outer.finish();
     if fields.isAtEnd { throw CryptoError.InvalidEncoding; }
-    var purposes: [ObjectIdentifier] = [];
-    while not fields.isAtEnd { purposes.append(try readIdentifier(fields)); }
+    var purposes: [KeyPurpose] = [];
+    while not fields.isAtEnd { purposes.append(KeyPurpose(identifier: try readIdentifier(fields))); }
     return .Ok(purposes);
 }
 
@@ -111,6 +132,35 @@ public enum AlternativeName {
     case Directory(DistinguishedName)
     /// Any other form: its DER tag and contents.
     case Other(tag: UInt8, contents: Array[UInt8])
+}
+
+extend AlternativeName: Equatable, Formattable {
+    /// The same form with the same value. Host names are compared without
+    /// regard to case.
+    public func isEqual(to other: AlternativeName) -> Bool {
+        match (self, other) {
+            (.DNS(a), .DNS(b)) => a.lowercased() == b.lowercased(),
+            (.IP(a), .IP(b)) => a == b,
+            (.Email(a), .Email(b)) => a == b,
+            (.URI(a), .URI(b)) => a == b,
+            (.Directory(a), .Directory(b)) => a == b,
+            (.Other(tag: a, contents: x), .Other(tag: b, contents: y)) => a == b and x == y,
+            _ => false
+        }
+    }
+
+    /// Writes the form and the value, such as `DNS:example.com`.
+    public func format(mutating into writer: some Formatter, options: FormatOptions = FormatOptions.default()) {
+        let text = match self {
+            .DNS(host) => "DNS:\(host)",
+            .IP(address) => "IP:\(address)",
+            .Email(address) => "email:\(address)",
+            .URI(uri) => "URI:\(uri)",
+            .Directory(name) => "directory:\(name)",
+            .Other(tag: tag, contents: contents) => "other(\(tag)):\(DigestOutput(bytes: contents).hexString)"
+        };
+        writer.pad(text, options)
+    }
 }
 
 /// The DER tags of GeneralName's choices.
