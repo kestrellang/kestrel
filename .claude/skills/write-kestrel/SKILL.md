@@ -360,6 +360,13 @@ The std's naming rules; match them so your APIs read like the std:
 
 ## Maintaining this skill
 
+This folder ships twice: as `write-kestrel` in
+https://github.com/kestrellang/kestrel (`.claude/skills/write-kestrel/`), the
+source, and as the `kestrel` skill of the Claude Code and Codex plugin in
+https://github.com/kestrellang/kestrel-plugin (`plugins/kestrel/skills/kestrel/`).
+Edit the source, then copy the folder over; only `SKILL.md`'s `name` and
+`description` differ.
+
 Every ```` ```kestrel ```` block in these files that starts with a `module`
 line is a whole program and must compile and run on the current compiler.
 Fragments (no `module` line) are illustrations. When a std API or rule
