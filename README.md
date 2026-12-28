@@ -169,6 +169,7 @@ Available packages:
 | [ignore](lang/ignore) | gitignore-style ignore rules and a filtered file finder (not yet published) |
 | [jwt](lang/jwt) | Signed JSON Web Tokens and JWK sets (not yet published) |
 | [jwks](lang/jwks) | Checks JWTs against the keys an identity provider publishes (not yet published) |
+| [x509](lang/x509) | Reads X.509 certificates and checks who issued them, for whom and for what (not yet published) |
 | [otp](lang/otp) | One-time passwords for two-factor login: TOTP and HOTP (not yet published) |
 | [wgpu](lang/wgpu) | WebGPU bindings over wgpu-native (compute; not yet published) |
 | [containers](lang/containers) | SlotMap, LruCache, BitSet, Multiset, MultiMap, BiMap, DisjointSet, Trie, Rope and IntervalMap (not yet published) |
