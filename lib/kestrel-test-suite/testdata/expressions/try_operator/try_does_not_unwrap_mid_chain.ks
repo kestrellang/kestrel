@@ -11,6 +11,6 @@ struct Cfg { var port: Int64 }
 func load() -> Cfg throws String { .Ok(Cfg(port: 8)) }
 
 func port() -> Int64 throws String {
-    let p = try load().port;   // ERROR: no member 'port' on type 'Result[Cfg, String[SystemAllocator]]'
+    let p = try load().port;   // ERROR: no member 'port' on type 'Result[Cfg, String]'
     .Ok(p)
 }
