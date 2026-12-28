@@ -30,9 +30,9 @@ Clean syntax. Powerful types. Deterministic memory.
 
 ## What is Kestrel?
 
-Kestrel is a compiled programming language with deterministic memory management — no garbage collector, no borrow checker. It compiles to native code via Cranelift (default) or LLVM and ships with a full ecosystem: package manager, web framework, HTTP client, VS Code extension, and more — many written in Kestrel itself.
+Kestrel is a compiled programming language with deterministic memory management — no garbage collector, no borrow checker. It compiles to native code via Cranelift (fast debug builds) or LLVM (optimized builds) and ships with a full ecosystem: package manager, toolchain manager, web framework, HTTP client, serialization, compression, image codecs, terminal UIs, GPU bindings, a VS Code extension, and more — almost all of it written in Kestrel itself.
 
-Currently in its first preview release, Kestrel can be used to write 2D games, CLI tools, and web apps.
+Kestrel is in its second preview series. People use it today for web apps, CLI and terminal tools, 2D games, and GPU programs.
 
 > **See it live:** [wall.kestrel-lang.com](https://wall.kestrel-lang.com) is a public community sticky-note wall built entirely in Kestrel — Perch backend, SQLite, and an htmx frontend.
 
@@ -84,7 +84,7 @@ struct Order {
             .Light => "light",
             .Dark => "dark",
             .Custom(name) => name
-        }
+        };
         "\(self.drink) (\(roast)) — $\(self.price / 100)"
     }
 }
@@ -96,7 +96,7 @@ func main() {
         Order(drink: "Oat Latte", roast: .Light, shots: 3),
     ];
 
-    orders.filter { it.shots > 2 }.forEach { println(it.receipt()) };
+    orders.iter().filter { it.shots > 2 }.forEach { println(it.receipt()) };
 }
 ```
 
@@ -104,24 +104,30 @@ func main() {
 
 ### Type System
 
-- **Protocols and extensions** — polymorphism with retroactive conformance
-- **Monomorphized generics** — zero-cost abstractions with `where` clause constraints
-- **Algebraic data types** — enums with associated values and exhaustive pattern matching
+- **Protocols and extensions** — polymorphism with retroactive conformance and conditional conformance (`extend Box[T]: Equatable where T: Equatable`)
+- **Monomorphized generics** — zero-cost abstractions with `where` clause constraints and associated types
+- **Opaque and existential types** — `some P` keeps the concrete type static; `any P` boxes it for dynamic dispatch, with `as?` / `is` casts
+- **Algebraic data types** — enums with associated values, `indirect` recursive enums, and exhaustive pattern matching
+- **Derived conformances** — `@derive(Equatable, Hashable, Cloneable, Comparable)`
 - **Type inference** — bidirectional constraint-based inference
 
 ### Memory Model
 
 - **Value semantics** — copy-on-assignment, `not Copyable` for move-only types
 - **References** — `&T` borrowed views with compile-time escape checking — no lifetime annotations, ever
-- **Copy-on-write collections** — Array, Dictionary, Set
+- **Copy-on-write collections** — Array, Dictionary, Set, and the ordered and sorted maps and sets
 - **RAII** — deterministic cleanup via `deinit`
+- **Allocators** — collections and boxes take an allocator parameter; arenas are built in
+- **`unsafe`** — raw pointers and unchecked operations are fenced behind `unsafe` functions and blocks
 - **No GC, no borrow checker** — ownership is simple and predictable
 
 ### Ergonomics
 
-- **Error handling** — `throws` / `try` sugar over `Result[T, E]`
-- **Closures** — trailing closure syntax, implicit `it` parameter
-- **String interpolation** — `"\(expr)"` via the Formattable protocol
+- **Error handling** — `throws` / `try` sugar over `Result[T, E]`, and an `Error` protocol with causes
+- **Closures** — trailing closure syntax, implicit `it` parameter; a closure's type says how it captures (`(T) -> U` views, `mutating`, or boxed `any`), and `some (T) -> U` parameters take any callable with no boxing
+- **Expression sugar** — optional chaining (`a?.b`), the pipe operator (`x |> f`), and placeholder arguments (`f(_, 1)`)
+- **Properties** — computed properties, `lazy` properties, and `willSet` / `didSet` observers
+- **String interpolation** — `"\(expr)"` via the Formattable protocol, with format specifiers (`"\(x:.2)"`, `"\(n:#x)"`)
 - **Iterators** — `for`-`in` loops with 20+ adapters (map, filter, zip, scan, take, ...)
 - **C interop** — `@extern(.C)` for calling C functions and linking native libraries
 - **Parameter labels** — named parameters for readable call sites
@@ -145,32 +151,91 @@ flock install               # install the current package's binaries
 
 See the [Flock README](lang/flock/README.md) for the full command reference.
 
-Available packages:
+Packages in this repository, by area. Each links to its README.
+
+**Web and networking**
 
 | Package | Description |
 | --- | --- |
-| [kestrel/perch](https://kestrel-lang.com/flock/kestrel/perch) | Web framework — routing, middleware, generic context |
-| [kestrel/swoop](https://kestrel-lang.com/flock/kestrel/swoop) | HTTP/HTTPS client |
-| [kestrel/clutch](https://kestrel-lang.com/flock/kestrel/clutch) | CLI argument parser |
-| [kestrel/quill](https://kestrel-lang.com/flock/kestrel/quill) | Serialization framework |
-| [kestrel/quill-json](https://kestrel-lang.com/flock/kestrel/quill-json) | JSON support for Quill |
-| [kestrel/quill-toml](https://kestrel-lang.com/flock/kestrel/quill-toml) | TOML support for Quill |
-| [kestrel/http](https://kestrel-lang.com/flock/kestrel/http) | Shared HTTP types |
-| [kestrel/plume](https://kestrel-lang.com/flock/kestrel/plume) | Template engine |
-| [kestrel/talon-sqlite](https://kestrel-lang.com/flock/kestrel/talon-sqlite) | SQLite Wrapper |
-| [kestrel/uuid](https://kestrel-lang.com/flock/kestrel/uuid) | UUID Type |
-| [kestrel/html-builder](https://kestrel-lang.com/flock/kestrel/html-builder) | HTML DSL |
-| [kestrel/sdl](https://kestrel-lang.com/flock/kestrel/sdl) | SDL Bindings |
-| [kestrel/crypto](https://kestrel-lang.com/flock/kestrel/crypto) | Crypto primitives |
-| [kestrel/datetime](https://kestrel-lang.com/flock/kestrel/datetime) | Datetime library |
-| [kestrel/semver](https://kestrel-lang.com/flock/kestrel/semver) | Semantic versions and version requirements |
-| [ansi](lang/ansi) | Terminal colors, styles, escape sequences and color detection (not yet published) |
-| [tui](lang/tui) | Terminal UIs: widgets, layout, input, prompts, inline and fullscreen (not yet published) |
-| [ignore](lang/ignore) | gitignore-style ignore rules and a filtered file finder (not yet published) |
-| [wgpu](lang/wgpu) | WebGPU bindings over wgpu-native (compute; not yet published) |
-| [containers](lang/containers) | SlotMap, LruCache, BitSet, Multiset, MultiMap, BiMap, DisjointSet, Trie, Rope and IntervalMap (not yet published) |
+| [perch](lang/perch) | Web framework — typed extractors, typed middleware context, throwing handlers, response compression |
+| [swoop](lang/swoop) | HTTP/HTTPS client |
+| [http](lang/http) | Shared HTTP types and content encodings |
+| [html-builder](lang/html-builder) | Type-safe HTML DSL |
+| [plume](lang/plume) | String templates |
 
-Also included: **Jessup** (toolchain version manager, like rustup).
+**Serialization**
+
+| Package | Description |
+| --- | --- |
+| [quill](lang/quill) | Format-agnostic serialization (`Serialize` / `Deserialize`) |
+| [quill-json](lang/quill-json) | JSON, JSON5/JSONC and JSON Lines |
+| [quill-toml](lang/quill-toml) | TOML 1.0 |
+| [quill-yaml](lang/quill-yaml) | YAML 1.2 |
+| [quill-csv](lang/quill-csv) | CSV and TSV |
+| [quill-msgpack](lang/quill-msgpack) | MessagePack |
+| [quill-cbor](lang/quill-cbor) | CBOR |
+| [quill-form](lang/quill-form) | `application/x-www-form-urlencoded` |
+| [quill-env](lang/quill-env) | `.env` files |
+
+**Compression and archives**
+
+| Package | Description |
+| --- | --- |
+| [deflate](lang/deflate) | DEFLATE, zlib and gzip |
+| [brotli](lang/brotli) | Brotli decompression |
+| [zstd](lang/zstd) | Zstandard, over the system libzstd |
+| [tar](lang/tar) | tar archives (ustar, PAX, GNU) |
+
+**Text, data and math**
+
+| Package | Description |
+| --- | --- |
+| [regex](lang/regex) | Regular expressions, matched in linear time |
+| [encoding](lang/encoding) | Base64, hex, percent-encoding and charset decoding |
+| [bignum](lang/bignum) | `BigInt` and `Decimal` |
+| [containers](lang/containers) | SlotMap, LRU cache, BitSet, Multiset, MultiMap, BiMap, Trie, Rope, IntervalMap, … |
+| [datetime](lang/datetime) | Dates, times and time zones |
+| [semver](lang/semver) | Semantic versions and version requirements |
+| [uuid](lang/uuid) | UUID generation and parsing |
+| [linalg](lang/linalg) | Float32 vectors and matrices for graphics |
+
+**Images**
+
+| Package | Description |
+| --- | --- |
+| [images](lang/images) | Image decoding, encoding and processing; PNG, QOI, BMP and ICO built in |
+| [images-jpeg](lang/images-jpeg) | JPEG |
+| [images-webp](lang/images-webp) | WebP |
+| [images-gif](lang/images-gif) | GIF, still and animated |
+| [images-tiff](lang/images-tiff) | TIFF |
+| [images-exr](lang/images-exr) | OpenEXR |
+| [images-hdr](lang/images-hdr) | Radiance HDR |
+| [images-dds](lang/images-dds) | DDS (BC1–BC7) |
+| [images-tga](lang/images-tga) | TGA |
+| [images-pnm](lang/images-pnm) | Netpbm and PFM |
+| [images-psd](lang/images-psd) | Photoshop PSD/PSB |
+| [images-heif](lang/images-heif) | AVIF and HEIC headers and metadata |
+| [images-jxl](lang/images-jxl) | JPEG XL headers and metadata |
+
+**Terminal and CLI**
+
+| Package | Description |
+| --- | --- |
+| [clutch](lang/clutch) | CLI argument parser with help and shell completions |
+| [ansi](lang/ansi) | ANSI styling and color detection |
+| [tui](lang/tui) | Terminal UIs: widgets, layout, input, inline and fullscreen |
+| [ignore](lang/ignore) | gitignore-style rules and a filtered file finder |
+
+**Graphics, games and native**
+
+| Package | Description |
+| --- | --- |
+| [sdl](lang/sdl) | SDL2 bindings |
+| [wgpu](lang/wgpu) | WebGPU bindings over wgpu-native |
+| [talon-sqlite](lang/talon-sqlite) | SQLite |
+| [crypto](lang/crypto) | Hashes, HMAC, KDFs, password hashing and AEAD |
+
+Also included: **[Jessup](lang/jessup)**, the toolchain manager (like rustup): `jessup install nightly`, per-project toolchains, and `jessup doctor`.
 
 ## Examples
 
@@ -187,6 +252,10 @@ Also included: **Jessup** (toolchain version manager, like rustup).
 | [Snake](examples/snake) | Terminal snake with RAII terminal management | Intermediate |
 | [Pong](examples/pong) | Terminal pong with AI opponent | Intermediate |
 | [SDL Pong](examples/sdl_pong) | Graphical pong via SDL2 FFI bindings | Intermediate |
+| [Kestrelcraft](examples/aerie) | Voxel sandbox on floating islands, drawn with wgpu | Advanced |
+| [wgpu samples](examples/wgpu_triangle) | Triangle, cube, scene and compute programs on WebGPU (`examples/wgpu_*`) | Intermediate |
+| [Rosetta Code](examples/rosetta) | 232 Rosetta Code tasks using only the standard library | Beginner–Advanced |
+| [Benchmarks Game](examples/benchmarks-game) | The ten Benchmarks Game programs, with a harness comparing other languages | Advanced |
 | [wgpu Compute](examples/wgpu_compute) | Headless GPU compute with a WGSL shader via wgpu | Intermediate |
 
 ## Editor Support
@@ -199,26 +268,51 @@ Kestrel ships with a language server (`kestrel-lsp`) with diagnostics, completio
 
 ## Standard Library
 
-All public stdlib types are auto-imported — no `import` statements needed. See the full [Standard Library Reference](https://kestrel-lang.com/reference/stdlib).
+All public stdlib types are auto-imported — no `import` statements needed. The standard library covers:
+
+| Module | Contents |
+| --- | --- |
+| `std.core` | Primitive protocols, operators, ranges, the calling protocols behind closures |
+| `std.collections` | `Array`, `Dictionary`, `Set`, `Deque`, `Heap`, ordered and sorted maps and sets, slices |
+| `std.text` | `String`, `Char`, formatting, Unicode, display width |
+| `std.numeric` | Integer and float types, overflow-checked and wrapping arithmetic, random numbers |
+| `std.iter` | `Iterator` and its adapters |
+| `std.result` | `Optional`, `Result`, the `Error` protocol |
+| `std.memory` | Allocators, arenas, `Box`, `RcBox`, `CowBox`, pointers |
+| `std.files` | `File`, `Path`, `Directory` (with `walk`), `Glob`, metadata |
+| `std.streams` | `Readable` / `Writable` streams, buffering, and `Transform` adapters |
+| `std.network` | TCP, UDP and Unix sockets, name lookup |
+| `std.system` | Processes (`Command`), environment, platform, exit codes |
+| `std.time` | `Duration`, clocks |
+| `std.ffi` | C strings and C interop helpers |
+
+See the full [Standard Library Reference](https://kestrel-lang.com/reference/stdlib) (generated copy in [docs/stdlib](docs/stdlib/std.md)).
 
 ## Status
 
-Kestrel is in early preview — expect breaking changes between releases.
+Kestrel is in preview — expect breaking changes between releases. The latest release is 0.17; the `nightly` branch is 0.20, the last stretch of the Preview 2 series (see the [roadmap](ROADMAP.md)). `jessup install nightly` installs it.
 
 - **macOS** is the primary platform; **Linux** is supported but less tested
 - **Two codegen backends** — Cranelift for unoptimized builds (`-O0`, fast compiles) and LLVM 18 for optimized builds (`-O1`, `-O2`)
 - **Optimized builds** — `kestrel build -O 2` for release binaries; `flock install` builds optimized by default
+- **WebAssembly** — `--target wasm64-unknown-emscripten` builds for the browser through `emcc` (see [tooling](docs/tooling.md))
 - **Windows** is not currently supported
 
 ## Building from Source
 
-Requires Rust 2024 edition (1.85+).
+Requires Rust (the version is pinned in `rust-toolchain.toml`, so `rustup` picks it up) and LLVM 18 with its development files (`brew install llvm@18`, or `llvm-18-dev` on Debian/Ubuntu). If the build can't find LLVM, point it there with `LLVM_SYS_181_PREFIX` (for example `/usr/lib/llvm-18` or `$(brew --prefix llvm@18)`).
 
 ```bash
 git clone https://github.com/kestrellang/kestrel
 cd kestrel
 cargo install --path .
+
+# Flock is written in Kestrel; bootstrap it with the compiler you just built
+cargo build --release --bin kestrel
+lang/flock/bootstrap.sh
 ```
+
+Development happens on the `nightly` branch; `main` holds releases. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 

@@ -132,6 +132,17 @@ above so a dangling pointer is never passed to the allocator.
 
 _Defined in `lang/std/memory/allocator.ks`._
 
+## typealias `AnyBox`
+
+```kestrel
+public type AnyBox[T] = Shared[T]
+```
+
+The box plain `any P` is written in: `any P` is `AnyBox[<raw any P>]`.
+Needs `Box`. Write `any[B] P` to pick a box at one site.
+
+_Defined in `lang/std/memory/box_bindings.ks`._
+
 ## struct `ArenaAllocator`
 
 ```kestrel
@@ -265,6 +276,60 @@ Grows or shrinks the most recent allocation in place when it fits;
 otherwise allocates afresh and copies.
 
 _Defined in `lang/std/memory/arena.ks`._
+
+## protocol `Box`
+
+```kestrel
+public protocol Box
+```
+
+A box: a handle onto one `Target` stored behind a pointer, built from a
+value. Every box conforms: `RcBox`, `CowBox`, `OwnedBox`.
+
+`any[B] P` is `B[<raw existential>]`
+(docs/plans/existentials/existentials-design.md §3), so beyond conforming,
+`B` must have exactly one type parameter without a default (others, like
+an allocator, must have one), declared `not Sized`, and store it only
+behind a pointer, so the compiler can widen `B[T]` to
+`B[<raw existential>]` (E402 checks this).
+
+_Defined in `lang/std/memory/box.ks`._
+
+### Members
+
+#### initializer `init`
+
+```kestrel
+init(consuming Target)
+```
+
+Takes ownership of `value`, moves it into the box's storage and
+returns the first handle onto it. Only ever called at a sized
+`Target`; boxing an existential converts the result afterwards.
+
+`value` is a single-name parameter, so call sites are positional:
+`B(value)`, never `B(value: value)`.
+
+_Defined in `lang/std/memory/box.ks`._
+
+#### field `isUnique`
+
+```kestrel
+var isUnique: Bool { get }
+```
+
+`true` only when this handle is provably the sole owner of the boxed
+value. Backs copy-on-write forking.
+
+A single-owner box always answers `true`. Implementations without
+cheap uniqueness information (a tracing collector) may conservatively
+return `false`; callers must therefore treat `false` as "fork before
+mutating" rather than as proof of sharing. A box that always answers
+`false` degrades to fork-always — slower, still correct.
+
+_Defined in `lang/std/memory/box.ks`._
+
+### Implements `Indirection`
 
 ## struct `Buffer`
 
@@ -447,6 +512,41 @@ slot must be uninitialised or hold a value that needs no drop.
 
 _Defined in `lang/std/memory/buffer.ks`._
 
+## typealias `ClassBox`
+
+```kestrel
+public type ClassBox[T] = Shared[T]
+```
+
+Class storage. Needs `SharedBox`: class values are handles, `===` is
+`isIdentical(to:)`. Unused until classes land.
+
+_Defined in `lang/std/memory/box_bindings.ks`._
+
+## typealias `ClosureBox`
+
+```kestrel
+public type ClosureBox[T] = Shared[T]
+```
+
+Escaping closure environments. Needs `SharedBox`: aliases of a closure
+share and mutate its captured state.
+
+_Defined in `lang/std/memory/box_bindings.ks`._
+
+## typealias `ConsumingClosureBox`
+
+```kestrel
+public type ConsumingClosureBox[T] = Owned[T]
+```
+
+`consuming` closure environments. Needs `Box` and `MutableIndirection`:
+the environment is boxed as `Optional[E]`, the one call swaps it out for
+`.None` in place, and the box's ordinary drop frees what is left, so a
+closure that is never called still drops its captures.
+
+_Defined in `lang/std/memory/box_bindings.ks`._
+
 ## struct `CowBox`
 
 ```kestrel
@@ -497,22 +597,12 @@ public mutating func ensureUnique()
 COW barrier — makes the storage uniquely owned, cloning it if shared.
 
 The fork clones the heap value in place (`RcBox.fork`), so a
-shared box is deep-copied exactly once and an unsized payload works.
+shared box is deep-copied exactly once and an unsized value works.
 Every write (`value`'s `mutating ref`) goes through here.
 
 Always inlined: every `Array`/`Dictionary` write runs it, and the
 unique case is one load and compare. The fork stays out of line
 (`forkStorage`) so inlining doesn't pull the deep copy into callers.
-
-_Defined in `lang/std/memory/cowbox.ks`._
-
-#### field `isUnique`
-
-```kestrel
-public var isUnique: Bool { get }
-```
-
-`true` when no other copy shares this storage.
 
 _Defined in `lang/std/memory/cowbox.ks`._
 
@@ -522,7 +612,7 @@ _Defined in `lang/std/memory/cowbox.ks`._
 internal func valuePtr() -> Pointer[T]
 ```
 
-Pointer to the payload on the heap. Internal plumbing for the
+Pointer to the value on the heap. Internal plumbing for the
 accessors below; writing through it skips the fork.
 
 _Defined in `lang/std/memory/cowbox.ks`._
@@ -555,66 +645,29 @@ _Defined in `lang/std/memory/cowbox.ks`._
 public var value: T { ref mutating ref }
 ```
 
-The payload, in place. Reading borrows the shared storage; writing
+The boxed value, in place. Reading borrows the shared storage; writing
 (`c.value.len = 0`, a `mutating` argument, a mutating method) forks a
 shared box first, so other copies never see the change.
 
 _Defined in `lang/std/memory/cowbox.ks`._
 
-### Implements `ExistentialBox`
+### Implements `Box`
 
 _Conditional: `where A: Defaultable`._
+
+#### field `isUnique`
+
+```kestrel
+public var isUnique: Bool { get }
+```
+
+`true` when no other copy shares this storage.
+
+_Defined in `lang/std/memory/cowbox.ks`._
 
 ### Implements `MutableIndirection`
 
 _Conditional: `where T: Cloneable`._
-
-## typealias `DefaultBox`
-
-```kestrel
-public type DefaultBox[T] = RcBox[T]
-```
-
-The box `any P` is written in: `any P` is `DefaultBox[<raw existential>]`,
-so copies of an `any P` share one payload (reference semantics). Rebinding
-this alias changes every default existential at once; write `any[B] P` to
-pick a box at one site (docs/plans/existentials/existentials-design.md).
-
-_Defined in `lang/std/memory/rcbox.ks`._
-
-## protocol `ExistentialBox`
-
-```kestrel
-public protocol ExistentialBox
-```
-
-The contract a box type meets to hold an existential: `any[B] P` is
-`B[<raw existential>]` (docs/plans/existentials/existentials-design.md §3).
-
-Beyond conforming, `B` must have exactly one type parameter without a
-default (others, like an allocator, must have one), declared `not Sized`, and store it only behind a pointer, so the compiler can widen
-`B[T]` to `B[<raw existential>]` (E402 checks this).
-
-_Defined in `lang/std/memory/sharedbox.ks`._
-
-### Members
-
-#### initializer `init`
-
-```kestrel
-init(consuming Target)
-```
-
-Takes ownership of `value`, moves it into the box's storage and
-returns the first handle onto it. Only ever called at a sized
-`Target`; boxing an existential converts the result afterwards.
-
-`value` is a single-name parameter, so call sites are positional:
-`B(payload)`, never `B(value: payload)`.
-
-_Defined in `lang/std/memory/sharedbox.ks`._
-
-### Implements `Indirection`
 
 ## typealias `GlobalAllocator`
 
@@ -626,6 +679,17 @@ Project-wide default allocator, aliased to `SystemAllocator`. Override
 at the project level if a global custom allocator is needed.
 
 _Defined in `lang/std/memory/allocator.ks`._
+
+## typealias `IndirectBox`
+
+```kestrel
+public type IndirectBox[T] = Owned[T]
+```
+
+The boxed payload of a recursive `indirect enum` case. Needs `Box` and
+`ConsumingIndirection`: matching a case moves the payload back out.
+
+_Defined in `lang/std/memory/box_bindings.ks`._
 
 ## struct `Layout`
 
@@ -1102,6 +1166,18 @@ Yields a mutable reference to the next element in place, or
 
 _Defined in `lang/std/memory/pointer.ks`._
 
+## typealias `Owned`
+
+```kestrel
+public type Owned[T] = OwnedBox[T]
+```
+
+The stdlib's single-owner box: one handle owns the value and may give it
+back. Also the box E145/E148 suggest when an existential needs to consume
+its value (`any[OwnedBox] P`).
+
+_Defined in `lang/std/memory/box_bindings.ks`._
+
 ## struct `OwnedBox`
 
 ```kestrel
@@ -1148,21 +1224,13 @@ Panics with `"OwnedBox allocation failed"` on allocation failure.
 
 _Defined in `lang/std/memory/ownedbox.ks`._
 
-#### function `takeValue`
-
-```kestrel
-public consuming func takeValue() -> T where T: Sized
-```
-
-_Defined in `lang/std/memory/ownedbox.ks`._
-
 #### function `valuePtr`
 
 ```kestrel
 internal func valuePtr() -> Pointer[T]
 ```
 
-Pointer to the payload. Valid while the box is alive.
+Pointer to the boxed value. Valid while the box is alive.
 
 _Defined in `lang/std/memory/ownedbox.ks`._
 
@@ -1174,24 +1242,32 @@ _Defined in `lang/std/memory/ownedbox.ks`._
 public var value: T { ref mutating ref }
 ```
 
-The payload, in place: `&b.value` borrows it, `b.value.x = 1` writes
+The value, in place: `&b.value` borrows it, `b.value.x = 1` writes
 it. The box is its only owner, so a write needs a mutable box.
 
 _Defined in `lang/std/memory/ownedbox.ks`._
 
 ### Implements `ConsumingIndirection`
 
-#### function `consumePointee`
+#### function `consumeValue`
 
 ```kestrel
-public consuming func consumePointee[R]((Pointer[T]) -> R) -> R where R: not Copyable, R: not Static
+public consuming func consumeValue[R]((Pointer[T]) -> R) -> R where R: not Copyable, R: not Static
 ```
 
 _Defined in `lang/std/memory/ownedbox.ks`._
 
-### Implements `ExistentialBox`
+### Implements `Box`
 
 _Conditional: `where A: Defaultable`._
+
+#### field `isUnique`
+
+```kestrel
+public var isUnique: Bool where A: Defaultable { get }
+```
+
+_Defined in `lang/std/memory/ownedbox.ks`._
 
 ### Implements `Cloneable`
 
@@ -1676,17 +1752,17 @@ for a deep copy. Reach for `RcBox` directly when building a similar
 COW type; for plain shared ownership without mutation prefer a more
 purpose-built container.
 
-`RcBox` is also the `@builtin(.SharedBox)` binding — the box the compiler
-instantiates for implicit boxing (escaping closure environments today).
-That binding is what promises deterministic last-release cleanup and no
+`RcBox` is also the stdlib's `Shared` box (`box_bindings.ks`) — the box the
+compiler instantiates for escaping closure environments and plain `any P`.
+It is what promises deterministic last-release cleanup and no
 strong-cycle collection; the `SharedBox` protocol itself promises neither.
 
 ### Examples
 
 ```
 let a = RcBox(value: [1, 2, 3]);
-let b = a.clone();          // shares storage; refCount == 2
-b.mutatingValue.append(4);  // every handle sees it
+var b = a.clone();          // shares storage; refCount == 2
+b.value.append(4);           // every handle sees it
 &a.value;                   // read-only borrow: [1, 2, 3, 4]
 ```
 
@@ -1708,14 +1784,14 @@ the count and shares storage; `deinit` decrements and frees on zero.
   how COW types decide whether to copy.
 - The refcount is currently **not** atomic, so `RcBox` is not safe to
   share across threads.
-- The payload may be non-`Copyable` (`where T: not Copyable` is a
+- The value may be non-`Copyable` (`where T: not Copyable` is a
   relaxation, the same shape `Pointer[T]` uses): implicit boxing needs it,
   because a boxed closure environment owns its captures. The two
-  `deepClone()`, which copies the payload out, is therefore only
+  `deepClone()`, which copies the value out, is therefore only
   available when `T: Copyable`.
 
 `T: not Sized`: an `RcBox` can hold a raw existential — `any P` is
-`RcBox[<raw any P>]` by default. Members that move a `T` say
+`RcBox[<raw any P>]` while `AnyBox` is `Shared`. Members that move a `T` say
 `where T: Sized`; everything else works on any payload. `T: not Static`
 for the same reason: a raw existential is only `Static` when its
 protocol is, so `RcBox[T, A]` is `Static` exactly when `T` is.
@@ -1781,11 +1857,14 @@ public func fork() -> RcBox[T, A] where T: Cloneable
 
 _Defined in `lang/std/memory/rcbox.ks`._
 
-#### field `mutatingValue`
+#### field `isUnique`
 
 ```kestrel
-public var mutatingValue: &mutating T { get }
+public var isUnique: Bool { get }
 ```
+
+`true` when no other clone is sharing storage. The litmus test for
+"safe to mutate in place" in COW collections.
 
 _Defined in `lang/std/memory/rcbox.ks`._
 
@@ -1835,9 +1914,9 @@ _Defined in `lang/std/memory/rcbox.ks`._
 public var value: T { ref mutating ref }
 ```
 
-The payload, in place. A write through it (`rc.value.x = 1`, or a
+The boxed value, in place. A write through it (`rc.value.x = 1`, or a
 member write through the peel) needs a `var` handle, and every handle
-onto this storage sees it; `mutatingValue` writes through a `let`
+onto this storage sees it. `sharedMutRef()` writes through a `let`
 handle.
 
 _Defined in `lang/std/memory/rcbox.ks`._
@@ -1853,20 +1932,9 @@ public func isIdentical(to: RcBox[T, A]) -> Bool where A: Defaultable
 ```
 
 Do the two handles point at the same storage block? Compares raw
-storage addresses, the same way `Pointer.isEqual(to:)` does — payload
+storage addresses, the same way `Pointer.isEqual(to:)` does — value
 equality is irrelevant, two independently allocated boxes holding equal
 values are never identical.
-
-_Defined in `lang/std/memory/rcbox.ks`._
-
-#### field `isUnique`
-
-```kestrel
-public var isUnique: Bool { get }
-```
-
-`true` when no other clone is sharing storage. The litmus test for
-"safe to mutate in place" in COW collections.
 
 _Defined in `lang/std/memory/rcbox.ks`._
 
@@ -1934,24 +2002,36 @@ the count reaches zero.
 
 _Defined in `lang/std/memory/pointer.ks`._
 
+## typealias `Shared`
+
+```kestrel
+public type Shared[T] = RcBox[T]
+```
+
+The stdlib's shared box: copies of a handle alias one value, and the last
+handle to go frees it. `RcBox` promises deterministic last-release cleanup
+and does not collect strong cycles.
+
+_Defined in `lang/std/memory/box_bindings.ks`._
+
 ## protocol `SharedBox`
 
 ```kestrel
 public protocol SharedBox
 ```
 
-The contract for a shared-ownership container the compiler may use for
-implicit boxing: escaping closure environments, class storage, `any`
-payloads, `indirect enum` payloads.
+A box whose handles alias: the shared-ownership contract behind escaping
+closure environments, class storage and plain `any` values.
 
 Conformers are *handles*: small, fixed-layout values pointing at managed
 storage that owns one `Target`. Duplicating a handle (`clone()`) shares the
-storage; dropping the last handle destroys the payload exactly once.
+storage; dropping the last handle destroys the boxed value exactly once.
 Most of the contract is inherited rather than invented — sharing is
 `Cloneable.clone()`, releasing is the conformer's own `deinit`, and reading
-the payload is `MutableIndirection.value` (which also supplies
-transparent member access, so `box.field` reaches the payload's field).
-Only creation, shared mutation, identity and uniqueness are new.
+the boxed value is `MutableIndirection.value` (which also supplies
+transparent member access, so `box.field` reaches the value's field), and
+creation and uniqueness come from `Box`. Only shared mutation and identity
+are new.
 
 The mechanism-neutral name belongs to this protocol; each conformer says
 what it actually does. `RcBox` is the stdlib default (non-atomic
@@ -1968,7 +2048,7 @@ func roundTrip[B](value: Int64) -> Int64 where B: SharedBox, B.Target = Int64 {
     let box: B = B(value);          // init(consuming value: Target)
     let alias = box.clone();        // shares the managed storage
     box.isIdentical(to: alias);     // true — one storage, two handles
-    alias.value                     // read the payload in place
+    alias.value                     // read the boxed value in place
 }
 ```
 
@@ -1985,14 +2065,14 @@ value.
 
 - Handles are never bitwise-`Copyable` (the `Cloneable` refinement says
   so): a bit-copied handle would skip the share operation and
-  over-release the payload.
+  over-release the boxed value.
 - The handle's size and alignment do not depend on `Target`, so a handle
   can be type-erased and can appear in a recursive layout.
-- The payload is destroyed exactly once, when the last handle goes away.
+- The boxed value is destroyed exactly once, when the last handle goes away.
 - `sharedMutRef()` is the marked exception to value semantics; it is sound
   while Kestrel is single-threaded.
 
-_Defined in `lang/std/memory/sharedbox.ks`._
+_Defined in `lang/std/memory/box.ks`._
 
 ### Members
 
@@ -2008,26 +2088,9 @@ identity (`===`).
 Required instead of exposing an address so that a moving collector can
 still conform. Handles derived from one `init` — by `clone()` or by the
 copy fold — are identical; handles from independent `init`s are not,
-however equal their payloads.
+however equal their values.
 
-_Defined in `lang/std/memory/sharedbox.ks`._
-
-#### field `isUnique`
-
-```kestrel
-var isUnique: Bool { get }
-```
-
-`true` only when this handle is provably the sole owner. Backs
-copy-on-write forking.
-
-Implementations without cheap uniqueness information (a tracing
-collector) may conservatively return `false`; callers must therefore
-treat `false` as "fork before mutating" rather than as proof of
-sharing. A box that always answers `false` degrades to fork-always —
-slower, still correct.
-
-_Defined in `lang/std/memory/sharedbox.ks`._
+_Defined in `lang/std/memory/box.ks`._
 
 #### function `sharedMutRef`
 
@@ -2035,14 +2098,14 @@ _Defined in `lang/std/memory/sharedbox.ks`._
 func sharedMutRef() -> &mutating Target
 ```
 
-Mutable access to the payload through a *shared*, non-`mutating`
+Mutable access to the boxed value through a *shared*, non-`mutating`
 handle — the interior-mutability primitive. Every handle onto the same
 storage observes the write; nothing forks and uniqueness is unchanged.
 
 This is the marked exception to value semantics, and the operation
 escaping closures and (later) classes are built on. Value-semantic
-clients — `any` payloads, `indirect enum`s — must not use it; they
-check `isUnique` and fork instead.
+clients (copy-on-write wrappers) must not use it; they check
+`isUnique` and fork instead.
 
 ##### Safety
 
@@ -2051,9 +2114,9 @@ aliases storage that other handles can read at the same time. Writing
 through it while a copy-on-write client assumes value semantics breaks
 those semantics for every sharer.
 
-_Defined in `lang/std/memory/sharedbox.ks`._
+_Defined in `lang/std/memory/box.ks`._
 
-### Implements `ExistentialBox`
+### Implements `Box`
 
 ### Implements `Cloneable`
 
@@ -2137,124 +2200,6 @@ and frees the old block only after allocation succeeds.
 _Defined in `lang/std/memory/allocator.ks`._
 
 ### Implements `Defaultable`
-
-## struct `UniqueBox`
-
-```kestrel
-public struct UniqueBox[T, A = GlobalAllocator]: not Copyable where T: not Copyable, A: Allocator, A: Copyable { /* private fields */ }
-```
-
-Heap allocation with exactly one owner, used for the environment of a
-`consuming` (one-shot) closure.
-
-Unlike `RcBox` there is no reference count and no sharing: the single
-owner either *takes* the payload out (`takeValue()`, the one call a
-`consuming` closure gets) or *destroys* it (`destroy()`, the drop of a
-closure that was never called). Exactly one of the two runs, and both
-free the block.
-
-This is deliberately NOT a `SharedBox` conformer. A shared box releases by
-dropping its whole payload, which would double-free the capture slots a
-one-shot body already moved out; the point of the unique box is that the
-payload leaves the allocation intact and its per-slot teardown then happens
-in the caller's frame, where the ordinary partial-move machinery applies.
-
-### Examples
-
-```
-let box = UniqueBox(value: makeResource());
-let r = box.takeValue();   // moves the payload out and frees the block
-```
-
-### Representation
-
-A `Pointer[UniqueBoxStorage[T]]` plus the allocator `A` (no bytes for a
-stateless one). The pointed-to block holds an `Int64`
-liveness word followed by the `T` value, allocated from the box's `A`.
-
-### Memory Model
-
-Single owner, no counting. `UniqueBox` has no `deinit` on purpose: it is a
-compiler-internal handle whose lifetime is driven by the closure value that
-carries it, and dropping the handle value itself must never free the block
-(the raw pointer word is forgotten and reconstituted across the closure
-representation). Every allocation is released by exactly one `takeValue()`
-or `destroy()`.
-
-### Guarantees
-
-- `takeValue()` transfers ownership of the payload to the caller and never
-  runs `T.deinit`.
-- `destroy()` runs `T.deinit` exactly once when the payload is still
-  present, and never when it has already been taken.
-
-_Defined in `lang/std/memory/uniquebox.ks`._
-
-### Members
-
-#### initializer `From Value`
-
-```kestrel
-public init(consuming T) where A: Defaultable
-```
-
-Allocates fresh storage holding `value` from a default-made `A`.
-
-##### Errors
-
-Panics with `"UniqueBox allocation failed"` on allocation failure.
-
-_Defined in `lang/std/memory/uniquebox.ks`._
-
-#### initializer `Value and Allocator`
-
-```kestrel
-public init(consuming T, allocator: A)
-```
-
-Moves `value` into a block allocated from `allocator`.
-
-Panics with `"UniqueBox allocation failed"` on allocation failure.
-
-_Defined in `lang/std/memory/uniquebox.ks`._
-
-#### function `destroy`
-
-```kestrel
-public func destroy()
-```
-
-Drops the payload (if it is still present) and frees the block. This is
-the box's single reclamation point — it runs exactly once, whether or
-not `takeValue()` emptied the block first.
-
-##### Safety
-
-Must be called exactly once per box, after any `takeValue()`.
-
-_Defined in `lang/std/memory/uniquebox.ks`._
-
-#### function `takeValue`
-
-```kestrel
-public func takeValue() -> T
-```
-
-Moves the payload out of the block, leaving the block itself alive and
-marked empty. The caller becomes the sole owner of the returned value;
-`T.deinit` does not run here.
-
-The block is NOT freed: a `consuming` closure's call function takes the
-environment out this way, and the closure value's release shim
-(`destroy()`) reclaims the now-empty block afterwards. That keeps
-exactly one free per allocation whether or not the closure was ever
-called.
-
-##### Safety
-
-Must be called at most once per box, and never after `destroy()`.
-
-_Defined in `lang/std/memory/uniquebox.ks`._
 
 ## struct `UnsafeSlice`
 

@@ -14,23 +14,31 @@ Requires OpenSSL 3.x for HTTPS support. On macOS: `brew install openssl@3`
 ## Usage
 
 ```kestrel
+import swoop.swoop.(Swoop)
+import swoop.content.(JsonBody)
+import http.content.(Form)
+import quill.value.(Value)
+import quill.object.(Object)
+
 // Simple GET request
-let response = try Swoop().fetch("http://example.com/api/users")
-let _ = println(response.body)
+let response = try Swoop().fetch("http://example.com/api/users");
+println(response.body);
 
 // Configure a reusable client
 let api = Swoop(baseUrl: "https://api.example.com")
     .header("Authorization", "Bearer my-token")
-    .header("Accept", "application/json")
+    .header("Accept", "application/json");
 
-let users = try api.fetch("/users")
-let user = try api.fetch("/users/42")
+let users = try api.fetch("/users");
+let user = try api.fetch("/users/42");
 
 // POST with JSON content
-let result = try api.post("/users", JsonBody("{\"name\":\"Alice\"}"))
+var obj = Object();
+obj.insert("name", Value.Str("Alice"));
+let created = try api.post("/users", JsonBody(fromRaw: Value.Obj(obj)));
 
 // POST with form data
-let result = try api.post("/login", Form([("username", "alice"), ("password", "secret")]))
+let login = try api.post("/login", Form([("username", "alice"), ("password", "secret")]));
 ```
 
 ## Key Types

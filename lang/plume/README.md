@@ -12,11 +12,13 @@ kestrel/plume = "0.1.0"
 ## Usage
 
 ```kestrel
-var t = Template()
-t.put("name", "Alice")
-t.setInt("count", 42)
+import plume.(Template)
 
-let html = t.render("<p>Hello {name}, you have {count} items</p>")
+var t = Template();
+t.put("name", "Alice");
+t.setInt("count", 42);
+
+let html = t.render("<p>Hello {name}, you have {count} items</p>");
 // <p>Hello Alice, you have 42 items</p>
 ```
 

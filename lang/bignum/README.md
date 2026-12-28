@@ -23,7 +23,8 @@ println("\(p + 1:#x)");                   // 0x1000000000000000000000000
 
 let price: Decimal = "19.99";
 let tax: Decimal = 0.0825;                // float literals convert to what you wrote
-let total = price * 3 + (price * 3 * tax).rounded(scale: 2, rounding: .HalfUp);
+let taxed: Decimal = price * 3 * tax;   // annotated: inference can't pick the `*` overload yet
+let total = price * 3 + taxed.rounded(scale: 2, rounding: .HalfUp);
 println("\(total)");                      // 64.92
 println("\(total / 7:.2)");               // 9.27
 ```

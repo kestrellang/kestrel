@@ -12,7 +12,7 @@
 ///
 /// let page = try Brotli.decompress(body);
 ///
-/// var reader = try File.open("archive.br").buffered().transformed(by: BrotliDecoder());
+/// var reader = (try File.open("archive.br")).buffered().transformed(by: BrotliDecoder());
 /// let text = try reader.readText();
 /// ```
 module brotli

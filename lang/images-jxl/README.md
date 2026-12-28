@@ -8,7 +8,7 @@ import images.jxl.(JxlFormat)
 
 var formats = Formats.standard;
 formats.add(JxlFormat());
-let info = try ImageInfo.probe(path: "photo.jxl", formats: formats)(0);
+let info = (try ImageInfo.probe(path: "photo.jxl", formats: formats))(0);
 ```
 
 ## What `probe` reports

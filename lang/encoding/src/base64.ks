@@ -157,7 +157,7 @@ extend Base64Encoder: Transform {
 /// # Examples
 ///
 /// ```
-/// var reader = File.open("key.b64").buffered().transformed(by: Base64Decoder());
+/// var reader = (try File.open("key.b64")).buffered().transformed(by: Base64Decoder());
 /// var key = Array[UInt8]();
 /// try reader.readAll(into: key);
 /// ```

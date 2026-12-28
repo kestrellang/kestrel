@@ -393,7 +393,7 @@ _Defined in `lang/std/files/walk.ks`._
 #### field `skip`
 
 ```kestrel
-var skip: escaping (WalkEntry) -> Bool
+var skip: (WalkEntry) -> Bool
 ```
 
 _Defined in `lang/std/files/walk.ks`._
@@ -412,7 +412,7 @@ _Defined in `lang/std/files/walk.ks`._
 #### function `skipping`
 
 ```kestrel
-public consuming func skipping(where: escaping (WalkEntry) -> Bool) -> DirectoryWalk
+public consuming func skipping(where: (WalkEntry) -> Bool) -> DirectoryWalk
 ```
 
 Leaves out every entry for which `predicate` is true and, for a
@@ -479,7 +479,7 @@ text)` are shorter.
 var log = try File.open("app.log", OpenOptions.appending);
 try log.write(line: "started");
 
-var input = try File.open("data.csv").buffered();
+var input = (try File.open("data.csv")).buffered();
 while let .Some(line) = try input.readLine() { ... }
 ```
 

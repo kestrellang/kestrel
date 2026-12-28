@@ -601,7 +601,7 @@ _Defined in `lang/std/collections/slice_algorithms.ks`._
 #### function `partition`
 
 ```kestrel
-public mutating func partition(by: (T) -> Bool) -> Int64
+public mutating func partition(by: some (T) -> Bool) -> Int64
 ```
 
 Reorders elements in place so that all matching elements come
@@ -627,7 +627,7 @@ _Defined in `lang/std/collections/array.ks`._
 #### function `partitioned`
 
 ```kestrel
-public func partitioned(by: (T) -> Bool) -> (Array[T], Array[T]) where T: Copyable
+public func partitioned(by: some (T) -> Bool) -> (Array[T], Array[T]) where T: Copyable
 ```
 
 Returns two new arrays: elements matching `predicate` first, then
@@ -798,7 +798,7 @@ _Defined in `lang/std/collections/array.ks`._
 #### function `removeAll`
 
 ```kestrel
-public mutating func removeAll(where: consuming (T) -> Bool)
+public mutating func removeAll(where: consuming some (T) -> Bool)
 ```
 
 Removes every element for which `predicate` returns true.
@@ -926,7 +926,7 @@ _Defined in `lang/std/collections/array.ks`._
 #### function `retain`
 
 ```kestrel
-public mutating func retain(where: (T) -> Bool)
+public mutating func retain(where: some (T) -> Bool)
 ```
 
 Keeps only elements for which `predicate` returns true; removes
@@ -1151,7 +1151,7 @@ _Defined in `lang/std/collections/array.ks`._
 #### function `sort`
 
 ```kestrel
-public mutating func sort(by: (T, T) -> Bool)
+public mutating func sort(by: some (T, T) -> Bool)
 ```
 
 Sorts the array in place using a `<`-style comparator.
@@ -1191,7 +1191,7 @@ _Defined in `lang/std/collections/array.ks`._
 #### function `sorted`
 
 ```kestrel
-public func sorted(by: (T, T) -> Bool) -> Array[T, A]
+public func sorted(by: some (T, T) -> Bool) -> Array[T, A]
 ```
 
 Returns a new array sorted by a custom comparator. Original unchanged.
@@ -1252,7 +1252,7 @@ _Defined in `lang/std/collections/array.ks`._
 #### function `split`
 
 ```kestrel
-public func split(where: consuming escaping (T) -> Bool) -> ArraySplitWhereView[T]
+public func split(where: consuming (T) -> Bool) -> ArraySplitWhereView[T]
 ```
 
 See `Slice.split(where:)`.
@@ -3177,7 +3177,7 @@ _Defined in `lang/std/collections/dictionary.ks`._
 #### function `all`
 
 ```kestrel
-public func all(where: (K, V) -> Bool) -> Bool
+public func all(where: some (K, V) -> Bool) -> Bool
 ```
 
 `true` when every entry satisfies `predicate(key, value)`
@@ -3229,7 +3229,7 @@ _Defined in `lang/std/collections/dictionary.ks`._
 #### function `any`
 
 ```kestrel
-public func any(where: (K, V) -> Bool) -> Bool
+public func any(where: some (K, V) -> Bool) -> Bool
 ```
 
 `true` when at least one entry satisfies `predicate(key, value)`.
@@ -3338,7 +3338,7 @@ _Defined in `lang/std/collections/dictionary.ks`._
 #### function `contains`
 
 ```kestrel
-public func contains(where: (K, V) -> Bool) -> Bool
+public func contains(where: some (K, V) -> Bool) -> Bool
 ```
 
 `true` if any entry satisfies `predicate(key, value)`.
@@ -3400,7 +3400,7 @@ _Defined in `lang/std/collections/dictionary.ks`._
 #### function `countItems`
 
 ```kestrel
-public func countItems(where: (K, V) -> Bool) -> Int64
+public func countItems(where: some (K, V) -> Bool) -> Int64
 ```
 
 Returns the number of entries for which
@@ -3446,7 +3446,7 @@ _Defined in `lang/std/collections/dictionary.ks`._
 #### function `filter`
 
 ```kestrel
-public func filter(where: (K, V) -> Bool) -> Dictionary[K, V, H, A]
+public func filter(where: some (K, V) -> Bool) -> Dictionary[K, V, H, A]
 ```
 
 Returns a new dictionary containing only entries for which
@@ -3468,7 +3468,7 @@ _Defined in `lang/std/collections/dictionary.ks`._
 #### function `find`
 
 ```kestrel
-public func find(where: (K, V) -> Bool) -> Optional[(&K, &V)]
+public func find(where: some (K, V) -> Bool) -> Optional[(&K, &V)]
 ```
 
 Lends *some* entry matching `predicate(key, value)`, or `None`.
@@ -3612,7 +3612,7 @@ _Defined in `lang/std/collections/dictionary.ks`._
 #### function `merge`
 
 ```kestrel
-public mutating func merge(Dictionary[K, V, H, A], uniquingKeysWith: (V, V) -> V)
+public mutating func merge(Dictionary[K, V, H, A], uniquingKeysWith: some (V, V) -> V)
 ```
 
 Merges every entry of `other` into `self`, calling `combine`
@@ -3637,7 +3637,7 @@ _Defined in `lang/std/collections/dictionary.ks`._
 #### function `merge`
 
 ```kestrel
-public mutating func merge[I](from: I, uniquingKeysWith: (V, V) -> V) where I: Iterable, I: not Static, I.Item == (K, V)
+public mutating func merge[I](from: I, uniquingKeysWith: some (V, V) -> V) where I: Iterable, I: not Static, I.Item == (K, V)
 ```
 
 Merges every `(key, value)` pair from an arbitrary iterable into
@@ -3660,7 +3660,7 @@ _Defined in `lang/std/collections/dictionary.ks`._
 #### function `merging`
 
 ```kestrel
-public func merging(Dictionary[K, V, H, A], uniquingKeysWith: (V, V) -> V) -> Dictionary[K, V, H, A]
+public func merging(Dictionary[K, V, H, A], uniquingKeysWith: some (V, V) -> V) -> Dictionary[K, V, H, A]
 ```
 
 Returns a new dictionary that is `self` merged with `other`,
@@ -3706,7 +3706,7 @@ _Defined in `lang/std/collections/dictionary.ks`._
 #### function `removeAll`
 
 ```kestrel
-public mutating func removeAll(where: consuming (K, V) -> Bool)
+public mutating func removeAll(where: consuming some (K, V) -> Bool)
 ```
 
 Removes every entry for which `predicate(key, value)` is true.
@@ -3775,7 +3775,7 @@ _Defined in `lang/std/collections/dictionary.ks`._
 #### function `retain`
 
 ```kestrel
-public mutating func retain(where: (K, V) -> Bool)
+public mutating func retain(where: some (K, V) -> Bool)
 ```
 
 Keeps only entries for which `predicate(key, value)` is true.
@@ -6393,7 +6393,7 @@ _Defined in `lang/std/collections/set.ks`._
 #### function `all`
 
 ```kestrel
-public func all(where: (T) -> Bool) -> Bool
+public func all(where: some (T) -> Bool) -> Bool
 ```
 
 `true` when every element satisfies `predicate` (vacuously
@@ -6425,7 +6425,7 @@ _Defined in `lang/std/collections/set.ks`._
 #### function `any`
 
 ```kestrel
-public func any(where: (T) -> Bool) -> Bool
+public func any(where: some (T) -> Bool) -> Bool
 ```
 
 `true` when at least one element satisfies `predicate`.
@@ -6533,7 +6533,7 @@ _Defined in `lang/std/collections/set.ks`._
 #### function `contains`
 
 ```kestrel
-public func contains(where: (T) -> Bool) -> Bool
+public func contains(where: some (T) -> Bool) -> Bool
 ```
 
 `true` if any element satisfies `predicate`.
@@ -6573,7 +6573,7 @@ _Defined in `lang/std/collections/set.ks`._
 #### function `countItems`
 
 ```kestrel
-public func countItems(where: (T) -> Bool) -> Int64
+public func countItems(where: some (T) -> Bool) -> Int64
 ```
 
 Returns the number of elements for which `predicate` is true.
@@ -6652,7 +6652,7 @@ _Defined in `lang/std/collections/set.ks`._
 #### function `filter`
 
 ```kestrel
-public func filter(where: (T) -> Bool) -> Set[T, H, A]
+public func filter(where: some (T) -> Bool) -> Set[T, H, A]
 ```
 
 Returns a new set containing only elements for which
@@ -6674,7 +6674,7 @@ _Defined in `lang/std/collections/set.ks`._
 #### function `find`
 
 ```kestrel
-public func find(where: (T) -> Bool) -> Optional[&T]
+public func find(where: some (T) -> Bool) -> Optional[&T]
 ```
 
 Lends *some* element matching `predicate`, or `None`.
@@ -7115,7 +7115,7 @@ _Defined in `lang/std/collections/set.ks`._
 #### function `removeAll`
 
 ```kestrel
-public mutating func removeAll(where: (T) -> Bool)
+public mutating func removeAll(where: some (T) -> Bool)
 ```
 
 Removes every element for which `predicate` is true.
@@ -7158,7 +7158,7 @@ _Defined in `lang/std/collections/set.ks`._
 #### function `retain`
 
 ```kestrel
-public mutating func retain(where: (T) -> Bool)
+public mutating func retain(where: some (T) -> Bool)
 ```
 
 Keeps only elements for which `predicate` is true.
@@ -7570,7 +7570,7 @@ _Defined in `lang/std/collections/slice.ks`._
 #### function `all`
 
 ```kestrel
-public func all(where: (T) -> Bool) -> Bool where T: Copyable
+public func all(where: some (T) -> Bool) -> Bool where T: Copyable
 ```
 
 `true` when every element satisfies `predicate`. O(n).
@@ -7590,7 +7590,7 @@ _Defined in `lang/std/collections/slice_methods.ks`._
 #### function `any`
 
 ```kestrel
-public func any(where: (T) -> Bool) -> Bool where T: Copyable
+public func any(where: some (T) -> Bool) -> Bool where T: Copyable
 ```
 
 `true` when at least one element satisfies `predicate`. O(n).
@@ -7746,7 +7746,7 @@ _Defined in `lang/std/collections/slice.ks`._
 #### function `countItems`
 
 ```kestrel
-public func countItems(where: (T) -> Bool) -> Int64 where T: Copyable
+public func countItems(where: some (T) -> Bool) -> Int64 where T: Copyable
 ```
 
 Number of elements for which `predicate` is true. O(n).
@@ -7811,7 +7811,7 @@ _Defined in `lang/std/collections/slice_algorithms.ks`._
 #### function `filter`
 
 ```kestrel
-public func filter(where: (T) -> Bool) -> Array[T] where T: Copyable
+public func filter(where: some (T) -> Bool) -> Array[T] where T: Copyable
 ```
 
 Returns a new array containing every element matching `predicate`.
@@ -7828,7 +7828,7 @@ _Defined in `lang/std/collections/slice_methods.ks`._
 #### function `find`
 
 ```kestrel
-public func find(where: (T) -> Bool) -> Optional[&T] where T: Copyable
+public func find(where: some (T) -> Bool) -> Optional[&T] where T: Copyable
 ```
 
 Lends the first element matching `predicate`, or `None`. O(n).
@@ -7844,7 +7844,7 @@ _Defined in `lang/std/collections/slice_methods.ks`._
 #### function `findLast`
 
 ```kestrel
-public func findLast(where: (T) -> Bool) -> Optional[&T] where T: Copyable
+public func findLast(where: some (T) -> Bool) -> Optional[&T] where T: Copyable
 ```
 
 Lends the last element matching `predicate`, or `None`. O(n).
@@ -7881,7 +7881,7 @@ _Defined in `lang/std/collections/slice_methods.ks`._
 #### function `firstIndex`
 
 ```kestrel
-public func firstIndex(where: (T) -> Bool) -> Int64? where T: Copyable
+public func firstIndex(where: some (T) -> Bool) -> Int64? where T: Copyable
 ```
 
 Index of the first element matching `predicate`, or `None`. O(n).
@@ -8047,7 +8047,7 @@ _Defined in `lang/std/collections/slice_methods.ks`._
 #### function `lastIndex`
 
 ```kestrel
-public func lastIndex(where: (T) -> Bool) -> Int64? where T: Copyable
+public func lastIndex(where: some (T) -> Bool) -> Int64? where T: Copyable
 ```
 
 Index of the last element matching `predicate`, or `None`. O(n).
@@ -8230,7 +8230,7 @@ _Defined in `lang/std/collections/slice_methods.ks`._
 #### function `partition`
 
 ```kestrel
-public mutating func partition(by: (T) -> Bool) -> Int64 where T: Copyable
+public mutating func partition(by: some (T) -> Bool) -> Int64 where T: Copyable
 ```
 
 Reorders the slice so every element matching `predicate` comes
@@ -8361,7 +8361,7 @@ _Defined in `lang/std/collections/slice_algorithms.ks`._
 #### function `sort`
 
 ```kestrel
-public mutating func sort(by: (T, T) -> Bool) where T: Copyable
+public mutating func sort(by: some (T, T) -> Bool) where T: Copyable
 ```
 
 Sorts the slice in place with a `<`-style comparator. Introsort
@@ -8411,7 +8411,7 @@ _Defined in `lang/std/collections/slice_methods.ks`._
 #### function `split`
 
 ```kestrel
-public func split(where: consuming escaping (T) -> Bool) -> ArraySplitWhereView[T] where T: Copyable
+public func split(where: consuming (T) -> Bool) -> ArraySplitWhereView[T] where T: Copyable
 ```
 
 Multi-pass lazy view over the segments between elements matching

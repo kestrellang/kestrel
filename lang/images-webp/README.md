@@ -9,7 +9,7 @@ import images.webp.(WebpFormat)
 var formats = Formats.standard;
 formats.add(WebpFormat());
 let logo = try Image[Rgba8].load(path: "logo.webp", formats: formats);
-let frames = try Animation.load(path: "loader.webp", formats: formats).composited[Rgba8]();
+let frames = (try Animation.load(path: "loader.webp", formats: formats)).composited[Rgba8]();
 ```
 
 ## What's supported

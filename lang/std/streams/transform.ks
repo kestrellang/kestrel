@@ -51,7 +51,7 @@ public struct TransformProgress {
 /// # Examples
 ///
 /// ```
-/// var reader = try File.open("notes.txt.gz").buffered().transformed(by: GzipDecoder());
+/// var reader = (try File.open("notes.txt.gz")).buffered().transformed(by: GzipDecoder());
 /// let text = try reader.readText();
 /// ```
 public protocol Transform {

@@ -22,7 +22,7 @@ import std.ffi.(malloc, free)
 /// var log = try File.open("app.log", OpenOptions.appending);
 /// try log.write(line: "started");
 ///
-/// var input = try File.open("data.csv").buffered();
+/// var input = (try File.open("data.csv")).buffered();
 /// while let .Some(line) = try input.readLine() { ... }
 /// ```
 public struct File: Readable, Writable, Seekable, not Copyable {

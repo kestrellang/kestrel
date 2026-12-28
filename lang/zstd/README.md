@@ -26,7 +26,7 @@ let unpacked = try Zstd.decompress(packed);           // concatenated frames dec
 `ZstdDecoder` and `ZstdEncoder` are `std.streams.Transform`s:
 
 ```kestrel
-var reader = try File.open("data.zst").buffered().transformed(by: ZstdDecoder());
+var reader = (try File.open("data.zst")).buffered().transformed(by: ZstdDecoder());
 let text = try reader.readText();                     // a truncated file is IoError.UnexpectedEnd
 
 var writer = TransformWriter(try File.create("log.zst"), transform: ZstdEncoder(level: 3));
@@ -46,6 +46,8 @@ in http, so http doesn't link libzstd. It refuses windows over 8 MiB, as RFC
 
 ```kestrel
 import zstd.(ZstdDecoding)
+import http.encoding.(ContentDecoders)
+import swoop.swoop.(Swoop)
 
 let decoders = ContentDecoders.standard().adding(ZstdDecoding());
 let client = Swoop().contentDecoders(decoders);       // Accept-Encoding: gzip, deflate, br, zstd

@@ -19,7 +19,7 @@ word.isMatch(in: "hello");                        // true
 for m in word.matches(in: "two words") { print(m.text); }
 
 let pair = try Regex.compile("(?<key>\\w+)=(\\d+)");
-let c = pair.captures(in: "x=42")?;
+let c = pair.captures(in: "x=42")!;
 c.named("key")?.text;                             // "x"
 c.group(2)?.text;                                 // "42"
 
@@ -27,7 +27,7 @@ let swap = try Regex.compile("(\\w+) (\\w+)");
 swap.replacingAll(in: "hello world", with: "$2 $1");          // "world hello"
 swap.replacingAll(in: "a b", using: { (c) in c.whole.text.uppercased() });
 
-try Regex.compile(",\\s*").split("a, b,c");      // ["a", "b", "c"]
+(try Regex.compile(",\\s*")).split("a, b,c");      // ["a", "b", "c"]
 Regex.escape("1+1=2");                            // "1\\+1=2"
 ```
 

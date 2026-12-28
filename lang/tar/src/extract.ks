@@ -27,7 +27,7 @@ extend TarReader[R] {
     /// # Examples
     ///
     /// ```
-    /// var archive = TarReader(try File.open("site.tar").buffered());
+    /// var archive = TarReader((try File.open("site.tar")).buffered());
     /// try archive.extractAll(to: Path("public"));
     /// ```
     public mutating func extractAll(to directory: Path) -> Result[Int64, IoError] {

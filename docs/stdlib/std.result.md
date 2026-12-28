@@ -45,7 +45,7 @@ _Defined in `lang/std/result/optional.ks`._
 #### function `andThen`
 
 ```kestrel
-public consuming func andThen[U]((T) -> Optional[U]) -> Optional[U] where U: not Static
+public consuming func andThen[U](some (T) -> Optional[U]) -> Optional[U] where U: not Static
 ```
 
 Monadic bind — apply a transform that itself returns an
@@ -137,7 +137,7 @@ _Defined in `lang/std/result/optional.ks`._
 #### function `filter`
 
 ```kestrel
-public consuming func filter(where: (T) -> Bool) -> Optional[T]
+public consuming func filter(where: some (T) -> Bool) -> Optional[T]
 ```
 
 Returns `Some(value)` when the predicate accepts the value, `None`
@@ -175,7 +175,7 @@ _Defined in `lang/std/result/optional.ks`._
 #### function `inspect`
 
 ```kestrel
-public consuming func inspect(mutating mutating (T) -> ()) -> Optional[T]
+public consuming func inspect(mutating some mutating (T) -> ()) -> Optional[T]
 ```
 
 Side-effecting tap — runs `fn` on the wrapped value (if any) and
@@ -222,7 +222,7 @@ _Defined in `lang/std/result/optional.ks`._
 #### function `isSomeAnd`
 
 ```kestrel
-public func isSomeAnd(where: (T) -> Bool) -> Bool
+public func isSomeAnd(where: some (T) -> Bool) -> Bool
 ```
 
 True when `.Some(value)` and `predicate(value)` returns `true`.
@@ -265,7 +265,7 @@ _Defined in `lang/std/result/optional.ks`._
 #### function `map`
 
 ```kestrel
-public consuming func map[U]((T) -> U) -> Optional[U] where U: not Static
+public consuming func map[U](some (T) -> U) -> Optional[U] where U: not Static
 ```
 
 Functor map — applies `transform` to the wrapped value, leaving
@@ -302,7 +302,7 @@ _Defined in `lang/std/result/optional.ks`._
 #### function `okOrElse`
 
 ```kestrel
-public consuming func okOrElse[E](() -> E) -> Result[T, E]
+public consuming func okOrElse[E](some () -> E) -> Result[T, E]
 ```
 
 Like `okOr`, but `error()` is only invoked on `None`.
@@ -319,7 +319,7 @@ _Defined in `lang/std/result/optional.ks`._
 #### function `orElse`
 
 ```kestrel
-public consuming func orElse(() -> Optional[T]) -> Optional[T]
+public consuming func orElse(some () -> Optional[T]) -> Optional[T]
 ```
 
 Returns `self` when `Some`, otherwise the result of `alternative()`.
@@ -400,7 +400,7 @@ _Defined in `lang/std/result/optional.ks`._
 #### function `take`
 
 ```kestrel
-public mutating func take(where: (T) -> Bool) -> Optional[T] where T: Copyable
+public mutating func take(where: some (T) -> Bool) -> Optional[T] where T: Copyable
 ```
 
 Conditional `take` — empties `self` and returns the value only when
@@ -464,7 +464,7 @@ _Defined in `lang/std/result/optional.ks`._
 #### function `unwrap`
 
 ```kestrel
-public consuming func unwrap(orElse: () -> T) -> T
+public consuming func unwrap(orElse: some () -> T) -> T
 ```
 
 Like `unwrap(or:)`, but `defaultFn` is only called on `None`. Use this
@@ -780,7 +780,7 @@ _Defined in `lang/std/result/result.ks`._
 #### function `andThen`
 
 ```kestrel
-public consuming func andThen[U]((T) -> Result[U, E]) -> Result[U, E] where U: not Static
+public consuming func andThen[U](some (T) -> Result[U, E]) -> Result[U, E] where U: not Static
 ```
 
 Chains a fallible step onto an `Ok` branch, without nesting:
@@ -881,7 +881,7 @@ _Defined in `lang/std/result/result.ks`._
 #### function `inspect`
 
 ```kestrel
-public consuming func inspect(mutating mutating (T) -> ()) -> Result[T, E]
+public consuming func inspect(mutating some mutating (T) -> ()) -> Result[T, E]
 ```
 
 Side-effecting tap on the success branch — runs `fn` on the `Ok`
@@ -901,7 +901,7 @@ _Defined in `lang/std/result/result.ks`._
 #### function `inspectErr`
 
 ```kestrel
-public consuming func inspectErr(mutating mutating (E) -> ()) -> Result[T, E]
+public consuming func inspectErr(mutating some mutating (E) -> ()) -> Result[T, E]
 ```
 
 Side-effecting tap on the error branch — runs `fn` on the `Err`
@@ -931,7 +931,7 @@ _Defined in `lang/std/result/result.ks`._
 #### function `isErrAnd`
 
 ```kestrel
-public func isErrAnd(where: (E) -> Bool) -> Bool
+public func isErrAnd(where: some (E) -> Bool) -> Bool
 ```
 
 True when `.Err(error)` and `predicate(error)` returns `true`.
@@ -968,7 +968,7 @@ _Defined in `lang/std/result/result.ks`._
 #### function `isOkAnd`
 
 ```kestrel
-public func isOkAnd(where: (T) -> Bool) -> Bool
+public func isOkAnd(where: some (T) -> Bool) -> Bool
 ```
 
 True when `.Ok(value)` and `predicate(value)` returns `true`.
@@ -1000,7 +1000,7 @@ _Defined in `lang/std/result/result.ks`._
 #### function `map`
 
 ```kestrel
-public consuming func map[U]((T) -> U) -> Result[U, E] where U: not Static
+public consuming func map[U](some (T) -> U) -> Result[U, E] where U: not Static
 ```
 
 Functor map on the success branch. `.Err` passes through unchanged.
@@ -1017,7 +1017,7 @@ _Defined in `lang/std/result/result.ks`._
 #### function `mapErr`
 
 ```kestrel
-public consuming func mapErr[F]((E) -> F) -> Result[T, F]
+public consuming func mapErr[F](some (E) -> F) -> Result[T, F]
 ```
 
 Functor map on the error branch — typically used to widen a
@@ -1055,7 +1055,7 @@ _Defined in `lang/std/result/result.ks`._
 #### function `orElse`
 
 ```kestrel
-public consuming func orElse[F]((E) -> Result[T, F]) -> Result[T, F]
+public consuming func orElse[F](some (E) -> Result[T, F]) -> Result[T, F]
 ```
 
 Returns `self` when `Ok`, otherwise calls `alternative(error)`.
@@ -1106,7 +1106,7 @@ _Defined in `lang/std/result/result.ks`._
 #### function `unwrap`
 
 ```kestrel
-public consuming func unwrap(orElse: (E) -> T) -> T
+public consuming func unwrap(orElse: some (E) -> T) -> T
 ```
 
 Like `unwrap(or:)`, but `defaultFn` receives the error value and is

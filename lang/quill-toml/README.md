@@ -13,6 +13,9 @@ kestrel/quill-toml = "0.1.0"
 ## Usage
 
 ```kestrel
+import quill.value.(Value)
+import quill.toml.(Toml, toToml, fromToml)
+
 // Encode a Value to TOML
 let value = Value.Obj(["name": Value.Str("my-package"), "version": Value.Str("0.1.0")]);
 let tomlStr = try Toml.encode(value);

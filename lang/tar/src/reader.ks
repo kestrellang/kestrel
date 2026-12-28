@@ -11,7 +11,7 @@ module tar
 /// # Examples
 ///
 /// ```
-/// var archive = TarReader(try File.open("logs.tar").buffered());
+/// var archive = TarReader((try File.open("logs.tar")).buffered());
 /// while let some header = try archive.next() {
 ///     if header.path.ends(with: ".log") {
 ///         println(try archive.readText());
