@@ -6,6 +6,7 @@ module jwt
 
 import crypto.bytes.(ByteValue)
 import crypto.signature.(Signature)
+import quill.deserialize.(Deserialize)
 import quill.json.(Json)
 import quill.object.(Object)
 import quill.value.(Value)
@@ -96,6 +97,33 @@ public struct JWT {
             };
         }
         throw failure;
+    }
+
+    /// Like `verify(_:with:expecting:)`, returning the claims as a value of
+    /// your own type. Throws `.InvalidClaim` with the name of a claim that
+    /// is missing or doesn't fit.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// let session = try JWT.verifyAs[Session](token, with: key, expecting: expected);
+    /// ```
+    public static func verifyAs[T](
+        token: String, with key: JWTVerifyingKey, expecting expected: JWTExpectations,
+        at time: Int64 = currentUnixTime()
+    ) -> T throws JWTError where T: Deserialize {
+        let claims = try JWT.verify(token, with: key, expecting: expected, at: time);
+        claims.decode[T]()
+    }
+
+    /// Like `verify(_:withAnyOf:expecting:)`, returning the claims as a
+    /// value of your own type.
+    public static func verifyAs[T](
+        token: String, withAnyOf keys: JWTKeySet, expecting expected: JWTExpectations,
+        at time: Int64 = currentUnixTime()
+    ) -> T throws JWTError where T: Deserialize {
+        let claims = try JWT.verify(token, withAnyOf: keys, expecting: expected, at: time);
+        claims.decode[T]()
     }
 
     /// The header of a token, without checking anything. Use it to choose a

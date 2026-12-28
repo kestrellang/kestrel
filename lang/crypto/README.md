@@ -58,6 +58,7 @@ Compare the typed values, not `.bytes` or `.hexString` — those comparisons are
   | SHA-3 | **SHA3_224**, **SHA3_256**, **SHA3_384**, **SHA3_512** |
   | BLAKE | **BLAKE2b512**, **BLAKE2b256**, **BLAKE3** (plain 32-byte hash) |
   | Legacy | **SHA1** (WebSocket handshake, TOTP, git), **MD5** — not collision-resistant; never for signatures |
+- **`H.hash(contentsOf: reader)`**, **`H.hash(contentsOfFile: path)`** - hash a stream or a file of any size. `update(contentsOf: reader)` does it as part of a longer hash, and `HMAC` has it too
 - **SHAKE128**, **SHAKE256** (FIPS 202) - extendable output, not a `Digest`: `update`, `finalize(outputLength:) -> DigestOutput?` (non-mutating; any length ≥ 1) and `static func hash(data, outputLength:)`. 128/256-bit security once the output is at least 32/64 bytes
 - **BLAKE2b** - variable output length (1–64 bytes), not a `Digest`: `init(outputLength:)?` and `static func hash(data, outputLength:) -> DigestOutput?`, both null outside 1–64. Use `BLAKE2b512`/`BLAKE2b256` with HMAC, HKDF and PBKDF2
 - **SignatureDigest** marks the digests that are safe to sign with (not SHA-1 or MD5), **PKCS1Digest** those that PKCS #1 v1.5 can name (SHA-2 only)
@@ -146,6 +147,14 @@ let plaintext = try XChaCha20Poly1305.open(sealed, using: key);
 // Store or send, then rebuild
 let wire = sealed.combined;
 guard let some box = SealedBox[XChaCha20Poly1305](combined: wire) else { return; }
+```
+
+- **AEADKeySet[A]** - several keys for one cipher, so that you can change the key and still open old data. `init(current:, older: = []) throws`, `seal(message, authenticating: aad = [])` with the current key, `open(sealed, authenticating: aad = [])` with whichever fits, `rotate(to:)`, and `isCurrent(sealed)`, which tells what to seal again before dropping an old key
+
+```kestrel
+let keys = try AEADKeySet[XChaCha20Poly1305](current: key2026, older: [key2025]);
+let sealed = try keys.seal(message);
+let message = try keys.open(sealed);
 ```
 
 - **SealingStream[A]**, **OpeningStream[A]** - for data that is too long to hold in memory: `init(key:, authenticating: aad = []) throws`, `update(bytes)`, `finish()`. The data is sealed in 64 KiB chunks, and the opening side refuses chunks that were reordered, repeated, dropped or cut off at the end. `update` only returns plaintext that has been authenticated, but only `finish` knows that the stream is complete. Any number of streams can share a key. A stream can't be copied, because two copies would reuse nonces
@@ -281,6 +290,13 @@ guard stored.verify(attempt) else { return false; }
 if stored.needsRehash() { save(PasswordHash.hash(attempt).encoded); }
 ```
 
+- **PasswordBox** - encrypts data with a password: `seal(message, password:, authenticating: aad = [])` and `open(sealed, password:, authenticating: aad = [])`. Argon2id (64 MiB, 3 passes) and XChaCha20-Poly1305. `open` throws `.IncorrectPassword` for a wrong password. For data that only programs read, a random key is better
+
+```kestrel
+let sealed = try PasswordBox.seal(document, password: password);
+let document = try PasswordBox.open(sealed, password: password);
+```
+
 ### `crypto.error` — errors
 
 - **CryptoError** - `.AuthenticationFailure`, `.InvalidKeySize`, `.InvalidLength`, `.InvalidIterationCount`, `.InvalidParameter`, `.InvalidEncoding` (malformed DER, PEM or key bytes), `.UnexpectedPEMLabel`, `.PasswordRequired` (the key is encrypted), `.IncorrectPassword`, `.UnsupportedAlgorithm` (a key for another algorithm or curve), `.InvalidKey` (well-formed but unusable: off the curve, too small, low-order)
@@ -293,7 +309,7 @@ if stored.needsRehash() { save(PasswordHash.hash(attempt).encoded); }
 
 ## Testing
 
-`lang/crypto/tests/run.sh [path/to/kestrel] [opt-level]` builds and runs ten check programs against the in-repo compiler (`-O 1` by default) and fails if any check fails:
+`lang/crypto/tests/run.sh [path/to/kestrel] [opt-level]` builds and runs the check programs against the in-repo compiler (`-O 1` by default) and fails if any check fails:
 
 - `core.ks`: the core API (SHA-2, MD5, BLAKE2b, HMAC, HKDF, PBKDF2, ChaCha20-Poly1305, hex/base64, defaults)
 - `digests.ks`: every digest across lengths that straddle block boundaries
@@ -304,6 +320,7 @@ if stored.needsRehash() { save(PasswordHash.hash(attempt).encoded); }
 - `rsa.ks`: RSA signing at 2048, 2050, 2056 and 3072 bits, byte for byte against OpenSSL for PKCS #1 v1.5 and against fixed-salt vectors for PSS, plus key generation, OAEP, private key formats and inconsistent keys
 - `ec.ks`: P-384 and P-521 against OpenSSL and the vectors of RFC 6979 and RFC 5903
 - `keys.ks`: encrypted private keys in the forms OpenSSL writes, `AnyPrivateKey` and `AnyPublicKey`
+- `convenience.ks`: key sets, encryption with a password, hashing streams and files
 - `hpke.ks`: the streaming AEAD, and HPKE against the vectors of RFC 9180
 
 Expected values come from the RFCs (8032, 7748, 6979, 5903, 8439, 9180), FIPS 197, the GCM specification, Python `hashlib`/`hmac`, OpenSSL, `htpasswd` and the BLAKE3 C reference.

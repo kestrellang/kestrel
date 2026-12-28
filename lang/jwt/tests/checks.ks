@@ -9,6 +9,10 @@ import crypto.ec.(ECPrivateKey, P256, P384, P521)
 import crypto.key.(SymmetricKey)
 import crypto.rsa.(RSAPrivateKey)
 import jwt.(JWT, JWTClaims, JWTError, JWTExpectations, JWTKeySet, JWTSigningKey, JWTVerifyingKey, decodeBase64URL, base64URL)
+import quill.deserialize.(Deserialize, extract, extractOptional)
+import quill.error.(DeserializeError, SerializeError)
+import quill.object.(Object)
+import quill.serialize.(Serialize)
 import quill.value.(Value)
 
 // RFC 7515 appendix A and RFC 8037 appendix A
@@ -215,6 +219,62 @@ func roundTrips() {
     check("oversized header is cheap", "\(started.elapsed < .seconds(2))", "true");
 }
 
+struct Address { var city: String }
+extend Address: Deserialize {
+    public static func fromValue(value: Value) -> Address throws DeserializeError {
+        return .Ok(Address(city: try extract[String](from: value, "city")));
+    }
+}
+extend Address: Serialize {
+    public func toValue() -> Value throws SerializeError {
+        var object = Object();
+        let _ = object.insert("city", try self.city.toValue());
+        return .Ok(.Obj(object));
+    }
+}
+struct Session { var user: String var admin: Bool var address: Address }
+extend Session: Deserialize {
+    public static func fromValue(value: Value) -> Session throws DeserializeError {
+        return .Ok(Session(
+            user: try extract[String](from: value, "sub"),
+            admin: (try extractOptional[Bool](from: value, "admin")) ?? false,
+            address: try extract[Address](from: value, "address")
+        ));
+    }
+}
+extend Session: Serialize {
+    public func toValue() -> Value throws SerializeError {
+        var object = Object();
+        let _ = object.insert("sub", try self.user.toValue());
+        let _ = object.insert("admin", try self.admin.toValue());
+        let _ = object.insert("address", try self.address.toValue());
+        return .Ok(.Obj(object));
+    }
+}
+func shown(result: Session throws JWTError) -> String {
+    match result { .Ok(s) => "\(s.user) \(s.admin) \(s.address.city)", .Err(error) => "\(error)" }
+}
+
+func ownTypes() {
+    let key = JWTSigningKey.EdDSA(Ed25519PrivateKey.random());
+    let expected = JWTExpectations(issuer: null, audience: null);
+    var claims = JWTClaims(from: Session(user: "ana", admin: true, address: Address(city: "Oslo"))).expect("claims");
+    claims.setLifetime(.hours(1));
+    let token = JWT.sign(claims, with: key, keyID: "k").expect("sign");
+    check("own type", shown(JWT.verifyAs[Session](token, with: key.verifyingKey, expecting: expected)), "ana true Oslo");
+    var keys = JWTKeySet();
+    keys.add(key.verifyingKey, keyID: "k");
+    check("own type from a set", shown(JWT.verifyAs[Session](token, withAnyOf: keys, expecting: expected)), "ana true Oslo");
+    check("own type, bad signature", shown(JWT.verifyAs[Session](tampered(token), with: key.verifyingKey, expecting: expected)), "invalid signature");
+    claims("address") = .Some(.Obj(Object()));
+    check("own type, nested claim missing", shown(claims.decode[Session]()), "missing or invalid claim 'address.city'");
+    claims("address") = null;
+    check("own type, claim missing", shown(claims.decode[Session]()), "missing or invalid claim 'address'");
+    claims("sub") = .Some(.Int(7));
+    check("own type, wrong type", shown(claims.decode[Session]()), "missing or invalid claim 'sub'");
+    check("a claims type must be an object", outcome(JWTClaims(from: "text")), "missing or invalid claim 'not an object'");
+}
+
 /// The token with one character of its claims changed.
 func tampered(token: String) -> String {
     var bytes = token.toBytes();
@@ -234,4 +294,5 @@ func main() {
     fromPython();
     refused();
     roundTrips();
+    ownTypes();
 }

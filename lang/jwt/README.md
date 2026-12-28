@@ -45,8 +45,14 @@ With a single key: `JWT.verify(token, with: .RS256(publicKey), expecting: expect
 forgotten. If one issuer makes several kinds of token, tell them apart by
 type: sign with `tokenType: "at+jwt"` and expect the same.
 
-When a verification throws `.UnknownKey`, the issuer may have a new key: fetch
-the set again, though not more than once every few minutes.
+`JWT.verifyAs[Session](token, …)` returns the claims as a type of your own that
+conforms to quill's `Deserialize`, and `JWTClaims(from: session)` starts a token
+from one that conforms to `Serialize`.
+
+To get the keys from the provider's URL, use [`jwks`](../jwks). It fetches them,
+keeps them and notices when they change. If you do that yourself: when a
+verification throws `.UnknownKey`, the issuer may have a new key, so fetch the
+set again, though not more than once every few minutes.
 
 What is refused, besides a wrong signature:
 
