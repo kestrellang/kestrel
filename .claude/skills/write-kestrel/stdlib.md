@@ -28,9 +28,26 @@ before using a method you haven't seen this session:
 | `std.network` | `TcpListener`, `TcpStream`, `UdpSocket`, `UnixStream`, `IpAddress`, `SocketAddress` |
 | `std.ffi` | `CString`, `FFISafe` |
 
-Packages beyond std (`kestrel/perch` web framework, `kestrel/swoop` HTTP
-client, `kestrel/clutch` CLI args, `kestrel/quill-json`, `kestrel/talon-sqlite`,
-…) come from the flock registry: https://kestrel-lang.com/flock.
+## First-party packages
+
+Reach for these before writing your own. They live in the `kestrel/` org on
+the flock registry (https://kestrel-lang.com/flock has each one's page and
+docs; check it for what's published). Add one with `flock add kestrel/<name>`.
+
+| Area | Packages |
+|---|---|
+| CLI and terminal | `clutch` (argument parsing), `ansi` (styling, colors), `tui` (widgets, layout, input) |
+| Web | `http` (shared types), `swoop` (client), `perch` (server framework), `html-builder`, `plume` (string templates) |
+| Data formats | `quill` (format-agnostic values) with `quill-json`, `quill-toml`, `quill-yaml`, `quill-csv`, `quill-cbor`, `quill-msgpack`, `quill-env`, `quill-form` |
+| Text and encoding | `regex`, `encoding` (base64, hex, percent, charsets), `semver`, `uuid` |
+| Compression and archives | `deflate` (zlib, gzip), `brotli`, `zstd`, `tar` |
+| Security | `crypto` (hashes, HMAC, KDFs, AEAD, signatures, key agreement), `jwt`, `otp` |
+| Numbers and collections | `bignum` (BigInt, Decimal), `containers` (SlotMap, LruCache, BitSet, …), `linalg` |
+| Time | `datetime` (dates, times, time zones) |
+| Storage | `talon-sqlite` |
+| Images | `images` (PNG, QOI, BMP, ICO) plus `images-jpeg`, `-webp`, `-gif`, `-tiff`, `-psd`, `-exr`, `-hdr`, `-tga`, `-pnm`, `-dds`; `-heif` and `-jxl` read headers only |
+| Graphics | `sdl` (SDL2), `wgpu` (WebGPU) |
+| Files | `ignore` (gitignore rules, filtered file walks) |
 
 ## Common call shapes
 

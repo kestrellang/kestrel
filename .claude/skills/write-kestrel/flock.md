@@ -4,16 +4,34 @@ Flock is Kestrel's package manager. It ships with the toolchain (`jessup
 install stable`). For a single file, `kestrel build file.ks -o out` is enough.
 Use flock once you have dependencies or more than one file.
 
+## Installing the toolchain
+
+```sh
+curl -fsSL https://kestrel-lang.com/install | sh   # installs jessup, the toolchain manager
+jessup install                  # the preview channel; or nightly, stable, beta, or a version like 0.17.0
+jessup default nightly          # pick the default toolchain
+jessup show                     # which toolchain this directory uses, and why
+jessup run nightly -- flock build
+jessup doctor                   # check the installation
+```
+
+A toolchain bundles `kestrel`, `flock` and `kestrel-lsp`. A package can pin
+one with `toolchain = "nightly"` in its `[package]` table.
+
 ## Commands
 
 | Command | Does |
 |---|---|
-| `flock init` | Scaffold a binary package: `flock.toml` + `src/main.ks` |
-| `flock init --lib` | Scaffold a library: `flock.toml` + `src/lib.ks` |
+| `flock init` / `flock new <dir>` | Scaffold a binary package (`flock.toml` + `src/main.ks`) here or in a new directory; `--lib` for a library (`src/lib.ks`) |
+| `flock add kestrel/quill-json` | Add a dependency to `flock.toml` (`org/pkg@^1.2`, a local directory, `--dev` for `[dev-dependencies]`) |
+| `flock remove <name>` | Remove a dependency |
 | `flock check` | Type-check without building |
 | `flock build` | Build; the binary lands in the package root, named after the package |
-| `flock run` | Build and run (`--bin <name>` picks a target) |
-| `flock update` | Refresh `flock.lock` |
+| `flock run` | Build and run (`--bin <name>` picks a target; arguments after `--` go to it) |
+| `flock test` | Build and run the tests in `tests/` |
+| `flock update` | Move locked packages to the newest versions allowed |
+| `flock tree` / `flock outdated` | Show the dependency tree / dependencies with newer versions |
+| `flock search <q>` / `flock info <pkg>` / `flock browse` | Find packages (`browse` is a terminal UI) |
 | `flock install` | Build optimized binaries into `~/.flock/bin` (`<org>/<pkg>[@ver]` installs from the registry) |
 | `flock publish` | Publish to the registry (needs `FLOCK_TOKEN` or `~/.flock/credentials`) |
 
@@ -27,7 +45,7 @@ description = "Says hello"
 license = "MIT"
 
 [dependencies]
-kestrel/quill-json = "0.1.0"     # registry: org/name = version
+"kestrel/quill-json" = "^0.1.0"  # registry: "org/name" = version (quoted: `/` isn't a bare TOML key)
 util = { path = "../util" }      # local path
 
 [build]                          # only for packages that wrap C
