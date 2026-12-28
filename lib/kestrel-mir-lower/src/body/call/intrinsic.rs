@@ -1365,6 +1365,31 @@ static TABLE: &[IntrinsicEntry] = &[
         op: Op::AtomicSub,
         arity: 2,
     },
+    IntrinsicEntry {
+        name: "aes_round",
+        op: Op::AesRound { last: false },
+        arity: 2,
+    },
+    IntrinsicEntry {
+        name: "aes_last_round",
+        op: Op::AesRound { last: true },
+        arity: 2,
+    },
+    IntrinsicEntry {
+        name: "i64_clmul_low",
+        op: Op::CarrylessMul { high: false },
+        arity: 2,
+    },
+    IntrinsicEntry {
+        name: "i64_clmul_high",
+        op: Op::CarrylessMul { high: true },
+        arity: 2,
+    },
+    IntrinsicEntry {
+        name: "sha256_block",
+        op: Op::Sha256Block,
+        arity: 2,
+    },
 ];
 
 /// Split a `<base>_unchecked` intrinsic name into its base entry name and the
@@ -1569,10 +1594,15 @@ pub(crate) fn try_intrinsic(
             let unit = bctx.emit_literal(Immediate::unit());
             return Some(bctx.emit_op1(Op::IsBitwise(ty_arg), unit, result_ty));
         },
-        "overflow_checks" => {
+        "overflow_checks" | "aes_instructions" | "sha256_instructions" => {
             let result_ty = bctx.resolve_expr_type(expr_id);
+            let op = match name.as_str() {
+                "aes_instructions" => Op::AesInstructions,
+                "sha256_instructions" => Op::Sha256Instructions,
+                _ => Op::OverflowChecks,
+            };
             let unit = bctx.emit_literal(Immediate::unit());
-            return Some(bctx.emit_op1(Op::OverflowChecks, unit, result_ty));
+            return Some(bctx.emit_op1(op, unit, result_ty));
         },
         "ptr_null" => {
             let ty_arg = *type_args.first()?;

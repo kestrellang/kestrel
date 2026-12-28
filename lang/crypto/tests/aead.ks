@@ -11,7 +11,7 @@ import crypto.random.(RandomlyGenerated)
 import crypto.aead.(AEAD, AEADNonce, SealedBox, Nonce, XNonce, ChaCha20Poly1305, XChaCha20Poly1305)
 import crypto.aead.(AES128GCM, AES192GCM, AES256GCM, AESKey)
 import crypto.key.(SymmetricKey)
-import crypto.digest.(DigestOutput)
+import crypto.digest.(DigestOutput, SHA256)
 import crypto.error.(CryptoError)
 
 func bytes(s: String) -> Array[UInt8] { s.toBytes() }
@@ -88,8 +88,44 @@ func protocolChecks[A](name: String) where A: AEAD {
     match A.open(A.seal(large, using: key).expect("large"), using: key) { .Ok(p) => check("\(name) 1000-byte round trip", hex(p), hex(large)), .Err(_) => failed("\(name) 1000-byte round trip") };
 }
 
+/// Bytes that don't repeat with the block size.
+func patterned(count: Int64, start: Int64) -> Array[UInt8] {
+    var out: [UInt8] = [];
+    for i in 0..<count { out.append(UInt8(truncating: i * 7 + start + i / 256)); }
+    out
+}
+
+/// AES-GCM for every length around the eight blocks that are done at once,
+/// all outputs in one hash. Expected values from Python's `cryptography`.
+func gcmLengths[A](name: String, want: String) where A: AEAD {
+    let key = SymmetricKey(bytes: patterned(A.keySize, 1));
+    var all = SHA256();
+    var lengths: [Int64] = [];
+    for n in 0..<290 { lengths.append(n); }
+    for n in [1000, 4096, 4097] { lengths.append(n); }
+    var opened = true;
+    for n in lengths {
+        let message = patterned(n, 3);
+        let aad = patterned(if n < 290 { n % 50 } else { n }, 5);
+        var bytes = Array[UInt8](repeating: 0, count: 10);
+        bytes.append(UInt8(truncating: n / 256));
+        bytes.append(UInt8(truncating: n));
+        let nonce = A.Nonce(bytes: bytes).expect("nonce");
+        let (ciphertext, tag) = A.encrypt(message, using: key, nonce: nonce, authenticating: aad).expect("encrypt");
+        all.update(ciphertext);
+        all.update(tag);
+        opened = opened and A.decrypt(ciphertext, tag: tag, using: key, nonce: nonce, authenticating: aad).expect("decrypt") == message;
+    }
+    check("\(name) at every length", all.finalize().hexString, want);
+    check("\(name) opens at every length", "\(opened)", "true");
+}
+
 @main
 func main() {
+    gcmLengths[AES128GCM]("aes-128-gcm", "b9fe7fc88ae810d02524910c4090b32640a10d5db59ae966c423cd08106c77d7");
+    gcmLengths[AES192GCM]("aes-192-gcm", "d497ca46a5eb7e6cee2e8587a498d671eac04508a21588375e0f13cac5d47f55");
+    gcmLengths[AES256GCM]("aes-256-gcm", "98fd4bbbfe343d8f00af81b9685c5b17592b3b6a5aec7c91ed3d2ff5bac35490");
+
     // AES block function: FIPS 197 Appendix C.1–C.3. `encrypting` takes
     // four blocks; the other three are zero.
     var block = unhex("00112233445566778899aabbccddeeff");

@@ -43,6 +43,7 @@ Addresses are typed LLVM `ptr` values, byte offsets are `getelementptr`, and MIR
 | `context.rs` | Orchestration: vtables, statics, declarations, definitions, trap stubs, object emission |
 | `func.rs` | Per-function lowering: blocks, params |
 | `inst.rs` | Instruction lowering, the bulk of the backend |
+| `crypto.rs` | AES, carry-less multiply and SHA-256 instructions for x86-64 and AArch64, and whether the host CPU has them |
 | `terminator.rs` | Branches, switches, returns; MIR block args become block params / phi incomings |
 | `imm.rs` | Constants and literals |
 | `mem.rs` | Loads, stores, copies, address arithmetic |

@@ -11,20 +11,29 @@ module crypto.aead
 // GF(2^8) by a fixed chain of multiplications, then the affine map. No
 // memory access or branch depends on the key or the data.
 //
+// Where the CPU has instructions for AES, encryption uses those instead
+// (`instructions.ks`).
+//
 // Byte i of block b sits at bit 16b + i of each plane, with the state in
 // FIPS 197's column-major order (i = 4·column + row).
 
-/// The expanded key: one set of eight planes per round, each round key
-/// repeated across the four block positions.
+/// The expanded key.
 struct AESKey {
+    /// The round keys as the standard has them, 16 bytes each.
+    var schedule: Array[UInt8]
+
+    /// The round keys for the bitsliced code: one set of eight planes per
+    /// round, each round key repeated across the four block positions. Empty
+    /// if instructions do all the work this key is for.
     var roundKeys: Array[Array[UInt64]]
 
     /// The number of rounds: 10, 12 or 14.
-    var rounds: Int64 { self.roundKeys.count - 1 }
+    var rounds: Int64 { self.schedule.count / 16 - 1 }
 
     /// Expands a 16-, 24- or 32-byte key (FIPS 197 §5.2). The caller
-    /// has checked the length.
-    init(bytes key: Array[UInt8]) {
+    /// has checked the length. Set `forDecrypting` to use `decrypting`,
+    /// which is always bitsliced.
+    init(bytes key: Array[UInt8], forDecrypting forDecrypting: Bool = false) {
         let keyWords = key.count / 4;
         let rounds = keyWords + 6;
         var words: [UInt8] = [];
@@ -49,7 +58,9 @@ struct AESKey {
             i += 1;
         }
 
+        self.schedule = words;
         self.roundKeys = [];
+        if hasAESInstructions and not forDecrypting { return; }
         for round in 0..=rounds {
             var repeated: [UInt8] = [];
             for _ in 0..<4 {
@@ -62,6 +73,12 @@ struct AESKey {
     /// Encrypts four 16-byte blocks at once: `blocks` is 64 bytes in,
     /// and 64 bytes come back.
     func encrypting(blocks: Array[UInt8]) -> Array[UInt8] {
+        if hasAESInstructions {
+            // A copy of its own, because this writes through the pointer.
+            var out = blocks(0..<64).toOwned();
+            unsafe encryptBlocks(out.asUnsafeSlice().pointer.asRaw(), 4, self.schedule.asUnsafeSlice().pointer.asRaw(), self.rounds);
+            return out;
+        }
         var state = AES.packed(blocks);
         AES.addRoundKey(state, self.roundKeys(0));
         for round in 1..<self.rounds {
@@ -127,6 +144,7 @@ struct AES {
 
     /// The S-box applied to a few bytes, for the key schedule.
     static func substituted(bytes: Array[UInt8]) -> Array[UInt8] {
+        if hasAESInstructions { return substitutedByInstruction(bytes); }
         let all = AES.unpacked(AES.subBytes(AES.packed(bytes)));
         var out: [UInt8] = [];
         out.append(contentsOf: all(0..<bytes.count));

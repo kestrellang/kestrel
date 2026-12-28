@@ -9,7 +9,7 @@ Built on it: [`jwt`](../jwt) for signed tokens and [`otp`](../otp) for the codes
 This code has not been audited. What it does to earn trust:
 
 - **Test vectors.** Every algorithm is checked against its RFC's or standard's own vectors, and against OpenSSL output where no official vector covers a case.
-- **Constant-time secrets.** Code that touches secret keys selects by mask and never branches or indexes memory on secret values. That covers signing, decryption and key generation, key agreement, the AEAD ciphers, tag and MAC comparison, and the hex and base64 of secret values. AES is bitsliced, so it has no lookup tables. The NIST curves use complete addition formulas, which have no special cases to branch on. The sizes of an RSA key's modulus and primes are treated as public. This is constant-time *as written*: nothing verifies what the optimizer makes of it.
+- **Constant-time secrets.** Code that touches secret keys selects by mask and never branches or indexes memory on secret values. That covers signing, decryption and key generation, key agreement, the AEAD ciphers, tag and MAC comparison, and the hex and base64 of secret values. AES uses the CPU's instructions, and is bitsliced without them, so it has no lookup tables. The NIST curves use complete addition formulas, which have no special cases to branch on. The sizes of an RSA key's modulus and primes are treated as public. This is constant-time *as written*: nothing verifies what the optimizer makes of it.
 - **No general big integers.** RSA and the NIST curves run on fixed-width limbs in Montgomery form (`crypto.modular`). `bignum.BigInt` is variable-time and isn't used here; don't build cryptography on it.
 - **Wiping.** `SymmetricKey`, `SharedSecret` and private keys overwrite their bytes when the last copy is dropped. Arrays you read out of them (`.bytes`, a PEM string), and what passed through while a key was parsed or generated, are ordinary memory.
 - **RSA checks.** Loading a key checks both primes and every relation between its parts. Every private operation is verified against the public key before it is returned, so a miscomputed CRT half can't leak a prime. There is no blinding.
@@ -136,7 +136,7 @@ let key = try PBKDF2[SHA256].deriveKey(
   | **ChaCha20Poly1305** (RFC 8439) | 32 | `Nonce` (12) | a protocol specifies it (TLS, WireGuard, SSH) |
   | **AES128GCM**, **AES192GCM**, **AES256GCM** (SP 800-38D) | 16 / 24 / 32 | `Nonce` (12) | a format requires AES-GCM (JWE, Web Crypto, KMS) |
 
-  AES-GCM here is constant-time software, about 3 MB/s against about 45 MB/s for the ChaCha ciphers (`-O 2`), and a repeated nonce under GCM gives away its authentication key.
+  In an optimized build (`-O 1` and up) on a CPU with AES and carry-less multiply instructions, AES-GCM runs at about 700 MB/s, against about 45 MB/s for the ChaCha ciphers. Anywhere else it is constant-time software at about 4 MB/s. SHA-256 uses the CPU's instructions in the same way. Like the rest of an optimized build, the result needs a CPU like the one that built it. A repeated nonce under GCM gives away its authentication key.
 - **Nonce** (12 bytes), **XNonce** (24 bytes) - `init(bytes:)?` validates length, plus `ByteValue`. Random 12-byte nonces are safe for about 2^32 messages per key
 - **SealedBox[A]** - read-only `nonce`/`ciphertext`/`tag`; `init(nonce:ciphertext:tag:)?` (null unless the tag is 16 bytes), `.combined` serialization (nonce ‖ ciphertext ‖ tag) and `init(combined:)?`. The cipher is part of the type, so a box can't be opened with the wrong one
 

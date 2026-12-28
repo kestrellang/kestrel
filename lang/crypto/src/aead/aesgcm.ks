@@ -9,9 +9,12 @@ import crypto.error.(CryptoError)
 ///
 /// AES-GCM is here for interoperability: JWE, TLS records, Web Crypto
 /// and most cloud KMS formats use it. With no format to match, prefer
-/// `XChaCha20Poly1305`: this implementation is constant-time but pure
-/// software, so it is far slower than hardware AES, and a repeated
-/// nonce under GCM leaks the authentication key.
+/// `XChaCha20Poly1305`, because a repeated nonce under GCM leaks the
+/// authentication key.
+///
+/// It uses the CPU's AES instructions in a build optimized for a CPU that
+/// has them, which is nearly all of them. Without them it is constant-time
+/// software and slow.
 ///
 /// # Examples
 ///
@@ -110,6 +113,9 @@ struct Block128 {
         out
     }
 
+    /// The sum in GF(2^128), which is xor.
+    func added(to o: Block128) -> Block128 { Block128(high: self.high ^ o.high, low: self.low ^ o.low) }
+
     /// Multiplication in GF(2^128) as GCM defines it (SP 800-38D §6.3),
     /// bit by bit with masks instead of branches or tables, so the
     /// timing doesn't depend on the authentication key.
@@ -182,6 +188,7 @@ struct GCM {
 
     /// XORs `input` with the AES-CTR keystream, four blocks per AES call.
     static func counterMode(input: &Slice[UInt8], key: AESKey, nonce: Array[UInt8]) -> Array[UInt8] {
+        if hasAESInstructions { return counterModeByInstruction(input, key.schedule, nonce, 2); }
         var out: [UInt8] = [];
         var counter: UInt32 = 2;
         var offset: Int64 = 0;
@@ -199,24 +206,33 @@ struct GCM {
         out
     }
 
+    /// GHASH of `bytes`, padded with zeros to whole blocks, continuing from
+    /// `y`.
+    static func absorbing(bytes: &Slice[UInt8], y: Block128, hashKey: Block128) -> Block128 {
+        var y = y;
+        var offset: Int64 = 0;
+        while offset < bytes.count {
+            y = y.added(to: Block128.loading(bytes, offset)).multiplied(by: hashKey);
+            offset += 16;
+        }
+        y
+    }
+
     /// GHASH over aad ‖ pad ‖ ciphertext ‖ pad ‖ lengths, masked with E(J0).
     static func tag(hashKey: Block128, tagMask: Array[UInt8], aad: &Slice[UInt8], ciphertext: &Slice[UInt8]) -> Array[UInt8] {
+        let lengths = Block128(high: UInt64(truncating: aad.count) * 8, low: UInt64(truncating: ciphertext.count) * 8);
         var y = Block128(high: 0, low: 0);
-        var offset: Int64 = 0;
-        while offset < aad.count {
-            let block = Block128.loading(aad, offset);
-            y = Block128(high: y.high ^ block.high, low: y.low ^ block.low).multiplied(by: hashKey);
-            offset += 16;
+        if hasAESInstructions {
+            var hash = InstructionGHASH(key: hashKey);
+            hash.update(aad);
+            hash.update(ciphertext);
+            hash.absorb(lengths);
+            y = hash.value();
+        } else {
+            y = GCM.absorbing(aad, y, hashKey);
+            y = GCM.absorbing(ciphertext, y, hashKey);
+            y = y.added(to: lengths).multiplied(by: hashKey);
         }
-        offset = 0;
-        while offset < ciphertext.count {
-            let block = Block128.loading(ciphertext, offset);
-            y = Block128(high: y.high ^ block.high, low: y.low ^ block.low).multiplied(by: hashKey);
-            offset += 16;
-        }
-        let aadBits = UInt64(truncating: aad.count) * 8;
-        let ciphertextBits = UInt64(truncating: ciphertext.count) * 8;
-        y = Block128(high: y.high ^ aadBits, low: y.low ^ ciphertextBits).multiplied(by: hashKey);
         var out = y.toBytes();
         for i in 0..<16 { out(i) = out(i) ^ tagMask(i); }
         out

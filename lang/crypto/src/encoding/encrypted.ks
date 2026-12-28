@@ -140,7 +140,7 @@ struct PBES2 {
         // A wrong password shows up as bad padding or, once in a few
         // hundred tries, as garbage that isn't a DER SEQUENCE spanning
         // the whole plaintext.
-        guard let some plaintext = CBC.decrypt(ciphertext, AESKey(bytes: key.bytes), iv) else { throw CryptoError.IncorrectPassword; }
+        guard let some plaintext = CBC.decrypt(ciphertext, AESKey(bytes: key.bytes, forDecrypting: true), iv) else { throw CryptoError.IncorrectPassword; }
         var check = DERReader(bytes: plaintext);
         if check.readSequence().isErr or not check.isAtEnd { throw CryptoError.IncorrectPassword; }
         return .Ok(plaintext);
