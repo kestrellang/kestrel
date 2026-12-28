@@ -278,6 +278,19 @@ actually 12.
   arm-body references still resolve but exhaustiveness skips the arm.
 - Type-infer: `generate.rs` — bind local, recurse.
 
+### HirPat::TypeTest
+
+- Produced by: an `is T` pattern (`[c] is T [{ .. }]`), and by the `x is T` /
+  `x as? T` desugarings, which build a `MatchSource::TypeTest` match with one
+  `is T` arm and `_` (`existential.rs`).
+- Meaning: the scrutinee is an existential whose payload is a `target`; `binding`
+  borrows the payload as `&T` and `sub` matches it in place.
+- Type-infer: `generate.rs`; captures see it in `captures.rs`.
+- Analyzers: `body/type_test.rs`; an `is` match is never exhaustive
+  (`exhaustiveness.rs`).
+- MIR: `kestrel-pattern-matching` turns it into `Constructor::TypeTest`;
+  `body/pattern.rs` lowers that.
+
 ### HirPat::Error
 
 - Produced by: `RestPattern` standalone (`pat.rs`), `malformed pattern`
