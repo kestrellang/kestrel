@@ -33,7 +33,7 @@ check() {
 # Four at a time.
 failed=0
 pids=""
-for test in kem convenience core digests passwords publickey aead modular rsa ec keys hpke; do
+for test in kem mldsa convenience core digests passwords publickey aead modular rsa ec keys hpke; do
     check "$test" &
     pids="$pids $!"
     if [ "$(echo $pids | wc -w)" -eq 4 ]; then

@@ -41,7 +41,7 @@ func kindOf(result: AnyPrivateKey throws CryptoError) -> String {
     guard let .Ok(key) = result else { return "error"; }
     let kind = match key {
         .RSA(_) => "RSA", .P256(_) => "P256", .P384(_) => "P384", .P521(_) => "P521",
-        .Ed25519(_) => "Ed25519", .X25519(_) => "X25519"
+        .Ed25519(_) => "Ed25519", .X25519(_) => "X25519", _ => "post-quantum"
     };
     "\(kind) \(hex(key.derRepresentation))"
 }
@@ -49,7 +49,7 @@ func publicKindOf(result: AnyPublicKey throws CryptoError) -> String {
     guard let .Ok(key) = result else { return "error"; }
     let kind = match key {
         .RSA(_) => "RSA", .P256(_) => "P256", .P384(_) => "P384", .P521(_) => "P521",
-        .Ed25519(_) => "Ed25519", .X25519(_) => "X25519"
+        .Ed25519(_) => "Ed25519", .X25519(_) => "X25519", _ => "post-quantum"
     };
     "\(kind) \(hex(key.derRepresentation))"
 }

@@ -1,6 +1,6 @@
 # Crypto
 
-Cryptographic primitives for Kestrel, implemented in pure Kestrel: hash functions, HMAC, key derivation, password hashing, authenticated encryption (also of streams), hybrid public key encryption (HPKE), signatures (Ed25519, ECDSA, RSA), key agreement (X25519, ECDH), RSA encryption, PEM and DER key formats, and a secure random source.
+Cryptographic primitives for Kestrel, implemented in pure Kestrel: hash functions, HMAC, key derivation, password hashing, authenticated encryption (also of streams), hybrid public key encryption (HPKE), signatures (Ed25519, ECDSA, RSA, ML-DSA), key agreement (X25519, ECDH), post-quantum key exchange (X-Wing, ML-KEM), RSA encryption, PEM and DER key formats, and a secure random source.
 
 Built on it: [`jwt`](../jwt) for signed tokens and [`otp`](../otp) for the codes of authenticator apps.
 
@@ -81,7 +81,7 @@ let output = hasher.finalize();
 
 - **SymmetricKey** - `init(bytes:)`, `.bytes`, `.count`, plus `ByteValue`. Deliberately not `Hashable` or formattable, so keys don't land in dictionaries or logs by accident.
 
-- **AnyPrivateKey**, **AnyPublicKey** - an enum over `RSA`, `P256`, `P384`, `P521`, `Ed25519` and `X25519`, for a PEM or DER file of unknown algorithm
+- **AnyPrivateKey**, **AnyPublicKey** - an enum over `RSA`, `P256`, `P384`, `P521`, `Ed25519`, `X25519`, `XWing`, `MLKEM768`, `MLKEM1024`, `MLDSA44`, `MLDSA65` and `MLDSA87`, for a PEM or DER file of unknown algorithm
 
 ```kestrel
 match try AnyPrivateKey(pemRepresentation: pem) {
@@ -167,16 +167,19 @@ output.write(try stream.finish());
 
 ### `crypto.hpke` — encrypting to a public key
 
-- **HPKE[K, H, A]** (RFC 9180) - `seal(message, to: publicKey, info: = [], authenticating: = [])` and `open(sealed, with: privateKey, info: = [], authenticating: = [])`, both throwing. The type arguments are the recipient's key type (X25519 or a NIST curve), the hash (`SHA256`, `SHA384`, `SHA512`) and the cipher (`AES128GCM`, `AES256GCM`, `ChaCha20Poly1305`)
+- **HPKE[K, H, A]** (RFC 9180) - `seal(message, to: publicKey, info: = [], authenticating: = [])` and `open(sealed, with: privateKey, info: = [], authenticating: = [])`, both throwing. The type arguments are the recipient's key type (X-Wing, X25519, a NIST curve or ML-KEM), the hash (`SHA256`, `SHA384`, `SHA512`) and the cipher (`AES128GCM`, `AES256GCM`, `ChaCha20Poly1305`)
 - **HPKESender**, **HPKERecipient** - several messages to one recipient, opened in the same order, and `exportSecret(context:, length:)`. Neither can be copied. `preSharedKey:` takes an **HPKEPreSharedKey**
 
 It doesn't say who the sender is: anyone with the public key can encrypt to it. Authenticated mode and X448 are not supported.
 
+With **XWingPrivateKey** a message recorded today stays unreadable for a quantum computer built later. That costs about 1,100 bytes per message over `X25519PrivateKey`.
+
 ```kestrel
 import crypto.hpke.(HPKE)
+import crypto.kem.(XWingPrivateKey)
 
-let sealed = try HPKE[X25519PrivateKey, SHA256, ChaCha20Poly1305].seal(message, to: theirKey, info: "mail v1".bytes);
-let message = try HPKE[X25519PrivateKey, SHA256, ChaCha20Poly1305].open(sealed, with: myKey, info: "mail v1".bytes);
+let sealed = try HPKE[XWingPrivateKey, SHA256, ChaCha20Poly1305].seal(message, to: theirKey, info: "mail v1".bytes);
+let message = try HPKE[XWingPrivateKey, SHA256, ChaCha20Poly1305].open(sealed, with: myKey, info: "mail v1".bytes);
 ```
 
 ### `crypto.signature` — digital signatures
@@ -256,6 +259,28 @@ let secret = try mine.sharedSecret(with: theirPublicKey);
 let key = try HKDF[SHA256].deriveKey(from: secret, length: 32, info: "chat v1".bytes);
 ```
 
+### `crypto.kem`, `crypto.mlkem` — post-quantum key exchange
+
+- **KEMKey** - protocol: `type PublicKey: KEMPublicKey`, `var publicKey`, `func decapsulate(ciphertext) -> SymmetricKey throws CryptoError`. An altered ciphertext gives another key rather than an error
+- **KEMPublicKey** - `encapsulate() -> EncapsulatedKey throws CryptoError` makes a fresh key and encrypts it: `.sharedKey` and `.ciphertext`. `init(wireBytes:) throws` and `.wireBytes`
+- **XWingPrivateKey**, **XWingPublicKey** (draft-connolly-cfrg-xwing-kem) - ML-KEM-768 and X25519 combined, safe as long as one of them is. The one to use when nothing prescribes another. A 32-byte seed, 1,216-byte public keys, 1,120-byte ciphertexts
+- **MLKEMPrivateKey[P]**, **MLKEMPublicKey[P]** (FIPS 203) - `P` is **MLKEM768** or **MLKEM1024**. A key is its 64-byte seed; files that hold only the expanded key are refused with `.UnsupportedAlgorithm`
+
+```kestrel
+import crypto.kem.(XWingPrivateKey, XWingPublicKey)
+
+let mine = XWingPrivateKey.random();
+send(mine.publicKey.wireBytes);
+let made = try theirPublicKey.encapsulate();   // send made.ciphertext, use made.sharedKey
+let key = try mine.decapsulate(receive());
+```
+
+### `crypto.mldsa` — post-quantum signatures
+
+- **MLDSAPrivateKey[P]**, **MLDSAPublicKey[P]** (FIPS 204) - `P` is **MLDSA44**, **MLDSA65** (the usual choice) or **MLDSA87**. A key is its 32-byte seed. They are a `SigningKey` and a `VerifyingKey`; `signature(for:, context:) throws` and `isValidSignature(_, for:, context:)` also bind a signature to a named use
+
+Public keys take 1,312 to 2,592 bytes and signatures 2,420 to 4,627, against 32 and 64 for Ed25519. The variant that signs a hash (HashML-DSA) is not supported.
+
 ### `crypto.der`, `crypto.pem` — key formats
 
 - **DERRepresentable** - protocol on every asymmetric key: `init(derRepresentation:) throws`, `.derRepresentation`, `init(pemRepresentation:) throws`, `.pemRepresentation`. Public keys are X.509 SubjectPublicKeyInfo (`PUBLIC KEY`), private keys PKCS #8 (`PRIVATE KEY`), which is what `openssl genpkey` and `openssl pkey -pubout` write. `RSAPublicKey` also reads the older `RSA PUBLIC KEY`, `RSAPrivateKey` the older `RSA PRIVATE KEY`, and `ECPrivateKey` the older `EC PRIVATE KEY`. A key of another algorithm throws `.UnsupportedAlgorithm`
@@ -322,5 +347,7 @@ let document = try PasswordBox.open(sealed, password: password);
 - `keys.ks`: encrypted private keys in the forms OpenSSL writes, `AnyPrivateKey` and `AnyPublicKey`
 - `convenience.ks`: key sets, encryption with a password, hashing streams and files
 - `hpke.ks`: the streaming AEAD, and HPKE against the vectors of RFC 9180
+- `kem.ks`: ML-KEM against NIST's vectors, X-Wing against its draft's, and HPKE with both
+- `mldsa.ks`: ML-DSA against NIST's vectors, and altered signatures
 
 Expected values come from the RFCs (8032, 7748, 6979, 5903, 8439, 9180), FIPS 197, the GCM specification, Python `hashlib`/`hmac`, OpenSSL, `htpasswd` and the BLAKE3 C reference.
