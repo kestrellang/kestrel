@@ -33,7 +33,7 @@ import swoop.url.(ClientUrl, parseClientUrl)
 import http.content.(Content)
 import swoop.content.(JsonBody)
 import swoop.send.(sendRequest)
-import swoop.tls.(TlsStream)
+import swoop.tls.(TlsStream, connectTcp)
 import http.encoding.(ContentDecoders)
 import http.status.(StatusCode)
 
@@ -112,6 +112,8 @@ public struct Swoop: Cloneable {
     }
 
     /// Returns a new Swoop with a timeout, as in `.timeout(.seconds(10))`.
+    /// It limits connecting and each wait for the server, not the whole
+    /// request. 30 seconds unless set.
     public func timeout(duration: Duration) -> Swoop {
         var copy = Swoop(self._baseUrl, self._headers, duration, self._decoders.clone());
         copy._maxRedirects = self._maxRedirects;
@@ -203,13 +205,13 @@ public struct Swoop: Cloneable {
     func executeOnce(method: HttpMethod, parsed: ClientUrl, headers: Headers) -> Response throws SwoopError {
 
         let response = if parsed.scheme == "https" {
-            var tlsStream = match TlsStream.connect(parsed.host, parsed.port) {
+            var tlsStream = match TlsStream.connect(parsed.host, parsed.port, timeout: .Some(self._timeout)) {
                 .Ok(s) => s,
                 .Err(e) => throw SwoopError.connectionFailed("TLS connection failed to " + parsed.host)
             };
             try sendRequest(tlsStream, method, parsed, headers)
         } else {
-            var stream = match TcpStream.connect(parsed.host, parsed.port) {
+            var stream = match connectTcp(parsed.host, parsed.port, .Some(self._timeout)) {
                 .Ok(s) => s,
                 .Err(e) => throw SwoopError.connectionFailed("could not connect to " + parsed.host)
             };
@@ -233,13 +235,13 @@ public struct Swoop: Cloneable {
         let headers = self.requestHeaders();
 
         let response = if parsed.scheme == "https" {
-            var tlsStream = match TlsStream.connect(parsed.host, parsed.port) {
+            var tlsStream = match TlsStream.connect(parsed.host, parsed.port, timeout: .Some(self._timeout)) {
                 .Ok(s) => s,
                 .Err(e) => throw SwoopError.connectionFailed("TLS connection failed to " + parsed.host)
             };
             try sendRequest(tlsStream, method, parsed, headers, content)
         } else {
-            var stream = match TcpStream.connect(parsed.host, parsed.port) {
+            var stream = match connectTcp(parsed.host, parsed.port, .Some(self._timeout)) {
                 .Ok(s) => s,
                 .Err(e) => throw SwoopError.connectionFailed("could not connect to " + parsed.host)
             };
