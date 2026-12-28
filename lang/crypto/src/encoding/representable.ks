@@ -81,6 +81,9 @@ func unexpectedLabel(found: String, expected: String) -> CryptoError {
     CryptoError.UnexpectedPEMLabel
 }
 
+/// `[0] IMPLICIT`, the tag of a seed in a post-quantum private key.
+let seedTag: UInt8 = 0x80
+
 /// DER shapes shared by every key type: the two envelopes that wrap an
 /// algorithm identifier around key bytes.
 struct KeyEnvelope {
@@ -145,6 +148,30 @@ struct KeyEnvelope {
         try algorithm.finish();
         return .Ok(());
     }
+
+    /// The key inside a post-quantum PKCS #8 envelope (RFC 9935 §6, RFC
+    /// 9881 §6): the seed, or the seed with the expanded key it makes.
+    /// Returns the seed, and the expanded key if there is one, to be
+    /// checked against it. Throws `.UnsupportedAlgorithm` for the form that
+    /// has only the expanded key.
+    static func readSeed(wrapped: &Slice[UInt8]) -> (Array[UInt8], Array[UInt8]?) throws CryptoError {
+        var inner = DERReader(bytes: wrapped);
+        if inner.nextTag == DERTag.octetString { throw CryptoError.UnsupportedAlgorithm; }
+        if inner.nextTag == DERTag.sequence {
+            var both = try inner.readSequence();
+            try inner.finish();
+            let seed = try both.readOctetString();
+            let expanded = try both.readOctetString();
+            try both.finish();
+            return .Ok((seed, .Some(expanded)));
+        }
+        let seed = try inner.read(seedTag);
+        try inner.finish();
+        return .Ok((seed, null));
+    }
+
+    /// The seed as `readSeed` reads it.
+    static func seedElement(seed: &Slice[UInt8]) -> Array[UInt8] { DER.element(seedTag, seed) }
 }
 
 /// Plain equality of public byte strings such as OIDs. Not constant-time.
