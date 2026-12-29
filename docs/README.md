@@ -12,6 +12,7 @@ Kept current with the compiler. Start here.
 - **[Standard Library Reference](stdlib/)** — generated API docs for the stdlib
 - **[Tooling](tooling.md)** — the `kestrel` CLI, backends, and optimization levels
 - **[Error Codes](error-codes.md)** — diagnostic code reference
+- **[Packages](packages.md)** — every package in `lang/`, by area
 - **[Flock](../lang/flock/README.md)** — package manager (build, run, install, publish)
 - **[Jessup](../lang/jessup/README.md)** — toolchain version manager
 

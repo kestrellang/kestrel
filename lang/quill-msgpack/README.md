@@ -6,6 +6,7 @@ plus byte strings, with `Encoded = [UInt8]`.
 ## Usage
 
 ```kestrel
+import quill.value.(Value)
 import quill.msgpack.(MsgPack, toMsgPack, fromMsgPack)
 
 let bytes = try MsgPack.encode(Value.Obj(["a": Value.Int(1)]));   // 81 A1 61 01

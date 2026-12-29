@@ -13,6 +13,9 @@ kestrel/quill-json = "0.1.0"
 ## Usage
 
 ```kestrel
+import quill.value.(Value)
+import quill.json.(Json, toJson, toJsonPretty, fromJson)
+
 // Encode a Value to JSON
 let value = Value.Obj(["name": Value.Str("Alice"), "age": Value.Int(30)]);
 let json = try Json.encode(value);

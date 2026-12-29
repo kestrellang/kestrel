@@ -24,7 +24,7 @@ Streams, through `std.streams`: every decoder and encoder is a `Transform`, so i
 ```kestrel
 import deflate.(GzipDecoder, GzipEncoder)
 
-var reader = try File.open("notes.txt.gz").buffered().transformed(by: GzipDecoder());
+var reader = (try File.open("notes.txt.gz")).buffered().transformed(by: GzipDecoder());
 let notes = try reader.readText();                    // a truncated file is IoError.UnexpectedEnd
 
 var writer = TransformWriter(try File.create("log.gz"), transform: GzipEncoder(level: .best));

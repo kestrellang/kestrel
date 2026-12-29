@@ -9784,7 +9784,7 @@ _Defined in `lang/std/numeric/numeric.ks`._
 ## protocol `RandomBounds`
 
 ```kestrel
-public protocol RandomBounds[B]
+public protocol RandomBounds[B] where B: Steppable, B: Comparable
 ```
 
 Resolves a range-like type to inclusive bounds for uniform sampling —

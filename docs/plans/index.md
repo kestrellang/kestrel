@@ -16,6 +16,8 @@
 | [Boolean Guard](boolean-guard.md) | Shipped | boolean-guard |
 | [Char Literals](char-literals/) | Shipped | char-literals-design, char-literals-plan |
 | [Closures](closures/) | Shipped | closure-plan, trailing-closures-plan, thunk-generation-plan |
+| [Closure Kinds](closure-kinds/) | Shipped (`mutating` and owning closure kinds; see [language/closures.md](../language/closures.md)) | closure-kinds-plan |
+| [Closure Types (`some` / `any` closures)](closure-types/) | Shipped on nightly (0.20): calling protocols, `some (A) -> R` bounds, `any` closures as boxed existentials | closure-types-design, closure-types-plan |
 | [Compound Assignment](compound-assignment/) | Shipped | compound-assignment-design, compound-assignment-plan |
 | [Computed Properties](computed-properties/) | Shipped | computed-properties-plan |
 | [Conformance Specialization](conformance-specialization.md) | Shipped | conformance-specialization |
@@ -30,7 +32,8 @@
 | [Extensions](extensions/) | Shipped | protocol-extensions, extensions-implementation-plan, protocol-extensions-implementation-plan |
 | [For Loops](for-loops/) | Shipped | for-loops-design, for-loops-plan |
 | [Generics](generics/) | Shipped | generic-protocol-bounds |
-| [Indirection (indirect enums)](indirection/) | Not shipped (the analyzer still rejects `indirect` enums as unsupported) | README, syntax, semantics, compiler-arch, errors, tests |
+| [Indirect Enums](indirect-enums/) | Shipped (0.19) | indirect-enums-plan |
+| [Indirection (transparent member access for smart pointers)](indirection/) | Shipped (2026-06; see [language/indirection.md](../language/indirection.md)) | README, syntax, semantics, compiler-arch, errors, tests |
 | [Keywords as Labels](keywords-as-labels.md) | Shipped | keywords-as-labels |
 | [Lang Ptr](lang-ptr/) | Shipped | lang-ptr-implementation |
 | [Memory Model](memory-model/) | Superseded (current spec lives in [docs/memory-model/](../memory-model/)) | memory-model-ideas |

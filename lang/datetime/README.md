@@ -19,7 +19,7 @@ The package bundles a small C shim (`datetime_shims.c`, compiled automatically v
 - **DateTime** - `Date` + `Time`, no zone ("what the wall clock shows")
 - **ZonedDateTime** - `DateTime` + `TimeZone`; the "full" type. `==` compares instant *and* zone; `<` orders by instant; `isSameInstant(as:)` ignores the zone
 - **TimeZone** - interned IANA or fixed-offset zone (`TimeZone("America/New_York")`, `TimeZone(offsetSeconds: 19800)` → `+05:30`, `TimeZone.utc`, `TimeZone.system()`)
-- **Duration** - exact elapsed time (signed, nanosecond precision)
+- **Duration** - exact elapsed time (signed, nanosecond precision). This is std's `std.time.Duration`, which datetime extends; it needs no import
 - **Period** - calendar duration (years, months, weeks, days)
 - **Clock** / **SystemClock** / **FakeClock** - injectable time source for testing
 - **Format** / **FormatComponent** - interpolation-based format strings
@@ -50,7 +50,9 @@ println("Elapsed: \(launch.duration(to: review).humanString())");
 Instants and exact arithmetic:
 
 ```kestrel
-import datetime.(Instant, Duration, TimeZone)
+import datetime.(Instant, TimeZone)
+
+// Duration is std's `std.time.Duration`, auto-imported.
 
 let now = Instant.now();
 let later = now.advanced(by: Duration.minutes(5));   // or: now + Duration.minutes(5)
@@ -105,6 +107,8 @@ Ambiguous or nonexistent wall-clock times (DST folds/gaps) are resolved via the 
 ## Testable Time
 
 ```kestrel
+import datetime.(FakeClock, Instant)
+
 let clock = FakeClock(at: Instant(secondsSinceEpoch: 0));
 let service = Service(clock: clock.clone());   // clones share one time source
 clock.advance(by: Duration.hours(1));          // the service sees the new time too

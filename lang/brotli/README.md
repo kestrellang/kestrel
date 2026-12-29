@@ -22,7 +22,7 @@ let page = try Brotli.decompress(body);              // Result[Array[UInt8], Bro
 size through `transformed(by:)`:
 
 ```kestrel
-var reader = try File.open("page.html.br").buffered().transformed(by: BrotliDecoder());
+var reader = (try File.open("page.html.br")).buffered().transformed(by: BrotliDecoder());
 let page = try reader.readText();                   // a truncated file is IoError.UnexpectedEnd
 ```
 

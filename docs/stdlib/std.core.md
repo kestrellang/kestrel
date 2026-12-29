@@ -582,6 +582,43 @@ Default type for boolean literals (`let b = true` → `Bool`).
 
 _Defined in `lang/std/core/literals.ks`._
 
+## protocol `Callable`
+
+```kestrel
+public protocol Callable
+```
+
+A value that can be called many times through shared access.
+
+Like Rust's `Fn`: the strongest calling protocol. `some (A) -> R` is sugar
+for a generic `F: Callable` with `F.Args = (A,)` and `F.Result = R`.
+
+_Defined in `lang/std/core/callable.ks`._
+
+### Members
+
+#### function `call`
+
+```kestrel
+func call(Args) -> Result
+```
+
+Calls the value.
+
+_Defined in `lang/std/core/callable.ks`._
+
+### Implements `MutatingCallable`
+
+#### function `callMutating`
+
+```kestrel
+public mutating func callMutating(Args) -> Result
+```
+
+An exclusive call of a shared-call value is just a call.
+
+_Defined in `lang/std/core/callable.ks`._
+
 ## typealias `CharLiteralType`
 
 ```kestrel
@@ -1015,36 +1052,113 @@ _Defined in `lang/std/core/protocols.ks`._
 
 ### Implements `RangeMatchable`
 
+## protocol `ConsumingCallable`
+
+```kestrel
+public protocol ConsumingCallable
+```
+
+A value that can be called at least once, consuming it.
+
+The weakest of the three calling protocols, like Rust's `FnOnce`: every
+callable conforms, because a value that can be called many times can
+also be called once. `some consuming (A) -> R` is sugar for a generic
+`F: ConsumingCallable` with `F.Args = (A,)` and `F.Result = R`.
+
+Calling `f(x)` on a value whose type conforms dispatches to the strongest
+call its type offers: `call`, then `callMutating`, then `callOnce`.
+
+### Examples
+
+```
+struct Greeting { let name: String }
+
+extend Greeting: ConsumingCallable {
+    type Args = ();
+    type Result = String;
+    public consuming func callOnce(args: ()) -> String { "hi " + self.name }
+}
+
+func run(consuming f: some consuming () -> String) -> String { f() }
+```
+
+_Defined in `lang/std/core/callable.ks`._
+
+### Members
+
+#### typealias `Args`
+
+```kestrel
+type Args
+```
+
+The argument tuple: `(A, B)` for a two-parameter call, `()` for none.
+A `mutating` parameter is a `&mutating A` element.
+
+_Defined in `lang/std/core/callable.ks`._
+
+#### typealias `Result`
+
+```kestrel
+type Result
+```
+
+What a call returns.
+
+_Defined in `lang/std/core/callable.ks`._
+
+#### function `callOnce`
+
+```kestrel
+consuming func callOnce(Args) -> Result
+```
+
+Calls the value, consuming it.
+
+_Defined in `lang/std/core/callable.ks`._
+
 ## protocol `ConsumingIndirection`
 
 ```kestrel
 public protocol ConsumingIndirection
 ```
 
-A box that can give up its payload: the single owner moves the payload
-out and the box frees its storage. Consuming requirements called through
-an existential, and `consuming x as? T`, go through this
+A box that can give up its value: the single owner moves the value out
+and the box frees its storage. Consuming requirements called through an
+existential, and `consuming x as? T`, go through this
 (docs/plans/existentials/existentials-design.md §3). Shared boxes
 (`RcBox`, `CowBox`) cannot conform — other handles may still see the
-payload.
+value.
 
 _Defined in `lang/std/core/indirection.ks`._
 
 ### Members
 
-#### function `consumePointee`
+#### function `consumeValue`
 
 ```kestrel
-consuming func consumePointee[R]((Pointer[Target]) -> R) -> R where R: not Copyable, R: not Static
+consuming func consumeValue[R]((Pointer[Target]) -> R) -> R where R: not Copyable, R: not Static
 ```
 
-Ends the box. `body` gets the payload's address and must move the
-payload out of it (or destroy it in place). The box then frees its
-storage without running the payload's deinit.
+Ends the box. `body` gets the value's address and must move the
+value out of it (or destroy it in place). The box then frees its
+storage without running the value's deinit.
 
-A closure rather than a returned value because the payload's size may
+A closure rather than a returned value because the value's size may
 only be known at runtime; keeping "move out, then free" in one call
 means no caller can free the storage twice or forget to.
+
+_Defined in `lang/std/core/indirection.ks`._
+
+#### function `takeValue`
+
+```kestrel
+public consuming func takeValue() -> Target where Target: Sized
+```
+
+Ends the box and hands its value back: `consumeValue` with a body
+that moves the value out. Boxed `indirect enum` cases are unboxed
+through this when a match takes them apart.
 
 _Defined in `lang/std/core/indirection.ks`._
 
@@ -1902,7 +2016,7 @@ _Defined in `lang/std/core/indirection.ks`._
 type Target
 ```
 
-The pointee type that member access forwards to. May be unsized: an
+The type of the value member access forwards to. May be unsized: an
 existential box's `Target` is the raw existential it holds.
 
 _Defined in `lang/std/core/indirection.ks`._
@@ -1913,7 +2027,7 @@ _Defined in `lang/std/core/indirection.ks`._
 var value: Target { ref }
 ```
 
-The pointee, lent in place. Member READS peel through its `ref`.
+The value, lent in place. Member READS peel through its `ref`.
 
 _Defined in `lang/std/core/indirection.ks`._
 
@@ -2155,7 +2269,7 @@ _Defined in `lang/std/core/assign.ks`._
 public protocol MutableIndirection
 ```
 
-A smart pointer whose pointee can also be mutated through the peel.
+A smart pointer whose value can also be mutated through the peel.
 Writes (`wrapper.field = v`), compound assignments (`wrapper.n += 1`), and
 `mutating`-method calls route through `value`'s `mutating ref`. A
 read-only wrapper conforms to `Indirection` only; mutating through it is
@@ -2163,6 +2277,19 @@ rejected.
 
 A `mutating ref` takes the wrapper mutably, so a copy-on-write wrapper can
 fork its storage before handing out the mutable view.
+
+_Defined in `lang/std/core/indirection.ks`._
+
+### Members
+
+#### function `valueMutRef`
+
+```kestrel
+public mutating func valueMutRef() -> &mutating Target
+```
+
+The value in place, as a method: what a `consuming` closure's call
+uses to take its environment out of the box (`box_bindings.ks`).
 
 _Defined in `lang/std/core/indirection.ks`._
 
@@ -2174,10 +2301,48 @@ _Defined in `lang/std/core/indirection.ks`._
 var value: Target { ref mutating ref }
 ```
 
-The pointee, lent in place. Member WRITES / RMW / mutating methods
+The value, lent in place. Member WRITES / RMW / mutating methods
 peel through its `mutating ref`.
 
 _Defined in `lang/std/core/indirection.ks`._
+
+## protocol `MutatingCallable`
+
+```kestrel
+public protocol MutatingCallable
+```
+
+A value that can be called many times, each call with exclusive access.
+
+Like Rust's `FnMut`: the body may update the value's own state between
+calls. `some mutating (A) -> R` is sugar for a generic `F:
+MutatingCallable` with `F.Args = (A,)` and `F.Result = R`.
+
+_Defined in `lang/std/core/callable.ks`._
+
+### Members
+
+#### function `callMutating`
+
+```kestrel
+mutating func callMutating(Args) -> Result
+```
+
+Calls the value through exclusive access.
+
+_Defined in `lang/std/core/callable.ks`._
+
+### Implements `ConsumingCallable`
+
+#### function `callOnce`
+
+```kestrel
+public consuming func callOnce(Args) -> Result
+```
+
+A one-shot call of a many-shot value: call it once, then drop it.
+
+_Defined in `lang/std/core/callable.ks`._
 
 ## protocol `NarrowsFrom`
 

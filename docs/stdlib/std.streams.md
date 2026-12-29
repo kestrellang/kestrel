@@ -2058,7 +2058,7 @@ such as `GzipDecoder` and `GzipEncoder`.
 ### Examples
 
 ```
-var reader = try File.open("notes.txt.gz").buffered().transformed(by: GzipDecoder());
+var reader = (try File.open("notes.txt.gz")).buffered().transformed(by: GzipDecoder());
 let text = try reader.readText();
 ```
 

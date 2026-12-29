@@ -12,7 +12,7 @@ import zstd.ffi.(ZSTD_createDCtx, ZSTD_freeDCtx, ZSTD_DCtx_setParameter, ZSTD_de
 /// # Examples
 ///
 /// ```
-/// var reader = try File.open("data.zst").buffered().transformed(by: ZstdDecoder());
+/// var reader = (try File.open("data.zst")).buffered().transformed(by: ZstdDecoder());
 /// let text = try reader.readText();
 /// ```
 public struct ZstdDecoder: Transform, not Copyable {

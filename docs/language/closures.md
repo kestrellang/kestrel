@@ -26,13 +26,14 @@ For the full semantics (drop order, provenance, the exact freeze algorithm), see
 - [Closures Over References](#closures-over-references)
 - [Placeholders](#placeholders)
 - [Multi-Statement Closures](#multi-statement-closures)
-- [The Four Kinds](#the-four-kinds)
+- [The Five Kinds](#the-five-kinds)
 - [Capture Semantics](#capture-semantics)
 - [`mutating`: Writing Back](#mutating-writing-back)
-- [`escaping`: Closures That Outlive the Frame](#escaping-closures-that-outlive-the-frame)
+- [`any`: Closures That Outlive the Frame](#any-closures-that-outlive-the-frame)
 - [`consuming`: One-Shot Hand-Off](#consuming-one-shot-hand-off)
 - [Capture-Free Closures Satisfy Every Kind](#capture-free-closures-satisfy-every-kind)
 - [Passing Closures Around](#passing-closures-around)
+- [Generic Closures: `some` and the Callable Protocols](#generic-closures-some-and-the-callable-protocols)
 - [Parameter Conventions](#parameter-conventions)
 - [`return` Inside a Closure](#return-inside-a-closure)
 - [Type Inference](#type-inference)
@@ -298,12 +299,12 @@ let sumTo: (Int64) -> Int64 = { (n) in
 };
 ```
 
-## The Four Kinds
+## The Five Kinds
 
 A function type may carry a kind prefix:
 
 ```
-fn_type ::= ['mutating' | 'any' | 'any' 'consuming'] '(' param_types ')' '->' type
+fn_type ::= ['mutating' | 'any' | 'any' 'mutating' | 'any' 'consuming'] '(' param_types ')' '->' type
 ```
 
 | kind | captures | body may | callable | copy class | leaves the frame |
@@ -1246,8 +1247,9 @@ body ::= statement* expression?
        | expression
 
 fn_type ::= closure_kind? '(' param_types ')' '->' type
+           | 'some' ('mutating' | 'consuming')? '(' param_types ')' '->' type
 
-closure_kind ::= 'mutating' | 'any' | 'any' 'consuming'
+closure_kind ::= 'mutating' | 'any' ('mutating' | 'consuming')?
 
 // Note: when no closure_params are given and the body uses `it`,
 // the implicit single-parameter form is used.

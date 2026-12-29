@@ -7,6 +7,7 @@ model plus byte strings. `Cbor` is quill's first binary `Format`, with
 ## Usage
 
 ```kestrel
+import quill.value.(Value)
 import quill.cbor.(Cbor, toCbor, fromCbor)
 
 let bytes = try Cbor.encode(Value.Obj(["a": Value.Int(1)]));   // A1 61 61 01

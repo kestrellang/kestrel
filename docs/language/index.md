@@ -13,7 +13,7 @@ Welcome to the Kestrel programming language documentation.
 - **[Structs](structs.md)** - Data structures, fields, and methods
 - **[Enums](enums.md)** - Sum types and pattern matching
 - **[Functions](functions.md)** - Function declarations, parameters, and methods
-- **[Closures](closures.md)** - First-class functions, captures, and the four closure kinds
+- **[Closures](closures.md)** - First-class functions, captures, the five closure kinds, and `some` / `any` closure types
 - **[Protocols](protocols.md)** - Traits and interfaces
 - **[Deriving Conformances](derive.md)** - `@derive(Equatable, Hashable, ...)`
 - **[Generics](generics.md)** - Parametric polymorphism

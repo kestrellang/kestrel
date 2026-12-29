@@ -39,7 +39,7 @@ let stateDone: Int64 = 2
 /// # Examples
 ///
 /// ```
-/// var reader = try File.open("page.html.br").buffered().transformed(by: BrotliDecoder());
+/// var reader = (try File.open("page.html.br")).buffered().transformed(by: BrotliDecoder());
 /// let page = try reader.readText();
 /// ```
 public struct BrotliDecoder: Transform {

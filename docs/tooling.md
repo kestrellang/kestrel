@@ -1,6 +1,6 @@
 # Kestrel Toolchain Reference
 
-> Verified against `src/main.rs` and `./kestrel --help` on 2026-07-01.
+> Verified against `./kestrel --help`, `flock --help` and the flock and jessup READMEs on nightly, 2026-12-28.
 > Only flags that exist in the compiler are documented here.
 
 The toolchain has three layers:
@@ -8,7 +8,7 @@ The toolchain has three layers:
 | Tool | Role |
 |---|---|
 | [`kestrel`](#the-kestrel-cli) | The compiler. Compiles `.ks` files into an executable, and dumps compiler-internal representations for debugging. |
-| [`flock`](#flock--package-manager) | Package manager and build tool. `init`/`build`/`run`/`check`/`install`/`publish` for whole packages; invokes `kestrel` under the hood. |
+| [`flock`](#flock--package-manager) | Package manager and build tool. `new`/`build`/`run`/`check`/`test`/`add`/`install`/`publish` for whole packages; invokes `kestrel` under the hood. |
 | [`jessup`](#jessup--toolchain-installer) | Toolchain installer and version manager. Installs `kestrel`, `flock`, `kestrel-lsp`, and the stdlib. |
 
 Day-to-day project work goes through `flock`; `kestrel` is what you reach for
@@ -71,6 +71,7 @@ written and the exit code is nonzero.
 |---|---|
 | `-o`, `--output <OUTPUT>` | Output executable path. Defaults to the basename of the first input file (`.exe` appended on Windows). |
 | `-O`, `--opt-level <LEVEL>` | Optimization level: `0` = none (default), `1` = speed, `2` = speed + size. The level also picks the backend: `-O0` builds with Cranelift (fast compiles), `-O1`/`-O2` with LLVM 18 (optimized code). |
+| `--overflow-checks <on\|off>` | Trap on integer overflow (`on`) or wrap (`off`). Defaults to `on` at `-O0` and `off` at `-O1`/`-O2`. |
 | `-l`, `--link <LIBRARY>` | Link with a library (repeatable; use `:libname.a` for static). |
 | `-L`, `--library-path <PATH>` | Add a library search path (repeatable). |
 | `--framework <NAME>` | Link a macOS framework (repeatable). |
@@ -128,6 +129,7 @@ AST/HIR/type dumps in the current CLI):
 | `cst` | Concrete syntax tree from the parser (per file; no stdlib, no inference). |
 | `mir` | The MIR (OSSA) module, at a selectable pipeline stage. |
 | `cranelift` | Cranelift IR produced from the monomorphized MIR. |
+| `llvm` | Optimized LLVM IR for the whole module (honours `-O`, default `-O2`). |
 | `diagnostics` | All accumulated diagnostics (lex, parse, infer, analyze) — nothing on stdout. Useful as a "check" mode. |
 
 | Flag | Meaning |
@@ -135,6 +137,7 @@ AST/HIR/type dumps in the current CLI):
 | `-f`, `--function <SUBSTRING>` | Filter output to functions whose name contains this substring. |
 | `-s`, `--stage <STAGE>` | For `mir` only: which pipeline stage to print. Defaults to `verify`. |
 | `--list-stages` | List the MIR pipeline stages and exit. |
+| `-O <LEVEL>` | For `llvm` only: optimization level of the printed IR (`0`–`2`, default `2`). |
 
 #### MIR pipeline stages (`-s`/`--stage`)
 
@@ -169,38 +172,54 @@ number of **binaries** (`src/main.ks`, `src/bin/*.ks`, and `[[bin]]`
 overrides). Dependencies always use a package's library; `flock install` uses
 its binaries.
 
-Common commands:
+Common commands (the [flock README](../lang/flock/README.md#commands) has the
+full table with every flag):
 
 | Command | Meaning |
 |---|---|
-| `flock init` | Scaffold a new package (binary by default; `--lib` for a library). |
-| `flock build` | Build the current package (`--bin <name>` to pick a target). |
-| `flock run` | Build and run the current package. |
+| `flock new <name>` / `flock init` | Make a package (`--lib` for a library). |
+| `flock build` / `flock run` | Build the package's binaries / build and run one (`--release`, `--bin <name>`). |
 | `flock check` | Type-check without building. |
-| `flock install` | Build and install a package's binaries into `~/.flock/bin` (`flock install <org>/<pkg>[@version]` installs from the registry; `--force`, `--debug`, `--bin <name>`). |
-| `flock publish` | Publish to the registry (`FLOCK_ORG`, token in `~/.flock/credentials` or `FLOCK_TOKEN`). |
-| `flock update` | Update the dependency lock file. |
+| `flock test [filter]` | Build and run each `tests/*.ks` that has an `@main`. |
+| `flock add` / `flock remove` | Edit `[dependencies]` (`org/pkg`, `org/pkg@^1.2`, a bare name looked up in the stores, or a directory). |
+| `flock update` / `flock tree` / `flock outdated` | Move locked versions forward / show the dependency tree / show newer versions. |
+| `flock search` / `flock info` / `flock browse` | Find packages in the stores; `browse` (or bare `flock` in a terminal) opens the package browser. |
+| `flock install [pkg]` | Build optimized binaries and install them into `~/.flock/bin` (`--debug` to opt out). |
+| `flock publish` | Publish to a store (`--dry-run`, `-y`, `--store`). |
+| `flock store`, `flock cache`, `flock doc`, `flock completions` | Manage stores, the package cache, generated docs, and shell completions. |
 
 `~/.flock` layout: installed binaries land in `~/.flock/bin` (add it to your
-`PATH`), and registry credentials live in `~/.flock/credentials`.
+`PATH`), downloaded packages are cached in `~/.flock/packages`, stores are
+configured in `~/.flock/config.toml`, and registry credentials live in
+`~/.flock/credentials`. `flock.lock` records each dependency's exact version,
+store and sha256 checksum.
 
 ## `jessup` — toolchain installer
 
 Full documentation: [`lang/jessup/README.md`](../lang/jessup/README.md).
 
 `jessup` installs and switches between Kestrel toolchain versions. A
-toolchain includes `kestrel`, `flock`, `kestrel-lsp`, and the standard
-library. Toolchains are downloaded from GitHub releases into
-`~/.jessup/toolchains/`, and the active one is exposed via symlinks in
-`~/.jessup/bin/` (the `kestrel` binary finds its stdlib relative to the
-resolved symlink — see [stdlib lookup](#standard-library-lookup)).
+toolchain includes `kestrel`, `flock`, `kestrel-lsp`, `kestrel-doc`, and the
+standard library. Toolchains are downloaded from GitHub releases (and their
+digests checked) into `~/.jessup/toolchains/`. The tools in `~/.jessup/bin/`
+are links to jessup itself, which picks a toolchain per project and runs its
+binary: `flock +nightly build`, the `KESTREL_TOOLCHAIN` variable, the nearest
+`.kestrel-toolchain` file or `toolchain = "…"` in `flock.toml`, then the
+default (see [per-project toolchains](../lang/jessup/README.md#per-project-toolchains)).
+The `kestrel` binary finds its stdlib relative to the resolved toolchain — see
+[stdlib lookup](#standard-library-lookup).
 
 | Command | Meaning |
 |---|---|
-| `jessup install <version>` | Install a toolchain (`stable`, `nightly`, or a specific version). |
-| `jessup default <version>` | Set the default toolchain. |
-| `jessup list` | Show installed toolchains. |
-| `jessup show` | Show the active toolchain. |
-| `jessup update` | Update installed channels to latest. |
-| `jessup remove <version>` | Remove an installed toolchain. |
+| `jessup install [channel]` | Install the newest `stable`, `preview` (the default), `beta` or `nightly`, or a version like `0.16.2`. |
+| `jessup default [toolchain]` | Set the default toolchain. |
+| `jessup list` / `jessup show` | Installed toolchains / the toolchain used in this directory and what selected it. |
+| `jessup which [tool]` | The path of `kestrel` (or another tool) used in this directory. |
+| `jessup update` | Update every installed channel. |
+| `jessup remove [toolchain]` | Remove an installed toolchain. |
+| `jessup run <toolchain> -- <cmd>…` | Run a command with that toolchain. |
+| `jessup doctor` | Check `PATH`, links, toolchains, network, and the project's minimum `kestrel` version. |
 | `jessup self update` | Update jessup itself. |
+
+A package can also declare the minimum Kestrel version it needs; see the
+[flock README](../lang/flock/README.md#minimum-kestrel-version).

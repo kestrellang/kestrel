@@ -20,11 +20,11 @@ import tar.(TarReader, TarWriter, TarHeader)
 import deflate.(GzipDecoder, GzipEncoder)
 
 // Unpack a .tar.gz, streaming: nothing is held in memory.
-var archive = TarReader(try File.open("pkg.tar.gz").buffered().transformed(by: GzipDecoder()));
+var archive = TarReader((try File.open("pkg.tar.gz")).buffered().transformed(by: GzipDecoder()));
 try archive.extractAll(to: Path("out"));
 
 // Walk entries and read the ones you want.
-var logs = TarReader(try File.open("logs.tar").buffered());
+var logs = TarReader((try File.open("logs.tar")).buffered());
 while let some header = try logs.next() {
     if header.path.ends(with: ".log") { println(try logs.readText()); }
 }

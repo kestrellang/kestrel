@@ -9,7 +9,7 @@ import images.heif.(AvifFormat, HeicFormat)
 var formats = Formats.standard;
 formats.add(AvifFormat());
 formats.add(HeicFormat());
-let info = try ImageInfo.probe(path: "IMG_0001.heic", formats: formats)(0);
+let info = (try ImageInfo.probe(path: "IMG_0001.heic", formats: formats))(0);
 print("\(info.width) x \(info.height), \(info.planes(0).layout.description)");
 ```
 
