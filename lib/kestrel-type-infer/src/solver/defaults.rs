@@ -708,6 +708,20 @@ pub(crate) fn apply_literal_defaults_from(
         let mut set = crate::collections::HashSet::default();
 
         for constraint in ctx.constraints.iter().filter(|_| hold_back) {
+            // A literal stored into a place whose type is still open waits
+            // for it: `a(0) = 239` on `[UInt8]` types the value from the
+            // subscript's `I.SliceOutput`, known once the index defaults.
+            if let Constraint::AssignTarget { value, target, .. } = constraint {
+                let value = ctx.resolve(*value);
+                if matches!(
+                    ctx.slot(ctx.resolve(*target)),
+                    TySlot::Unresolved { literal: None }
+                ) && matches!(ctx.slot(value), TySlot::Unresolved { literal: Some(_) })
+                {
+                    set.insert(value);
+                }
+                continue;
+            }
             let (receiver, args) = match constraint {
                 Constraint::Member { receiver, args, .. } => (*receiver, args),
                 Constraint::Call { callee, args, .. } => (*callee, args),
