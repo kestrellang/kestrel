@@ -109,7 +109,7 @@ seed it in `lib/kestrel-ast-builder/src/lang_module.rs` and lower it in
 - `@fileconstant("data/table.bin")` embeds a file, relative to the source file,
   as a module-level `let` (the Unicode tables use it).
 
-## Other attributes the std uses
+## Other attributes the std can use
 
 | Attribute | Use |
 |---|---|

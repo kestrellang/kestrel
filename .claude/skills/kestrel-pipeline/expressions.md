@@ -190,7 +190,7 @@ node is recorded in the body's `BodySourceMap`.
 
 ### `ExprBinary`
 
-- Surface: `a + b`, `a == b`, `a && b`, `a .. b`, `a ?? b`.
+- Surface: `a + b`, `a == b`, `a and b`, `a .. b`, `a ?? b`.
 - CST: `lhs:Expression <op> rhs:Expression`.
 - HIR lowering: `lower_expr_node` lowers lhs, rhs, then `desugar_binary_hir` (`desugar.rs`):
   - Short-circuit ops (`and`, `or`, `??`) wrap RHS in a parameterless `HirExpr::Closure`
@@ -415,12 +415,15 @@ node is recorded in the body's `BodySourceMap`.
   `HirClosureParam`; any other pattern → synthetic local `_cparam_N` + a prepended
   `HirExpr::Match` with `source: ParamDestructure`. The loop-label stack is cleared
   for the body. Captures are computed post-inference (`ClosureCaptures`).
-- Type-infer: `generate.rs` → `gen_closure` (later in `generate.rs`). Emits
-  closure type as `FuncThick`; param types either from explicit annotations or fresh.
+- Type-infer: `generate.rs` → `gen_closure`. With an expected function or
+  `some` shape it checks against it (`expected_closure_shape` → `check_closure`);
+  otherwise param types come from annotations or fresh vars and the result is a
+  `TyKind::Function`. A literal headed for a `some` holder gets its own
+  `TyKind::Closure` type.
 - Solver: closure params / body unify via `solve_equal` and `solve_coerce`.
-- MIR: `closure.rs` `lower_closure_expr` (captures, closure kind, boxing in `closure_box.rs`).
+- MIR: `closure.rs` `lower_closure_expr` (env struct, call function, `ApplyPartial`; view tier vs owning tier). Own-typed literals for `some` holders: `closure_type.rs`. `any` closures box through the existential path (`existential.rs`).
 - Gotchas: a closure that captures can only be returned or stored if its type is
-  `escaping` (E494). Complex param patterns are materialized as
+  `any` or `some` (E494); passing a bound normal closure where `any` is expected is E624. Complex param patterns are materialized as
   match-destructures with `MatchSource::ParamDestructure` so analyzers skip E111
   cascades.
 
@@ -516,10 +519,10 @@ actually 23).
 ### HirExpr::Closure
 
 - Produced by: `ExprClosure` (`expr.rs`). Also synthesized to wrap the RHS of
-  short-circuit binary ops (`&&`, `||`, `??`) as a parameterless closure
+  short-circuit binary ops (`and`, `or`, `??`) as a parameterless closure
   (`desugar.rs`).
 - Type-infer: `generate.rs` → `gen_closure`.
-- MIR: `closure.rs` `lower_closure_expr` (captures, closure kind, boxing in `closure_box.rs`).
+- MIR: `closure.rs` `lower_closure_expr` (env struct, call function, `ApplyPartial`; view tier vs owning tier). Own-typed literals for `some` holders: `closure_type.rs`. `any` closures box through the existential path (`existential.rs`).
 
 ### HirExpr::Local(LocalId, Span)
 
@@ -708,6 +711,24 @@ actually 23).
   - `desugar_for_loop` wraps body + loop in a block (`desugar.rs`).
 - Type-infer: `generate.rs` → `gen_block`.
 - MIR: `mod.rs` `lower_hir_block`.
+
+### HirExpr::TypeRef
+
+- Produced by: a type written in expression position that needs more than one
+  entity, today the receiver of a static call on an associated-type projection
+  (`B.Item.zero()`): `expr.rs` `lower_type_receiver_path`. Carries the full `HirTy`
+  so the projection keeps its base.
+- Type-infer: `generate.rs` (`gen_expr` arm) types it exactly like the annotation.
+- MIR: `body/expr.rs` lowers it to a unit immediate; only the static call uses it.
+
+### HirExpr::TakePayload
+
+- Produced by: the `consuming x as? T` desugaring only (`existential.rs`), inside
+  the `is T` arm of a `MatchSource::TypeTest` match.
+- Meaning: consume an existential box whose payload a preceding `is` test proved
+  is `target`, and return the payload by value.
+- Type-infer: `generate.rs`. Analyzers: `body/type_test.rs`, `move_tracking.rs`.
+- MIR: `body/expr.rs` → `lower_take_payload`.
 
 ### HirExpr::Error
 

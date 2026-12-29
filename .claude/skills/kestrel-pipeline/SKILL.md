@@ -75,7 +75,5 @@ single variant:
 MIR is OSSA: SSA values (`ValueId`) and blocks with params, no places or
 rvalues. The `mir` skill covers the IR, the passes and mono. `kestrel dump mir -s all f.ks` prints every pass stage.
 
-Solver per-constraint fns (all in `solver/`): `solve_equal`, `solve_coerce`,
-`solve_conforms`, `solve_associated`, `solve_call`,
-`solve_overloaded_call`, `solve_member`, `solve_implicit`,
-`solve_implicit_pat`, `solve_tuple_rest_pat`, `solve_reduce`.
+Solver per-constraint fns live in `solver/`; the `type-inference` skill has
+the full table of the 18 `Constraint` variants and the file each `solve_*` fn is in.

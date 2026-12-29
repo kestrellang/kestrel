@@ -23,10 +23,14 @@ After each file:
 - [x] `collections/dictionary.ks`
 - [x] `collections/hashing.ks`
 - [ ] `collections/heap.ks`
+- [ ] `collections/ordered_dictionary.ks`
+- [ ] `collections/ordered_set.ks`
 - [x] `collections/set.ks`
 - [ ] `collections/slice.ks`
 - [ ] `collections/slice_algorithms.ks`
 - [ ] `collections/slice_methods.ks`
+- [ ] `collections/sorted_dictionary.ks`
+- [ ] `collections/sorted_set.ks`
 - [x] `collections/views.ks` — string views (chars, lines, etc.)
 
 ## core/
@@ -35,12 +39,15 @@ After each file:
 - [x] `core/assign.ks`
 - [x] `core/bitwise.ks`
 - [x] `core/bool.ks`
+- [ ] `core/callable.ks`
+- [ ] `core/callable_functions.ks`
 - [x] `core/coalesce.ks`
 - [x] `core/comparison.ks`
 - [x] `core/convertible.ks`
 - [x] `core/copy.ks`
 - [ ] `core/decays.ks`
 - [x] `core/error.ks` — IO errors
+- [ ] `core/failure.ks`
 - [ ] `core/force_unwrap.ks`
 - [ ] `core/indirection.ks`
 - [x] `core/literals.ks`
@@ -68,10 +75,12 @@ After each file:
 - [ ] `files/directory.ks`
 - [x] `files/file.ks` — File handle
 - [ ] `files/files.ks`
+- [ ] `files/glob.ks`
 - [ ] `files/metadata.ks`
 - [ ] `files/native.ks`
 - [ ] `files/operations.ks`
 - [ ] `files/path.ks`
+- [ ] `files/walk.ks`
 
 ## iter/
 
@@ -82,6 +91,8 @@ After each file:
 
 - [x] `memory/allocator.ks` — SystemAllocator + Allocator protocol
 - [ ] `memory/arena.ks`
+- [ ] `memory/box.ks`
+- [ ] `memory/box_bindings.ks`
 - [x] `memory/buffer.ks` — Buffer (Slice lives in pointer.ks)
 - [ ] `memory/cowbox.ks`
 - [x] `memory/layout.ks` — Layout
@@ -90,8 +101,6 @@ After each file:
 - [ ] `memory/ownedbox.ks`
 - [x] `memory/pointer.ks` — Pointer, RawPointer (also Slice / SliceIterator)
 - [x] `memory/rcbox.ks` — RcBox (refcounted box)
-- [ ] `memory/sharedbox.ks`
-- [ ] `memory/uniquebox.ks`
 
 ## network/
 
@@ -130,6 +139,7 @@ After each file:
 - [ ] `streams/seekable.ks`
 - [ ] `streams/standard.ks`
 - [ ] `streams/streams.ks`
+- [ ] `streams/transform.ks`
 - [ ] `streams/writable.ks`
 
 ## system/
@@ -155,6 +165,7 @@ After each file:
 - [x] `text/unicode/case_folding.ks` — light docs; generated lookup tables
 - [x] `text/unicode/case_tables.ks` — light docs; generated lookup tables
 - [x] `text/unicode/grapheme_tables.ks` — light docs; generated lookup tables
+- [ ] `text/unicode/width.ks`
 - [x] `text/views.ks` — string views (chars, lines, etc.)
 
 ## time/

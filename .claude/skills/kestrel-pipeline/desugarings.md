@@ -50,7 +50,7 @@ Emits witness-based method dispatch.
 - Protocol + method table: see `kestrel-hir::body::lookup_binary_op` and
   `desugar_binary_hir` at `desugar.rs`.
 
-### Source: short-circuit operators (`&&`, `||`, `??`)
+### Source: short-circuit operators (`and`, `or`, `??`)
 
 - Trigger: `ExprBinary` with a short-circuit op.
 - Site: `desugar.rs` (inside `desugar_binary_hir`). RHS is wrapped in a
@@ -69,10 +69,10 @@ Emits witness-based method dispatch.
 
 ### Source: multi-condition if/while/guard
 
-- Trigger: `if a, b, c { ... }` (comma-separated conditions combining into `a && b && c`).
+- Trigger: `if a, b, c { ... }` (comma-separated conditions combining into `a and b and c`).
 - Site: `lower_if_conditions` (`expr.rs`) folds the list through
-  `desugar_binary_hir(BinaryOp::And, …)`, the same path as a written `&&`.
-- Shape: same as short-circuit `&&` above.
+  `desugar_binary_hir(BinaryOp::And, …)`, the same path as a written `and`.
+- Shape: same as short-circuit `and` above.
 
 ### Source: unary operators
 
@@ -334,6 +334,35 @@ pub enum MatchSource {
   ```
   Without the Tryable protocol: E128 and `Sugar { kind: Try, inner: Error }`.
 
+### MatchSource::TypeTest
+
+- Trigger: `x is T`, `x is not T`, `x as? T`, `consuming x as? T`.
+- Site: `existential.rs`. The `is` pattern (`HirPat::TypeTest`) is the one
+  primitive; the expression forms desugar onto it:
+  ```
+  x is T            → match x { is T => true, _ => false }   (arms swapped for `is not`)
+  x as? T           → { let $cast: Optional[&T] = match x { $hit is T => .Some($hit), _ => .None }; $cast }
+  consuming x as? T → { let $boxed = x; let $result: Result[T, _] =
+                          if $boxed is T { .Ok(TakePayload($boxed)) } else { .Err($boxed) }; $result }
+  ```
+  An `is` match is never exhaustive, so these always carry `_`.
+
+### MatchSource::OptionalChain
+
+- Trigger: `a?.b.c` (one match per `?.`).
+- Site: `optional_chain.rs`. The outer node is `Sugar { kind: OptionalChain }`
+  around the outermost match; each further bind nests in the `.Some` arm.
+- Shape:
+  ```
+  Match {
+      scrutinee: ProtocolCall(base, OptionalChain, chainBorrow | chainTake),
+      arms: [ { pattern: .Some($o), body: <rest of the chain> }, { pattern: .None, body: .None } ],
+      source: OptionalChain,
+  }
+  ```
+  Arms are checked against `Optional[α]`, so the tail is wrapped or flattened.
+  Whether a link borrows or takes is decided in type-infer (`optional_chain.rs`).
+
 ### `x!` (force unwrap) — not a match
 
 `x!` is not desugared to a `Match` (there is no `MatchSource::UnwrapOp`): it lowers
@@ -467,7 +496,7 @@ tree (the parser applies it), so HIR just unwraps it.
 
 ---
 
-## The "eight ways to get HirExpr::Match" cheat-sheet
+## The "ten ways to get HirExpr::Match" cheat-sheet
 
 | Source user writes              | MatchSource       | HIR-lowering function      |
 | ------------------------------- | ----------------- | -------------------------- |
@@ -479,6 +508,8 @@ tree (the parser applies it), so HIR just unwraps it.
 | `let (a,b) = pair;` (complex)   | `LetDestructure`  | `lower_let_stmt`  |
 | `fn f((a,b): (I,I)) { ... }` / `{ ((a,b)) in ... }` | `ParamDestructure` | `lower_closure`  or `lower_param_pattern` + lib.rs |
 | `try expr`                      | `TryOp`           | `desugar_try`  |
+| `x is T` / `x as? T`            | `TypeTest`        | `existential.rs` |
+| `a?.b`                          | `OptionalChain`   | `optional_chain.rs` |
 
 ---
 

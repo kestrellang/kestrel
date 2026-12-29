@@ -34,14 +34,15 @@ questions) to find:
    - `kestrel-hir-lower` for HIR lowering & desugaring
    - `kestrel-type-infer` for constraints and the solver
    - `kestrel-analyze` for validation diagnostics
-   - `kestrel-mir-lower` / `kestrel-codegen-cranelift` for MIR and code generation
+   - `kestrel-mir-lower` / `kestrel-mir` for MIR lowering and passes (see the `mir` skill)
+   - `kestrel-codegen-cranelift` (`-O0`) / `kestrel-codegen-llvm` (`-O1`, `-O2`) for code generation
 2. **Affected testdata** — grep `lib/kestrel-test-suite/testdata/` for the
    feature's tests. Which will change expected output / `// ERROR:` text /
    `// expect-exit:` value? Which are still correct after the change?
 3. **Documentation** — per-crate `docs/architecture.md` (or topic doc) if
    pipeline position / core types change. `docs/language/{feature}.md` for
-   user-visible semantics. `.claude/skills/write-kestrel/SKILL.md` if a
-   syntax/idiom/gotcha shifts.
+   user-visible semantics. the `write-kestrel` skill (its `SKILL.md` or
+   the matching side file) if a syntax/idiom/gotcha shifts.
 4. **Memory** — if your Claude memory has notes on this feature (it's
    per-machine, so cloud sessions usually won't), check them for prior
    decisions.
@@ -70,7 +71,7 @@ Short checklist, not a design doc:
 ### Documentation
 - [ ] <crate>/docs/<doc>.md — <what to update>
 - [ ] docs/language/<feature>.md — <what to update>
-- [ ] .claude/skills/write-kestrel/SKILL.md — <if syntax/idiom changed>
+- [ ] .claude/skills/write-kestrel/<file>.md — <if syntax/idiom changed>
 ```
 
 > **Confirmation gate.** User signs off on the plan before any code changes.
@@ -131,8 +132,9 @@ Only what actually changed — don't rewrite unrelated sections.
   structure.
 - **`docs/language/<feature>.md`** — if surface syntax or user-visible
   semantics changed (new / changed error messages count).
-- **`.claude/skills/write-kestrel/SKILL.md`** — if a new gotcha or idiom is
-  now worth warning future writers about.
+- **`.claude/skills/write-kestrel/`** — `SKILL.md` or the side file that
+  covers the area, if a new gotcha or idiom is now worth warning future
+  writers about. Its whole-program examples must still compile.
 - **Nearest `AGENTS.md`** — if the change establishes a new invariant,
   ordering constraint, or diagnostic-ID allocation that applies to the
   subtree. Per project rule, ask before adding an entry; don't silently
@@ -177,7 +179,7 @@ Short report to the user:
 
 - **`feature`** — new feature spanning many pipeline stages; needs design/plan
   gates.
-- **`debug-kestrel` / `debug-test`** — the change is "figure out why X is
+- **`debug`** — the change is "figure out why X is
   broken" and there's no known fix yet.
 - **`write-tests`** — authoring the `.ks` testdata (this skill decides *what*
   needs testdata; that one encodes *how*).
