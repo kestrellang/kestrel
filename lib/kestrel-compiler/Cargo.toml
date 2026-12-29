@@ -6,6 +6,17 @@ edition.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = ["codegen"]
+# MIR lowering and both backends. Front-end-only consumers (the LSP,
+# kestrel-doc) turn it off, so they build without LLVM.
+codegen = [
+    "dep:kestrel-mir",
+    "dep:kestrel-mir-lower",
+    "dep:kestrel-codegen-cranelift",
+    "dep:kestrel-codegen-llvm",
+]
+
 [dependencies]
 kestrel-hecs = { path = "../kestrel-hecs" }
 kestrel-lexer = { path = "../kestrel-lexer" }
@@ -20,8 +31,8 @@ kestrel-type-infer = { path = "../kestrel-type-infer" }
 kestrel-analyze = { path = "../kestrel-analyze" }
 kestrel-debug = { path = "../kestrel-debug" }
 kestrel-reporting = { path = "../kestrel-reporting" }
-kestrel-mir = { path = "../kestrel-mir" }
-kestrel-mir-lower = { path = "../kestrel-mir-lower" }
-kestrel-codegen-cranelift = { path = "../kestrel-codegen-cranelift" }
-kestrel-codegen-llvm = { path = "../kestrel-codegen-llvm" }
+kestrel-mir = { path = "../kestrel-mir", optional = true }
+kestrel-mir-lower = { path = "../kestrel-mir-lower", optional = true }
+kestrel-codegen-cranelift = { path = "../kestrel-codegen-cranelift", optional = true }
+kestrel-codegen-llvm = { path = "../kestrel-codegen-llvm", optional = true }
 codespan-reporting = { workspace = true }
