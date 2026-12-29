@@ -23,6 +23,9 @@ Clean syntax. Powerful types. Deterministic memory.
 <td align="center"><img src="docs/images/tui-dashboard.png" alt="A terminal dashboard built with tui" width="400"><br><sub><a href="lang/tui">tui</a> dashboard</sub></td>
 <td align="center"><img src="docs/images/flock-browse.png" alt="Flock's package browser" width="400"><br><sub><a href="lang/flock">flock</a> package browser</sub></td>
 </tr>
+<tr>
+<td align="center" colspan="2"><img src="docs/images/weather.jpeg" alt="A weather dashboard web app" width="400"><br><sub><a href="examples/weather">Weather</a> · Perch + htmx</sub></td>
+</tr>
 </table>
 
 Kestrel is a compiled language with deterministic memory management: no garbage collector and no borrow checker. It builds native code with Cranelift (fast debug builds) or LLVM (optimized builds), and its toolchain, package manager and libraries are written almost entirely in Kestrel.
@@ -112,6 +115,10 @@ Full programs live in [`examples/`](examples/): web apps ([weather](examples/wea
 ## Editor Support
 
 `kestrel-lsp` provides diagnostics, completions, go-to-definition and rename. Install the [VS Code extension](https://github.com/kestrellang/vscode-kestrel) to use it.
+
+<p align="center">
+<img src="docs/images/lsp-completions.png" alt="Completions from kestrel-lsp in VS Code" width="600">
+</p>
 
 ## Status
 
