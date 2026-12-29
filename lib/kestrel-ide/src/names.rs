@@ -627,6 +627,15 @@ mod tests {
 
     /// `x` labels an argument; it does not name what the call calls.
     #[test]
+    fn a_function_that_takes_a_some_type_keeps_its_name() {
+        for some in ["some P", "some (lang.i64) -> lang.i64"] {
+            let src = format!("module T\nprotocol P {{}}\nfunc apply(f: {some}) {{}}\n");
+            let (c, f) = build(&src);
+            assert_eq!(named_at(&c, f, src.find("apply").unwrap()), "apply");
+        }
+    }
+
+    #[test]
     fn labels_are_not_the_callee() {
         let src = "module T\nstruct Point { var x: lang.i64 }\nfunc f() { Point(x: 1); }\n";
         let (c, f) = build(src);
