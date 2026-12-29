@@ -1,8 +1,8 @@
 //! Stdio entry point. The VSCode extension spawns this binary and pipes
 //! LSP JSON-RPC over stdin/stdout.
 
-use kestrel_lsp::Backend;
-use tower_lsp::{LspService, Server};
+use kestrel_lsp::{Backend, CONCURRENT_REQUESTS};
+use tower_lsp_server::{LspService, Server};
 
 #[tokio::main]
 async fn main() {
@@ -10,5 +10,8 @@ async fn main() {
     let stdout = tokio::io::stdout();
 
     let (service, socket) = LspService::new(Backend::new);
-    Server::new(stdin, stdout, socket).serve(service).await;
+    Server::new(stdin, stdout, socket)
+        .concurrency_level(CONCURRENT_REQUESTS)
+        .serve(service)
+        .await;
 }

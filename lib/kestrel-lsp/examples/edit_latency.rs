@@ -6,7 +6,8 @@
 //! ```
 //!
 //! Each edit appends a new function to the file, then a body-only change to
-//! it, and re-runs inference and analysis over the whole program.
+//! it. "file" is what the server does first, checking only the open file;
+//! "rest" is inference and analysis of everything else after it.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -73,15 +74,17 @@ fn edit(compiler: &mut Compiler, text: &str) -> Duration {
 fn report(label: &str, rebuild: Duration, compiler: &Compiler) {
     let driver = CompilerDriver::new(compiler);
     let queries = compiler.query_exec_count();
+    let open = |file| compiler.files().get(USER_PATH) == Some(&file);
+    let start = Instant::now();
+    driver.check_files(open, || false);
+    let file = start.elapsed();
     let start = Instant::now();
     driver.infer_all();
-    let infer = start.elapsed();
-    let start = Instant::now();
     driver.analyze_all(false);
-    let analyze = start.elapsed();
+    let rest = start.elapsed();
     println!(
-        "{label:<14} total {:>9.1?}  (rebuild {rebuild:>8.1?}, infer {infer:>8.1?}, analyze {analyze:>8.1?})  {:>7} queries",
-        rebuild + infer + analyze,
+        "{label:<14} total {:>9.1?}  (rebuild {rebuild:>8.1?}, file {file:>8.1?}, rest {rest:>8.1?})  {:>7} queries",
+        rebuild + file + rest,
         compiler.query_exec_count() - queries,
     );
 }

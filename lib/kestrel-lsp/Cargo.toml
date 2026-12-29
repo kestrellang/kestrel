@@ -12,6 +12,8 @@ name = "kestrel-lsp"
 path = "src/main.rs"
 
 [dependencies]
+kestrel-fmt = { path = "../kestrel-fmt" }
+kestrel-ide = { path = "../kestrel-ide" }
 kestrel-debug = { path = "../kestrel-debug" }
 kestrel-compiler = { path = "../kestrel-compiler", default-features = false }
 kestrel-compiler-driver = { path = "../kestrel-compiler-driver" }
@@ -29,7 +31,7 @@ kestrel-type-infer = { path = "../kestrel-type-infer" }
 rowan = { workspace = true }
 codespan-reporting = { workspace = true }
 tokio = { workspace = true }
-tower-lsp = { workspace = true }
+tower-lsp-server = { workspace = true }
 toml = { workspace = true }
 walkdir = { workspace = true }
 serde = { version = "1", features = ["derive"] }
