@@ -1,8 +1,9 @@
 # Solver architecture (lib `kestrel-type-infer`)
 
-Flat union-find over `TyVar`s with a fixpoint constraint loop. Deliberately
-lean — ~10k lines total across 12 files, most of the bulk in `solver/`
-(3.2k), `resolve.rs` (1.9k), `generate.rs` (1.8k).
+Flat union-find over `TyVar`s with a fixpoint constraint loop, bidirectional
+(check-mode leaves get their expected type). About 31k lines across 26 top-level
+files plus `solver/` (8 files); the bulk is `generate.rs`, `resolve.rs` and
+`solver/member.rs`. Run `wc -l lib/kestrel-type-infer/src/**/*.rs` for today's sizes.
 
 ## Pipeline position
 
@@ -16,20 +17,30 @@ returns a `TypedBody`.
 
 ## File map
 
-| File | Lines | Role |
-|---|---|---|
-| `lib.rs` | 602 | `InferBody` query, orchestration, per-body entry |
-| `ty.rs` | 135 | `TyVar`, `TySlot`, `TyKind`, `LiteralKind` |
-| `constraint.rs` | 169 | `Constraint` enum (12 variants), `CallArg` |
-| `ctx.rs` | 593 | `InferCtx`: types vec, constraint queue, resolutions, promotions, type_args, `where_clause_assoc_subs`, `wildcard_tvars`, `errored_coerce_exprs` |
-| `generate.rs` | 1832 | HIR walk → constraint emission; `gen_expr` / `gen_stmt` / `gen_pat` |
-| `solver/` | 3205 | fixpoint loop, `try_solve` dispatch, per-constraint solver fns, literal defaults |
-| `unify.rs` | 594 | Structural unification, literal guards, occurs check, Error/Never handling |
-| `resolve.rs` | 1949 | `TypeResolver` trait + `WorldResolver` impl; member/associated/conformance resolution |
-| `where_clauses.rs` | 210 | `WhereClausesOf` memoized query |
-| `compare.rs` | 237 | Type comparison helpers used by overload/extension dispatch |
-| `result.rs` | 456 | `TypedBody` output, `ResolvedTy`, lowering from `TyVar` → `ResolvedTy` |
-| `error.rs` | 226 | `InferError` variants; add-a-variant checklist in `AGENTS.md` |
+Sizes drift; the roles don't. Each file's `//!` header says more.
+
+| File | Role |
+|---|---|
+| `lib.rs` | `InferBody` query, orchestration, per-body entry |
+| `ty.rs` | `TyVar`, `TySlot`, `TyKind`, `LiteralKind` |
+| `constraint.rs` | `Constraint` enum (18 variants), `CallArg` |
+| `ctx.rs` | `InferCtx`: types vec, constraint queue, resolutions, promotions, type_args, `where_clause_assoc_subs`, `wildcard_tvars`, `errored_coerce_exprs`, defaulting gates |
+| `generate.rs` | HIR walk → constraint emission; `gen_expr` / `gen_stmt` / `gen_pat` / `gen_closure` |
+| `obligations.rs` | `finish_body`: end-of-body fixpoints, defaulting rules, never fallback, unsolved report |
+| `solver/` | `try_solve` dispatch (`mod.rs`) and per-family solver fns: `equality.rs`, `assoc.rs`, `conformance.rs`, `member.rs`, `call.rs`, `defaults.rs`, `lower.rs` |
+| `unify.rs` | Structural unification, literal guards, occurs check, Error/Never handling |
+| `resolve.rs` | `TypeResolver` trait + `WorldResolver` impl; member/associated/conformance resolution |
+| `where_clauses.rs` | `WhereClausesOf` memoized query |
+| `entailment.rs`, `entail_layer.rs`, `solver_entail.rs`, `conformance.rs` | Where-clause entailment through the `kestrel-entail` kernel; bound-aware conformance |
+| `existential.rs`, `opaque.rs` | `any P` conversions at check leaves; the concrete type behind a `some P` return |
+| `captures.rs` | Closure capture plans (place-based), read by MIR lowering |
+| `mutating_use.rs` | Which operands an expression uses mutably (shared by captures and access-mode checks) |
+| `init_flow.rs` | Whether an assignment fills an empty place or overwrites it |
+| `decl_types.rs` | Well-formedness of types written in declarations |
+| `optional_chain.rs`, `pipe.rs` | `?.` mode decision; fix-its for a failed `|>` |
+| `compare.rs` | Type comparison helpers used by overload/extension dispatch |
+| `result.rs` | `TypedBody` output, `ResolvedTy`, lowering from `TyVar` → `ResolvedTy` |
+| `error.rs` | `InferError` variants; add-a-variant checklist in `AGENTS.md` |
 
 ## Solver entry points (anchors)
 
@@ -108,7 +119,7 @@ zero-or-more constraints, and returns the `TyVar`. Locals go into
 
 After phase-1 fixpoint, any `Unresolved { literal: Some(kind) }` that didn't
 get bound by constraint-driven unification gets its builtin default type via
-`apply_literal_defaults` (solver/:2862). Builtins queried:
+`apply_literal_defaults` (`solver/defaults.rs`). Builtins queried:
 
 - `Integer` → `@builtin(DefaultIntegerLiteralType)` (typically `Int64`)
 - `Float` → `DefaultFloatLiteralType` (typically `Float64`)

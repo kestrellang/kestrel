@@ -176,8 +176,7 @@ context to pin it; unless another constraint happens to bind it,
 **Fix**: mark the TyVar via `ctx.mark_wildcard(tv)` in `generate.rs` when
 lowering `HirTy::Infer`. `contains_unresolved_type_args` skips wildcard
 roots; `poison_if_unresolved` / `report_unsolved` leave them alone.
-Wildcard status propagates through unification (see unify.rs changes in
-`cascading_infer_errors.md`).
+Wildcard status propagates through unification (see `unify.rs`).
 
 ---
 
@@ -189,7 +188,7 @@ Wildcard status propagates through unification (see unify.rs changes in
 **Cause**: `apply_literal_defaults` instantiates
 `@builtin(DefaultNullLiteralType) = Optional[T]` with a fresh TyVar for T;
 without downstream constraints, T stays Unresolved. Then
-`default_never_fallback` (solver/:117) binds it to `Never`, giving
+`default_never_fallback` (`solver/mod.rs`) binds it to `Never`, giving
 `Optional[Never]` — which is correct but surprising.
 
 **Rule**: don't report this as a bug. `Optional[Never]` at the end of
@@ -231,7 +230,7 @@ cascades).
 When you diagnose a new recurring trap:
 
 1. Add an entry here with the same shape: symptom → cause → fix.
-2. If the pattern is novel enough to warrant its own memory file, save it to your Claude memory
-   and link it from `MEMORY.md` (one-line index entry, under 150 chars).
+2. Write the load-bearing fact into the entry itself. Claude memory is
+   per-machine, so a pointer to a memory file helps nobody else.
 3. Keep each entry short: the goal is a fast lookup from symptom, not a
    tutorial on the subsystem.

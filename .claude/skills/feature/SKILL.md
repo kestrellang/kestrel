@@ -13,8 +13,8 @@ Do not skip them.
 
 ```
 Source → Tokens → CST → Decls (ECS) → Name Res → HIR → Type Infer → MIR → Codegen
-         lexer    parser  ast-builder    name-res    hir-  type-       mir-  codegen-
-                          (decls only)               lower infer       lower cranelift
+         lexer    parser  ast-builder    name-res    hir-  type-       mir-  codegen-cranelift (-O0)
+                          (decls only)               lower infer       lower codegen-llvm (-O1/-O2)
                   bodies: CST ───────────────────────▶ HIR (hir-lower reads the CST)
 ```
 
@@ -216,8 +216,8 @@ Files: `lib/kestrel-hir-lower/src/{syntax,expr,stmt,pat,ty,desugar}.rs`
 - [ ] Lowering from the CST: an arm in `lower_expr_node` / `lower_stmt_node` /
       `lower_pat_node` reading the typed view (multi-child syntax decisions go in
       `syntax.rs`); record new nodes/bindings in the `BodySourceMap`.
-- [ ] Body-only: HIR has no decl nodes — decls stay as ECS components.
-      See `feedback_no_hir_decls` memory.
+- [ ] Body-only: HIR has no decl nodes — decls stay as ECS components. Don't
+      add declaration variants to HIR.
 
 ### Phase 7 — Type inference
 Files: `lib/kestrel-type-infer/src/...`
@@ -225,15 +225,17 @@ Files: `lib/kestrel-type-infer/src/...`
       handling in `solver/` / `resolve.rs`.
 - [ ] Oracle method (`kestrel-semantics` side) if the feature needs a query
       the solver doesn't have today.
-- [ ] Ensure Error paths **poison** result TyVars instead of unifying silently
-      — see `cascading_infer_errors` and `solver_poison_overreach` memories.
+- [ ] Ensure Error paths **poison** result TyVars instead of unifying silently,
+      but let `solve_equal` / `solve_coerce` return `SolveResult::Error` rather
+      than `report_and_poison` (the `type-inference` skill's `pitfalls.md`).
 
 ### Phase 8 — Analyzers (validation)
 Files: `lib/kestrel-analyze/src/decl/<feature>.rs` or `.../body/<feature>.rs`
 - [ ] DeclCheck / BodyCheck analyzer per distinct error class.
 - [ ] Register in the analyzer list.
-- [ ] Allocate a new `E3xx` diagnostic ID if applicable — coordinate via the
-      nearest `AGENTS.md` to avoid collisions.
+- [ ] Allocate a new diagnostic ID in the range for its area
+      (`docs/error-codes.md` lists the ranges: E3xx is patterns, E4xx
+      declarations, …) and check the nearest `AGENTS.md` to avoid collisions.
 - [ ] **Semantic validation belongs here, not in HIR lowering.** The HIR
       lowerer (`kestrel-hir-lower`) transforms syntax into semantic trees and
       resolves names/types; it does not decide whether a program is
@@ -244,11 +246,14 @@ Files: `lib/kestrel-analyze/src/decl/<feature>.rs` or `.../body/<feature>.rs`
       predate the rule and are not a precedent.)
 
 ### Phase 9 — MIR lowering / codegen
-Files: `lib/kestrel-mir-lower/src/...`, `lib/kestrel-codegen-cranelift/src/...`
-- [ ] MIR shape (`Rvalue` / `Terminator` / witness calls).
-- [ ] Cranelift lowering if the feature produces new MIR.
-- [ ] Watch for monomorphization edge cases — see
-      `monomorphizer_unresolved_typeparam` memory.
+Files: `lib/kestrel-mir-lower/src/...`, `lib/kestrel-mir/src/...`,
+`lib/kestrel-codegen-cranelift/src/...`, `lib/kestrel-codegen-llvm/src/...`
+- [ ] MIR shape (OSSA instructions, block params, witness calls). The `mir`
+      skill covers the IR and passes; there are no `Rvalue`s any more.
+- [ ] Lowering in **both** backends if the feature produces new MIR
+      instructions. Test with `// backends: cranelift,llvm`.
+- [ ] Watch for monomorphization edge cases: a type parameter still
+      unresolved at mono means a substitution was missed upstream.
 
 ## Verification
 - [ ] Targeted triage run is green.
@@ -266,7 +271,7 @@ Execute phases in order. After each phase, run **targeted** triage on the tests
 relevant to that phase and report the result before moving on. Full triage runs
 are for pre-commit, not per-edit — see the project `CLAUDE.md` testing rules.
 
-House rules (pulled from `CLAUDE.md` and memory):
+House rules (from `CLAUDE.md`):
 - **Never modify a test to make it pass.** Syntactically invalid tests are the
   only exception, and only with explicit go-ahead from the user.
 - **Never `#[ignore]` a test.** If it's broken, fix it or surface it.
@@ -293,8 +298,8 @@ After tests are green:
    (`docs/<topic>.md`) get a new entry if the feature warrants a deep dive.
    See `lib/AGENTS.md` for the required structure.
 3. **`write-kestrel` skill.** If the feature introduces new syntax or a new
-   gotcha future writers should know, update
-   `.claude/skills/write-kestrel/SKILL.md`.
+   gotcha future writers should know, update `SKILL.md` or the matching side
+   file in `.claude/skills/write-kestrel/`.
 4. **Tracking.** Check off items in `ROADMAP.md` / `TODO.md` if they exist for
    this feature.
 

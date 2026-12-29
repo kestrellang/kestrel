@@ -6,8 +6,8 @@ description: 'Internals of the type-infer crate: the constraint solver, unificat
 # type-inference
 
 Operational reference for `lib/kestrel-type-infer/`. Explains the three-phase
-architecture, the **12** constraint variants (design doc says 8 — it's stale),
-the solver's fixpoint loop, and every pitfall worth remembering.
+architecture, the **18** constraint variants (the crate's `docs/design.md` lists
+fewer; it's stale), the solver's fixpoint loop, and every pitfall worth remembering.
 
 ## When to open which file
 
@@ -15,7 +15,7 @@ the solver's fixpoint loop, and every pitfall worth remembering.
 |---|---|
 | How is the solver laid out? What file does what? What's the generate→solve→resolve dance? | `solver.md` — architecture, fn anchors, dispatch map |
 | "Could not infer type" cascade, poisoning rules, wrong error count, Error vs Never, wildcard (`_`) infer vars | `pitfalls.md` — symptom-indexed |
-| How does `Equal`/`Coerce`/`Member`/`Associated`/`Conforms`/`Call`/`OverloadedCall`/`Implicit`/`ImplicitPat`/`Reduce`/`TupleRestPat`/`TupleIndex` work? | `solver.md` → "Constraint dispatch" |
+| How does a given `Constraint` variant work? | the table below, then the variant's doc comment in `constraint.rs` |
 | Where do I add a new `InferError` variant? | `lib/kestrel-type-infer/AGENTS.md` (5-file checklist lives there) |
 
 When unsure: start with `solver.md` for "how it works", `pitfalls.md` for "why it broke."
@@ -30,18 +30,19 @@ HirBody ─► generate.rs ─► constraints ─► solver/ ─► substitution
 **Generate** (`generate.rs`) — walks the HIR once and emits one or more constraints
 per expr/pat/stmt. Allocates fresh `TyVar`s, records `expr_types` / `local_types`.
 
-**Solve** (`solver/`) — drains constraints, dispatches via `try_solve`
-(solver/:589), each arm returns `SolveResult::{Solved, Deferred, Error}`. Deferred
-constraints are re-queued for the next round. Fixpoint: `fixpoint()` at solver/:330
-→ loops `solve_round()` (solver/:343) until a round makes no progress. Then
-the defaulting relax loop: `apply_operator_shape_projections` first (a deferred
-operator-protocol member on a literal receiver gets its result var shaped as the
-default type's generalized return — `100..=200` → `ClosedRange[?lit]` — so
-annotations/parameterized bounds can pin the literal instead of it
-force-defaulting to Int64), then
-`apply_literal_defaults` (solver/:2862), another fixpoint, then
-`default_never_fallback` (solver/:117), then `report_unsolved` (solver/:370) for
-anything still unresolved.
+**Solve** (`solver/`) — `try_solve` (`solver/mod.rs`) dispatches each constraint
+to its `solve_*` fn, which returns `SolveResult::{Solved, Deferred, Error}`.
+Deferred constraints are re-queued. `fixpoint` loops `solve_round` until a round
+makes no progress.
+
+The per-body driver is `finish_body` in `obligations.rs`. It alternates
+`fixpoint` with the defaulting rules in `DEFAULT_RULES` (operator shape
+projections, so `100..=200` becomes `ClosedRange[?lit]` before the literal
+defaults; operator literal adoption; `apply_literal_defaults`;
+`apply_ref_decay_defaults`), lifting gates (`view_peel_gate`, `synth_gate`,
+`view_link_gate`, `decay_wait_gate`) between rounds, then type-parameter
+defaults, held literal defaults, `default_never_fallback` and `report_unsolved`.
+Read `finish_body` itself for the exact order; it changes.
 
 **Resolve** (`resolve.rs`) — after solving, lowers every `TyVar` to `ResolvedTy`
 and builds `TypedBody` (expr types + member entity resolutions + promotions +
@@ -52,77 +53,77 @@ too; the "resolve" split is conceptual, not file-strict.
 
 | Type | File | Role |
 |---|---|---|
-| `TyVar(u32)` | `ctx.rs` | Index into `InferCtx::types`. Cheap copy. |
-| `TySlot` | `ctx.rs` | `Unresolved { literal } \| Redirect(TyVar) \| Resolved(TyKind)`. Union-find via `Redirect`. |
-| `TyKind` | `ctx.rs` | `Named { entity, args } \| Param \| Tuple \| Function \| Never \| Error` |
-| `LiteralKind` | `ctx.rs` | Integer/Float/String/Bool/Char/Null/Array/Dictionary — marker on unresolved literal TyVars |
-| `Constraint` | `constraint.rs` | 12 variants (see below) |
-| `InferCtx` | `ctx.rs` | Solver state: types vec, constraints queue, errors, resolutions, promotions, type_args, `where_clause_assoc_subs`, `wildcard_tvars`, `errored_coerce_exprs` |
+| `TyVar(u32)` | `ty.rs` | Index into `InferCtx::types`. Cheap copy. |
+| `TySlot` | `ty.rs` | `Unresolved { literal } \| Redirect(TyVar) \| Resolved(TyKind)`. Union-find via `Redirect`. |
+| `TyKind` | `ty.rs` | `Struct \| Enum \| Protocol \| SelfType \| TypeAlias \| Tuple \| Function \| Closure \| Param \| AssocProjection \| Never \| RawExistential \| Opaque \| Ref \| Error`. Nominals are split by category (no `Named`); `Closure` is a closure literal's own type; `Ref` is a second-class `&T` |
+| `LiteralKind` | `ty.rs` | Integer/Float/String/Bool/Char/Null/Array/Dictionary/StringInterpolation — marker on unresolved literal TyVars |
+| `Constraint` | `constraint.rs` | 18 variants (see below) |
+| `InferCtx` | `ctx.rs` | Solver state: types vec, constraints queue, errors, resolutions, promotions, type_args, `where_clause_assoc_subs`, `wildcard_tvars`, `errored_coerce_exprs`, the defaulting gates |
 | `InferError` | `error.rs` | Diagnostic enum. Every `TyKind::Error` is preceded by a reported `InferError` (ErrorGuaranteed pattern) |
 | `TypedBody` | `result.rs` | Output: expr types, resolutions, promotions, inferred type args, errors |
 
-## Constraint variants (12, not 8)
+## Constraint variants (18)
 
-All in `constraint.rs`:
+All in `constraint.rs`; each solver fn lives in the `solver/` file named.
 
-| Variant | Meaning | Solver fn (solver/) |
+| Variant | Meaning | Solver fn |
 |---|---|---|
-| `Equal { a, b }` | τ₁ = τ₂ structural equality | `solve_equal` :1000 |
-| `Coerce { from, to, expr }` | Value flow, tries equal then promotion (`FromValue`) | `solve_coerce` :1155 |
-| `Conforms { ty, protocol }` | τ : Protocol — deferred until ty concrete | `solve_conforms` :1329 |
-| `Associated { container, name, result }` | `Container.Name → τ` | `solve_associated` :1352 |
-| `Member { receiver, name, args, result, expr }` | field/method/init/subscript resolution | `solve_member` :1955 |
-| `Call { callee, args, result, expr }` | fn or subscript call | `solve_call` :1504 |
-| `OverloadedCall { candidates, type_args, args, result, expr }` | one-of-many dispatch | `solve_overloaded_call` :1632 |
-| `Implicit { expected, name, args, result, expr }` | `.CaseName` against expected type | `solve_implicit` :2432 |
-| `ImplicitPat { scrutinee, name, args }` | pattern form of Implicit (`.Some(x)`) | `solve_implicit_pat` :2543 |
-| `Reduce { alias, result }` | expand a type alias / associated to its reduced form | `solve_reduce` :899 |
-| `TupleRestPat { scrutinee, prefix_tys, suffix_tys }` | `[a, ...rest, b]` / `(a, ...rest, b)` bindings | `solve_tuple_rest_pat` :2651 |
-| `TupleIndex { tuple, index, result }` | `pair.0` projection | `solve_tuple_index` :730 |
-
-`try_solve` dispatch: `solver/:589`.
+| `Equal` | τ₁ = τ₂ structural equality (branches, array elements) | `solve_equal` (`equality.rs`) |
+| `Coerce` | Value flow: tries equal, then promotion (`FromValue`) | `solve_coerce` (`equality.rs`) |
+| `BorrowPointee` | Fills a borrow expression's `Ref { pointee }` once its inner resolves | `solve_borrow_pointee` (`equality.rs`) |
+| `EqualDecayed` | Equal with ref decay: a ref value decays to its pointee for a non-ref target; defers on an unresolved target | `solve_equal_decayed` (`equality.rs`) |
+| `AssignTarget` | Assignment to a local: store-through for a ref target, else Coerce; defers while unresolved | `solve_assign_target` (`equality.rs`) |
+| `CallableArg` | One argument of a call through a calling protocol into its `f.Args` slot | `solve_callable_arg` (`equality.rs`) |
+| `Conforms` | τ : Protocol — deferred until τ is concrete | `solve_conforms` (`conformance.rs`) |
+| `Applicable` | Re-checks a member committed while its where clauses were still undecidable | `solve_applicable` (`conformance.rs`) |
+| `Associated` | `Container.Name → τ` | `solve_associated` (`assoc.rs`) |
+| `Reduce` | Expand a type alias to its substituted definition (+ bound obligations) | `solve_reduce` (`assoc.rs`) |
+| `Member` | field/method/init/subscript resolution | `solve_member` (`member.rs`) |
+| `Implicit` | `.CaseName` against the expected type | `solve_implicit` (`member.rs`) |
+| `ImplicitPat` | pattern form of Implicit (`.Some(x)`) | `solve_implicit_pat` (`member.rs`) |
+| `TupleRestPat` | `[a, ...rest, b]` / `(a, ...rest, b)` bindings | `solve_tuple_rest_pat` (`member.rs`) |
+| `TupleIndex` | `pair.0` projection | `solve_tuple_index` (`member.rs`) |
+| `ForLoopIterator` | A `for` loop's source: an `Iterator` itself, or an `Iterable`'s `iter()` | `solve_for_loop_iterator` (`member.rs`) |
+| `Call` | fn or subscript call | `solve_call` (`call.rs`) |
+| `OverloadedCall` | one-of-many dispatch | `solve_overloaded_call` (`call.rs`) |
 
 ## Verify before recommending
 
-**Line numbers drift.** Every function anchor in this skill was current at the
-time of writing. Before telling the user "edit solver/:1955," re-grep:
+**Anchors drift.** This skill names files and functions, never line numbers.
+Before telling the user where to edit, re-grep:
 
 ```
-grep -n "^fn solve_member\|^fn try_solve" lib/kestrel-type-infer/src/solver/
+rg -n "fn solve_member|fn try_solve" lib/kestrel-type-infer/src/solver/
 ```
 
-Enum variants (`Constraint`, `TyKind`, `InferError`) are stable; dispatch fns
-move. Update this skill's anchors when you notice drift.
+When a new variant lands in `Constraint` or `TyKind`, update the tables above.
 
 ## Extending the skill
 
 1. New `Constraint` variant: add to `constraint.rs`, add emission in
-   `generate.rs`, add `solve_*` fn + `try_solve` arm, update the table above.
+   `generate.rs`, add `solve_*` fn + `try_solve_inner` arm, update the table above.
 2. New `InferError` variant: 5-file checklist in
    `lib/kestrel-type-infer/AGENTS.md`. Do not skip.
-3. New pitfall: add a symptom-indexed entry to `pitfalls.md` with a link to the
-   memory file (if one exists) and the load-bearing fact.
+3. New pitfall: add a symptom-indexed entry to `pitfalls.md` with the
+   load-bearing fact written out (memory notes aren't shared across machines).
 
-## Related memory (cross-references)
+## Rules learned the hard way
 
-Solver-specific memory entries (read inline when relevant; prefer the skill as
-the index):
+These came from per-machine memory notes that aren't in the repo; the facts
+are what matter:
 
-- `solver_poison_overreach.md` — `solve_equal`/`solve_coerce` must return
-  `SolveResult::Error`, not `report_and_poison`. Test suite relies on secondary
-  diagnostics.
-- `cascading_infer_errors.md` — the whole "could not infer type" cascade story:
-  5 interacting root causes, `wildcard_tvars`, pattern poisoning.
-- `solve_associated_self_ref.md` — self-referential `where_clause_assoc_subs`
-  loop; check before emitting `Equal`.
-- `where_clauses_of_query.md` — use the `WhereClausesOf` query, never build a
-  `WorldResolver` for where clauses.
-- `witness_instantiation_collapse.md` — don't dedupe protocol witnesses by
-  protocol entity; include type args.
-- `static_overload_first_match_truncation.md` — static overload resolution
-  returned the first child by name; must consider arity.
-- `self_item_leaked_to_mir.md` — `HirTy` has no `SelfType`; bare `Item` in
-  `extend Iterator` leaks as `Named(Protocol)` without substitution.
+- `solve_equal` / `solve_coerce` return `SolveResult::Error`, not
+  `report_and_poison`. The test suite relies on the secondary diagnostics.
+- The "could not infer type" cascade has several interacting causes
+  (`wildcard_tvars`, pattern poisoning); `pitfalls.md` covers them.
+- `where_clause_assoc_subs` can refer to itself; check before emitting `Equal`
+  in `solve_associated`.
+- Use the `WhereClausesOf` query for where clauses; never build a
+  `WorldResolver` for them.
+- Don't dedupe protocol witnesses by protocol entity; include the type args.
+- Static overload resolution must consider arity, not take the first child by name.
+- `HirTy` has no `SelfType`: a bare `Item` in `extend Iterator` must be
+  substituted, or it leaks into MIR as the protocol type.
 
-Pipeline-routing memory lives in the `kestrel-pipeline` skill — use that for
-"where does `ExprFoo` syntax turn into a constraint?"
+Pipeline routing ("where does `ExprFoo` syntax turn into a constraint?") lives in
+the `kestrel-pipeline` skill.
