@@ -24,7 +24,7 @@ Clean syntax. Powerful types. Deterministic memory.
 <td align="center"><img src="docs/images/flock-browse.png" alt="Flock's package browser" width="400"><br><sub><a href="lang/flock">flock</a> package browser</sub></td>
 </tr>
 <tr>
-<td align="center" colspan="2"><img src="docs/images/weather.jpeg" alt="A weather dashboard web app" width="400"><br><sub><a href="examples/weather">Weather</a> · Perch + htmx</sub></td>
+<td align="center" colspan="2"><img src="docs/images/lsp-completions.png" alt="Completions from kestrel-lsp in VS Code" width="600"><br><sub><a href="#editor-support">kestrel-lsp</a> in VS Code</sub></td>
 </tr>
 </table>
 
@@ -115,10 +115,6 @@ Full programs live in [`examples/`](examples/): web apps ([weather](examples/wea
 ## Editor Support
 
 `kestrel-lsp` provides diagnostics, completions, go-to-definition and rename. Install the [VS Code extension](https://github.com/kestrellang/vscode-kestrel) to use it.
-
-<p align="center">
-<img src="docs/images/lsp-completions.png" alt="Completions from kestrel-lsp in VS Code" width="600">
-</p>
 
 ## Status
 
