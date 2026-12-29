@@ -7,7 +7,7 @@ use crate::collections::{HashMap, HashSet};
 use std::hash::Hash;
 
 use kestrel_ast::arena::Idx;
-use kestrel_hecs::Entity;
+use kestrel_hecs::{Entity, QueryContext};
 use kestrel_hir::body::HirExprId;
 use kestrel_hir::res::LocalId;
 
@@ -1306,25 +1306,41 @@ fn describe_lossy_conversion(
     let [source] = protocol_args else { return None };
     let target = nominal_entity(ctx, ty)?;
     let source_entity = nominal_entity(ctx, *source)?;
-    let declares = |builtin: Builtin| {
-        ctx.resolver
-            .builtin(builtin)
-            .is_some_and(|p| declares_conformance_from(ctx, target, p, source_entity))
-    };
     let (ty_name, source_name) = (describe_tyvar(ctx, ty), describe_tyvar(ctx, *source));
+    match lossy_conversions(ctx.query_ctx, ctx.root, target, source_entity) {
+        [first, second, third] => Some(format!(
+            "not every '{source_name}' fits in '{ty_name}': use '{ty_name}({first}:)', \
+             '{ty_name}({second}:)' or '{ty_name}({third}:)'"
+        )),
+        [only] => Some(format!(
+            "'{source_name}' doesn't always convert exactly to '{ty_name}': use \
+             '{ty_name}({only}:)'"
+        )),
+        _ => None,
+    }
+}
+
+/// The labels of the initializers that convert a `source` to a `target` and
+/// may lose something: those of the protocol `target` declares for it.
+pub fn lossy_conversions(
+    query_ctx: &QueryContext<'_>,
+    root: Entity,
+    target: Entity,
+    source: Entity,
+) -> &'static [&'static str] {
+    use kestrel_hir::builtin::Builtin;
+    let declares = |builtin: Builtin| {
+        query_ctx
+            .query(kestrel_name_res::ResolveBuiltin { builtin, root })
+            .is_some_and(|p| declares_conformance_from(query_ctx, root, target, p, source))
+    };
     if declares(Builtin::NarrowsFromProtocol) {
-        return Some(format!(
-            "not every '{source_name}' fits in '{ty_name}': use '{ty_name}(exactly:)', \
-             '{ty_name}(truncating:)' or '{ty_name}(clamping:)'"
-        ));
+        return &["exactly", "truncating", "clamping"];
     }
     if declares(Builtin::RoundsFromProtocol) {
-        return Some(format!(
-            "'{source_name}' doesn't always convert exactly to '{ty_name}': use \
-             '{ty_name}(rounding:)'"
-        ));
+        return &["rounding"];
     }
-    None
+    &[]
 }
 
 /// The struct/enum entity `ty` resolves to, if any.
@@ -1340,28 +1356,21 @@ fn nominal_entity(ctx: &InferCtx<'_>, ty: TyVar) -> Option<Entity> {
 /// Whether `entity` declares `protocol[Source]` for the nominal `source`
 /// (non-generic conformances only — enough for the numeric families).
 fn declares_conformance_from(
-    ctx: &InferCtx<'_>,
+    query_ctx: &QueryContext<'_>,
+    root: Entity,
     entity: Entity,
     protocol: Entity,
     source: Entity,
 ) -> bool {
     use kestrel_hir::ty::HirTy;
-    let insts = ctx
-        .query_ctx
-        .query(kestrel_name_res::ConformingProtocolInstantiations {
-            entity,
-            root: ctx.root,
-        });
+    let insts =
+        query_ctx.query(kestrel_name_res::ConformingProtocolInstantiations { entity, root });
     insts
         .iter()
         .filter(|(p, ..)| *p == protocol)
         .any(|(_, decl, ast_args)| {
             let args = kestrel_hir_lower::conformance_protocol_args(
-                ctx.query_ctx,
-                ctx.root,
-                protocol,
-                *decl,
-                ast_args,
+                query_ctx, root, protocol, *decl, ast_args,
             );
             matches!(
                 args.as_slice(),

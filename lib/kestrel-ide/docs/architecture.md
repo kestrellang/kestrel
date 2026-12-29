@@ -23,7 +23,7 @@ the queries the compiler itself uses.
 |------|--------|-------------|
 | `FileNames` | `names.rs` | What each identifier of one file names. `role(token)` gives a `Role`; `target_at(offset)` the `Target` under a cursor |
 | `Target` | `semantic.rs` | An entity, or a local of a body |
-| `Problem`, `Fix`, `Edit` | `fixes.rs` | A reported problem (code and place), and the edits that would resolve it |
+| `Problem`, `Fix`, `Edit` | `fixes/mod.rs` | A reported problem (code and place), and the edits that would resolve it |
 | `Importable` | `imports.rs` | A declaration that an import would bring into scope |
 
 ## Key Design Decisions
@@ -36,9 +36,17 @@ the queries the compiler itself uses.
   guess. `examples/name_audit.rs` lists every identifier of the std it cannot
   place; run it after adding syntax that holds a name.
 - **Fixes are computed on request, from the program.** A fix looks up what it
-  needs from the problem's code and position. The diagnostic's wording isn't
-  read, and analyzers don't know how an edit is spelled. `tests/fixes.rs`
-  gets its problems from the real checks, so a label that moves fails there.
+  needs from the problem's code and position, and analyzers don't know how an
+  edit is spelled. It reads the message only for what the position can't say:
+  a name in quotes, or which of a code's shapes this is. `tests/fixes.rs`
+  gets its problems from the real checks, so a label or a message that
+  changes fails there.
+- **Only a clear fix is `preferred`.** The command line prints those, and an
+  editor may apply them unasked. One that promises something for the user
+  (`unsafe`), changes what callers must do, or is one of several is an option.
+- **`examples/fix_audit.rs` finds what is missing.** It applies every fix to
+  the files it is given and checks them again; run it over
+  `lib/kestrel-test-suite/testdata` after adding a fix or a diagnostic.
 
 ## Module Map
 
@@ -47,7 +55,8 @@ the queries the compiler itself uses.
 | `names.rs` | `FileNames`, `Role`, modules by file and by name |
 | `semantic.rs` | Cursor position to entity, expression, pattern or local, through `BodySourceMap` and `CstNode` |
 | `calls.rs` | What a call calls |
-| `fixes.rs` | Fixes by diagnostic code; add one as an arm of `fixes` with a case in `tests/fixes.rs` |
+| `fixes/mod.rs` | Fixes by diagnostic code; add one as an arm of `fixes` with a case in `tests/fixes.rs`. `Site` has what they share |
+| `fixes/{attributes,calls,declarations,expressions,members,names,patterns,types}.rs` | The fixes, by what they change |
 | `imports.rs` | Which modules offer a name, and the edit that imports it |
 | `implementations.rs` | The types that conform to a protocol; the members that satisfy a requirement |
 

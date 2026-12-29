@@ -88,6 +88,23 @@ pub fn callees(
                 Some(candidates)
             }
         },
+        // A case or static named through its type, `Shape.Circle(…)`. One
+        // written `.Circle(…)` that didn't resolve has no type to look on.
+        HirExpr::ImplicitMember { owner, name, .. } => {
+            if let Some(e) = typed.and_then(|t| t.resolutions.get(&expr_id).copied()) {
+                return Some(vec![e]);
+            }
+            let HirExpr::Def(type_entity, ..) = &hir.exprs[(*owner)?] else {
+                return None;
+            };
+            let members = world.query_context().query(TypeMembersByName {
+                type_entity: *type_entity,
+                name: name.as_str()?.to_string(),
+                context: body_entity,
+                root,
+            });
+            Some(members.into_iter().map(|m| m.entity).collect())
+        },
         HirExpr::ProtocolCall { .. } => typed
             .and_then(|t| t.resolutions.get(&expr_id).copied())
             .map(|e| vec![e]),

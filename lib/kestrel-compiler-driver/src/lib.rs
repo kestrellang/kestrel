@@ -414,7 +414,7 @@ impl<'a> CompilerDriver<'a> {
 
 /// Render an analyzer diagnostic as a codespan diagnostic, so both halves
 /// print identically. The descriptor id becomes the diagnostic code.
-fn analyze_to_codespan(
+pub fn analyze_to_codespan(
     d: &kestrel_analyze::AnalyzeDiagnostic,
 ) -> codespan_reporting::diagnostic::Diagnostic<usize> {
     use codespan_reporting::diagnostic::{Diagnostic, Label};
