@@ -775,6 +775,7 @@ dependencies = [
  "kestrel-codegen-llvm",
  "kestrel-compiler",
  "kestrel-compiler-driver",
+ "kestrel-fmt",
  "kestrel-mir",
  "kestrel-reporting",
 ]
@@ -933,6 +934,17 @@ name = "kestrel-entail"
 version = "0.20.0"
 dependencies = [
  "kestrel-hecs",
+]
+
+[[package]]
+name = "kestrel-fmt"
+version = "0.20.0"
+dependencies = [
+ "kestrel-lexer",
+ "kestrel-parser",
+ "kestrel-span",
+ "kestrel-syntax-tree",
+ "rowan",
 ]
 
 [[package]]

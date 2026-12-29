@@ -1,12 +1,15 @@
 //! Kestrel CLI driver (lib).
 //!
 //! `kestrel build` compiles source files into an executable.
+//! `kestrel fmt` formats source files.
 //! `kestrel dump <kind>` prints compiler-internal representations for triage.
 //!
 //! Dump kinds today: tokens, cst, mir, cranelift, diagnostics.
 //!
 //! For `mir`, `--stage <s>` (`-s`) selects which pipeline stage to print
 //! (`--list-stages` lists them; `-s all` prints every stage). Default is `verify`.
+
+mod fmt;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use kestrel_codegen::TargetConfig;
@@ -66,6 +69,7 @@ fn run() -> Result<(), ExitCode> {
     let cli = Cli::parse();
     match cli.command {
         Command::Build(args) => build(&cli.globals, args),
+        Command::Fmt(args) => fmt::fmt(&args, cli.globals.verbose),
         Command::Dump(args) => dump(&cli.globals, args),
     }
 }
@@ -107,6 +111,8 @@ struct Globals {
 enum Command {
     /// Build an executable from source files.
     Build(BuildArgs),
+    /// Format source files in place.
+    Fmt(fmt::FmtArgs),
     /// Dump a compiler-internal representation to stdout.
     ///
     /// Diagnostics always go to stderr, so `kestrel dump mir f.ks > out.txt`
