@@ -27,7 +27,7 @@ struct RayAxis {
         self.cell = Int64(exactly: origin.floor()) ?? 0;
         self.step = if direction > 0.0 { 1 } else { -1 };
         self.delta = if direction == 0.0 { 1000000.0 } else { (1.0 / direction).abs() };
-        let wall = Float32(from: self.cell);
+        let wall = Float32(rounding: self.cell);
         self.next = if direction > 0.0 { (wall + 1.0 - origin) * self.delta } else { (origin - wall) * self.delta };
     }
 

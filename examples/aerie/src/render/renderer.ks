@@ -255,7 +255,7 @@ struct Renderer: not Copyable {
     /// Write the frame's uniforms; returns the camera's and the sun's
     /// view-projections.
     func writeUniforms(view: Mat4, eye eye: Vec3, light light: Daylight, time time: Float32) -> (Mat4, Mat4) {
-        let aspect = Float32(from: self.width) / Float32(from: self.height);
+        let aspect = Float32(rounding: self.width) / Float32(rounding: self.height);
         let projection = Mat4.perspective(fovY: radians(self.fieldOfView), aspect: aspect, near: 0.1, far: self.viewDistance + 64.0);
         let viewProj = projection * view;
         let lightViewProj = light.shadowView(eye, mapSize: self.graphics.quality.shadowSize);

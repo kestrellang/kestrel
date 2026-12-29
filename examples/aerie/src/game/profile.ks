@@ -97,5 +97,5 @@ let hitchMicros: Int64 = 16667;
 
 /// `micros` microseconds as milliseconds, for printing.
 func milliseconds(micros: Int64) -> Float64 {
-    Float64(from: micros) / 1000.0
+    Float64(rounding: micros) / 1000.0
 }

@@ -34,9 +34,9 @@ struct Bench {
         }
         let meshed = unsafe monotonicUs();
         // Per chunk: 9 columns of 4 chunks generated, 4 chunks meshed.
-        let generated = Float64(from: built - start) / Float64(from: runs * 9 * worldChunksY) / 1000.0;
-        let pad = Float64(from: padded - built) / Float64(from: runs * worldChunksY) / 1000.0;
-        let mesh = Float64(from: meshed - padded) / Float64(from: runs * worldChunksY) / 1000.0;
+        let generated = Float64(rounding: built - start) / Float64(rounding: runs * 9 * worldChunksY) / 1000.0;
+        let pad = Float64(rounding: padded - built) / Float64(rounding: runs * worldChunksY) / 1000.0;
+        let mesh = Float64(rounding: meshed - padded) / Float64(rounding: runs * worldChunksY) / 1000.0;
         println("\(runs) runs, \(faces) faces in the spawn column");
         println("generate: \(generated) ms per chunk");
         println("pad:      \(pad) ms per chunk");

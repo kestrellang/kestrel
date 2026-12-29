@@ -58,7 +58,7 @@ enum Layer {
 
     /// `index` as a float, for shaders that take layers in vectors.
     var number: Float32 {
-        Float32(from: Int64(from: self.index))
+        Float32(rounding: Int64(from: self.index))
     }
 
     /// The crack stages follow `Crack0` in the atlas.

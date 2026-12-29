@@ -62,7 +62,7 @@ func run() -> Int64 {
             window.setRelativeMouseMode(captured);
         }
         let now = unsafe monotonicUs();
-        if let .Err(e) = game.frame(Float32(from: now - last) / 1000000.0) {
+        if let .Err(e) = game.frame(Float32(rounding: now - last) / 1000000.0) {
             println("wgpu error: \(e.message)");
             return 1;
         }
@@ -91,7 +91,7 @@ func report(game: Game, frames frames: Int64, seconds seconds: Float64) {
     let (drawn, draws) = (game.renderer.drawnChunks, game.renderer.chunkDraws);
     println("drew \(frames) frames; \(game.world.chunks.count) chunks loaded, \(meshes) meshes, \(drawn) drawn in \(draws) draws, \(game.flock.birds.count) birds");
     let p = game.player.position;
-    println("\(Float64(from: frames) / seconds) fps; \(game.profile.summary())");
+    println("\(Float64(rounding: frames) / seconds) fps; \(game.profile.summary())");
     println(game.renderer.gpuTimer.summary());
     println("player at (\(p.x), \(p.y), \(p.z)), on ground: \(game.player.onGround)");
 }
