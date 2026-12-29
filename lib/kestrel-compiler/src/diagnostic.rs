@@ -120,6 +120,7 @@ impl ToDiagnostic for ResolvedInferError<'_> {
 
 // ===== MIR diagnostics =====
 
+#[cfg(feature = "codegen")]
 /// Resolve a span for a diagnostic: prefer the provided span, fall back to
 /// the entity's DeclSpan from the World, then to a synthetic span.
 fn resolve_span(span: Option<&Span>, entity: Entity, world: &World) -> Span {
@@ -265,6 +266,7 @@ impl DerivedSources {
     }
 }
 
+#[cfg(feature = "codegen")]
 pub fn mir_verify_error_to_diagnostic(
     error: &kestrel_mir::verify::VerifyError,
     world: &World,
@@ -302,6 +304,7 @@ pub fn mir_verify_error_to_diagnostic(
         ])
 }
 
+#[cfg(feature = "codegen")]
 pub fn mir_mono_verify_error_to_diagnostic(
     error: &kestrel_mir::mono::verify::MonoVerifyError,
     module: &kestrel_mir::mono::MonoModule,

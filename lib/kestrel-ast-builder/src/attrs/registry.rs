@@ -32,6 +32,26 @@ pub struct AttrDef {
     pub doc: &'static str,
 }
 
+impl AttrDef {
+    /// Whether its arguments are paths to declarations, as `@derive`'s are.
+    pub fn takes_path(&self) -> bool {
+        self.params
+            .iter()
+            .any(|p| matches!(p.kind, ParamKind::Path))
+    }
+
+    /// The cases an argument of it may be, without their `.`.
+    pub fn cases(&self) -> impl Iterator<Item = &'static str> {
+        self.params
+            .iter()
+            .flat_map(|p| match p.kind {
+                ParamKind::Cases(_, cases) => cases,
+                _ => &[],
+            })
+            .copied()
+    }
+}
+
 /// A conflicting attribute and why the pair is rejected.
 #[derive(Debug)]
 pub struct Conflict {

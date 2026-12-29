@@ -472,6 +472,9 @@ pub struct InferCtx<'a> {
     /// Literal and range patterns, keyed by pattern, with the type of the
     /// value they match. Surfaced on `TypedBody.literal_pat_types`.
     pub(crate) literal_pats: HashMap<kestrel_hir::body::HirPatId, TyVar>,
+    /// `.Case` patterns with the value they match. Surfaced on
+    /// `TypedBody.implicit_variant_types`.
+    pub(crate) implicit_variants: HashMap<kestrel_hir::body::HirPatId, TyVar>,
 
     /// HirExprIds of closure-*literal* expressions, recorded during constraint
     /// generation. `solve_call` uses this to gate the no-annotation `MutBorrow`
@@ -703,6 +706,7 @@ impl<'a> InferCtx<'a> {
             existential_conversions: HashMap::default(),
             type_tests: HashMap::default(),
             literal_pats: HashMap::default(),
+            implicit_variants: HashMap::default(),
             closure_literal_exprs: HashSet::default(),
             closure_literal_tvs: HashMap::default(),
             postponed_literal_args: HashSet::default(),

@@ -138,6 +138,9 @@ pub struct TypedBody {
     /// matches, so analyzers range-check pattern literals (E120, E121)
     /// exactly as they check expression literals.
     pub literal_pat_types: HashMap<kestrel_hir::body::HirPatId, ResolvedTy>,
+    /// `.Case` patterns → the type of the value they match. The pattern names
+    /// its enum only through this, so tools need it to find the case.
+    pub implicit_variant_types: HashMap<kestrel_hir::body::HirPatId, ResolvedTy>,
 
     /// The mode each `?.` bind settled on, keyed by its scrutinee
     /// `ProtocolCall` (optional-chaining design §2). Overrides the
@@ -263,6 +266,7 @@ impl Hash for TypedBody {
             existential_conversions,
             type_tests,
             literal_pat_types,
+            implicit_variant_types,
             chain_modes,
         } = self;
         hash_sorted(expr_types, state);
@@ -299,6 +303,7 @@ impl Hash for TypedBody {
         hash_sorted(existential_conversions, state);
         hash_sorted(type_tests, state);
         hash_sorted(literal_pat_types, state);
+        hash_sorted(implicit_variant_types, state);
         hash_sorted(chain_modes, state);
     }
 }
@@ -678,6 +683,11 @@ pub fn build_result(ctx: &InferCtx<'_>) -> TypedBody {
             .collect(),
         literal_pat_types: ctx
             .literal_pats
+            .iter()
+            .map(|(&pat, &tv)| (pat, resolve_to_concrete(ctx, tv)))
+            .collect(),
+        implicit_variant_types: ctx
+            .implicit_variants
             .iter()
             .map(|(&pat, &tv)| (pat, resolve_to_concrete(ctx, tv)))
             .collect(),
@@ -1464,6 +1474,7 @@ mod tests {
             existential_conversions: HashMap::default(),
             type_tests: HashMap::default(),
             literal_pat_types: HashMap::default(),
+            implicit_variant_types: HashMap::default(),
             chain_modes: HashMap::default(),
         }
     }

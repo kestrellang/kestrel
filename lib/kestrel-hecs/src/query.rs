@@ -101,8 +101,9 @@ struct MemoEntry<V> {
     value: V,
     /// Fingerprint of the value for early cutoff.
     fingerprint: Fingerprint,
-    /// What this query read during execution.
-    deps: Vec<Dependency>,
+    /// What this query read during execution, each once, in first-read order.
+    /// Shared, not owned: every verification walks it with the store unborrowed.
+    deps: Arc<[Dependency]>,
     /// When this result was computed.
     #[allow(dead_code)]
     computed_at: Revision,
@@ -114,19 +115,32 @@ struct MemoEntry<V> {
     changed_at: Revision,
 }
 
+/// The outcome of bringing a query up to date. `Verified` leaves the value in
+/// the memo table, so a dependency check never clones it.
+enum Fresh<V> {
+    Verified(Revision),
+    Computed(V, Revision),
+}
+
+impl<V> Fresh<V> {
+    fn changed_at(&self) -> Revision {
+        match self {
+            Fresh::Verified(at) | Fresh::Computed(_, at) => *at,
+        }
+    }
+}
+
 /// Type-erased function that verifies a sub-query and returns its changed_at.
 ///
 /// Used by `deps_unchanged` to recursively verify sub-query dependencies
 /// without knowing the sub-query's concrete type.
 type VerifierFn = Arc<dyn Fn(&QueryContext<'_>) -> Revision + Send + Sync>;
 
-/// One query type's memo map, type-erased. The fn pointers are the only
-/// operations that need the concrete `Q`: cloning (snapshots) and finding
-/// the memos that read given entities (`World::despawn`).
+/// One query type's memo map, type-erased. Cloning (snapshots) is the only
+/// operation that needs the concrete `Q`.
 struct ErasedStore {
     data: Box<dyn Any + Send + Sync>,
     clone_fn: fn(&(dyn Any + Send + Sync)) -> Box<dyn Any + Send + Sync>,
-    readers_fn: fn(&(dyn Any + Send + Sync), &FxHashSet<Entity>, &mut Vec<QueryKey>),
 }
 
 impl ErasedStore {
@@ -134,14 +148,6 @@ impl ErasedStore {
         Self {
             data: Box::new(MemoMap::<Q>::default()),
             clone_fn: |any| Box::new(downcast_memos::<Q>(any).clone()),
-            readers_fn: |any, entities, out| {
-                out.extend(
-                    downcast_memos::<Q>(any)
-                        .iter()
-                        .filter(|(_, memo)| memo.reads_any(entities))
-                        .map(|(q, _)| query_key(q)),
-                );
-            },
         }
     }
 
@@ -158,16 +164,6 @@ type MemoMap<Q> = FxHashMap<Q, MemoEntry<<Q as QueryFn>::Output>>;
 fn downcast_memos<Q: QueryFn>(any: &(dyn Any + Send + Sync)) -> &MemoMap<Q> {
     any.downcast_ref::<MemoMap<Q>>()
         .expect("type mismatch in query storage")
-}
-
-impl<V> MemoEntry<V> {
-    /// Whether this memo read a component (or the children) of one of
-    /// `entities` itself — not through a sub-query.
-    fn reads_any(&self, entities: &FxHashSet<Entity>) -> bool {
-        self.deps.iter().any(
-            |dep| matches!(dep, Dependency::Component { entity, .. } if entities.contains(entity)),
-        )
-    }
 }
 
 /// Type-erased memoization storage. Each query type Q gets its own
@@ -216,15 +212,6 @@ impl QueryStorage {
 
     fn register_verifier(&mut self, key: QueryKey, verifier: VerifierFn) {
         self.verifiers.insert(key, verifier);
-    }
-
-    /// Every memoized query that directly read one of `entities`.
-    pub(crate) fn readers_of(&self, entities: &FxHashSet<Entity>) -> Vec<QueryKey> {
-        let mut out = Vec::new();
-        for store in self.stores.values() {
-            (store.readers_fn)(&*store.data, entities, &mut out);
-        }
-        out
     }
 }
 
@@ -393,28 +380,33 @@ impl<'a> QueryContext<'a> {
         // Record dependency on this sub-query
         self.deps.borrow_mut().push(Dependency::Query(qk.clone()));
 
-        self.ensure_fresh(&q, &qk).0
+        match self.refresh(&q, &qk) {
+            Fresh::Computed(value, _) => value,
+            Fresh::Verified(_) => self
+                .queries
+                .borrow()
+                .get_memo::<Q>(&q)
+                .map(|memo| memo.value.clone())
+                .expect("a verified query keeps its memo"),
+        }
     }
 
-    /// Core query logic: verify from cache or re-execute.
-    /// Returns (value, changed_at). Does NOT record a dependency —
-    /// the caller (query() or a verifier) handles that.
-    fn ensure_fresh<Q: QueryFn>(&self, q: &Q, qk: &QueryKey) -> (Q::Output, Revision) {
+    /// Core query logic: verify from cache or re-execute. Does NOT record a
+    /// dependency — the caller (query() or a verifier) handles that.
+    fn refresh<Q: QueryFn>(&self, q: &Q, qk: &QueryKey) -> Fresh<Q::Output> {
         // Phase 0: a cycle re-entry or a provisional result answers before
         // any memo — the memo (if any) predates the iteration in progress.
-        if let Some(answer) = self.cycle_answer(q, qk) {
-            return answer;
+        if let Some((value, changed_at)) = self.cycle_answer(q, qk) {
+            return Fresh::Computed(value, changed_at);
         }
 
         // Phase 1: Check memo. The fast path (already verified this revision)
-        // is by far the hottest, so return from it before cloning the deps
-        // vector — for widely-used queries deps can be long, and cloning it
-        // on every cache hit dominated batch-build profiles.
+        // is by far the hottest, so return from it before anything else.
         let memo_info = {
             let storage = self.queries.borrow();
             match storage.get_memo::<Q>(q) {
                 Some(memo) if memo.verified_at >= self.revision => {
-                    return (memo.value.clone(), memo.changed_at);
+                    return Fresh::Verified(memo.changed_at);
                 },
                 Some(memo) => Some((memo.verified_at, memo.changed_at, memo.deps.clone())),
                 None => None,
@@ -446,24 +438,23 @@ impl<'a> QueryContext<'a> {
 
             // Check if all deps are still valid (may recursively verify sub-queries)
             if self.deps_unchanged(&deps, verified_at) {
-                // Memo still valid — clone the value only now; cloning it
-                // before verification would be wasted work whenever the
-                // deps turn out to be stale. The tentative verified-mark
-                // above guarantees a recursive verify of `q` couldn't have
-                // re-executed it, so the memo entry is still the same one.
-                let storage = self.queries.borrow();
-                if let Some(memo) = storage.get_memo::<Q>(q) {
-                    return (memo.value.clone(), changed_at);
-                }
-                // Memo unexpectedly gone — fall through to re-execute.
+                // The tentative verified-mark above guarantees a recursive
+                // verify of `q` couldn't have re-executed it, so the memo
+                // entry is still the same one.
+                return Fresh::Verified(changed_at);
             }
 
             // Deps changed — re-execute, still under the guard.
-            return self.execute_query(q, qk);
+            return self.execute(q, qk);
         }
 
         // Phase 2: Execute the query
-        self.execute_query(q, qk)
+        self.execute(q, qk)
+    }
+
+    fn execute<Q: QueryFn>(&self, q: &Q, qk: &QueryKey) -> Fresh<Q::Output> {
+        let (value, changed_at) = self.execute_query(q, qk);
+        Fresh::Computed(value, changed_at)
     }
 
     /// Answer `q` from the cycle machinery, if it is involved:
@@ -596,7 +587,7 @@ impl<'a> QueryContext<'a> {
         // Computed from an outer head's provisional value: park it (and any
         // results parked on this frame) until that head converges.
         if let Some(head) = depends_on_head {
-            // A stale memo of `q` may carry `ensure_fresh`'s tentative
+            // A stale memo of `q` may carry `refresh`'s tentative
             // "verified this revision" mark; left in place, a later
             // iteration would read the old value through it. Revoke it so
             // the memo re-verifies until the commit replaces it.
@@ -746,6 +737,9 @@ impl<'a> QueryContext<'a> {
             }
         };
 
+        let deps = dedup(deps);
+        self.accumulators.borrow_mut().record_reads(qk, &deps);
+
         let entry = MemoEntry {
             value: result,
             fingerprint: new_fp,
@@ -762,7 +756,7 @@ impl<'a> QueryContext<'a> {
         let qk_for_verifier = qk.clone();
         self.queries.borrow_mut().register_verifier(
             qk.clone(),
-            Arc::new(move |ctx| ctx.ensure_fresh(&q_for_verifier, &qk_for_verifier).1),
+            Arc::new(move |ctx| ctx.refresh(&q_for_verifier, &qk_for_verifier).changed_at()),
         );
         changed_at
     }
@@ -814,6 +808,21 @@ impl<'a> QueryContext<'a> {
         }
         true
     }
+}
+
+/// Each dependency once, keeping first-read order. A query reads the same
+/// entity or sub-query many times, and every repeat would be verified again
+/// each revision. Verification looks at the entity, not the component type,
+/// so reads of two components of one entity are the same dependency.
+fn dedup(deps: Vec<Dependency>) -> Arc<[Dependency]> {
+    let mut entities = FxHashSet::default();
+    let mut queries = FxHashSet::default();
+    deps.into_iter()
+        .filter(|dep| match dep {
+            Dependency::Component { entity, .. } => entities.insert(*entity),
+            Dependency::Query(key) => queries.insert(key.clone()),
+        })
+        .collect()
 }
 
 /// Synthetic `TypeId` used as the `component_type` field on hierarchy

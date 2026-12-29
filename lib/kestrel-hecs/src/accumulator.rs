@@ -1,12 +1,16 @@
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
 
-use crate::query::QueryKey;
+use rustc_hash::FxHashSet;
+
+use crate::entity::Entity;
+use crate::query::{Dependency, QueryKey};
 
 /// Type-erased trait for accumulator storage.
 trait AnyAccumulator: Any + Send + Sync {
     fn as_any(&self) -> &dyn Any;
     fn as_any_mut(&mut self) -> &mut dyn Any;
+    fn has_query(&self, query: &QueryKey) -> bool;
     /// Remove this query's values and hand them back as an erased `Vec<T>`.
     /// `None` when nothing was filed — the common case on a hot path, and
     /// worth not boxing an empty vector for.
@@ -68,6 +72,9 @@ impl<T: Clone + Send + Sync + 'static> AnyAccumulator for TypedAccumulator<T> {
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self
     }
+    fn has_query(&self, query: &QueryKey) -> bool {
+        self.by_query.contains_key(query)
+    }
     fn take_for_query(&mut self, query: &QueryKey) -> Option<Box<dyn Any + Send + Sync>> {
         self.take_for_query(query)
             .map(|values| Box::new(values) as Box<dyn Any + Send + Sync>)
@@ -91,13 +98,51 @@ impl<T: Clone + Send + Sync + 'static> AnyAccumulator for TypedAccumulator<T> {
 /// diagnostics, one for warnings, one for metrics.
 pub struct AccumulatorStore {
     stores: HashMap<TypeId, Box<dyn AnyAccumulator>>,
+    /// The entities each query with filed values read directly, so a despawn
+    /// finds the values to drop without scanning every memo.
+    reads: HashMap<QueryKey, Vec<Entity>>,
 }
 
 impl AccumulatorStore {
     pub fn new() -> Self {
         Self {
             stores: HashMap::new(),
+            reads: HashMap::new(),
         }
+    }
+
+    /// Note what `query` read, once its result is memoized. Only queries that
+    /// filed something are kept — a small share of all queries.
+    pub(crate) fn record_reads(&mut self, query: &QueryKey, deps: &[Dependency]) {
+        if !self.stores.values().any(|s| s.has_query(query)) {
+            self.reads.remove(query);
+            return;
+        }
+        let entities = deps
+            .iter()
+            .filter_map(|dep| match dep {
+                Dependency::Component { entity, .. } => Some(*entity),
+                Dependency::Query(_) => None,
+            })
+            .collect();
+        self.reads.insert(query.clone(), entities);
+    }
+
+    /// Drop the values of every query that directly read one of `dead`.
+    /// These queries will not run again under the same key, or will re-file
+    /// (see `World::sweep_despawned`); a query about to re-execute uses
+    /// `take_for_query` instead, so an unwind can put its values back.
+    pub(crate) fn remove_readers_of(&mut self, dead: &FxHashSet<Entity>) {
+        let stores = &mut self.stores;
+        self.reads.retain(|query, entities| {
+            if !entities.iter().any(|e| dead.contains(e)) {
+                return true;
+            }
+            for store in stores.values_mut() {
+                drop(store.take_for_query(query));
+            }
+            false
+        });
     }
 
     /// Push a value into the accumulator for type T, associated with a query.
@@ -144,15 +189,6 @@ impl AccumulatorStore {
         }
     }
 
-    /// Drop everything filed under `query`, of every type. For a query that
-    /// will never run again (see `World::despawn`); a query about to
-    /// re-execute uses `take_for_query`, so an unwind can put them back.
-    pub fn remove_for_query(&mut self, query: &QueryKey) {
-        for store in self.stores.values_mut() {
-            drop(store.take_for_query(query));
-        }
-    }
-
     /// Iterate over all accumulated values of type T.
     pub fn all<T: Clone + Send + Sync + 'static>(&self) -> impl Iterator<Item = &T> {
         self.store::<T>().into_iter().flat_map(|s| s.all())
@@ -185,6 +221,7 @@ impl Clone for AccumulatorStore {
                 .iter()
                 .map(|(&type_id, store)| (type_id, store.clone_box()))
                 .collect(),
+            reads: self.reads.clone(),
         }
     }
 }

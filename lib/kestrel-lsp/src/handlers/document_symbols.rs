@@ -10,40 +10,32 @@
 use kestrel_ast_builder::{CstNode, DeclSpan, FileId, Name, NodeKind};
 use kestrel_hecs::{Entity, World};
 use kestrel_syntax_tree::utils::get_name_span;
-use tower_lsp::lsp_types::{
+use tower_lsp_server::ls_types::{
     DocumentSymbol, DocumentSymbolParams, DocumentSymbolResponse, SymbolKind,
 };
 
 use crate::position::LineIndex;
-use crate::semantic;
-use crate::server::{SharedState, url_to_path};
+use crate::request::{DocumentCx, in_document};
+use crate::server::SharedState;
 
 pub async fn handle(
     state: SharedState,
     params: DocumentSymbolParams,
 ) -> Option<DocumentSymbolResponse> {
     let uri = params.text_document.uri;
-    let path = url_to_path(&uri);
 
-    let (handle, stdlib, user, line_index) = {
-        let s = state.lock().await;
-        let li = s.docs.get(&uri).map(|d| d.line_index.clone())?;
-        let (stdlib, user) = s.partition_sources();
-        (s.compiler_handle.clone(), stdlib, user, li)
-    };
+    in_document(&state, &uri, move |cx| {
+        let DocumentCx {
+            world,
+            line_index,
+            file: file_entity,
+            ..
+        } = cx;
 
-    handle
-        .with_compiler(
-            stdlib,
-            user,
-            move |compiler, _by_path| -> Option<DocumentSymbolResponse> {
-                let file_entity = semantic::file_entity_for_path(compiler, &path)?;
-                let symbols = build_outline(compiler.world(), file_entity, &line_index);
-                Some(DocumentSymbolResponse::Nested(symbols))
-            },
-        )
-        .await
-        .flatten()
+        let symbols = build_outline(world, file_entity, line_index);
+        Some(DocumentSymbolResponse::Nested(symbols))
+    })
+    .await
 }
 
 /// Build the outline for a single file by walking the decl tree.

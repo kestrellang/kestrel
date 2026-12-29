@@ -4,16 +4,17 @@
 //! Filters by a case-insensitive substring match against the query string.
 //! Returns flat `SymbolInformation` results (not nested like document symbols).
 
-use std::collections::HashMap;
+use std::cmp::Reverse;
 
 use kestrel_ast_builder::{DeclSpan, FilePath, Name, NodeKind};
 use kestrel_hecs::{Entity, World};
-use tower_lsp::lsp_types::{Location, SymbolInformation, WorkspaceSymbolParams};
+use tower_lsp_server::ls_types::{SymbolInformation, WorkspaceSymbolParams};
 
 use crate::handlers::document_symbols::node_kind_to_symbol_kind;
-use crate::position::LineIndex;
-use crate::references::entity_file;
-use crate::server::{SharedState, path_to_url};
+use crate::request::{in_program, location};
+use crate::semantic::entity_file;
+use crate::server::SharedState;
+use crate::sources::Sources;
 
 const MAX_RESULTS: usize = 256;
 
@@ -21,86 +22,45 @@ pub async fn handle(
     state: SharedState,
     params: WorkspaceSymbolParams,
 ) -> Option<Vec<SymbolInformation>> {
-    let query = params.query.to_lowercase();
+    in_program(&state, move |cx| {
+        Some(find_symbols(cx.world, cx.sources, &params.query))
+    })
+    .await
+}
 
-    let (handle, stdlib, user, sources) = {
-        let s = state.lock().await;
-        let (stdlib, user) = s.partition_sources();
-        (s.compiler_handle.clone(), stdlib, user, s.sources.clone())
-    };
+/// The best [`MAX_RESULTS`] matches, best first: the user's own before the
+/// std's, then by how much of the name the query covers.
+fn find_symbols(world: &World, sources: &Sources, query: &str) -> Vec<SymbolInformation> {
+    let query = query.to_lowercase();
+    let mut found: Vec<_> = world
+        .iter_component::<Name>()
+        .filter(|(_, name)| !name.0.is_empty())
+        .filter_map(|(entity, name)| {
+            let lower = name.0.to_lowercase();
+            let at = lower.find(&query)?;
+            let kind = node_kind_to_symbol_kind(world.get::<NodeKind>(entity)?)?;
+            let file = entity_file(world, entity)?;
+            let origin = sources.file(&world.get::<FilePath>(file)?.0)?.origin;
+            let rank = (Reverse(origin), at > 0, lower.len());
+            Some(((rank, &name.0, entity), kind, file))
+        })
+        .collect();
+    found.sort_by(|(a, ..), (b, ..)| a.cmp(b));
 
-    handle
-        .with_compiler(
-            stdlib,
-            user,
-            move |compiler, _by_path| -> Option<Vec<SymbolInformation>> {
-                let world = compiler.world();
-                let mut line_indices: HashMap<Entity, LineIndex> = HashMap::new();
-                let mut results: Vec<SymbolInformation> = Vec::new();
-
-                for (entity, name) in world.iter_component::<Name>() {
-                    if results.len() >= MAX_RESULTS {
-                        break;
-                    }
-                    let name_str = &name.0;
-                    if name_str.is_empty() {
-                        continue;
-                    }
-                    if !query.is_empty() && !name_str.to_lowercase().contains(&query) {
-                        continue;
-                    }
-
-                    let Some(kind) = world.get::<NodeKind>(entity) else {
-                        continue;
-                    };
-                    let Some(symbol_kind) = node_kind_to_symbol_kind(kind) else {
-                        continue;
-                    };
-                    let Some(decl_span) = world.get::<DeclSpan>(entity) else {
-                        continue;
-                    };
-
-                    let Some(file) = entity_file(world, entity) else {
-                        continue;
-                    };
-                    let Some(file_path) = world.get::<FilePath>(file) else {
-                        continue;
-                    };
-                    let Some(url) = path_to_url(&file_path.0) else {
-                        continue;
-                    };
-                    let Some(source) = sources.get(&file_path.0) else {
-                        continue;
-                    };
-
-                    let li = line_indices
-                        .entry(file)
-                        .or_insert_with(|| LineIndex::new(source.clone()));
-                    let span = &decl_span.0;
-                    let range = li.range_for(span.start, span.end);
-
-                    let container_name = container_name(world, entity);
-
-                    #[allow(deprecated)]
-                    results.push(SymbolInformation {
-                        name: name_str.clone(),
-                        kind: symbol_kind,
-                        tags: None,
-                        deprecated: None,
-                        location: Location { uri: url, range },
-                        container_name,
-                    });
-                }
-
-                if results.is_empty() {
-                    None
-                } else {
-                    Some(results)
-                }
-            },
-        )
-        .await
-        .flatten()
+    let symbols = found
+        .into_iter()
+        .filter_map(|((_, name, entity), kind, file)| {
+            #[allow(deprecated)] // the struct has no other constructor
+            Some(SymbolInformation {
+                name: name.clone(),
+                kind,
+                tags: None,
+                deprecated: None,
+                location: location(world, sources, file, &world.get::<DeclSpan>(entity)?.0)?,
+                container_name: container_name(world, entity),
+            })
+        });
+    symbols.take(MAX_RESULTS).collect()
 }
 
 /// Walk the parent chain to find the nearest named ancestor for context.
@@ -126,60 +86,9 @@ mod tests {
         let mut c = Compiler::new();
         let f = c.set_source("/tmp/ws_sym.ks", src.into());
         c.build(f);
-        let world = c.world();
-        let mut sources = HashMap::new();
-        sources.insert("/tmp/ws_sym.ks".to_string(), src.to_string());
-        let query_lower = query.to_lowercase();
-        let mut line_indices: HashMap<Entity, LineIndex> = HashMap::new();
-        let mut results: Vec<SymbolInformation> = Vec::new();
-
-        for (entity, name) in world.iter_component::<Name>() {
-            let name_str = &name.0;
-            if name_str.is_empty() {
-                continue;
-            }
-            if !query_lower.is_empty() && !name_str.to_lowercase().contains(&query_lower) {
-                continue;
-            }
-            let Some(kind) = world.get::<NodeKind>(entity) else {
-                continue;
-            };
-            let Some(symbol_kind) = node_kind_to_symbol_kind(kind) else {
-                continue;
-            };
-            let Some(decl_span) = world.get::<DeclSpan>(entity) else {
-                continue;
-            };
-            let Some(file) = entity_file(world, entity) else {
-                continue;
-            };
-            let Some(file_path) = world.get::<FilePath>(file) else {
-                continue;
-            };
-            let Some(url) = path_to_url(&file_path.0) else {
-                continue;
-            };
-            let Some(source) = sources.get(&file_path.0) else {
-                continue;
-            };
-            let li = line_indices
-                .entry(file)
-                .or_insert_with(|| LineIndex::new(source.clone()));
-            let span = &decl_span.0;
-            let range = li.range_for(span.start, span.end);
-            let container = container_name(world, entity);
-
-            #[allow(deprecated)]
-            results.push(SymbolInformation {
-                name: name_str.clone(),
-                kind: symbol_kind,
-                tags: None,
-                deprecated: None,
-                location: Location { uri: url, range },
-                container_name: container,
-            });
-        }
-        results
+        let mut sources = Sources::default();
+        sources.set_text("/tmp/ws_sym.ks".to_string(), src.to_string());
+        find_symbols(c.world(), &sources, query)
     }
 
     #[test]

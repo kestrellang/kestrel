@@ -735,3 +735,183 @@ fn call_hierarchy_prepare_responds() {
     assert_eq!(name, Some("foo"), "prepare should return foo");
     c.shutdown();
 }
+
+/// A package on disk, opened as a workspace with the real std. The other
+/// tests run without it, where most of the language has no meaning.
+struct Package {
+    client: LspClient,
+    uri: String,
+    text: String,
+    _dir: tempfile::TempDir,
+}
+
+impl Package {
+    /// Open a package whose `main.ks` is `text`, and wait until it is checked:
+    /// `text` must contain an error.
+    fn open(text: &str) -> (Package, Vec<Value>) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\nsource = \"src\"\n";
+        std::fs::write(root.join("flock.toml"), manifest).unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        let main = root.join("src/main.ks");
+        std::fs::write(&main, text).unwrap();
+
+        let uri = format!("file://{}", main.display());
+        let mut client = LspClient::spawn();
+        client.initialize_with_workspace(&format!("file://{}", root.display()));
+        client.open(&uri, text);
+        let problems = client.wait_for_diagnostics(&uri, |_| true);
+        let package = Package {
+            client,
+            uri,
+            text: text.to_string(),
+            _dir: dir,
+        };
+        (package, problems)
+    }
+
+    /// Where `needle` starts, `into` characters further on.
+    fn position(&self, needle: &str, into: usize) -> Value {
+        let at = self.text.find(needle).expect("needle in the text") + into;
+        let before = &self.text[..at];
+        let line_start = before.rfind('\n').map_or(0, |i| i + 1);
+        json!({"line": before.matches('\n').count(), "character": at - line_start})
+    }
+
+    /// The result of a request about the place `into` characters into `needle`.
+    fn ask(&mut self, method: &str, needle: &str, into: usize) -> Value {
+        let position = self.position(needle, into);
+        let params = json!({"textDocument": {"uri": self.uri}, "position": position});
+        self.result(method, params)
+    }
+
+    fn result(&mut self, method: &str, params: Value) -> Value {
+        let response = self.client.request(method, params);
+        assert!(response.get("error").is_none(), "{method}: {response:#}");
+        response["result"].clone()
+    }
+}
+
+fn labels(completion: &Value) -> Vec<&str> {
+    let items = completion.get("items").unwrap_or(completion);
+    let items = items.as_array().into_iter().flatten();
+    items.filter_map(|i| i["label"].as_str()).collect()
+}
+
+#[test]
+fn a_package_that_uses_the_std() {
+    let text = "module App\n\
+                \n\
+                struct Point {\n\
+                \x20   var x: Int64\n\
+                }\n\
+                \n\
+                func total(of items: Array[Int64]) -> Int64 {\n\
+                \x20   let size = items.count;\n\
+                \x20   let point = Point(x: size);\n\
+                \x20   point.x+1\n\
+                }\n\
+                \n\
+                func broken() {\n\
+                \x20   let fixed = 1;\n\
+                \x20   fixed = 2;\n\
+                }\n";
+    let (mut package, problems) = Package::open(text);
+    let codes: Vec<_> = problems.iter().map(|p| p["code"].clone()).collect();
+    assert_eq!(codes, [json!("E200")], "{problems:#?}");
+
+    // A std type reads as it is written, and leads into the std.
+    let hover = package
+        .ask("textDocument/hover", "size = items", 1)
+        .to_string();
+    assert!(hover.contains("Int64"), "{hover}");
+    let definition = package
+        .ask("textDocument/definition", "Array[", 1)
+        .to_string();
+    assert!(definition.contains("/lang/std/"), "{definition}");
+    let kind = package
+        .ask("textDocument/typeDefinition", "point.x", 1)
+        .to_string();
+    assert!(
+        kind.contains("main.ks") && kind.contains("\"line\":2"),
+        "{kind}"
+    );
+
+    let members = package.ask("textDocument/completion", "items.count", 6);
+    let members = labels(&members);
+    assert!(members.contains(&"count"), "{members:?}");
+
+    // The std isn't this package's to rename; its own names are.
+    let std_name = package.ask("textDocument/prepareRename", "Array[", 1);
+    assert_eq!(std_name, Value::Null);
+    let own_name = package.ask("textDocument/prepareRename", "Point {", 1);
+    assert_eq!(own_name["placeholder"], json!("Point"));
+
+    let document = json!({"uri": package.uri});
+    let options = json!({"tabSize": 4, "insertSpaces": true});
+    let edits = package.result(
+        "textDocument/formatting",
+        json!({"textDocument": document, "options": options}),
+    );
+    // `point.x+1` gets its two spaces, and nothing else moves.
+    let line = package.position("point.x+1", 0)["line"].clone();
+    let edits = edits.as_array().expect("a list of edits");
+    assert_eq!(edits.len(), 2, "{edits:#?}");
+    for edit in edits {
+        assert_eq!(edit["newText"], json!(" "));
+        assert_eq!(edit["range"]["start"]["line"], line);
+    }
+    let folds = package.result(
+        "textDocument/foldingRange",
+        json!({"textDocument": document}),
+    );
+    assert_eq!(folds.as_array().map(Vec::len), Some(3), "{folds:#}");
+
+    let problem = &problems[0];
+    let actions = package.result(
+        "textDocument/codeAction",
+        json!({
+            "textDocument": document,
+            "range": problem["range"],
+            "context": {"diagnostics": [problem]},
+        }),
+    );
+    assert!(
+        actions.to_string().contains("Change 'let' to 'var'"),
+        "{actions:#}"
+    );
+    package.client.shutdown();
+}
+
+/// Typing must not queue up behind the checks it makes stale: with the std
+/// loaded and an edit on every keystroke, the answer after the last one comes
+/// in about the time one edit takes. The bound is loose, since this also runs
+/// unoptimised on busy machines; `examples/edit_latency.rs` measures.
+#[test]
+fn an_answer_comes_soon_after_a_burst_of_edits() {
+    let text = "module App\n\nfunc f() -> Int64 {\n    let broken: Int64 = \"\";\n    1\n}\n";
+    let (mut package, _) = Package::open(text);
+    let ask = |package: &mut Package| {
+        let start = std::time::Instant::now();
+        let hover = package.ask("textDocument/hover", "func f", 5);
+        assert!(hover.to_string().contains("func f"), "{hover:#}");
+        start.elapsed()
+    };
+    let uri = package.uri.clone();
+    package.client.change(&uri, 2, &format!("{text}// 0\n"));
+    let one = ask(&mut package);
+
+    const KEYSTROKES: i32 = 20;
+    for i in 0..KEYSTROKES {
+        let edited = format!("{text}// {i}\n");
+        package.client.change(&uri, 3 + i, &edited);
+    }
+    let burst = ask(&mut package);
+    let limit = one * 5 + Duration::from_secs(2);
+    assert!(
+        burst < limit,
+        "one edit: {one:?}, {KEYSTROKES} edits: {burst:?}"
+    );
+    package.client.shutdown();
+}

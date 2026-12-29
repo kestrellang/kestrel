@@ -7,7 +7,7 @@
 //! * `kestrel_analyze::AnalyzeDiagnostic` — accumulated by the analyzer crate.
 //!
 //! Both carry byte-offset spans tagged by entity index. We resolve those to
-//! document `Url` + `LineIndex` through the per-document map maintained by
+//! document `Uri` + `LineIndex` through the per-document map maintained by
 //! the server.
 
 use std::collections::HashMap;
@@ -17,22 +17,28 @@ use codespan_reporting::diagnostic::{
 };
 use kestrel_analyze::{AnalyzeDiagnostic, DiagLabel, Severity as AnalyzeSeverity};
 use kestrel_span::Span;
-use tower_lsp::lsp_types::{
+use tower_lsp_server::ls_types::{
     DiagnosticRelatedInformation, DiagnosticSeverity, DiagnosticTag, Location, NumberOrString,
-    Range, Url,
+    Range, Uri,
 };
 
 use crate::position::LineIndex;
 
-/// Resolve a file_id (entity index) → Url + line index. Built once per
-/// publish pass from the open-doc map plus any project files we've loaded.
+/// Resolve a file_id (entity index) → compiler key, address and line index.
+/// Built once per pass, from the snapshot the diagnostics were computed on.
 pub struct FileMap<'a> {
-    pub by_id: HashMap<usize, (Url, &'a LineIndex)>,
+    pub by_id: HashMap<usize, (&'a str, Uri, &'a LineIndex)>,
 }
 
 impl<'a> FileMap<'a> {
-    pub fn lookup(&self, file_id: usize) -> Option<(&Url, &LineIndex)> {
-        self.by_id.get(&file_id).map(|(u, i)| (u, *i))
+    pub fn lookup(&self, file_id: usize) -> Option<(&Uri, &LineIndex)> {
+        self.by_id
+            .get(&file_id)
+            .map(|(_, uri, index)| (uri, *index))
+    }
+
+    fn path(&self, file_id: usize) -> Option<&'a str> {
+        self.by_id.get(&file_id).map(|(path, ..)| *path)
     }
 
     fn span_to_location(&self, span: &Span) -> Option<Location> {
@@ -44,18 +50,18 @@ impl<'a> FileMap<'a> {
     }
 }
 
-/// Convert a codespan diagnostic. Returns `(file_id, lsp_diag)` for the
+/// Convert a codespan diagnostic. Returns `(compiler key, lsp_diag)` for the
 /// primary label's file. Labels in other files become `relatedInformation`.
-pub fn from_codespan(
+pub fn from_codespan<'a>(
     diag: &CsDiagnostic<usize>,
-    files: &FileMap<'_>,
-) -> Option<(usize, tower_lsp::lsp_types::Diagnostic)> {
+    files: &FileMap<'a>,
+) -> Option<(&'a str, tower_lsp_server::ls_types::Diagnostic)> {
     let primary = diag
         .labels
         .iter()
         .find(|l| l.style == LabelStyle::Primary)
         .or_else(|| diag.labels.first())?;
-    let (uri, idx) = files.lookup(primary.file_id)?;
+    let (_, idx) = files.lookup(primary.file_id)?;
     let range = idx.range_for(primary.range.start, primary.range.end);
 
     let related: Vec<DiagnosticRelatedInformation> = diag
@@ -79,10 +85,9 @@ pub fn from_codespan(
         .collect();
 
     let message = build_message(&diag.message, &primary.message, &diag.notes);
-    let _ = uri; // Url consumed via FileMap; keep the lookup result alive
     Some((
-        primary.file_id,
-        tower_lsp::lsp_types::Diagnostic {
+        files.path(primary.file_id)?,
+        tower_lsp_server::ls_types::Diagnostic {
             range,
             severity: Some(severity_from_codespan(diag.severity)),
             code: diag.code.clone().map(NumberOrString::String),
@@ -101,10 +106,10 @@ pub fn from_codespan(
 }
 
 /// Convert an analyzer diagnostic. Same primary-label rule.
-pub fn from_analyze(
+pub fn from_analyze<'a>(
     diag: &AnalyzeDiagnostic,
-    files: &FileMap<'_>,
-) -> Option<(usize, tower_lsp::lsp_types::Diagnostic)> {
+    files: &FileMap<'a>,
+) -> Option<(&'a str, tower_lsp_server::ls_types::Diagnostic)> {
     let primary = diag
         .labels
         .iter()
@@ -131,8 +136,8 @@ pub fn from_analyze(
 
     let message = build_message(&diag.message, &primary.message, &diag.notes);
     Some((
-        primary.span.file_id,
-        tower_lsp::lsp_types::Diagnostic {
+        files.path(primary.span.file_id)?,
+        tower_lsp_server::ls_types::Diagnostic {
             range,
             severity: Some(severity_from_analyze(diag.severity)),
             code: Some(NumberOrString::String(diag.descriptor_id.into())),

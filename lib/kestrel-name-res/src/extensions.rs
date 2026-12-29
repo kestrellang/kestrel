@@ -3,6 +3,9 @@
 //! Finds extensions for a given type entity and resolves extension
 //! target types from AstType to entities.
 
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
 use kestrel_ast_builder::{
     ExtensionLhsParamNames, ExtensionPatternCandidates, ExtensionTarget, LangModule, LangType,
     Name, NodeKind, TypeParams,
@@ -404,10 +407,8 @@ pub fn resolve_lang_type(ctx: &QueryContext<'_>, root: Entity, ty: LangType) -> 
 
 // ===== ExtensionsFor =====
 
-/// Query: find all extensions targeting a given type entity.
-///
-/// Walks the entire module hierarchy from root, collecting all
-/// Extension entities whose resolved target matches the given type.
+/// Query: find all extensions targeting a given type entity, in declaration
+/// order.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct ExtensionsFor {
     pub target: Entity,
@@ -418,37 +419,53 @@ impl QueryFn for ExtensionsFor {
     type Output = Vec<Entity>;
 
     fn execute(&self, ctx: &QueryContext<'_>) -> Vec<Entity> {
-        let mut extensions = Vec::new();
-        collect_extensions(ctx, self.root, self.target, self.root, &mut extensions);
-        extensions
+        ctx.query(ExtensionsByTarget { root: self.root })
+            .get(&self.target)
+            .cloned()
+            .unwrap_or_default()
     }
 }
 
-/// Recursively walk the hierarchy to find Extension entities targeting `target`.
+/// Query: every extension in the program, grouped by the type it extends.
+///
+/// The one walk of the module hierarchy behind `ExtensionsFor`. Asked per
+/// target, that walk ran once per type after every edit, which was half the
+/// cost of an incremental check; here it runs once, and a target whose
+/// extensions didn't change is backdated.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct ExtensionsByTarget {
+    root: Entity,
+}
+
+impl QueryFn for ExtensionsByTarget {
+    type Output = Arc<BTreeMap<Entity, Vec<Entity>>>;
+
+    fn execute(&self, ctx: &QueryContext<'_>) -> Self::Output {
+        let mut by_target = BTreeMap::new();
+        collect_extensions(ctx, self.root, self.root, &mut by_target);
+        Arc::new(by_target)
+    }
+}
+
+/// File every extension under `current`, through nested modules, by target.
 fn collect_extensions(
     ctx: &QueryContext<'_>,
     current: Entity,
-    target: Entity,
     root: Entity,
-    out: &mut Vec<Entity>,
+    out: &mut BTreeMap<Entity, Vec<Entity>>,
 ) {
     for &child in ctx.children_of(current) {
-        let kind = ctx.get::<NodeKind>(child);
-        match kind {
-            Some(&NodeKind::Extension) => {
-                // Resolve extension target and check if it matches
-                let resolved = ctx.query(ExtensionTargetEntity {
+        match ctx.get::<NodeKind>(child) {
+            Some(NodeKind::Extension) => {
+                let target = ctx.query(ExtensionTargetEntity {
                     extension: child,
                     root,
                 });
-                if resolved == Some(target) {
-                    out.push(child);
+                if let Some(target) = target {
+                    out.entry(target).or_default().push(child);
                 }
             },
-            Some(&NodeKind::Module) => {
-                // Recurse into modules
-                collect_extensions(ctx, child, target, root, out);
-            },
+            Some(NodeKind::Module) => collect_extensions(ctx, child, root, out),
             _ => {},
         }
     }

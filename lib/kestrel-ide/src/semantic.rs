@@ -10,19 +10,20 @@
 //! "which declaration is this node". Both are produced by the passes that
 //! built the ids, so the answers are exact.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
-use kestrel_ast_builder::{CstNode, FileId, FilePath, NodeKind, Valued};
+use kestrel_ast_builder::{FileId, FilePath, Valued};
 use kestrel_hecs::{Entity, QueryContext, World};
 use kestrel_hir::body::{HirBody, HirExpr, HirExprId, HirPat, HirPatId};
 use kestrel_hir::res::LocalId;
 use kestrel_hir::ty::HirTy;
 use kestrel_hir_lower::{LowerBodyWithSourceMap, LoweredBody};
 use kestrel_span::Span;
-use kestrel_syntax_tree::{SyntaxNode, SyntaxNodePtr};
+use kestrel_syntax_tree::SyntaxNode;
 use kestrel_type_infer::InferBody;
 use rowan::TextSize;
+
+use crate::names::FileNames;
 
 /// Look up the file entity for a compiler-key path.
 pub fn file_entity_for_path(compiler: &kestrel_compiler::Compiler, path: &str) -> Option<Entity> {
@@ -98,8 +99,7 @@ pub fn hir_expr_span(expr: &HirExpr) -> Span {
 
 /// Every entity a `HirTy` names, each paired with the span of the type node
 /// that names it. `B.Item` gives `(B, "B")` and `(Producer.Item, "B.Item")`:
-/// a projection's own span covers its base, so callers that want only the
-/// trailing name clip with `references::clip_to_identifier`.
+/// a projection's own span covers its base.
 ///
 /// The one walk for a type written in expression position
 /// (`HirExpr::TypeRef`, G26): hover, go-to-definition and references all
@@ -197,29 +197,6 @@ pub fn pat_at(
         .pat_at(&root, TextSize::from(offset as u32))
 }
 
-/// The local whose declaring identifier is at `offset` — a binding in a
-/// body, or a parameter in a signature — with the body that owns it.
-pub fn local_declared_at(
-    world: &World,
-    root: Entity,
-    file_entity: Entity,
-    offset: usize,
-) -> Option<(Entity, LocalId)> {
-    let pos = TextSize::from(offset as u32);
-    // A binding inside a body, else a parameter in the signature of the
-    // declaration around the cursor (its body's map records it).
-    let candidates = [
-        body_entity_at(world, file_entity, offset),
-        enclosing_decl_at(world, file_entity, offset).filter(|d| world.has::<Valued>(*d)),
-    ];
-    candidates.into_iter().flatten().find_map(|body| {
-        let local = lowered_body(world, root, body)?
-            .source_map
-            .local_declared_at(pos)?;
-        Some((body, local))
-    })
-}
-
 /// Where `local` (of `body`) is declared: its file and the span of its name.
 /// `None` for a local the source does not spell (`self`, an implicit `it`,
 /// a desugaring temporary).
@@ -231,7 +208,7 @@ pub fn local_name_site(
 ) -> Option<(Entity, Span)> {
     let lowered = lowered_body(world, root, body)?;
     let name = lowered.source_map.local_source(local)?.name;
-    let file = crate::references::entity_file(world, body)?;
+    let file = entity_file(world, body)?;
     Some((file, Span::new(file.index(), name.into())))
 }
 
@@ -244,47 +221,10 @@ pub enum Target {
     Local { body: Entity, id: LocalId },
 }
 
-/// The symbol at `offset`: the one lookup behind rename, find-references and
-/// document-highlight. In order:
-///
-/// 1. a type written in a signature or annotation (`Foo` in `x: Foo`);
-/// 2. a local's declaring identifier (a binding, or a parameter name);
-/// 3. the expression at the cursor in a body — a use of a local, a
-///    definition, a member resolved by inference, a segment of a type in
-///    expression position;
-/// 4. a declaration's own name.
-///
-/// An overload set is ambiguous and resolves to nothing.
-pub fn target_at(
-    world: &World,
-    root: Entity,
-    file_entity: Entity,
-    offset: usize,
-) -> Option<Target> {
-    let file_cst = kestrel_ast_builder::syntax::file_root(world, file_entity)?;
-    if let Some((entity, _)) =
-        crate::types::type_at_cursor(world, root, &file_cst, file_entity, offset)
-    {
-        return Some(Target::Entity(entity));
-    }
-    if let Some((body, id)) = local_declared_at(world, root, file_entity, offset) {
-        return Some(Target::Local { body, id });
-    }
-    if let Some(body) = body_entity_at(world, file_entity, offset)
-        && let Some(lowered) = lowered_body(world, root, body)
-        && let Some(expr) = expr_at(world, body, &lowered, offset)
-        && let Some(target) = resolve_expr(
-            &world.query_context(),
-            root,
-            body,
-            &lowered.body,
-            expr,
-            offset,
-        )
-    {
-        return Some(target);
-    }
-    crate::references::decl_at_name_offset(world, file_entity, offset).map(Target::Entity)
+/// The symbol at `offset`: the one lookup behind hover, definition, rename,
+/// references, highlights and the hierarchies. See [`FileNames::target_at`].
+pub fn target_at(world: &World, root: Entity, file: Entity, offset: usize) -> Option<Target> {
+    FileNames::new(world, root, file)?.target_at(offset)
 }
 
 /// What the expression `expr` of `body` names.
@@ -339,56 +279,39 @@ pub fn file_cst(compiler: &kestrel_compiler::Compiler, file_entity: Entity) -> S
     compiler.parse(file_entity).tree()
 }
 
-/// The innermost declaration around `offset` in `file_entity`: walk out from
-/// the token at the cursor to the first node a declaration's `CstNode`
-/// points at. Falls back to the module that owns the file (the cursor is at
-/// file scope, between declarations). Used for the lexical scope at the
-/// cursor (completion, type lookups, rename collision checks) and for "the
-/// cursor is on a declaration".
-pub fn enclosing_decl_at(world: &World, file_entity: Entity, offset: usize) -> Option<Entity> {
-    let decls: HashMap<SyntaxNodePtr, Entity> = world
-        .iter_component::<CstNode>()
-        .filter(|(e, _)| world.get::<FileId>(*e).is_some_and(|f| f.0 == file_entity))
-        .map(|(e, cst)| (cst.0, e))
-        .collect();
-    // A declaration's node also holds the trivia (and attributes) before it;
-    // the cursor is in the declaration from its `DeclSpan` on.
-    let starts_by = |decl: Entity| {
-        world
-            .get::<kestrel_ast_builder::DeclSpan>(decl)
-            .is_none_or(|s| s.0.start <= offset)
-    };
-    let innermost = kestrel_ast_builder::syntax::file_root(world, file_entity).and_then(|root| {
-        let token = kestrel_hir_lower::source_map::token_at(&root, TextSize::from(offset as u32))?;
-        token
-            .parent_ancestors()
-            .filter_map(|n| decls.get(&SyntaxNodePtr::new(&n)).copied())
-            .find(|&decl| starts_by(decl))
-    });
-    innermost.or_else(|| {
-        // Fall back to the module entity that owns this file. We find it by
-        // looking at any other declaration's parent; that's the file's
-        // module container. If the file is empty, return None.
-        for (entity, fid) in world.iter_component::<FileId>() {
-            if fid.0 != file_entity {
-                continue;
-            }
-            // Walk up to find a Module ancestor.
-            let mut cur = world.parent_of(entity);
-            while let Some(e) = cur {
-                if world.get::<NodeKind>(e) == Some(&NodeKind::Module) {
-                    return Some(e);
-                }
-                cur = world.parent_of(e);
-            }
+/// The innermost declaration around `offset` in `file`, or the module that
+/// owns the file (the cursor is between declarations). Used for the lexical
+/// scope at the cursor (completion, type lookups, rename collision checks).
+pub fn enclosing_decl_at(
+    world: &World,
+    root: Entity,
+    file: Entity,
+    offset: usize,
+) -> Option<Entity> {
+    let names = FileNames::new(world, root, file)?;
+    names
+        .token_at(offset)
+        .map_or_else(|| names.module(), |token| names.enclosing_decl(&token))
+}
+
+pub fn entity_file(world: &World, entity: Entity) -> Option<Entity> {
+    if let Some(fid) = world.get::<FileId>(entity) {
+        return Some(fid.0);
+    }
+    let mut cur = world.parent_of(entity);
+    while let Some(e) = cur {
+        if let Some(fid) = world.get::<FileId>(e) {
+            return Some(fid.0);
         }
-        None
-    })
+        cur = world.parent_of(e);
+    }
+    None
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kestrel_ast_builder::NodeKind;
     use kestrel_compiler::Compiler;
 
     #[test]
@@ -435,7 +358,7 @@ mod tests {
         c.build(f);
         let world = c.world();
         let name_at = |offset: usize| {
-            let decl = enclosing_decl_at(world, f, offset).expect("decl");
+            let decl = enclosing_decl_at(world, c.root(), f, offset).expect("decl");
             (
                 world.get::<NodeKind>(decl).cloned(),
                 world.get::<Name>(decl).map(|n| n.0.clone()),

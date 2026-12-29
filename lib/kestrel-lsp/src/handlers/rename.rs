@@ -8,6 +8,7 @@
 //! `TextEdit`s into a `WorkspaceEdit`.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 
 use kestrel_ast_builder::{DeclSpan, FilePath, Name, NodeKind};
 use kestrel_hecs::{Entity, World};
@@ -16,15 +17,16 @@ use kestrel_lexer::{Token, lex};
 use kestrel_name_res::{NameResolution, ResolveName};
 use kestrel_span::Span;
 use kestrel_syntax_tree::utils::get_name_span;
-use tower_lsp::jsonrpc::{Error as RpcError, ErrorCode};
-use tower_lsp::lsp_types::{
-    PrepareRenameResponse, RenameParams, TextDocumentPositionParams, TextEdit, Url, WorkspaceEdit,
+use tower_lsp_server::jsonrpc::{Error as RpcError, ErrorCode};
+use tower_lsp_server::ls_types::{
+    PrepareRenameResponse, RenameParams, TextDocumentPositionParams, TextEdit, Uri, WorkspaceEdit,
 };
 
-use crate::position::LineIndex;
-use crate::references::{self, RefKind, ReferenceSite, clip_to_identifier, span_spells_name};
+use crate::references::{self, ReferenceSite, span_spells_name};
+use crate::request::{DocumentCx, document_of, in_document};
 use crate::semantic::{self, Target, target_at};
-use crate::server::{SharedState, path_to_url, url_to_path};
+use crate::server::{SharedState, is_workspace_file};
+use crate::sources::Sources;
 
 // ===== prepareRename =====
 
@@ -34,43 +36,30 @@ pub async fn prepare(
 ) -> Result<Option<PrepareRenameResponse>, RpcError> {
     let uri = params.text_document.uri;
     let pos = params.position;
-    let path = url_to_path(&uri);
+    let roots = state.lock().await.workspace_roots.clone();
 
-    let (handle, stdlib, user, sources, line_index) = {
-        let s = state.lock().await;
-        let Some(li) = s.docs.get(&uri).map(|d| d.line_index.clone()) else {
-            return Ok(None);
-        };
-        let (stdlib, user) = s.partition_sources();
-        (
-            s.compiler_handle.clone(),
-            stdlib,
-            user,
-            s.sources.clone(),
-            li,
-        )
-    };
-    let offset = line_index.position_to_offset(pos);
+    let result = in_document(&state, &uri, move |cx| {
+        let DocumentCx {
+            world,
+            root,
+            sources,
+            line_index,
+            file: file_entity,
+            ..
+        } = cx;
+        let offset = cx.offset(pos);
 
-    let result = handle
-        .with_compiler(
-            stdlib,
-            user,
-            move |compiler, _by_path| -> Option<PrepareRenameResponse> {
-                let file_entity = semantic::file_entity_for_path(compiler, &path)?;
-                let world = compiler.world();
-                let root = compiler.root();
+        let target = target_at(world, root, file_entity, offset)?;
+        if !is_own(world, sources, &roots, &target) {
+            return None;
+        }
+        let (placeholder, span) = identifier_for_target(world, root, &target, sources)?;
+        let li = line_index;
+        let range = li.range_for(span.start, span.end);
 
-                let target = target_at(world, root, file_entity, offset)?;
-                let (placeholder, span) = identifier_for_target(world, root, &target, &sources)?;
-                let li = LineIndex::new(sources.get(&path)?.clone());
-                let range = li.range_for(span.start, span.end);
-
-                Some(PrepareRenameResponse::RangeWithPlaceholder { range, placeholder })
-            },
-        )
-        .await
-        .flatten();
+        Some(PrepareRenameResponse::RangeWithPlaceholder { range, placeholder })
+    })
+    .await;
 
     Ok(result)
 }
@@ -84,7 +73,6 @@ pub async fn rename(
     let uri = params.text_document_position.text_document.uri;
     let pos = params.text_document_position.position;
     let new_name = params.new_name.clone();
-    let path = url_to_path(&uri);
 
     if let Err(msg) = validate_identifier(&new_name) {
         return Err(RpcError {
@@ -94,79 +82,64 @@ pub async fn rename(
         });
     }
 
-    let (handle, stdlib, user, sources, line_index) = {
-        let s = state.lock().await;
-        let Some(li) = s.docs.get(&uri).map(|d| d.line_index.clone()) else {
-            return Ok(None);
-        };
-        let (stdlib, user) = s.partition_sources();
-        (
-            s.compiler_handle.clone(),
-            stdlib,
-            user,
-            s.sources.clone(),
-            li,
-        )
-    };
-    let offset = line_index.position_to_offset(pos);
+    let roots = state.lock().await.workspace_roots.clone();
+    in_document(&state, &uri, move |cx| {
+        let DocumentCx {
+            world,
+            root,
+            sources,
+            file: file_entity,
+            ..
+        } = cx;
+        let offset = cx.offset(pos);
+        let target = target_at(world, root, file_entity, offset)?;
+        let outcome = (|| {
+            if !is_own(world, sources, &roots, &target) {
+                return Err(RpcError {
+                    code: ErrorCode::InvalidRequest,
+                    message: "this is declared in the standard library or a package, \
+                              so it can't be renamed from here"
+                        .into(),
+                    data: None,
+                });
+            }
+            // Overload-set / not-an-identifier-span guard.
+            // identifier_for_target returns None for all of them, so
+            // prepareRename already filters most of these — but a client
+            // can call rename without prepareRename, so re-check.
+            if identifier_for_target(world, root, &target, sources).is_none() {
+                return Err(RpcError {
+                    code: ErrorCode::InvalidRequest,
+                    message: "this symbol cannot be renamed".into(),
+                    data: None,
+                });
+            }
 
-    let outcome: Result<Option<WorkspaceEdit>, RpcError> = handle
-        .with_compiler(
-            stdlib,
-            user,
-            move |compiler, _by_path| -> Result<Option<WorkspaceEdit>, RpcError> {
-                let file_entity = match semantic::file_entity_for_path(compiler, &path) {
-                    Some(f) => f,
-                    None => return Ok(None),
-                };
-                let world = compiler.world();
-                let root = compiler.root();
+            let sites = collect_sites(world, root, &target, sources);
+            check_collisions(world, root, &target, &new_name, &sites)?;
 
-                let target = match target_at(world, root, file_entity, offset) {
-                    Some(t) => t,
-                    None => return Ok(None),
-                };
+            Ok(build_workspace_edit(world, sources, &sites, &new_name))
+        })();
+        Some(outcome)
+    })
+    .await
+    .transpose()
+}
 
-                // Stdlib / overload-set / not-an-identifier-span guard.
-                // identifier_for_target returns None for all of them, so
-                // prepareRename already filters most of these — but a client
-                // can call rename without prepareRename, so re-check.
-                if identifier_for_target(world, root, &target, &sources).is_none() {
-                    return Err(RpcError {
-                        code: ErrorCode::InvalidRequest,
-                        message: "this symbol cannot be renamed".into(),
-                        data: None,
-                    });
-                }
-
-                let mut sites = collect_sites(world, root, &target);
-
-                // Add the declaration site itself so its text changes too.
-                push_decl_site(world, root, &target, &sources, &mut sites);
-
-                check_collisions(world, root, &target, &new_name, &sites)?;
-
-                let edit = build_workspace_edit(world, &sources, &sites, &new_name);
-                Ok(Some(edit))
-            },
-        )
-        .await
-        .unwrap_or_else(|| Err(RpcError::internal_error()));
-
-    outcome
+/// Whether `target` is declared in a file that is the user's to change.
+fn is_own(world: &World, sources: &Sources, roots: &[PathBuf], target: &Target) -> bool {
+    let (Target::Entity(owner) | Target::Local { body: owner, .. }) = target;
+    semantic::entity_file_path(world, *owner)
+        .is_some_and(|path| is_workspace_file(sources, roots, &path))
 }
 
 /// Source text of the file that owns `entity`, keyed the way the server keys
 /// `sources` (canonical `FilePath`). `None` for stdlib entities (no `FilePath`
 /// ancestor) and for files the server has no text for.
-fn source_of<'a>(
-    world: &World,
-    sources: &'a HashMap<String, String>,
-    entity: Entity,
-) -> Option<&'a str> {
-    let file = crate::references::entity_file(world, entity)?;
+fn source_of<'a>(world: &World, sources: &'a Sources, entity: Entity) -> Option<&'a str> {
+    let file = crate::semantic::entity_file(world, entity)?;
     let path = world.get::<FilePath>(file).map(|p| p.0.clone())?;
-    sources.get(&path).map(|s| s.as_str())
+    sources.get(&path).map(|s| s.text())
 }
 
 /// Get the identifier text + span we'd rename for a target. Returns `None`
@@ -186,12 +159,12 @@ fn identifier_for_target(
     world: &World,
     root: Entity,
     target: &Target,
-    sources: &HashMap<String, String>,
+    sources: &Sources,
 ) -> Option<(String, Span)> {
     let (owner, name, span) = match target {
         Target::Entity(e) => {
-            // Reject stdlib entities — they have no FilePath ancestor.
-            crate::references::entity_file(world, *e)?;
+            // Reject intrinsics (`lang.i64`): they are in no file.
+            crate::semantic::entity_file(world, *e)?;
             // Reject if no `Name` (anonymous decl).
             let name = world.get::<Name>(*e).map(|n| n.0.clone())?;
             // Reject modules — `module` declaration spans the whole file in
@@ -225,33 +198,25 @@ fn identifier_for_target(
     Some((name, span))
 }
 
-fn collect_sites(world: &World, root: Entity, target: &Target) -> Vec<ReferenceSite> {
-    match target {
-        Target::Entity(e) => references::references_to(world, root, *e),
-        Target::Local { body, id } => references::local_references(world, *body, root, *id),
-    }
-}
-
-fn push_decl_site(
+/// What a rename rewrites: every site that spells the symbol's name, its
+/// declaration included. A site that names it some other way (an operator, a
+/// call that runs an `init`, an import alias) keeps its text.
+fn collect_sites(
     world: &World,
     root: Entity,
     target: &Target,
-    sources: &HashMap<String, String>,
-    sites: &mut Vec<ReferenceSite>,
-) {
-    if let Some((_, span)) = identifier_for_target(world, root, target, sources) {
-        let file = match target {
-            Target::Entity(e) => crate::references::entity_file(world, *e),
-            Target::Local { body, .. } => crate::references::entity_file(world, *body),
-        };
-        if let Some(file) = file {
-            sites.push(ReferenceSite {
-                file,
-                span,
-                kind: RefKind::Direct,
-            });
-        }
-    }
+    sources: &Sources,
+) -> Vec<ReferenceSite> {
+    let Some((name, _)) = identifier_for_target(world, root, target, sources) else {
+        return Vec::new();
+    };
+    let spells_name = |site: &ReferenceSite| {
+        document_of(world, sources, site.file)
+            .is_some_and(|(_, text)| span_spells_name(text.text(), &site.span, &name))
+    };
+    let mut sites = references::sites(world, root, target, true, None);
+    sites.retain(spells_name);
+    sites
 }
 
 // ===== Validation =====
@@ -313,7 +278,7 @@ fn check_collisions(
     let ctx = world.query_context();
     for site in sites {
         // Find the smallest enclosing decl at the site for scope context.
-        let context = match semantic::enclosing_decl_at(world, site.file, site.span.start) {
+        let context = match semantic::enclosing_decl_at(world, root, site.file, site.span.start) {
             Some(c) => c,
             None => continue,
         };
@@ -353,40 +318,21 @@ fn would_collide(res: &NameResolution, target: Entity) -> bool {
 
 fn build_workspace_edit(
     world: &World,
-    sources: &HashMap<String, String>,
+    sources: &Sources,
     sites: &[ReferenceSite],
     new_name: &str,
 ) -> WorkspaceEdit {
-    let mut by_url: HashMap<Url, Vec<TextEdit>> = HashMap::new();
-    let mut indices: HashMap<Entity, LineIndex> = HashMap::new();
+    let mut by_url: HashMap<Uri, Vec<TextEdit>> = HashMap::new();
 
     for site in sites {
-        let Some(file_path) = world.get::<FilePath>(site.file).map(|p| p.0.clone()) else {
+        let Some((url, li)) = document_of(world, sources, site.file) else {
             continue;
         };
-        let Some(url) = path_to_url(&file_path) else {
-            continue;
-        };
-        let Some(source) = sources.get(&file_path) else {
-            continue;
-        };
-        let li = indices
-            .entry(site.file)
-            .or_insert_with(|| LineIndex::new(source.clone()));
-
-        let clipped = clip_to_identifier(source, &site.span, site.kind);
-        let range = li.range_for(clipped.start, clipped.end);
+        let range = li.range_for(site.span.start, site.span.end);
         by_url.entry(url).or_default().push(TextEdit {
             range,
             new_text: new_name.to_string(),
         });
-    }
-
-    // Dedupe identical edits within a file (decl span is added by
-    // push_decl_site even when references_to already returned it).
-    for edits in by_url.values_mut() {
-        edits.sort_by_key(|e| (e.range.start.line, e.range.start.character));
-        edits.dedup_by(|a, b| a.range == b.range);
     }
 
     WorkspaceEdit {
@@ -399,6 +345,7 @@ fn build_workspace_edit(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::position::LineIndex;
     use kestrel_ast_builder::FileId;
     use kestrel_compiler::Compiler;
     use kestrel_hir::res::LocalId;
@@ -437,10 +384,10 @@ mod tests {
     }
 
     /// Build the `sources` map the handlers take, for a single-file fixture.
-    fn sources_of(path: &str, src: &str) -> HashMap<String, String> {
-        let mut m = HashMap::new();
-        m.insert(path.to_string(), src.to_string());
-        m
+    fn sources_of(path: &str, src: &str) -> Sources {
+        let mut sources = Sources::default();
+        sources.set_text(path.to_string(), src);
+        sources
     }
 
     /// One function, one parameter, one `let` local, uses of each.
@@ -460,8 +407,7 @@ mod tests {
             identifier_for_target(world, root, &target, &sources).is_some(),
             "prepareRename refuses the target at {offset}"
         );
-        let mut sites = collect_sites(world, root, &target);
-        push_decl_site(world, root, &target, &sources, &mut sites);
+        let sites = collect_sites(world, root, &target, &sources);
         let edit = build_workspace_edit(world, &sources, &sites, "renamed");
         let li = LineIndex::new(src.to_string());
         let mut ranges: Vec<(usize, usize)> = edit
@@ -502,6 +448,22 @@ mod tests {
     // damaged the file. The body's source map now names each local's
     // declaring identifier and every use of it, so they rename exactly the
     // binding and its uses — from either end.
+
+    #[test]
+    fn only_the_users_own_declarations_can_be_renamed() {
+        use crate::sources::{Origin, SourceFile};
+        let mut c = Compiler::new();
+        let mut sources = Sources::default();
+        let text = "module Std\npublic struct Text {}\n";
+        let file = c.set_std_source("/std/text.ks", text.into());
+        c.build(file);
+        sources.insert("/std/text.ks".into(), SourceFile::new(Origin::Std, text));
+        let target = Target::Entity(find_decl(c.world(), file, "Text"));
+        let own = |roots: &[PathBuf]| is_own(c.world(), &sources, roots, &target);
+        assert!(!own(&[PathBuf::from("/home/me/app")]));
+        // Working on the std itself.
+        assert!(own(&[PathBuf::from("/std")]));
+    }
 
     #[test]
     fn local_let_rename_from_use() {
@@ -717,10 +679,11 @@ mod tests {
                    func bar() -> lang.i64 { foo() }\n";
         let f = c.set_source("/tmp/rename_collision.ks", src.into());
         c.build(f);
+        let sources = sources_of("/tmp/rename_collision.ks", src);
 
         let foo = find_decl(c.world(), f, "foo");
         let target = Target::Entity(foo);
-        let sites = collect_sites(c.world(), c.root(), &target);
+        let sites = collect_sites(c.world(), c.root(), &target, &sources);
 
         // Renaming `foo` → `bar` should collide because `bar` already exists.
         let result = check_collisions(c.world(), c.root(), &target, "bar", &sites);
@@ -735,10 +698,11 @@ mod tests {
                    func bar() -> lang.i64 { foo() }\n";
         let f = c.set_source("/tmp/rename_ok.ks", src.into());
         c.build(f);
+        let sources = sources_of("/tmp/rename_ok.ks", src);
 
         let foo = find_decl(c.world(), f, "foo");
         let target = Target::Entity(foo);
-        let sites = collect_sites(c.world(), c.root(), &target);
+        let sites = collect_sites(c.world(), c.root(), &target, &sources);
 
         let result = check_collisions(c.world(), c.root(), &target, "fresh_unused_name", &sites);
         assert!(result.is_ok(), "expected no collision, got {result:?}");
@@ -756,8 +720,7 @@ mod tests {
         let foo = find_decl(c.world(), f, "foo");
         let target = Target::Entity(foo);
         let sources = sources_of("/tmp/rename_edit.ks", src);
-        let mut sites = collect_sites(c.world(), c.root(), &target);
-        push_decl_site(c.world(), c.root(), &target, &sources, &mut sites);
+        let sites = collect_sites(c.world(), c.root(), &target, &sources);
 
         let edit = build_workspace_edit(c.world(), &sources, &sites, "renamed");
         let changes = edit.changes.expect("changes present");
