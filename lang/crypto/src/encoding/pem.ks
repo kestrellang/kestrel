@@ -73,6 +73,27 @@ public struct PEMDocument {
         self.storage = decoded;
     }
 
+    /// Parses every PEM block in `text`, such as a file of certificates, in
+    /// order. Text around the blocks is skipped, as RFC 7468 allows; a
+    /// malformed block throws `.InvalidEncoding`.
+    public static func all(in text: String) -> Array[PEMDocument] throws CryptoError {
+        let input = text.toBytes();
+        let begin = "-----BEGIN ".toBytes();
+        let end = "-----END ".toBytes();
+        let dashes = "-----".toBytes();
+        var documents: [PEMDocument] = [];
+        var position = 0;
+        while let some start = findBytes(input, begin, from: position) {
+            guard let some footer = findBytes(input, end, from: start + begin.count) else { throw CryptoError.InvalidEncoding; }
+            guard let some close = findBytes(input, dashes, from: footer + end.count) else { throw CryptoError.InvalidEncoding; }
+            position = close + dashes.count;
+            // Checked as UTF-8, since the text comes from outside.
+            guard let some block = String(fromUtf8: input(start..<position)) else { throw CryptoError.InvalidEncoding; }
+            documents.append(try PEMDocument(parsing: block));
+        }
+        return .Ok(documents);
+    }
+
     /// The text between `BEGIN ` and the dashes, such as `"PRIVATE KEY"`.
     public var label: String { self.labelStorage }
 

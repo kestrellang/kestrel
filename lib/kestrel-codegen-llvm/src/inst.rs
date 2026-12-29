@@ -25,6 +25,7 @@ use kestrel_mir::{
 };
 
 use crate::abi::{self, PassMode, ReturnMode};
+use crate::crypto;
 use crate::error::CodegenError;
 use crate::func::FuncCompiler;
 use crate::mem;
@@ -570,7 +571,7 @@ fn cmp_to_bool<'ctx>(
 }
 
 /// Call an LLVM intrinsic by name with the given overload types and arguments.
-fn call_intrinsic<'ctx>(
+pub(crate) fn call_intrinsic<'ctx>(
     llmod: &Module<'ctx>,
     builder: &Builder<'ctx>,
     name: &str,
@@ -777,6 +778,14 @@ fn compile_op1<'ctx>(
         Op::OverflowChecks => cx
             .i8_type()
             .const_int(u64::from(fc.ctx.options.overflow_checks()), false)
+            .into(),
+        Op::AesInstructions => cx
+            .i8_type()
+            .const_int(u64::from(fc.ctx.crypto.aes), false)
+            .into(),
+        Op::Sha256Instructions => cx
+            .i8_type()
+            .const_int(u64::from(fc.ctx.crypto.sha256), false)
             .into(),
         Op::PtrTo(ty) => {
             let repr = fc.ctx.tc.repr(ty, &fc.ctx.module.ty_arena, fc.ctx.module);
@@ -1127,6 +1136,26 @@ fn compile_op2<'ctx>(
                 &[l.into(), rf().into()],
             )?
         },
+        Op::AesRound { last } => {
+            crypto::aes_round(
+                fc,
+                builder,
+                last,
+                lhs.into_pointer_value(),
+                rhs.into_pointer_value(),
+            )?;
+            mem::null_ptr(cx).into()
+        },
+        Op::Sha256Block => {
+            crypto::sha256_block(
+                fc,
+                builder,
+                lhs.into_pointer_value(),
+                rhs.into_pointer_value(),
+            )?;
+            mem::null_ptr(cx).into()
+        },
+        Op::CarrylessMul { high } => crypto::carryless_mul(fc, builder, high, li(), ri())?,
         _ => {
             return Err(CodegenError::Unsupported(format!("op2 variant: {op:?}")));
         },

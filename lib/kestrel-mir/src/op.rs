@@ -110,6 +110,29 @@ pub enum Op {
     /// same across `-O` levels.
     OverflowChecks,
 
+    /// `true` when this build may use [`Op::AesRound`] and
+    /// [`Op::CarrylessMul`]. Takes a unit arg. Like `OverflowChecks`, codegen
+    /// resolves it: to `false` in the Cranelift backend and for targets
+    /// without the instructions, where the two ops trap instead.
+    AesInstructions,
+    /// One AES encryption round (FIPS 197: SubBytes, ShiftRows, MixColumns,
+    /// AddRoundKey) on the 16 bytes at `lhs`, in place, with the round key
+    /// at `rhs`. Neither has to be aligned. The `last` round has no
+    /// MixColumns.
+    AesRound {
+        last: bool,
+    },
+    /// The low or `high` half of the 128-bit carry-less product of two `i64`s.
+    CarrylessMul {
+        high: bool,
+    },
+    /// `true` when this build may use [`Op::Sha256Block`]; resolved like
+    /// `AesInstructions`.
+    Sha256Instructions,
+    /// SHA-256's compression of the 64-byte block at `rhs` into the eight
+    /// native-endian `i32`s at `lhs`. Neither has to be aligned.
+    Sha256Block,
+
     FAdd(FloatBits),
     FSub(FloatBits),
     FMul(FloatBits),

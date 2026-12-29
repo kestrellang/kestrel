@@ -2,18 +2,29 @@ module crypto.der
 
 import crypto.error.(CryptoError)
 
-/// The DER tags this package reads and writes (X.690 §8). Only
-/// single-byte tags exist in the key formats it handles.
+/// The DER tags that keys and certificates use (X.690 §8). All of them fit
+/// in one byte.
 public struct DERTag {
+    public static var boolean: UInt8 { 0x01 }
     public static var integer: UInt8 { 0x02 }
     public static var bitString: UInt8 { 0x03 }
     public static var octetString: UInt8 { 0x04 }
     public static var nullValue: UInt8 { 0x05 }
     public static var objectIdentifier: UInt8 { 0x06 }
+    public static var utf8String: UInt8 { 0x0c }
+    public static var printableString: UInt8 { 0x13 }
+    public static var ia5String: UInt8 { 0x16 }
+    public static var utcTime: UInt8 { 0x17 }
+    public static var generalizedTime: UInt8 { 0x18 }
     public static var sequence: UInt8 { 0x30 }
+    public static var setOf: UInt8 { 0x31 }
 
     /// The constructed, context-specific tag `[number]` (EXPLICIT fields).
     public static func context(number: UInt8) -> UInt8 { 0xa0 | number }
+
+    /// The primitive, context-specific tag `[number]` (IMPLICIT fields that
+    /// hold a string, a number or bits).
+    public static func primitiveContext(number: UInt8) -> UInt8 { 0x80 | number }
 }
 
 /// A strict reader for DER (X.690), the binary encoding under PEM keys.
@@ -94,6 +105,14 @@ public struct DERReader {
     /// a reader over what it wraps.
     public mutating func readContext(number: UInt8) -> DERReader throws CryptoError {
         return .Ok(DERReader(bytes: try self.read(DERTag.context(number))));
+    }
+
+    /// Reads a BOOLEAN, which DER writes as `0x00` or `0xff`.
+    public mutating func readBoolean() -> Bool throws CryptoError {
+        let contents = try self.read(DERTag.boolean);
+        if contents.count != 1 { throw CryptoError.InvalidEncoding; }
+        if contents(0) != 0 and contents(0) != 0xff { throw CryptoError.InvalidEncoding; }
+        return .Ok(contents(0) != 0);
     }
 
     /// Reads a non-negative INTEGER as its big-endian magnitude, without

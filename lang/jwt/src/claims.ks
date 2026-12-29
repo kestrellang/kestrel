@@ -1,6 +1,9 @@
 module jwt
 
+import quill.deserialize.(Deserialize)
+import quill.error.(DeserializeError)
 import quill.object.(Object)
+import quill.serialize.(Serialize)
 import quill.value.(Value)
 
 /// What a token says: a JSON object, with properties for the registered
@@ -30,8 +33,38 @@ public struct JWTClaims {
     /// Every claim, in order.
     public var object: Object { self.members }
 
-    /// The claims as a JSON value, for decoding into a type of your own:
-    /// `try Session.fromValue(claims.value)`.
+    /// The claims in a value of your own type, to sign along with the
+    /// registered ones you set afterwards. Throws `.InvalidClaim` if it
+    /// doesn't serialize to an object.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// var claims = try JWTClaims(from: Session(user: "ana", role: "admin"));
+    /// claims.setLifetime(.hours(1));
+    /// ```
+    public init[T](from value: T) throws JWTError where T: Serialize {
+        guard let .Ok(encoded) = value.toValue() else { throw JWTError.InvalidClaim("not serializable"); }
+        guard let some object = encoded.asObject() else { throw JWTError.InvalidClaim("not an object"); }
+        self.members = object;
+    }
+
+    /// The claims as a value of your own type. Throws `.InvalidClaim` with
+    /// the name of the claim that is missing or doesn't fit.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// let session = try claims.decode[Session]();
+    /// ```
+    public func decode[T]() -> T throws JWTError where T: Deserialize {
+        match T.fromValue(self.value) {
+            .Ok(value) => .Ok(value),
+            .Err(error) => throw JWTError.InvalidClaim(claimName(error))
+        }
+    }
+
+    /// The claims as a JSON value.
     public var value: Value { .Obj(self.members) }
 
     /// Any claim, or null if it is absent. Assigning null removes it.
@@ -118,6 +151,13 @@ public struct JWTClaims {
         guard let some seconds = value else { self(name) = null; return; }
         self(name) = .Some(.Int(seconds));
     }
+}
+
+/// Which claim an error is about, as a dotted path.
+func claimName(error: DeserializeError) -> String {
+    var path = error.path;
+    if let .MissingKey(key) = error.kind { path.append(key); }
+    if path.isEmpty { error.description() } else { path.joined(by: ".") }
 }
 
 /// A NumericDate (RFC 7519 §2), rounded down to a second. Null for

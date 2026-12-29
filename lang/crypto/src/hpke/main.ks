@@ -1,41 +1,11 @@
 module crypto.hpke
 
 import crypto.aead.(AEAD, AEADNonce, AES128GCM, AES256GCM, ChaCha20Poly1305)
-import crypto.agreement.(KeyAgreementKey, KeyAgreementPublicKey)
-import crypto.bytes.(ByteValue)
-import crypto.curve25519.(X25519PrivateKey)
 import crypto.digest.(Digest, SHA256, SHA384, SHA512)
-import crypto.ec.(ECPrivateKey, NISTCurve)
 import crypto.error.(CryptoError)
 import crypto.kdf.(HKDF)
+import crypto.kem.(EncapsulatedKey)
 import crypto.key.(SymmetricKey)
-import crypto.random.(RandomlyGenerated)
-
-/// A private key that `HPKE` can decrypt with: `X25519PrivateKey`, or
-/// `ECPrivateKey` on any of the curves. The key type fixes the whole key
-/// encapsulation mechanism (DHKEM, RFC 9180 §4.1), its hash included.
-public protocol HPKEKey: KeyAgreementKey {
-    /// The hash the encapsulation derives its secret with.
-    type KEMDigest: Digest
-
-    /// The mechanism's number in the IANA registry (RFC 9180 §7.1).
-    static var kemIdentifier: UInt16 { get }
-
-    /// The size of an encapsulated key, which is a public key's wire form.
-    static var encapsulatedKeySize: Int64 { get }
-}
-
-extend X25519PrivateKey: HPKEKey {
-    public type KEMDigest = SHA256
-    public static var kemIdentifier: UInt16 { 0x0020 }
-    public static var encapsulatedKeySize: Int64 { 32 }
-}
-
-extend ECPrivateKey[C]: HPKEKey {
-    public type KEMDigest = C.KEMDigest
-    public static var kemIdentifier: UInt16 { C.kemIdentifier }
-    public static var encapsulatedKeySize: Int64 { 1 + 2 * C.coordinateSize }
-}
 
 /// A hash `HPKE` can run HKDF with: `SHA256`, `SHA384` or `SHA512`.
 public protocol HPKEDigest: Digest {
@@ -63,7 +33,10 @@ extend ChaCha20Poly1305: HPKECipher { public static var aeadIdentifier: UInt16 {
 ///
 /// The three type arguments are the cipher suite: the recipient's private
 /// key type, the hash for HKDF and the cipher. Without a reason to choose
-/// otherwise, use `HPKE[X25519PrivateKey, SHA256, ChaCha20Poly1305]`.
+/// otherwise, use `HPKE[XWingPrivateKey, SHA256, ChaCha20Poly1305]`: it
+/// keeps today's messages safe from a quantum computer built later. Its
+/// keys and messages are about 1,200 bytes longer than with
+/// `X25519PrivateKey`, which is the usual choice without that concern.
 ///
 /// It does not say who sent the message: anyone with the public key can
 /// make one. Sign it as well if that matters. And whoever learns the
@@ -90,7 +63,7 @@ public struct HPKE[K, H, A] where K: HPKEKey, H: HPKEDigest, A: HPKECipher {
     /// degenerate public key.
     public static func seal(
         message: &Slice[UInt8],
-        to recipient: K.PublicKey,
+        to recipient: K.Recipient,
         info info: &Slice[UInt8] = Array[UInt8](),
         authenticating aad: &Slice[UInt8] = Array[UInt8]()
     ) -> Array[UInt8] throws CryptoError {
@@ -155,21 +128,21 @@ public struct HPKESender[K, H, A]: not Copyable where K: HPKEKey, K: Copyable, H
     /// Sets up a conversation with the holder of `recipient`'s private
     /// key. Throws `.InvalidKey` for a degenerate public key.
     public init(
-        to recipient: K.PublicKey,
+        to recipient: K.Recipient,
         info info: &Slice[UInt8] = Array[UInt8](),
         preSharedKey preSharedKey: HPKEPreSharedKey? = null
     ) throws CryptoError {
-        let made = encapsulating[K, H, A](K.random(), recipient, info, preSharedKey);
+        let made = setUp[K, H, A](K.encapsulateSecret(to: recipient), info, preSharedKey);
         if let .Err(error) = made { throw error; }
         guard let .Ok(parts) = made else { throw CryptoError.InvalidKey; }
         self.context = parts.0;
         self.encapsulated = parts.1;
     }
 
-    /// Sets up with a caller-supplied ephemeral key. Internal: a known
-    /// ephemeral key is for reproducing test vectors.
-    init(ephemeral ephemeral: K, to recipient: K.PublicKey, info info: &Slice[UInt8], preSharedKey preSharedKey: HPKEPreSharedKey?) throws CryptoError {
-        let made = encapsulating[K, H, A](ephemeral, recipient, info, preSharedKey);
+    /// Sets up with a secret that has been encapsulated already. Internal:
+    /// for reproducing test vectors.
+    init(encapsulated encapsulated: EncapsulatedKey, info info: &Slice[UInt8], preSharedKey preSharedKey: HPKEPreSharedKey?) throws CryptoError {
+        let made = setUp[K, H, A](.Ok(encapsulated), info, preSharedKey);
         if let .Err(error) = made { throw error; }
         guard let .Ok(parts) = made else { throw CryptoError.InvalidKey; }
         self.context = parts.0;
@@ -215,7 +188,10 @@ public struct HPKERecipient[K, H, A]: not Copyable where K: HPKEKey, K: Copyable
         info info: &Slice[UInt8] = Array[UInt8](),
         preSharedKey preSharedKey: HPKEPreSharedKey? = null
     ) throws CryptoError {
-        let made = decapsulating[K, H, A](encapsulatedKey, key, info, preSharedKey);
+        let secret = key.decapsulateSecret(encapsulatedKey);
+        if let .Err(error) = secret { throw error; }
+        guard let .Ok(shared) = secret else { throw CryptoError.InvalidKey; }
+        let made = keySchedule[K, H, A](shared, info, preSharedKey);
         if let .Err(error) = made { throw error; }
         guard let .Ok(context) = made else { throw CryptoError.InvalidKey; }
         self.context = context;
@@ -261,35 +237,13 @@ struct LabeledHKDF[H] where H: Digest {
     }
 }
 
-/// DHKEM's Encap (RFC 9180 §4.1), then the key schedule.
-func encapsulating[K, H, A](
-    ephemeral: K, recipient: K.PublicKey, info: &Slice[UInt8], preSharedKey: HPKEPreSharedKey?
+/// The sender's half of the setup: the key schedule for a secret, and the
+/// encapsulated key to send.
+func setUp[K, H, A](
+    encapsulated: EncapsulatedKey throws CryptoError, info: &Slice[UInt8], preSharedKey: HPKEPreSharedKey?
 ) -> (HPKEContext[H, A], Array[UInt8]) throws CryptoError where K: HPKEKey, H: HPKEDigest, A: HPKECipher {
-    let encapsulated = ephemeral.publicKey.wireBytes;
-    let agreed = try ephemeral.sharedSecret(with: recipient);
-    let secret = try kemSecret[K](agreed.unsafeRawBytes, encapsulated, recipient.wireBytes);
-    return .Ok((try keySchedule[K, H, A](secret, info, preSharedKey), encapsulated));
-}
-
-/// DHKEM's Decap (RFC 9180 §4.1), then the key schedule.
-func decapsulating[K, H, A](
-    encapsulated: &Slice[UInt8], key: K, info: &Slice[UInt8], preSharedKey: HPKEPreSharedKey?
-) -> HPKEContext[H, A] throws CryptoError where K: HPKEKey, H: HPKEDigest, A: HPKECipher {
-    let peer = try K.PublicKey(wireBytes: encapsulated);
-    let agreed = try key.sharedSecret(with: peer);
-    let secret = try kemSecret[K](agreed.unsafeRawBytes, encapsulated, key.publicKey.wireBytes);
-    return keySchedule[K, H, A](secret, info, preSharedKey);
-}
-
-/// ExtractAndExpand (RFC 9180 §4.1): the KEM's shared secret.
-func kemSecret[K](agreed: Array[UInt8], encapsulated: &Slice[UInt8], recipient: Array[UInt8]) -> SymmetricKey throws CryptoError where K: HPKEKey {
-    var suite = "KEM".toBytes();
-    suite.append(contentsOf: twoBytes(K.kemIdentifier));
-    let kdf = LabeledHKDF[K.KEMDigest](suite: suite);
-    var context = encapsulated.toOwned();
-    context.append(contentsOf: recipient);
-    let prk = kdf.extract(Array[UInt8](), "eae_prk", agreed);
-    return kdf.expand(prk, "shared_secret", context, K.KEMDigest.digestSize);
+    let made = try encapsulated;
+    return .Ok((try keySchedule[K, H, A](made.sharedKey, info, preSharedKey), made.ciphertext));
 }
 
 /// KeySchedule (RFC 9180 §5.1).

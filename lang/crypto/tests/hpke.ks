@@ -136,7 +136,7 @@ func misuse() {
 func vectorsA_1_1() {
     let recipientKey = X25519PrivateKey(hex: "4612c550263fc8ad58375df3f557aac531d26850903e55a9f23f21d8534e8ac8").expect("skR");
     let psk: HPKEPreSharedKey? = null;
-    var sender = HPKESender[X25519PrivateKey, SHA256, AES128GCM](ephemeral: X25519PrivateKey(hex: "52c4a758a802cd8b936eceea314432798d5baf2d7e9235dc084ab1b9cfa2f736").expect("skE"), to: recipientKey.publicKey, info: unhex("4f6465206f6e2061204772656369616e2055726e"), preSharedKey: psk).expect("sender");
+    var sender = HPKESender[X25519PrivateKey, SHA256, AES128GCM](encapsulated: X25519PrivateKey.encapsulateSecret(to: recipientKey.publicKey, ephemeral: X25519PrivateKey(hex: "52c4a758a802cd8b936eceea314432798d5baf2d7e9235dc084ab1b9cfa2f736").expect("skE")).expect("encapsulate"), info: unhex("4f6465206f6e2061204772656369616e2055726e"), preSharedKey: psk).expect("sender");
     check("rfc9180 A.1.1 encapsulated key", hex(sender.encapsulatedKey), "37fda3567bdbd628e88668c3c8d7e97d1d1253b6d4ea6d44c150f741f1bf4431");
     var recipient = HPKERecipient[X25519PrivateKey, SHA256, AES128GCM](encapsulatedKey: sender.encapsulatedKey, key: recipientKey, info: unhex("4f6465206f6e2061204772656369616e2055726e"), preSharedKey: psk).expect("recipient");
     let message = unhex("4265617574792069732074727574682c20747275746820626561757479");
@@ -164,7 +164,7 @@ func vectorsA_1_1() {
 func vectorsA_2_1() {
     let recipientKey = X25519PrivateKey(hex: "8057991eef8f1f1af18f4a9491d16a1ce333f695d4db8e38da75975c4478e0fb").expect("skR");
     let psk: HPKEPreSharedKey? = null;
-    var sender = HPKESender[X25519PrivateKey, SHA256, ChaCha20Poly1305](ephemeral: X25519PrivateKey(hex: "f4ec9b33b792c372c1d2c2063507b684ef925b8c75a42dbcbf57d63ccd381600").expect("skE"), to: recipientKey.publicKey, info: unhex("4f6465206f6e2061204772656369616e2055726e"), preSharedKey: psk).expect("sender");
+    var sender = HPKESender[X25519PrivateKey, SHA256, ChaCha20Poly1305](encapsulated: X25519PrivateKey.encapsulateSecret(to: recipientKey.publicKey, ephemeral: X25519PrivateKey(hex: "f4ec9b33b792c372c1d2c2063507b684ef925b8c75a42dbcbf57d63ccd381600").expect("skE")).expect("encapsulate"), info: unhex("4f6465206f6e2061204772656369616e2055726e"), preSharedKey: psk).expect("sender");
     check("rfc9180 A.2.1 encapsulated key", hex(sender.encapsulatedKey), "1afa08d3dec047a643885163f1180476fa7ddb54c6a8029ea33f95796bf2ac4a");
     var recipient = HPKERecipient[X25519PrivateKey, SHA256, ChaCha20Poly1305](encapsulatedKey: sender.encapsulatedKey, key: recipientKey, info: unhex("4f6465206f6e2061204772656369616e2055726e"), preSharedKey: psk).expect("recipient");
     let message = unhex("4265617574792069732074727574682c20747275746820626561757479");
@@ -192,7 +192,7 @@ func vectorsA_2_1() {
 func vectorsA_3_1() {
     let recipientKey = ECPrivateKey[P256](hex: "f3ce7fdae57e1a310d87f1ebbde6f328be0a99cdbcadf4d6589cf29de4b8ffd2").expect("skR");
     let psk: HPKEPreSharedKey? = null;
-    var sender = HPKESender[ECPrivateKey[P256], SHA256, AES128GCM](ephemeral: ECPrivateKey[P256](hex: "4995788ef4b9d6132b249ce59a77281493eb39af373d236a1fe415cb0c2d7beb").expect("skE"), to: recipientKey.publicKey, info: unhex("4f6465206f6e2061204772656369616e2055726e"), preSharedKey: psk).expect("sender");
+    var sender = HPKESender[ECPrivateKey[P256], SHA256, AES128GCM](encapsulated: ECPrivateKey[P256].encapsulateSecret(to: recipientKey.publicKey, ephemeral: ECPrivateKey[P256](hex: "4995788ef4b9d6132b249ce59a77281493eb39af373d236a1fe415cb0c2d7beb").expect("skE")).expect("encapsulate"), info: unhex("4f6465206f6e2061204772656369616e2055726e"), preSharedKey: psk).expect("sender");
     check("rfc9180 A.3.1 encapsulated key", hex(sender.encapsulatedKey), "04a92719c6195d5085104f469a8b9814d5838ff72b60501e2c4466e5e67b325ac98536d7b61a1af4b78e5b7f951c0900be863c403ce65c9bfcb9382657222d18c4");
     var recipient = HPKERecipient[ECPrivateKey[P256], SHA256, AES128GCM](encapsulatedKey: sender.encapsulatedKey, key: recipientKey, info: unhex("4f6465206f6e2061204772656369616e2055726e"), preSharedKey: psk).expect("recipient");
     let message = unhex("4265617574792069732074727574682c20747275746820626561757479");
@@ -220,7 +220,7 @@ func vectorsA_3_1() {
 func vectorsA_4_1() {
     let recipientKey = ECPrivateKey[P256](hex: "3ac8530ad1b01885960fab38cf3cdc4f7aef121eaa239f222623614b4079fb38").expect("skR");
     let psk: HPKEPreSharedKey? = null;
-    var sender = HPKESender[ECPrivateKey[P256], SHA512, AES128GCM](ephemeral: ECPrivateKey[P256](hex: "2292bf14bb6e15b8c81a0f45b7a6e93e32d830e48cca702e0affcfb4d07e1b5c").expect("skE"), to: recipientKey.publicKey, info: unhex("4f6465206f6e2061204772656369616e2055726e"), preSharedKey: psk).expect("sender");
+    var sender = HPKESender[ECPrivateKey[P256], SHA512, AES128GCM](encapsulated: ECPrivateKey[P256].encapsulateSecret(to: recipientKey.publicKey, ephemeral: ECPrivateKey[P256](hex: "2292bf14bb6e15b8c81a0f45b7a6e93e32d830e48cca702e0affcfb4d07e1b5c").expect("skE")).expect("encapsulate"), info: unhex("4f6465206f6e2061204772656369616e2055726e"), preSharedKey: psk).expect("sender");
     check("rfc9180 A.4.1 encapsulated key", hex(sender.encapsulatedKey), "0493ed86735bdfb978cc055c98b45695ad7ce61ce748f4dd63c525a3b8d53a15565c6897888070070c1579db1f86aaa56deb8297e64db7e8924e72866f9a472580");
     var recipient = HPKERecipient[ECPrivateKey[P256], SHA512, AES128GCM](encapsulatedKey: sender.encapsulatedKey, key: recipientKey, info: unhex("4f6465206f6e2061204772656369616e2055726e"), preSharedKey: psk).expect("recipient");
     let message = unhex("4265617574792069732074727574682c20747275746820626561757479");
@@ -248,7 +248,7 @@ func vectorsA_4_1() {
 func vectorsA_5_1() {
     let recipientKey = ECPrivateKey[P256](hex: "a4d1c55836aa30f9b3fbb6ac98d338c877c2867dd3a77396d13f68d3ab150d3b").expect("skR");
     let psk: HPKEPreSharedKey? = null;
-    var sender = HPKESender[ECPrivateKey[P256], SHA256, ChaCha20Poly1305](ephemeral: ECPrivateKey[P256](hex: "7550253e1147aae48839c1f8af80d2770fb7a4c763afe7d0afa7e0f42a5b3689").expect("skE"), to: recipientKey.publicKey, info: unhex("4f6465206f6e2061204772656369616e2055726e"), preSharedKey: psk).expect("sender");
+    var sender = HPKESender[ECPrivateKey[P256], SHA256, ChaCha20Poly1305](encapsulated: ECPrivateKey[P256].encapsulateSecret(to: recipientKey.publicKey, ephemeral: ECPrivateKey[P256](hex: "7550253e1147aae48839c1f8af80d2770fb7a4c763afe7d0afa7e0f42a5b3689").expect("skE")).expect("encapsulate"), info: unhex("4f6465206f6e2061204772656369616e2055726e"), preSharedKey: psk).expect("sender");
     check("rfc9180 A.5.1 encapsulated key", hex(sender.encapsulatedKey), "04c07836a0206e04e31d8ae99bfd549380b072a1b1b82e563c935c095827824fc1559eac6fb9e3c70cd3193968994e7fe9781aa103f5b50e934b5b2f387e381291");
     var recipient = HPKERecipient[ECPrivateKey[P256], SHA256, ChaCha20Poly1305](encapsulatedKey: sender.encapsulatedKey, key: recipientKey, info: unhex("4f6465206f6e2061204772656369616e2055726e"), preSharedKey: psk).expect("recipient");
     let message = unhex("4265617574792069732074727574682c20747275746820626561757479");
@@ -276,7 +276,7 @@ func vectorsA_5_1() {
 func vectorsA_6_1() {
     let recipientKey = ECPrivateKey[P521](hex: "01462680369ae375e4b3791070a7458ed527842f6a98a79ff5e0d4cbde83c27196a3916956655523a6a2556a7af62c5cadabe2ef9da3760bb21e005202f7b2462847").expect("skR");
     let psk: HPKEPreSharedKey? = null;
-    var sender = HPKESender[ECPrivateKey[P521], SHA512, AES256GCM](ephemeral: ECPrivateKey[P521](hex: "014784c692da35df6ecde98ee43ac425dbdd0969c0c72b42f2e708ab9d535415a8569bdacfcc0a114c85b8e3f26acf4d68115f8c91a66178cdbd03b7bcc5291e374b").expect("skE"), to: recipientKey.publicKey, info: unhex("4f6465206f6e2061204772656369616e2055726e"), preSharedKey: psk).expect("sender");
+    var sender = HPKESender[ECPrivateKey[P521], SHA512, AES256GCM](encapsulated: ECPrivateKey[P521].encapsulateSecret(to: recipientKey.publicKey, ephemeral: ECPrivateKey[P521](hex: "014784c692da35df6ecde98ee43ac425dbdd0969c0c72b42f2e708ab9d535415a8569bdacfcc0a114c85b8e3f26acf4d68115f8c91a66178cdbd03b7bcc5291e374b").expect("skE")).expect("encapsulate"), info: unhex("4f6465206f6e2061204772656369616e2055726e"), preSharedKey: psk).expect("sender");
     check("rfc9180 A.6.1 encapsulated key", hex(sender.encapsulatedKey), "040138b385ca16bb0d5fa0c0665fbbd7e69e3ee29f63991d3e9b5fa740aab8900aaeed46ed73a49055758425a0ce36507c54b29cc5b85a5cee6bae0cf1c21f2731ece2013dc3fb7c8d21654bb161b463962ca19e8c654ff24c94dd2898de12051f1ed0692237fb02b2f8d1dc1c73e9b366b529eb436e98a996ee522aef863dd5739d2f29b0");
     var recipient = HPKERecipient[ECPrivateKey[P521], SHA512, AES256GCM](encapsulatedKey: sender.encapsulatedKey, key: recipientKey, info: unhex("4f6465206f6e2061204772656369616e2055726e"), preSharedKey: psk).expect("recipient");
     let message = unhex("4265617574792069732074727574682c20747275746820626561757479");

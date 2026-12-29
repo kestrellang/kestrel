@@ -1,0 +1,13 @@
+[package]
+name = "jwks"
+version = "0.1.0"
+description = "Checks JSON Web Tokens against the keys an identity provider publishes"
+author = "jkpdino"
+license = "MIT"
+repository = "https://github.com/kestrellang/kestrel"
+
+[dependencies]
+jwt = { path = "../jwt" }
+quill = { path = "../quill" }
+quill-json = { path = "../quill-json" }
+swoop = { path = "../swoop" }
