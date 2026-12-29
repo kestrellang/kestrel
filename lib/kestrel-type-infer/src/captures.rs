@@ -174,6 +174,46 @@ impl QueryFn for ClosureCaptures {
     }
 }
 
+/// The kind each closure literal's body implies, for the literals typed
+/// `Normal` that write a capture: `mutating` (docs/design/closures.md,
+/// Inference). `InferBody` feeds these back as `closure_kind_hints` and
+/// re-infers, so a literal with no expected type is built at its real kind; an
+/// expected normal type still retrofits it back, and E603 reports the write.
+pub(crate) fn implied_closure_kinds(
+    world: &QueryContext<'_>,
+    root: Entity,
+    typed: &TypedBody,
+    hir: &kestrel_hir::body::HirBody,
+) -> HashMap<HirExprId, kestrel_ast::FnTypeKind> {
+    let mut kinds = HashMap::default();
+    for (expr_id, expr) in hir.exprs.iter() {
+        let HirExpr::Closure { params, body, .. } = expr else {
+            continue;
+        };
+        let sig = match typed.expr_types.get(&expr_id) {
+            Some(ResolvedTy::Closure { sig, .. }) => sig.as_ref(),
+            other => match other {
+                Some(t) => t,
+                None => continue,
+            },
+        };
+        if !matches!(
+            sig,
+            ResolvedTy::Function {
+                kind: kestrel_ast::FnTypeKind::Normal,
+                ..
+            }
+        ) {
+            continue;
+        }
+        let places = analyze_closure(world, root, typed, hir, params, body);
+        if places.iter().any(|p| !p.writes.is_empty()) {
+            kinds.insert(expr_id, kestrel_ast::FnTypeKind::Mutating);
+        }
+    }
+    kinds
+}
+
 // ===== Shared place resolution (also used by MIR lowering) =====
 
 /// True if `entity` is a *stored instance field* (not a getter, computed
