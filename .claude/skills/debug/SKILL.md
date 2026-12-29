@@ -50,15 +50,21 @@ mkdir -p temp
 
 ### For crashes / SIGSEGV
 
-Run under libgmalloc to catch use-after-free and heap corruption at the point
-of the bug, not later:
+Catch use-after-free and heap corruption at the point of the bug, not later.
 
-```
-DYLD_INSERT_LIBRARIES=/usr/lib/libgmalloc.dylib /path/to/built/repro
-```
+- **macOS:** run under libgmalloc, and read the crash report in
+  `~/Library/Logs/DiagnosticReports/`; its stack trace is often more useful than
+  a panic message.
 
-Crash reports are at `~/Library/Logs/DiagnosticReports/` — the stack trace
-there is often more useful than anything you'll get from a panic message.
+  ```
+  DYLD_INSERT_LIBRARIES=/usr/lib/libgmalloc.dylib /path/to/built/repro
+  ```
+- **Linux (including cloud sessions):** `valgrind --error-exitcode=1 ./repro`
+  reports invalid reads, writes and frees with a stack; `gdb -batch -ex run
+  -ex bt ./repro` gives the crashing backtrace.
+
+Build the repro at both `-O 0` (Cranelift) and `-O 2` (LLVM). A bug that shows
+in only one backend points at that backend's lowering, not at MIR.
 
 ### For intermittent / flaky bugs
 
@@ -104,9 +110,9 @@ Dumps go to stdout; diagnostics to stderr. Capture with
 For what each MIR stage does and which layer a wrong stage points at, see
 the `mir` skill.
 
-> **Not available today**: `ast`, `hir`, `types`, `asm` dumps. The `TODO` in
-> `src/main.rs` tracks them. If you reach for one and it's missing, the
-> alternative is `ktrace!` at the relevant crate boundary.
+> **Not available today**: `ast`, `hir`, `types`, `asm` dumps. `src/main.rs`'s
+> `DumpKind` is the authoritative list. If you reach for one and it's missing,
+> the alternative is `ktrace!` at the relevant crate boundary.
 
 Run the repro through adjacent stages and compare — the stage where output
 first goes wrong localizes the bug.
@@ -148,7 +154,8 @@ Useful starting breakpoints in lib:
 | Inference / solver | `kestrel_type_infer::solver` / `::resolve` |
 | Analyzer diagnostic | `kestrel_analyze::decl` / `::body` |
 | MIR lowering | `kestrel_mir_lower` |
-| Cranelift codegen | `kestrel_codegen_cranelift` |
+| Cranelift codegen (`-O0`) | `kestrel_codegen_cranelift` |
+| LLVM codegen (`-O1`/`-O2`) | `kestrel_codegen_llvm` |
 
 (Run `image lookup -rn <pattern>` inside lldb if the exact symbol is unclear.)
 

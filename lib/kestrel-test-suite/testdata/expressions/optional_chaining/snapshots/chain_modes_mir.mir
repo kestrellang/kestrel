@@ -2,7 +2,7 @@
 bb0:
     %v0 = literal i64 1  // @owned Int64
     %v1 = literal i64 1  // @owned Int64
-    %v2 = op1 StackAlloc(TyId(6)) %v1  // @owned Pointer[std.numeric.Int64]
+    %v2 = op1 StackAlloc(TyId(8)) %v1  // @owned Pointer[std.numeric.Int64]
     %v3 = begin_borrow %v0  // @guaranteed Int64
     call @witness std.core.ExpressibleByIntLiteral.init(intLiteral:) for std.numeric.Int64(@mut_borrow %v2, @borrow %v3)
     end_borrow %v3

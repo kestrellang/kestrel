@@ -62,7 +62,7 @@ struct Daylight {
     /// `mapSize` is the shadow map's size in texels.
     func shadowView(center: Vec3, mapSize mapSize: Int64) -> Mat4 {
         let sun = self.sun;
-        let texel = shadowReach * 2.0 / Float32(from: mapSize);
+        let texel = shadowReach * 2.0 / Float32(rounding: mapSize);
         // A view that only turns to face along `sun`; `center` in its axes.
         let f = sun.normalized;
         let view = Mat4.lookAt(eye: Vec3(x: 0.0, y: 0.0, z: 0.0) - f, target: Vec3(x: 0.0, y: 0.0, z: 0.0), up: Vec3.unitY);

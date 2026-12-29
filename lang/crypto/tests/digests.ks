@@ -31,8 +31,26 @@ func check(name: String, got: String, want: String) {
     if got == want { print("PASS \(name)\n"); } else { print("FAIL \(name)\n  got  \(got)\n  want \(want)\n"); }
 }
 
+/// Copies of a hash that has already taken in blocks go on separately.
+func copiesAreSeparate[H](name: String) where H: Digest {
+    var first = H();
+    first.update(pattern(200));
+    var second = first;
+    first.update(pattern(300));
+    second.update(pattern(400));
+    var a = pattern(200);
+    var b = a;
+    a.append(contentsOf: pattern(300));
+    b.append(contentsOf: pattern(400));
+    check("\(name) original after a copy", first.finalize().hexString, H.hash(a).hexString);
+    check("\(name) copy", second.finalize().hexString, H.hash(b).hexString);
+}
+
 @main
 func main() {
+    copiesAreSeparate[SHA1]("SHA1");
+    copiesAreSeparate[SHA256]("SHA256");
+    copiesAreSeparate[SHA512]("SHA512");
     check("SHA1 len 0", SHA1.hash(pattern(0)).hexString, "da39a3ee5e6b4b0d3255bfef95601890afd80709");
     check("SHA1 len 1", SHA1.hash(pattern(1)).hexString, "5ba93c9db0cff93f52b521d7420e43f6eda2784f");
     check("SHA1 len 3", SHA1.hash(pattern(3)).hexString, "0c7a623fd2bbc05b06423be359e4021d36e721ad");

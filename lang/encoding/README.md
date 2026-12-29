@@ -1,6 +1,6 @@
 # Encoding
 
-Base64, hex, percent-encoding, and decoding every charset in the [WHATWG Encoding Standard](https://encoding.spec.whatwg.org/) to UTF-8, in pure Kestrel. Every codec is a `std.streams.Transform`, so it stacks on any reader or writer.
+Base64, base32, hex, percent-encoding, and decoding every charset in the [WHATWG Encoding Standard](https://encoding.spec.whatwg.org/) to UTF-8, in pure Kestrel. Every codec is a `std.streams.Transform`, so it stacks on any reader or writer.
 
 ## Installation
 
@@ -19,6 +19,8 @@ import encoding.(Base64, Hex, Percent, PercentEncodeSet, Charset)
 let text = Base64.encode(bytes);                              // "aGVsbG8="
 let token = Base64.encode(key, alphabet: .URLSafe, padded: false);
 let back = try Base64.decode(text);                           // Result[Array[UInt8], EncodingError]
+
+let secret = Base32.encode(key, padded: false);               // "NBUSC"
 
 let digest = Hex.encode(hash);                                // "cafe…"
 let raw = try Hex.decode("CAFE");
@@ -52,6 +54,7 @@ var body = request.body.transformed(by: Base64Decoder()).transformed(by: GzipDec
 | Type | What it does |
 |---|---|
 | `Base64`, `Base64Encoder`, `Base64Decoder` | RFC 4648 base64, `.Standard` or `.URLSafe` alphabet, padded or not. Decoding skips ASCII whitespace and accepts missing padding. |
+| `Base32`, `Base32Encoder`, `Base32Decoder` | RFC 4648 base32, padded or not. Decoding takes either case, skips whitespace and hyphens, and accepts missing padding. |
 | `Hex`, `HexEncoder`, `HexDecoder` | Two digits per byte; lowercase by default, decodes either case. |
 | `Percent`, `PercentEncoder`, `PercentDecoder` | Percent-encoding with the WHATWG URL sets: `controls`, `fragment`, `query`, `specialQuery`, `path`, `userinfo`, `component`, `form`. Decoding never fails. |
 

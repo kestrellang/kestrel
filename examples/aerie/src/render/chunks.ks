@@ -110,8 +110,8 @@ struct ChunkMesh {
 
     /// The chunk's corner with the lowest coordinates, in blocks.
     var low: Vec3 {
-        let size = Float32(from: chunkSize);
-        Vec3(x: Float32(from: self.cx) * size, y: Float32(from: self.cy) * size, z: Float32(from: self.cz) * size)
+        let size = Float32(rounding: chunkSize);
+        Vec3(x: Float32(rounding: self.cx) * size, y: Float32(rounding: self.cy) * size, z: Float32(rounding: self.cz) * size)
     }
 }
 
@@ -224,8 +224,8 @@ struct ChunkPass: not Copyable {
             return;
         }
         let slot = self.freeSlots.popLast() ?? fatalError("more chunks loaded than maxChunkSlots");
-        let size = Float32(from: chunkSize);
-        var data = [Vec4(x: Float32(from: cx) * size, y: Float32(from: cy) * size, z: Float32(from: cz) * size, w: Float32(from: lights.count))];
+        let size = Float32(rounding: chunkSize);
+        var data = [Vec4(x: Float32(rounding: cx) * size, y: Float32(rounding: cy) * size, z: Float32(rounding: cz) * size, w: Float32(rounding: lights.count))];
         data.append(contentsOf: lights);
         while data.count < chunkDataVectors {
             data.append(Vec4(x: 0.0, y: 0.0, z: 0.0, w: 0.0));
@@ -242,7 +242,7 @@ struct ChunkPass: not Copyable {
             return FaceRange.empty;
         }
         let range = self.faces.allocate(device, count: faces.count);
-        let tag = UInt32(from: slot) << slotShift;
+        let tag = UInt32(exactly: slot)! << slotShift;
         var tagged: [FaceInstance] = [];
         tagged.reserveCapacity(faces.count);
         for face in faces {
@@ -282,7 +282,7 @@ struct ChunkPass: not Copyable {
     /// The chunks inside the camera's `view` and the sun's `shadow`
     /// frustums, with the glassy ones sorted far from `eye` first.
     func cull(view: Frustum, shadow shadow: Frustum, eye eye: Vec3) -> DrawList {
-        let size = Float32(from: chunkSize);
+        let size = Float32(rounding: chunkSize);
         var list = DrawList(opaque: [], casters: [], glass: [], visible: 0);
         // Visible glass, by squared distance to its chunk's middle.
         var glassy: [(Float32, FaceRange)] = [];

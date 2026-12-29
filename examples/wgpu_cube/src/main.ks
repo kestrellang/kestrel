@@ -6,7 +6,7 @@
 module Main
 
 import wgpu.(Instance, Adapter, Device, Surface, SurfaceSource, Texture, TextureFormat, TextureUsage, WgpuError, ColorTarget, VertexBufferLayout, VertexFormat, BufferUsage, Color, DepthTest, CullMode, IndexFormat)
-import sdl.(SDLWindow, NativeWindow, Event, Key, Milliseconds, monotonicMs)
+import sdl.(SDLWindow, NativeWindow, Event, Key, monotonicMs)
 import linalg.(Vec3, Mat4, radians)
 
 let shader: String = "
@@ -134,10 +134,10 @@ func run() -> () throws WgpuError {
             }
         }
 
-        let seconds = Float32(from: unsafe monotonicMs() - start) / 1000.0;
+        let seconds = Float32(rounding: unsafe monotonicMs() - start) / 1000.0;
         let model = Mat4.rotation(axis: Vec3(x: 1.0, y: 1.0, z: 0.0), angle: seconds);
         let view = Mat4.lookAt(eye: Vec3(x: 0.0, y: 0.0, z: 5.0), target: Vec3.zero, up: Vec3.unitY);
-        let aspect = Float32(from: width) / Float32(from: height);
+        let aspect = Float32(rounding: width) / Float32(rounding: height);
         let projection = Mat4.perspective(fovY: radians(60.0), aspect: aspect, near: 0.1, far: 100.0);
         device.write(uniformBuffer, value: projection * view * model);
 

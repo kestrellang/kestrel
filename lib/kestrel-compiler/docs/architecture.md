@@ -75,9 +75,18 @@ Unchanged files are served from cache at every level.
 | `lib.rs` | `Compiler` struct, `InferSummary`, high-level orchestration |
 | `components.rs` | `SourceText`, `FilePath` components |
 | `diagnostic.rs` | `Diagnostic`, `Severity` |
+| `pipeline.rs` | MIR lowering, monomorphization, codegen and linking (`codegen` feature) |
 | `queries/lex.rs` | `LexFile` query implementation |
 | `queries/parse.rs` | `ParseFile` query implementation |
 | `queries/infer.rs` | `InferWithDiagnostics` query implementation |
+
+## The `codegen` feature
+
+On by default. It holds everything after the front end (`pipeline.rs`) and the
+only dependencies on MIR, Cranelift and LLVM. `kestrel-lsp`, `kestrel-doc` and
+`kestrel-compiler-driver` turn it off, so building them needs no LLVM. A crate
+that compiles programs depends on `kestrel-compiler` itself with the default
+features.
 
 ## Dependencies
 

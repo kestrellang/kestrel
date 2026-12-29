@@ -149,7 +149,7 @@ let floorSize: Float32 = 120.0;
 /// coordinates scaled by `tiles`.
 func addFace(mesh: Mesh, center center: Vec3, normal normal: Vec3, u u: Vec3, v v: Vec3, tiles tiles: Float32) -> Mesh {
     var out = mesh;
-    let base = UInt16(from: out.vertices.count);
+    let base = UInt16(exactly: out.vertices.count)!;
     let corners: [(Float32, Float32)] = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
     for (a, b) in corners {
         out.vertices.append(Vertex(
@@ -224,21 +224,21 @@ func hue(h: Float32) -> Vec3 {
 /// The cubes at `seconds`: a grid, each bobbing and spinning at its own pace.
 func cubeInstances(seconds: Float32) -> [InstanceData] {
     var out: [InstanceData] = [];
-    let offset = Float32(from: gridSide - 1) * 0.5;
+    let offset = Float32(rounding: gridSide - 1) * 0.5;
     var row = 0;
     while row < gridSide {
         var column = 0;
         while column < gridSide {
-            let i = Float32(from: row * gridSide + column);
-            let x = (Float32(from: column) - offset) * spacing;
-            let z = (Float32(from: row) - offset) * spacing;
+            let i = Float32(rounding: row * gridSide + column);
+            let x = (Float32(rounding: column) - offset) * spacing;
+            let z = (Float32(rounding: row) - offset) * spacing;
             let size = 0.45 + 0.25 * (i * 1.7).sin().abs();
             let lift = size + 0.6 + 0.5 * (seconds * 1.3 + i * 0.6).sin();
-            let spin = seconds * (0.4 + 0.08 * Float32(from: (row + column) % 5));
+            let spin = seconds * (0.4 + 0.08 * Float32(rounding: (row + column) % 5));
             let model = Mat4.translation(Vec3(x: x, y: lift, z: z))
                 * Mat4.rotation(axis: Vec3(x: 0.3, y: 1.0, z: 0.2), angle: spin + i)
                 * Mat4.scaling(Vec3(splat: size));
-            let color = hue(i / Float32(from: gridSide * gridSide)).extended(w: 0.25);
+            let color = hue(i / Float32(rounding: gridSide * gridSide)).extended(w: 0.25);
             out.append(InstanceData(model: model, color: color));
             column = column + 1;
         }
@@ -490,12 +490,12 @@ func run() -> () throws WgpuError {
         }
 
         let now = unsafe monotonicMs();
-        let dt = Float32(from: now - last) / 1000.0;
+        let dt = Float32(rounding: now - last) / 1000.0;
         last = now;
-        let seconds = Float32(from: now - start) / 1000.0;
+        let seconds = Float32(rounding: now - start) / 1000.0;
         camera.update(controls, dt: dt);
 
-        let aspect = Float32(from: width) / Float32(from: height);
+        let aspect = Float32(rounding: width) / Float32(rounding: height);
         let projection = Mat4.perspective(fovY: radians(60.0), aspect: aspect, near: 0.1, far: 200.0);
         let sunAngle = seconds * 0.25;
         let sun = Vec3(x: sunAngle.cos(), y: -1.3, z: sunAngle.sin()).normalized;

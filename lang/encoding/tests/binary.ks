@@ -1,10 +1,10 @@
-// Base64, hex and percent-encoding: RFC 4648 and WHATWG URL known answers,
+// Base64, base32, hex and percent-encoding: RFC 4648 and WHATWG URL known answers,
 // error cases, and round trips through the stream adapters.
 
 module encoding_tests_binary
 
 import encoding_tests_support.(check, checkText, readThrough, writeThrough, bytesOr, kindOf)
-import encoding.(Base64, Base64Alphabet, Base64Encoder, Base64Decoder, Hex, HexEncoder, HexDecoder,
+import encoding.(Base64, Base64Alphabet, Base64Encoder, Base64Decoder, Base32, Base32Encoder, Base32Decoder, Hex, HexEncoder, HexDecoder,
     Percent, PercentEncodeSet, PercentEncoder, PercentDecoder, EncodingError)
 
 func decoded(result: Result[Array[UInt8], EncodingError]) -> String {
@@ -59,6 +59,28 @@ func base64() {
     };
 }
 
+func base32() {
+    // RFC 4648 §10.
+    let vectors = [("", "", ""), ("f", "MY======", "MY"), ("fo", "MZXQ====", "MZXQ"), ("foo", "MZXW6===", "MZXW6"),
+        ("foob", "MZXW6YQ=", "MZXW6YQ"), ("fooba", "MZXW6YTB", "MZXW6YTB"), ("foobar", "MZXW6YTBOI======", "MZXW6YTBOI")];
+    for (plain, padded, unpadded) in vectors {
+        checkText("base32 encode \"\(plain)\"", Base32.encode(plain.toBytes()), padded);
+        checkText("base32 encode unpadded \"\(plain)\"", Base32.encode(plain.toBytes(), padded: false), unpadded);
+        checkText("base32 decode \(padded)", decoded(Base32.decode(padded)), plain);
+        checkText("base32 decode \(unpadded)", decoded(Base32.decode(unpadded)), plain);
+    }
+    checkText("base32 as typed", decoded(Base32.decode(" mzxw-6ytb oi")), "foobar");
+
+    check("base32 bad character", Base32.decode("MZX1") == .Err(.InvalidByte(byte: 0x31, offset: 3)));
+    for text in ["M", "MZX", "MZXW6Y"] { check("base32 impossible length \(text)", Base32.decode(text) == .Err(.UnexpectedEnd)); }
+    checkText("base32 leftover bits", decoded(Base32.decode("MZ")), "f");
+    check("base32 short padding", Base32.decode("MY===") == .Err(.UnexpectedEnd));
+    check("base32 too much padding", Base32.decode("MY=======") == .Err(.InvalidByte(byte: 0x3D, offset: 8)));
+    check("base32 only padding", Base32.decode("=") == .Err(.InvalidByte(byte: 0x3D, offset: 0)));
+    check("base32 padding too early", Base32.decode("MZX=====") == .Err(.InvalidByte(byte: 0x3D, offset: 3)));
+    check("base32 text after padding", Base32.decode("MY======MY") == .Err(.InvalidByte(byte: 0x4D, offset: 8)));
+}
+
 func hex() {
     let cafe: [UInt8] = [0xCA, 0xFE, 0x00, 0x09];
     checkText("hex encode", Hex.encode(cafe), "cafe0009");
@@ -97,6 +119,7 @@ func streams() {
     let data = allBytes();
     let packed = Base64.encode(data).toBytes();
     let packedUrl = Base64.encode(data, alphabet: .URLSafe, padded: false).toBytes();
+    let letters = Base32.encode(data).toBytes();
     let digits = Hex.encode(data).toBytes();
     let escaped = Percent.encode(bytes: data, set: .component).toBytes();
     for step in [1, 7, 4096] {
@@ -105,6 +128,8 @@ func streams() {
             check("base64 read \(label)", bytesOr("base64 read", readThrough(Base64Decoder(), packed, step, chunk)) == data);
             check("base64 url read \(label)", bytesOr("base64 url read", readThrough(Base64Decoder(alphabet: .URLSafe), packedUrl, step, chunk)) == data);
             check("base64 encode read \(label)", bytesOr("base64 encode read", readThrough(Base64Encoder(), data, step, chunk)) == packed);
+            check("base32 read \(label)", bytesOr("base32 read", readThrough(Base32Decoder(), letters, step, chunk)) == data);
+            check("base32 encode read \(label)", bytesOr("base32 encode read", readThrough(Base32Encoder(), data, step, chunk)) == letters);
             check("hex read \(label)", bytesOr("hex read", readThrough(HexDecoder(), digits, step, chunk)) == data);
             check("hex encode read \(label)", bytesOr("hex encode read", readThrough(HexEncoder(), data, step, chunk)) == digits);
             check("percent read \(label)", bytesOr("percent read", readThrough(PercentDecoder(), escaped, step, chunk)) == data);
@@ -132,6 +157,7 @@ func streams() {
 @main
 func main() {
     base64();
+    base32();
     hex();
     percent();
     streams();

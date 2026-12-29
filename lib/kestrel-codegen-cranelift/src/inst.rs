@@ -628,6 +628,8 @@ fn compile_op1(
         Op::OverflowChecks => builder
             .ins()
             .iconst(ir::types::I8, i64::from(fc.ctx.options.overflow_checks())),
+        // Cranelift can't emit them.
+        Op::AesInstructions | Op::Sha256Instructions => builder.ins().iconst(ir::types::I8, 0),
         Op::PtrTo(ty) => {
             let repr = fc.ctx.tc.repr(ty, &fc.ctx.module.ty_arena, fc.ctx.module);
             let slot = mem::alloc_stack_slot(builder, repr.size(), repr.align(), ptr_ty);
@@ -977,6 +979,13 @@ fn compile_op2(
                 .atomic_rmw(ty, MemFlags::new(), ir::AtomicRmwOp::Sub, lhs, rhs)
         },
         Op::FloatCopysign(_) => builder.ins().fcopysign(lhs, rhs),
+        // Behind an `AesInstructions` or `Sha256Instructions` check, which is
+        // false here.
+        Op::AesRound { .. } | Op::CarrylessMul { .. } | Op::Sha256Block => {
+            let always = builder.ins().iconst(ir::types::I8, 1);
+            builder.ins().trapnz(always, ir::TrapCode::unwrap_user(1));
+            builder.ins().iconst(ir::types::I64, 0)
+        },
         _ => {
             return Err(CodegenError::Unsupported(format!("op2 variant: {op:?}")));
         },

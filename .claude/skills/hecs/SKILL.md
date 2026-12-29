@@ -68,7 +68,7 @@ impl QueryFn for ResolveBuiltin {
   answer.
 - Report diagnostics with `ctx.accumulate`, not by returning them, so they are
   attributed to the query and replaced when it re-runs.
-- `rg 'impl QueryFn for' lib` lists every query (about 90 today).
+- `rg 'impl QueryFn for' lib` lists every query (about 100 today).
 
 ## Rules that keep it incremental
 

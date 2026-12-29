@@ -31,6 +31,12 @@ The lexer produces `Spanned<Token>` values. Trivia tokens (whitespace, comments)
 | Punctuation | `(`, `)`, `{`, `}`, `[`, `]`, `;`, `,`, `.`, `:` | |
 | Special | `Underscore`, `Identifier` | `_` has higher priority than `Identifier` |
 
+`Token::class` gives a token's `TokenClass`, for tools that colour or describe
+source. Its match is exhaustive, so a new token has to pick one.
+`CONTEXTUAL_KEYWORDS` lists the words that lex as `Identifier` and are keywords
+only where the parser asks for them; `Parser::nth_is_contextual` checks that
+every such word is listed.
+
 ## Lexing Strategy
 
 Built on the **logos** procedural macro framework for code, plus a small

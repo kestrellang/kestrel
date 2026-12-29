@@ -129,6 +129,17 @@ struct SHA256State: BlockFunction {
     }
 
     mutating func compress(block: UnsafeSlice[UInt8]) {
+        if lang.sha256_instructions() {
+            // A copied hash shares its words until one of them goes on.
+            self.words.ensureUnique();
+            // SAFETY: `words` is eight UInt32s, and BlockBuffer hands over
+            // whole 64-byte blocks.
+            unsafe lang.sha256_block(
+                self.words.asUnsafeSlice().pointer.asRaw().raw,
+                block.pointer.asRaw().raw
+            );
+            return;
+        }
         SHA256.compress(block, self.words);
     }
 }

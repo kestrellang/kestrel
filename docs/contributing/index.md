@@ -45,6 +45,8 @@ kestrel/
 │   ├── kestrel-compiler-driver/        # High-level orchestration
 │   ├── kestrel-debug/                  # Introspection helpers
 │   ├── kestrel-doc/                    # Stdlib/API doc extraction (JSON)
+│   ├── kestrel-fmt/                    # Source formatter
+│   ├── kestrel-ide/                    # Names at a position, fixes for diagnostics
 │   ├── kestrel-lsp/                    # Language server (LSP over stdio)
 │   ├── kestrel-reporting/              # Diagnostic formatting
 │   ├── kestrel-span/                   # Source locations

@@ -42,6 +42,10 @@ func libc_SSL_free(ssl: lang.ptr[lang.i8])
 @extern(.C, mangleName: "SSL_set_fd")
 func libc_SSL_set_fd(ssl: lang.ptr[lang.i8], fd: lang.i32) -> lang.i32
 
+// Sets the name (or IP address) that the server's certificate must be for.
+@extern(.C, mangleName: "SSL_set1_host")
+func libc_SSL_set1_host(ssl: lang.ptr[lang.i8], name: lang.ptr[lang.i8]) -> lang.i32
+
 @extern(.C, mangleName: "SSL_ctrl")
 func libc_SSL_ctrl(ssl: lang.ptr[lang.i8], cmd: lang.i32, larg: lang.i64, parg: lang.ptr[lang.i8]) -> lang.i64
 
@@ -174,14 +178,18 @@ public struct TlsStream: Readable, Writable, Cloneable {
 
 extend TlsStream {
     /// Connects to a remote host over TLS, returning a TlsStream.
-    public static func connect(host: String, port: UInt16) -> TlsStream throws IoError {
+    ///
+    /// The server must present a certificate for `host` that leads to one
+    /// of the system's certificate authorities. If there is a `timeout`,
+    /// connecting and each read and write fail after that long.
+    public static func connect(host: String, port: UInt16, timeout timeout: Duration? = null) -> TlsStream throws IoError {
         // One-time init (safe to call multiple times)
         // OPENSSL_INIT_LOAD_SSL_STRINGS (0x00200000) | OPENSSL_INIT_LOAD_CRYPTO_STRINGS (0x00000002)
         let initOpts: Int64 = 2097154;
          unsafe libc_OPENSSL_init_ssl(initOpts.raw, lang.ptr_null[lang.i8]());
 
         // TCP connect, then take ownership of the fd
-        let tcpStream = try TcpStream.connect(host, port);
+        let tcpStream = try connectTcp(host, port, timeout);
         let fd = tcpStream.intoRawDescriptor().value;
 
         // Create SSL_CTX
@@ -218,6 +226,16 @@ extend TlsStream {
             lang.cast_ptr[_, lang.i8](hostBuf.asPointer().raw)
         );
 
+        // Peer verification alone only checks that some authority issued the
+        // certificate, for whatever name.
+        let hostResult = Int32(raw: unsafe libc_SSL_set1_host(ssl, lang.cast_ptr[_, lang.i8](hostBuf.asPointer().raw)));
+        if hostResult != 1 {
+            unsafe libc_SSL_free(ssl);
+            unsafe libc_SSL_CTX_free(ctx);
+            unsafe posix_close(fd.raw);
+            throw IoError(kind: .InvalidInput)
+        }
+
         // TLS handshake
         let connectResult = Int32(raw: unsafe libc_SSL_connect(ssl));
         if connectResult != 1 {
@@ -230,4 +248,14 @@ extend TlsStream {
 
         .Ok(TlsStream(ssl, ctx, fd))
     }
+}
+
+/// Connects over TCP. If there is a `timeout`, connecting and every later
+/// read and write on the socket fail after that long.
+func connectTcp(host: String, port: UInt16, timeout: Duration?) -> TcpStream throws IoError {
+    guard let some limit = timeout else { return TcpStream.connect(host, port) }
+    var stream = try TcpStream.connect(host, port, timeout: limit);
+    try stream.setReadTimeout(.Some(limit));
+    try stream.setWriteTimeout(.Some(limit));
+    .Ok(stream)
 }

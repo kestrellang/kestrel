@@ -16,10 +16,10 @@ This file is the core. Go deeper in the side files:
 | `&T`, `&Slice[T]`, `&StringSlice`, views, `Indirection`, decay | [references.md](references.md) |
 | Closure kinds (`mutating` / `consuming` / `any`, generic `some` closures), captures, E624/E507 | [closures.md](closures.md) |
 | Primitives, sugar, strings, existentials, `not Copyable` / `not Static` / `not Sized`, extensions, derive | [types.md](types.md) |
-| Which std module has what, common call shapes (files, processes, time, collections) | [stdlib.md](stdlib.md) |
+| Which std module has what, common call shapes (files, processes, time, collections), first-party packages | [stdlib.md](stdlib.md) |
 | Copy vs clone vs move, `consuming`, partial moves, `deinit`, move-only generics | [ownership.md](ownership.md) |
 | Pattern forms: or, struct, array/rest, ranges, `@` bindings, if-let chains | [patterns.md](patterns.md) |
-| Packages, `flock.toml`, dependencies, imports across packages | [flock.md](flock.md) |
+| Installing (`jessup`), packages, `flock.toml`, dependencies, imports across packages | [flock.md](flock.md) |
 | An error code (`E113`, `E497`, …) and its usual fix | [diagnostics.md](diagnostics.md) |
 | Exact signatures of any std item | the std source the compiler loads (below), or https://kestrel-lang.com/reference/stdlib |
 | Full language reference | https://kestrel-lang.com/docs |
@@ -232,6 +232,70 @@ func main() -> Int64 {
 on `Optional`. To fall back instead of propagating, drop the `try`:
 `mayFail(n) ?? 0` (a `Result` coalesces like an `Optional`).
 
+## Optional chaining, pipes, placeholders
+
+```kestrel
+module Chains
+
+struct Address { var city: String }
+struct User { var name: String var address: Address? }
+struct Counter { static var total: Int64 = 0 }    // stored static, read as Counter.total
+
+func greet(name: &StringSlice) -> String { "hi \(name)" }
+func clamp(value: Int64, min lo: Int64, max hi: Int64) -> Int64 {   // labels, so callers write min:/max:
+    if value < lo { lo } else if value > hi { hi } else { value }
+}
+
+@main
+func main() -> Int64 {
+    let user: User? = User(name: "ana", address: Address(city: "Oslo"));
+    let city = user?.address?.city ?? "nowhere";   // the chain is Optional; ?? ends it
+    var maybe: User? = null;
+    maybe?.name = "bo";                            // assigns only when there is a value
+
+    let n = 300 |> clamp(_, min: 0, max: 255);     // `_` marks the slot the value fills
+    let hello = "ana" |> greet;                    // plain function: called with the value
+    let addTen = clamp(_, min: 10, max: 100);      // `_` outside a pipe builds a closure
+    Counter.total += 1;
+    println("\(city) \(n) \(hello) \(addTen(3)) \(Counter.total)");
+    0
+}
+```
+
+- `a?.b.c()` is one chain: everything after the first `?.` is skipped on `null`
+  and the result is always `Optional`. A binary operator, `|>` or `)` ends it.
+- `|>` binds loosest of all operators (`a + b |> f` is `f(a + b)`). A call with
+  no `_` on the right is *called with its result*: write `sub(_, 1)`, not `sub(1)`.
+- `_.name` inside the call reads a member of the piped value: `user |> greet(_.name)`.
+
+## Unsafe code and C
+
+```kestrel
+module Ffi
+
+@extern(.C, mangleName: "abs")
+func cAbs(x: Int32) -> Int32                 // a C function; no body
+
+@main
+func main() -> Int64 {
+    let a = unsafe cAbs(-3);                 // every extern call needs `unsafe`
+    let total = unsafe {                     // a block form for several statements
+        let b = cAbs(-4);
+        a + b
+    };
+    println("\(total)");
+    0
+}
+```
+
+- `unsafe` covers the whole postfix chain after it, like `try`. A use outside
+  one is E641; an `unsafe` that covers nothing unsafe warns (E642).
+- The body of an `unsafe func` is not itself an unsafe context; each use inside
+  still needs `unsafe`.
+- Extern parameter and return types must be `FFISafe` (fixed-width numbers,
+  `Pointer[T]`, `CString`, `@layout(.C)` structs). Raw memory goes through
+  `std.memory` (`Pointer[T]`, `Allocator`), and its reads and writes are unsafe too.
+
 ## Protocols, generics, extensions (short)
 
 ```kestrel
@@ -295,6 +359,13 @@ The std's naming rules; match them so your APIs read like the std:
 - String length: `s.bytes.count` (O(1)) or `s.chars.count` (O(n)). There's no `s.count`.
 
 ## Maintaining this skill
+
+This folder ships twice: as `write-kestrel` in
+https://github.com/kestrellang/kestrel (`.claude/skills/write-kestrel/`), the
+source, and as the `kestrel` skill of the Claude Code and Codex plugin in
+https://github.com/kestrellang/kestrel-plugin (`plugins/kestrel/skills/kestrel/`).
+Edit the source, then copy the folder over; only `SKILL.md`'s `name` and
+`description` differ.
 
 Every ```` ```kestrel ```` block in these files that starts with a `module`
 line is a whole program and must compile and run on the current compiler.

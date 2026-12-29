@@ -445,7 +445,7 @@ impl OssaBodyCtx<'_, '_> {
             self.ctx.register_name(protocol);
             let key = self.ctx.witness_method_key(resolved);
             let convs = self.collect_witness_conventions(protocol, &key);
-            (convs, Some(key))
+            (convs, Some((protocol, key)))
         } else {
             self.ctx.register_name(resolved);
             let convs = self.collect_conventions(resolved);
@@ -457,7 +457,14 @@ impl OssaBodyCtx<'_, '_> {
         let wb_mark = self.pending_writebacks.len();
         let mut consumed_box: Option<(ValueId, ValueId)> = None;
         let mut call_args = if is_static {
-            self.lower_call_args_bound(args, resolved, &conventions, 0, &method_type_args)
+            let callee = self.method_callee(
+                resolved,
+                &witness_key,
+                receiver_ty,
+                method_type_args.clone(),
+            );
+            let subst = self.callee_subst(resolved, &callee);
+            self.lower_call_args_bound(args, resolved, &conventions, 0, &method_type_args, &subst)
         } else {
             let recv_conv = conventions
                 .first()
@@ -482,12 +489,31 @@ impl OssaBodyCtx<'_, '_> {
                 None => self.prepare_call_arg_for_expr(receiver_expr, recv_conv),
             };
             let mut a = vec![receiver_arg];
+            // `receiver_ty` still holds the field's owner for a subscript on
+            // a field, where the callee's params stand for the field's.
+            let on_field = self
+                .typed
+                .as_ref()
+                .is_some_and(|t| t.field_subscripts.contains_key(&expr_id));
+            let callee_ty = if on_field {
+                self.stored_receiver_field_ty(receiver_ty, method_name)
+            } else {
+                Some(receiver_ty)
+            };
+            let subst = callee_ty
+                .map(|ty| {
+                    let callee =
+                        self.method_callee(resolved, &witness_key, ty, method_type_args.clone());
+                    self.callee_subst(resolved, &callee)
+                })
+                .unwrap_or_default();
             a.extend(self.lower_call_args_bound(
                 args,
                 resolved,
                 &conventions,
                 1,
                 &method_type_args,
+                &subst,
             ));
             a
         };
@@ -532,20 +558,7 @@ impl OssaBodyCtx<'_, '_> {
         }
 
         // Build callee with the (possibly updated) receiver_ty
-        let callee = if let Some(protocol) = protocol_method {
-            Callee::Witness {
-                protocol,
-                method: witness_key.unwrap(),
-                self_type: receiver_ty,
-                method_type_args,
-            }
-        } else {
-            let mut type_args = self.prepend_receiver_type_args(receiver_ty, method_type_args);
-            if let Some(mir_func) = self.ctx.module.functions.get(&resolved) {
-                type_args.truncate(mir_func.type_params.len());
-            }
-            Callee::direct_with_args(resolved, type_args, None)
-        };
+        let callee = self.method_callee(resolved, &witness_key, receiver_ty, method_type_args);
 
         // `self.init(…)` in an init body gives the whole `self` a value, as
         // `self = v` does: what it held drops first. The arguments may still
@@ -590,6 +603,65 @@ impl OssaBodyCtx<'_, '_> {
         }
 
         result
+    }
+
+    /// The callee of a method call on a `receiver_ty`: the witness of
+    /// `requirement` (a protocol and its key), else `method` itself.
+    fn method_callee(
+        &self,
+        method: Entity,
+        requirement: &Option<(Entity, kestrel_mir::WitnessMethodKey)>,
+        receiver_ty: TyId,
+        method_type_args: Vec<TyId>,
+    ) -> Callee {
+        if let Some((protocol, key)) = requirement {
+            return Callee::Witness {
+                protocol: *protocol,
+                method: key.clone(),
+                self_type: receiver_ty,
+                method_type_args,
+            };
+        }
+        let mut type_args = self.prepend_receiver_type_args(receiver_ty, method_type_args);
+        if let Some(mir_func) = self.ctx.module.functions.get(&method) {
+            type_args.truncate(mir_func.type_params.len());
+        }
+        Callee::direct_with_args(method, type_args, None)
+    }
+
+    /// The type of stored field `idx` of `owner_ty`, with the owner's type
+    /// arguments filled in.
+    fn stored_field_ty(&mut self, owner_ty: TyId, idx: FieldIdx) -> Option<TyId> {
+        let MirTy::Named { entity, type_args } = self.ctx.module.ty_arena.get(owner_ty) else {
+            return None;
+        };
+        let type_args = type_args.clone();
+        let def = self.ctx.module.structs.get(entity)?;
+        let field_ty = def.fields.get(idx.index())?.ty;
+        let mut subst = kestrel_mir::substitute::SubstMap::new();
+        for (param, arg) in def.type_params.iter().zip(type_args) {
+            subst.type_params.insert(param.entity, arg);
+        }
+        Some(kestrel_mir::substitute::substitute(
+            &mut self.ctx.module.ty_arena,
+            field_ty,
+            &subst,
+        ))
+    }
+
+    /// The receiver type a subscript on the stored field `name` of
+    /// `owner_ty` dispatches on: the field's type, or its referent for a
+    /// reference field. `None` when the field isn't stored.
+    fn stored_receiver_field_ty(&mut self, owner_ty: TyId, name: &str) -> Option<TyId> {
+        let MirTy::Named { entity, .. } = *self.ctx.module.ty_arena.get(owner_ty) else {
+            return None;
+        };
+        let idx = self.ctx.resolve_field_idx(entity, name)?;
+        let field_ty = self.stored_field_ty(owner_ty, idx)?;
+        Some(match *self.ctx.module.ty_arena.get(field_ty) {
+            MirTy::Ref { pointee, .. } => pointee,
+            _ => field_ty,
+        })
     }
 
     /// True when `receiver_expr` is exactly the enclosing init's `self` (the
@@ -714,32 +786,9 @@ impl OssaBodyCtx<'_, '_> {
 
         // Stored field: extract the field value and use it as the receiver
         if let Some(field_idx) = self.ctx.resolve_field_idx(recv_entity, field_name) {
-            let field_ty = self
-                .ctx
-                .module
-                .structs
-                .get(&recv_entity)
-                .and_then(|s| s.fields.get(field_idx.index()))
-                .map(|f| f.ty);
-
-            let Some(mut field_ty) = field_ty else {
+            let Some(field_ty) = self.stored_field_ty(receiver_ty, field_idx) else {
                 return (receiver_ty, call_args);
             };
-
-            if let MirTy::Named { type_args, .. } = self.ctx.module.ty_arena.get(receiver_ty) {
-                let type_args = type_args.clone();
-                if let Some(sdef) = self.ctx.module.structs.get(&recv_entity) {
-                    let mut subst = kestrel_mir::substitute::SubstMap::new();
-                    for (tp, &arg) in sdef.type_params.iter().zip(type_args.iter()) {
-                        subst.type_params.insert(tp.entity, arg);
-                    }
-                    field_ty = kestrel_mir::substitute::substitute(
-                        &mut self.ctx.module.ty_arena,
-                        field_ty,
-                        &subst,
-                    );
-                }
-            }
 
             // A stored REFERENCE field (`let base: &Array[T]`) subscripted in
             // place (`s.base(i)`): the receiver is the referent, not the
@@ -908,26 +957,27 @@ impl OssaBodyCtx<'_, '_> {
         self.prepare_closure_arg_snapshots(Some((receiver_expr, recv_conv)), args, &arg_convs);
         let receiver_arg = self.prepare_call_arg_for_expr(receiver_expr, recv_conv);
         let mut call_args = vec![receiver_arg];
+        let callee = Callee::Witness {
+            protocol,
+            method: method_key,
+            self_type: receiver_ty,
+            method_type_args: method_type_args.clone(),
+        };
         // Bind+fill against the concrete method entity when known (so defaults can
         // be skipped anywhere); otherwise fall back to positional source order.
         if let Some(method_entity) = method_entity {
+            let subst = self.callee_subst(method_entity, &callee);
             call_args.extend(self.lower_call_args_bound(
                 args,
                 method_entity,
                 &conventions,
                 1,
                 &method_type_args,
+                &subst,
             ));
         } else {
             call_args.extend(self.lower_call_args(args, &conventions, 1));
         }
-
-        let callee = Callee::Witness {
-            protocol,
-            method: method_key,
-            self_type: receiver_ty,
-            method_type_args,
-        };
 
         let result = self.emit_call_for_expr(expr_id, callee, call_args, result_ty);
         self.drain_writebacks(wb_mark);
@@ -1031,10 +1081,8 @@ impl OssaBodyCtx<'_, '_> {
             .get::<Callable>(entity)
             .is_some_and(|c| c.receiver.is_some());
 
-        // Copy the call's type args before they're moved into the callee — used
-        // to substitute the callee's type params into any inline-lowered default
-        // argument (#148).
-        let default_args = type_args.clone();
+        // The callee takes the type args; the arguments are lowered after.
+        let instantiation = type_args.clone();
 
         // Resolve conventions and build callee before lowering args
         let (conventions, callee) = if let Some(protocol) = self.ctx.is_protocol_method(entity) {
@@ -1051,7 +1099,9 @@ impl OssaBodyCtx<'_, '_> {
                 // to the conformer) — NOT `resolve_expr_type(callee_expr)`,
                 // which yields the requirement's *function* type and leaves the
                 // witness unresolvable at mono (#146).
-                crate::ty::build_self_type(self.ctx, protocol)
+                // In a default argument, `Self` is the outer callee's.
+                let self_type = crate::ty::build_self_type(self.ctx, protocol);
+                self.subst_default_arg_ty(self_type)
             } else {
                 self.resolve_expr_type(callee_expr)
             };
@@ -1087,8 +1137,15 @@ impl OssaBodyCtx<'_, '_> {
         // call — watermark-scoped.
         let wb_mark = self.pending_writebacks.len();
         let conv_offset = if has_receiver { 1 } else { 0 };
-        let mut call_args =
-            self.lower_call_args_bound(args, entity, &conventions, conv_offset, &default_args);
+        let subst = self.callee_subst(entity, &callee);
+        let mut call_args = self.lower_call_args_bound(
+            args,
+            entity,
+            &conventions,
+            conv_offset,
+            &instantiation,
+            &subst,
+        );
         if has_receiver {
             let recv_conv = conventions
                 .first()
@@ -1248,15 +1305,14 @@ impl OssaBodyCtx<'_, '_> {
             value: self_addr,
             convention: ParamConvention::MutBorrow,
         }];
-        // Init defaults referencing the init's own type params (rare) aren't
-        // substituted here — pass no args (#148 covers the common free-fn case).
-        call_args.extend(self.lower_call_args_instantiated(
+        let subst = self.callee_subst(entity, &callee);
+        call_args.extend(self.lower_call_args_bound(
             args,
             entity,
             &conventions,
             1,
-            &[],
             &instantiation,
+            &subst,
         ));
 
         self.root_init_self(self_addr, &call_args, result_ty);
@@ -1349,13 +1405,14 @@ impl OssaBodyCtx<'_, '_> {
             value: self_addr,
             convention: ParamConvention::MutBorrow,
         }];
-        call_args.extend(self.lower_call_args_instantiated(
+        let subst = self.callee_subst(entity, &callee);
+        call_args.extend(self.lower_call_args_bound(
             args,
             entity,
             &conventions,
             1,
-            &[],
             &instantiation,
+            &subst,
         ));
 
         // Call returns Optional[()] or Result[(), E]

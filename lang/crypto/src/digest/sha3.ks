@@ -81,6 +81,10 @@ public struct SHAKE128 {
         DigestOutput(bytes: self.core.squeeze(outputLength))
     }
 
+    /// The output for what has been absorbed so far, to be read bit by bit
+    /// when it isn't known beforehand how much is needed.
+    public func reader() -> SHAKEReader { self.core.reader() }
+
     /// One-shot SHAKE128, or null if `outputLength` is below 1.
     public static func hash(bytes: &Slice[UInt8], outputLength outputLength: Int64) -> DigestOutput? {
         var shake = SHAKE128();
@@ -104,11 +108,54 @@ public struct SHAKE256 {
         DigestOutput(bytes: self.core.squeeze(outputLength))
     }
 
+    /// The output for what has been absorbed so far, to be read bit by bit
+    /// when it isn't known beforehand how much is needed.
+    public func reader() -> SHAKEReader { self.core.reader() }
+
     /// One-shot SHAKE256, or null if `outputLength` is below 1.
     public static func hash(bytes: &Slice[UInt8], outputLength outputLength: Int64) -> DigestOutput? {
         var shake = SHAKE256();
         shake.update(bytes);
         shake.finalize(outputLength: outputLength)
+    }
+}
+
+/// The endless output of a `SHAKE128` or `SHAKE256`, read in order.
+///
+/// # Examples
+///
+/// ```
+/// var shake = SHAKE128();
+/// shake.update(seed);
+/// var stream = shake.reader();
+/// let first = stream.read(count: 100);
+/// let next = stream.read(count: 100);
+/// ```
+public struct SHAKEReader {
+    private var state: KeccakState;
+    private var rate: Int64;
+    private var offset: Int64;
+
+    init(state state: KeccakState, rate rate: Int64) {
+        self.state = state;
+        self.rate = rate;
+        self.offset = 0;
+    }
+
+    /// The next `count` bytes, which is none if `count` is below 1.
+    public mutating func read(count count: Int64) -> Array[UInt8] {
+        var out: [UInt8] = [];
+        if count > 0 { out.reserveCapacity(count); }
+        while out.count < count {
+            if self.offset == self.rate {
+                Keccak.permute(self.state.lanes);
+                self.offset = 0;
+            }
+            let lane = self.state.lanes(self.offset / 8);
+            out.append(UInt8(truncating: lane >> (8 * (self.offset % 8))));
+            self.offset += 1;
+        }
+        out
     }
 }
 
@@ -135,9 +182,15 @@ struct Keccak {
         self.blocks.update(bytes);
     }
 
-    /// Pads, then squeezes `count` bytes, permuting between full blocks.
-    /// Works on a copy, so the sponge can keep absorbing.
+    /// The first `count` bytes of output.
     func squeeze(count: Int64) -> Array[UInt8] {
+        var reader = self.reader();
+        reader.read(count: count)
+    }
+
+    /// Pads and permutes. Works on a copy, so the sponge can keep
+    /// absorbing.
+    func reader() -> SHAKEReader {
         let rate = self.blocks.blockLength;
         var state = self.blocks.function;
 
@@ -151,18 +204,7 @@ struct Keccak {
         }
         block(rate - 1) = block(rate - 1) | 0x80;
         state.compress(block.asUnsafeSlice());
-
-        var result: [UInt8] = [];
-        loop {
-            for i in 0..<rate {
-                if result.count == count { break; }
-                let lane = state.lanes(i / 8);
-                result.append(UInt8(truncating: (lane >> (8 * (i % 8))) & 0xff));
-            }
-            if result.count == count { break; }
-            Keccak.permute(state.lanes);
-        }
-        result
+        SHAKEReader(state: state, rate: rate)
     }
 
     /// Keccak-f[1600]: 24 rounds of θ, ρ+π, χ, ι.

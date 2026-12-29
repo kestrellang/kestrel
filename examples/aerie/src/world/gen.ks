@@ -42,8 +42,8 @@ struct Generator {
     }
 
     func column(x: Int64, z: Int64) -> Column {
-        let fx = Float32(from: x);
-        let fz = Float32(from: z);
+        let fx = Float32(rounding: x);
+        let fz = Float32(rounding: z);
         let m = self.mask.fractal(fx * 0.011, fz * 0.011, octaves: 4);
         let raw = (m - 0.12) * 2.5;
         let lair = self.lairness(fx, fz) >= 0.5;
@@ -113,7 +113,7 @@ struct Generator {
             let r = step * 4;
             let c = self.column(r, r / 2);
             if c.top >= c.bottom and c.strength > 0.6 {
-                return Vec3(x: Float32(from: r) + 0.5, y: Float32(from: c.top + 2), z: Float32(from: r / 2) + 0.5);
+                return Vec3(x: Float32(rounding: r) + 0.5, y: Float32(rounding: c.top + 2), z: Float32(rounding: r / 2) + 0.5);
             }
         }
         Vec3(x: 0.0, y: 90.0, z: 0.0)

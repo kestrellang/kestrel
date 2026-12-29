@@ -78,6 +78,7 @@ pub fn seed_lang_module(world: &mut World, root: Entity) -> Entity {
     seed_pointer_ops(world, lang);
     seed_string_ops(world, lang);
     seed_misc_ops(world, lang);
+    seed_crypto_ops(world, lang);
     mark_unsafe_intrinsics(world, lang);
 
     lang
@@ -97,6 +98,9 @@ pub const UNSAFE_INTRINSICS: &[&str] = &[
     "clone_val_into",
     "sizeof_val",
     "alignof_val",
+    "aes_round",
+    "aes_last_round",
+    "sha256_block",
 ];
 
 fn mark_unsafe_intrinsics(world: &mut World, lang: Entity) {
@@ -971,6 +975,39 @@ fn seed_string_ops(world: &mut World, lang: Entity) {
 
     seed_fn(world, lang, "str_ptr", &[("s", str_ty.clone())], ptr_i8);
     seed_fn(world, lang, "str_len", &[("s", str_ty)], i64_ty);
+}
+
+/// AES, carry-less multiply and SHA-256 instructions. Only for code that has
+/// checked `aes_instructions()` or `sha256_instructions()`: without them, the
+/// others trap.
+fn seed_crypto_ops(world: &mut World, lang: Entity) {
+    let i64_ty = lang_ty("i64");
+    let ptr_i8 = ptr_of(lang_ty("i8"));
+
+    seed_fn(world, lang, "aes_instructions", &[], lang_ty("i1"));
+    seed_fn(world, lang, "sha256_instructions", &[], lang_ty("i1"));
+    for (name, target, source) in [
+        ("aes_round", "block", "key"),
+        ("aes_last_round", "block", "key"),
+        ("sha256_block", "state", "block"),
+    ] {
+        seed_fn(
+            world,
+            lang,
+            name,
+            &[(target, ptr_i8.clone()), (source, ptr_i8.clone())],
+            unit_ty(),
+        );
+    }
+    for name in ["i64_clmul_low", "i64_clmul_high"] {
+        seed_fn(
+            world,
+            lang,
+            name,
+            &[("a", i64_ty.clone()), ("b", i64_ty.clone())],
+            i64_ty.clone(),
+        );
+    }
 }
 
 /// Misc intrinsics: panic, atomics.

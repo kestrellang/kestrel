@@ -11,7 +11,7 @@ name = "kestrel-doc"
 path = "src/main.rs"
 
 [dependencies]
-kestrel-compiler = { path = "../kestrel-compiler" }
+kestrel-compiler = { path = "../kestrel-compiler", default-features = false }
 kestrel-ast = { path = "../kestrel-ast" }
 kestrel-ast-builder = { path = "../kestrel-ast-builder" }
 kestrel-hecs = { path = "../kestrel-hecs" }

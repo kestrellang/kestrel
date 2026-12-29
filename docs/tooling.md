@@ -23,6 +23,7 @@ kestrel <COMMAND> [OPTIONS]
 
 Commands:
   build  Build an executable from source files
+  fmt    Format source files in place
   dump   Dump a compiler-internal representation to stdout
 ```
 
@@ -90,6 +91,24 @@ passing flags:
 # Optimized (LLVM) build regardless of flags:
 KESTREL_OPT=2 kestrel build main.ks -o app
 ```
+
+### `kestrel fmt`
+
+```
+kestrel fmt [--check] <PATHS>...
+```
+
+Formats files in place. A directory stands for every `.ks` file below it
+(hidden directories are skipped), and `-` formats stdin to stdout.
+
+The formatter sets the indentation, the spaces between tokens and the blank
+lines. It keeps your line breaks, and never changes anything but whitespace.
+A file with a syntax error is reported and left as it is. The editor's
+"Format Document" gives the same result.
+
+| Flag | Meaning |
+|---|---|
+| `--check` | Change nothing; list the files that aren't formatted and exit nonzero if there are any. For CI. |
 
 ### `kestrel dump` — inspecting compiler stages
 

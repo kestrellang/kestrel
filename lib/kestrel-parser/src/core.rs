@@ -190,6 +190,10 @@ impl<'s> Parser<'s> {
 
     /// Whether the token `n` ahead is the contextual keyword `kw`.
     pub fn nth_is_contextual(&self, n: usize, kw: &str) -> bool {
+        debug_assert!(
+            kestrel_lexer::CONTEXTUAL_KEYWORDS.contains(&kw),
+            "add `{kw}` to CONTEXTUAL_KEYWORDS"
+        );
         self.nth_at(n, SyntaxKind::Identifier) && self.nth_text(n) == kw
     }
 

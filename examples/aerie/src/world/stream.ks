@@ -8,7 +8,7 @@ import linalg.(Vec3)
 
 /// The chunk column holding world position `v`, as (cx, cz).
 func columnOf(v: Vec3) -> (Int64, Int64) {
-    let size = Float32(from: chunkSize);
+    let size = Float32(rounding: chunkSize);
     (Int64(exactly: (v.x / size).floor()) ?? 0, Int64(exactly: (v.z / size).floor()) ?? 0)
 }
 

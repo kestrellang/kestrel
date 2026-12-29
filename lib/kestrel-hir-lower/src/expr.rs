@@ -767,6 +767,7 @@ impl LowerCtx<'_> {
                         span.clone(),
                     )),
                 };
+                self.record_segments(&segments[resolved_index..=resolved_index], base);
                 self.lower_trailing_member_segments(base, &segments[resolved_index + 1..])
             },
             ValueResolution::FieldValue {
@@ -786,6 +787,7 @@ impl LowerCtx<'_> {
                     Some(kind) => self.lower_static_property(segments, resolved_index, kind),
                     None => self.alloc_expr(HirExpr::Def(entity, vec![], span.clone())),
                 };
+                self.record_segments(&segments[resolved_index..=resolved_index], base);
                 self.lower_trailing_member_segments(base, &segments[resolved_index + 1..])
             },
             // A qualified path ending in an associated type (`U.Item`,
@@ -1207,6 +1209,15 @@ impl LowerCtx<'_> {
             // would be handed to `B.Item` (G17 S5, G26).
             let prefix = &segments[..segments.len() - 1];
             let receiver = match prefix_result {
+                // `T.order.compare(…)`: a static property of the param is a
+                // value, and the call is on what it holds.
+                ref r
+                    if first_is_param
+                        && prefix.len() > 1
+                        && !matches!(r, ValueResolution::AssociatedType { .. }) =>
+                {
+                    Some(self.lower_path(prefix, span))
+                },
                 ValueResolution::TypeParameter(entity) | ValueResolution::Def(entity)
                     if first_is_param =>
                 {

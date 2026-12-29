@@ -1317,16 +1317,16 @@ def generate_float_parse_method(type_name: str, bits: int) -> str:
             return null
         }
 
-        // Accumulate every significant digit into the big integer `mantissa`
-        // and count the fractional digits, so value = mantissa * 10^(exp - frac).
-        var mantissa = Array[UInt32]();
+        // Accumulate the significant digits into the big integer in `digits`
+        // and count the fractional ones, so
+        // value = digits.value * 10^(exp - frac + digits.dropped).
+        var digits = DecimalDigits();
         var hasDigits = false;
         var fracCount: Int64 = 0;
         var currentByte: Int64 = Int64(from: unsafe bytes(unchecked: index));
 
         while index < len and currentByte >= 48 and currentByte <= 57 {
-            mantissa = bnMulSmall(mantissa, UInt32(truncating: 10));
-            mantissa = bnAddSmall(mantissa, UInt64(truncating: currentByte - 48));
+            digits.append(currentByte - 48);
             hasDigits = true;
             index = index + 1;
             if index < len {
@@ -1339,8 +1339,7 @@ def generate_float_parse_method(type_name: str, bits: int) -> str:
             if index < len {
                 currentByte = Int64(from: unsafe bytes(unchecked: index));
                 while index < len and currentByte >= 48 and currentByte <= 57 {
-                    mantissa = bnMulSmall(mantissa, UInt32(truncating: 10));
-                    mantissa = bnAddSmall(mantissa, UInt64(truncating: currentByte - 48));
+                    digits.append(currentByte - 48);
                     fracCount = fracCount + 1;
                     hasDigits = true;
                     index = index + 1;
@@ -1414,9 +1413,10 @@ def generate_float_parse_method(type_name: str, bits: int) -> str:
             return null
         }
 
-        // value = mantissa * 10^k, rounded to the nearest float (round-even).
-        let k = expValue - fracCount;
-        let parts = floatRoundDecimal(mantissa, k, __SIG_BITS__, __MIN_E__, __MAX_E__);
+        // value = digits.value * 10^k, rounded to the nearest float (round-even).
+        digits.finish();
+        let k = expValue - fracCount + digits.dropped;
+        let parts = floatRoundDecimal(digits.value, k, __SIG_BITS__, __MIN_E__, __MAX_E__);
         var rawBits = UInt64.zero;
         if parts.overflow {
             rawBits = UInt64(truncating: __EXP_MASK__).shiftLeft(by: __SIG_BITS__)

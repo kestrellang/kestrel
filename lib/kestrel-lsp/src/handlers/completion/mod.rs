@@ -1,96 +1,467 @@
 //! `textDocument/completion`.
 //!
-//! Two modes, dispatched by what the HIR says is at the cursor:
+//! [`place`] says from the tokens before the cursor what may be written
+//! there; each place then gets its own list:
 //!
-//! * **Member completion** (`receiver.|`): the parser-recovery work
-//!   (Phases 1–3 of the missing-token effort) makes `foo.` parse to a
-//!   well-formed `HirExpr::Field { base, name: HirName::Missing }`, so we
-//!   can look up the smallest `Field` covering the offset and ask
-//!   inference for the *base* expression's type. Works for arbitrary
-//!   receivers (locals, method-chains, parenthesised) — anything the
-//!   parser can produce a base expression for.
-//!
-//! * **Scope completion** (bare prefix): walk the `ScopeFor` chain from
-//!   the enclosing declaration up to the module, plus locals from the
-//!   enclosing `HirBody`. Filter by the identifier prefix at the cursor.
+//! * after `receiver.`: the members of its type, or what a module declares;
+//! * after a bare `.`: the cases of the enum expected there;
+//! * after `@`: the attributes, from the registry the compiler checks them
+//!   against;
+//! * in an `import`: modules, and inside its `(…)` what they declare;
+//! * elsewhere: argument labels, names in scope, keywords, and names that an
+//!   import would bring in, in that order.
+
+mod keywords;
+#[cfg(test)]
+mod listing_tests;
+mod place;
 
 use std::collections::{HashMap, HashSet};
 
-use kestrel_ast_builder::{Callable, FileId, Name, NodeKind, TypeParams, Valued};
+use kestrel_ast_builder::attrs::registry;
+use kestrel_ast_builder::{
+    Callable, FieldClass, FileId, Name, NodeKind, Static, TypeParams, Valued,
+};
 use kestrel_hecs::{Entity, QueryContext, World};
-use kestrel_hir::body::{HirBody, HirExpr};
-use kestrel_hir_lower::LowerBody;
-use kestrel_name_res::{Scope, ScopeFor};
+use kestrel_hir::body::{HirBody, HirExpr, HirPat};
+use kestrel_hir::ty::HirTy;
+use kestrel_hir_lower::{LowerBody, LowerCallableTypes};
+use kestrel_ide::imports::{Importable, import_edit, importable, is_type};
+use kestrel_name_res::{IsVisibleFrom, Scope, ScopeFor, TypeMembersByName};
+use kestrel_syntax_tree::{SyntaxKind, SyntaxNode, SyntaxToken};
 use kestrel_type_infer::InferBody;
 use kestrel_type_infer::result::{ResolvedTy, TypedBody};
-use tower_lsp::lsp_types::{
-    CompletionItem, CompletionItemKind, CompletionItemTag, CompletionParams, CompletionResponse,
-    InsertTextFormat,
+use tower_lsp_server::ls_types::{
+    CompletionItem, CompletionItemKind, CompletionItemLabelDetails, CompletionItemTag,
+    CompletionList, CompletionParams, CompletionResponse, Documentation, InsertTextFormat,
+    MarkupContent, MarkupKind, TextEdit,
 };
 
-use crate::semantic;
-use crate::server::{SharedState, url_to_path};
+use self::keywords::{keyword_item, keywords, top_level_snippets};
+use self::place::{Container, Place, place_at};
+use crate::handlers::signature_help::call_site_at;
+use crate::names::FileNames;
+use crate::request::{DocumentCx, in_document};
+use crate::semantic::{self, Target};
+use crate::server::SharedState;
 use crate::syntax;
+
+/// How many characters must be typed before names that need an import are
+/// offered: with fewer there are hundreds.
+const IMPORT_PREFIX: usize = 2;
 
 pub async fn handle(state: SharedState, params: CompletionParams) -> Option<CompletionResponse> {
     let uri = params.text_document_position.text_document.uri;
     let pos = params.text_document_position.position;
-    let path = url_to_path(&uri);
+    let snippets = state.lock().await.client.snippets;
 
-    let (handle, stdlib, user, line_index) = {
-        let s = state.lock().await;
-        let line_index = s.docs.get(&uri).map(|d| d.line_index.clone())?;
-        let (stdlib, user) = s.partition_sources();
-        (s.compiler_handle.clone(), stdlib, user, line_index)
+    let list = in_document(&state, &uri, move |cx| {
+        let mut list = complete(cx, cx.offset(pos))?;
+        let is_snippet =
+            |item: &CompletionItem| item.insert_text_format == Some(InsertTextFormat::SNIPPET);
+        list.items.retain(|item| snippets || !is_snippet(item));
+        Some(list)
+    })
+    .await?;
+
+    Some(CompletionResponse::List(list))
+}
+
+/// What fits at `offset`, given the part of a word before it. `None` where
+/// nothing does.
+fn complete(cx: DocumentCx<'_>, offset: usize) -> Option<CompletionList> {
+    let prefix = syntax::identifier_prefix(cx.line_index.text(), offset);
+    let syntax = semantic::file_cst(cx.compiler, cx.file);
+    let place = place_at(&syntax, offset - prefix.len());
+    let ctx = cx.world.query_context();
+    let mut is_incomplete = false;
+    let mut items = match &place {
+        Place::Nothing => return None,
+        Place::Attribute => attributes(),
+        Place::AttributeCase(def) => def.cases().map(enum_case).collect(),
+        Place::Import => import_path(cx, offset - prefix.len()),
+        Place::Member { receiver } => declared_in(cx, receiver)
+            .or_else(|| member_completion(&ctx, cx.world, cx.root, cx.file, offset, prefix))
+            .unwrap_or_default(),
+        Place::ImplicitMember => implicit_members(cx, offset),
+        Place::Accessor | Place::Operator => Vec::new(),
+        Place::Declaration(Container::File) => top_level_snippets(),
+        Place::Declaration(_) => Vec::new(),
+        Place::Statement(_) | Place::Expression | Place::Type => {
+            // The list for one letter leaves out what a second would add.
+            is_incomplete = prefix.len() < IMPORT_PREFIX;
+            names(cx, &place, prefix, offset)
+        },
     };
-    let offset = line_index.position_to_offset(pos);
-    let text = line_index.text().to_string();
+    // A snippet stands in for its keyword only where the client takes them.
+    items.extend(keywords(&place).into_iter().map(|word| {
+        let item = keyword_item(word);
+        ranked(item, Rank::Keyword)
+    }));
+    items.retain(|item| item.label.starts_with(prefix));
+    Some(CompletionList {
+        is_incomplete,
+        items,
+    })
+}
 
-    let items = handle
-        .with_compiler(
-            stdlib,
-            user,
-            move |compiler, _by_path| -> Vec<CompletionItem> {
-                let Some(file_entity) = semantic::file_entity_for_path(compiler, &path) else {
-                    return vec![];
-                };
-                let world = compiler.world();
-                let root = compiler.root();
-                let ctx = world.query_context();
-                let enclosing = semantic::enclosing_decl_at(world, file_entity, offset);
-                let prefix = syntax::identifier_prefix(&text, offset);
+/// Which group an item is listed in, first to last.
+#[derive(Clone, Copy)]
+enum Rank {
+    Label = 0,
+    Name = 1,
+    Keyword = 2,
+    Import = 3,
+}
 
-                // Member completion fires when the smallest HIR expression covering
-                // the cursor is a Field — that's exactly the `foo.|` / `foo.bar|`
-                // shape, surfaced through the parser-recovery work. Falls back to
-                // scope completion when there's no Field at the cursor (no body, no
-                // dot, etc.).
-                if let Some(items) =
-                    member_completion(&ctx, world, root, file_entity, offset, prefix)
-                {
-                    return items;
-                }
+fn ranked(item: CompletionItem, rank: Rank) -> CompletionItem {
+    CompletionItem {
+        sort_text: Some(format!("{}{}", rank as u8, item.label)),
+        ..item
+    }
+}
 
-                let mut items =
-                    scope_completion(&ctx, world, root, prefix, enclosing, offset, file_entity);
-                // At module / file top level, also offer keyword snippets. We
-                // detect "top level" as: enclosing is the file's module entity.
-                let is_top_level = enclosing
-                    .map(|e| world.get::<NodeKind>(e) == Some(&NodeKind::Module))
-                    .unwrap_or(true);
-                if is_top_level {
-                    for snip in top_level_snippets() {
-                        if snip.label.starts_with(prefix) {
-                            items.push(snip);
-                        }
-                    }
-                }
-                items
+/// Labels, names in scope and names to import.
+fn names(cx: DocumentCx<'_>, place: &Place, prefix: &str, offset: usize) -> Vec<CompletionItem> {
+    let ctx = cx.world.query_context();
+    let types_only = matches!(place, Place::Type);
+    let enclosing = semantic::enclosing_decl_at(cx.world, cx.root, cx.file, offset);
+    let mut items = if matches!(place, Place::Expression) {
+        argument_labels(cx, offset - prefix.len())
+    } else {
+        Vec::new()
+    };
+    let mut in_scope =
+        scope_completion(&ctx, cx.world, cx.root, prefix, enclosing, offset, cx.file);
+    if types_only {
+        in_scope.retain(|item| item.kind.is_some_and(names_a_type));
+    }
+    items.extend(in_scope.into_iter().map(|item| ranked(item, Rank::Name)));
+
+    let context = enclosing.filter(|_| prefix.len() >= IMPORT_PREFIX);
+    let names = context.and_then(|_| FileNames::new(cx.world, cx.root, cx.file));
+    if let (Some(context), Some(names)) = (context, names) {
+        let found = importable(cx.world, cx.root, context, |n| n.starts_with(prefix));
+        items.extend(
+            found
+                .into_iter()
+                .filter(|i| !types_only || is_type(cx.world, i.entity))
+                .filter_map(|i| import_item(cx, &ctx, &names, i, prefix)),
+        );
+    }
+    items
+}
+
+/// What completes a type: a type, or a module on the way to one.
+fn names_a_type(kind: CompletionItemKind) -> bool {
+    matches!(
+        kind,
+        CompletionItemKind::CLASS
+            | CompletionItemKind::INTERFACE
+            | CompletionItemKind::TYPE_PARAMETER
+            | CompletionItemKind::MODULE
+    )
+}
+
+/// A name from another module, with the edit that imports it.
+fn import_item(
+    cx: DocumentCx<'_>,
+    ctx: &QueryContext<'_>,
+    names: &FileNames<'_>,
+    importable: Importable,
+    prefix: &str,
+) -> Option<CompletionItem> {
+    let edit = import_edit(names, &importable)?;
+    let item = CompletionItem {
+        label_details: Some(CompletionItemLabelDetails {
+            detail: None,
+            description: Some(importable.module.clone()),
+        }),
+        additional_text_edits: Some(vec![TextEdit {
+            range: cx.line_index.range_for(edit.range.start, edit.range.end),
+            new_text: edit.new_text,
+        }]),
+        ..decl_item(ctx, cx.world, importable.entity, prefix)?
+    };
+    Some(ranked(item, Rank::Import))
+}
+
+// ===== Attributes =====
+
+fn attributes() -> Vec<CompletionItem> {
+    let item = |def: &registry::AttrDef| CompletionItem {
+        label: def.name.into(),
+        kind: Some(CompletionItemKind::KEYWORD),
+        documentation: Some(Documentation::MarkupContent(MarkupContent {
+            kind: MarkupKind::Markdown,
+            value: def.doc.into(),
+        })),
+        ..Default::default()
+    };
+    registry::REGISTRY.iter().map(item).collect()
+}
+
+fn enum_case(name: &str) -> CompletionItem {
+    CompletionItem {
+        label: name.into(),
+        kind: Some(CompletionItemKind::ENUM_MEMBER),
+        ..Default::default()
+    }
+}
+
+// ===== Modules =====
+
+/// What the module that `name` names declares. `None` if it names no module.
+fn declared_in(cx: DocumentCx<'_>, name: &SyntaxToken) -> Option<Vec<CompletionItem>> {
+    let names = FileNames::new(cx.world, cx.root, cx.file)?;
+    let at = usize::from(name.text_range().start());
+    let Target::Entity(module) = names.target_at(at)? else {
+        return None;
+    };
+    (cx.world.get::<NodeKind>(module) == Some(&NodeKind::Module))
+        .then(|| module_items(cx, &names, module, |_| true))
+}
+
+/// The next part of the `import` path that ends at `start`.
+fn import_path(cx: DocumentCx<'_>, start: usize) -> Vec<CompletionItem> {
+    let Some(names) = FileNames::new(cx.world, cx.root, cx.file) else {
+        return Vec::new();
+    };
+    // The words since `import`, and whether they lead into a `(…)`.
+    let mut path = Vec::new();
+    let mut in_list = false;
+    for token in names.tokens() {
+        if usize::from(token.text_range().end()) > start {
+            break;
+        }
+        match token.kind() {
+            SyntaxKind::Import => {
+                path.clear();
+                in_list = false;
             },
-        )
-        .await?;
+            SyntaxKind::LParen => in_list = true,
+            SyntaxKind::Identifier if !in_list => path.push(token),
+            _ => {},
+        }
+    }
+    let Some(module) = names.module_named(path) else {
+        return Vec::new();
+    };
+    module_items(cx, &names, module, |kind| {
+        in_list != (*kind == NodeKind::Module)
+    })
+}
 
-    Some(CompletionResponse::Array(items))
+/// The declarations of `module` that `wanted` accepts and this file may use.
+fn module_items(
+    cx: DocumentCx<'_>,
+    names: &FileNames<'_>,
+    module: Entity,
+    wanted: impl Fn(&NodeKind) -> bool,
+) -> Vec<CompletionItem> {
+    let ctx = cx.world.query_context();
+    let context = names.module().unwrap_or(cx.root);
+    let mut seen = HashSet::new();
+    cx.world
+        .children_of(module)
+        .iter()
+        .copied()
+        .filter(|&child| cx.world.get::<NodeKind>(child).is_some_and(&wanted))
+        .filter(|&target| ctx.query(IsVisibleFrom { target, context }))
+        .filter_map(|child| decl_item(&ctx, cx.world, child, ""))
+        .filter(|item| seen.insert(item.label.clone()))
+        .collect()
+}
+
+// ===== Argument labels =====
+
+/// `label: ` for each parameter the argument that starts at `start` may fill.
+fn argument_labels(cx: DocumentCx<'_>, start: usize) -> Vec<CompletionItem> {
+    let Some(call) = call_site_at(cx.world, cx.file, start, cx.root) else {
+        return Vec::new();
+    };
+    // Only the start of an argument may be a label.
+    let before = tokens_before(&call.arguments, start).last();
+    let starts_argument =
+        before.is_some_and(|t| matches!(t.kind(), SyntaxKind::LParen | SyntaxKind::Comma));
+    if !starts_argument {
+        return Vec::new();
+    }
+    // An unlabelled argument may stand for any parameter, so go by position.
+    let active = call.active as usize;
+    let mut labels: Vec<String> = Vec::new();
+    for candidate in call.candidates {
+        for label in open_labels(cx, candidate, active) {
+            if !labels.contains(&label) {
+                labels.push(label);
+            }
+        }
+    }
+    let item = |label: String| CompletionItem {
+        label: format!("{label}:"),
+        insert_text: Some(format!("{label}: ")),
+        kind: Some(CompletionItemKind::FIELD),
+        ..Default::default()
+    };
+    let labels = labels.into_iter().map(item);
+    labels.map(|item| ranked(item, Rank::Label)).collect()
+}
+
+/// The tokens of `node` that end by `offset`, without whitespace.
+fn tokens_before(node: &SyntaxNode, offset: usize) -> impl Iterator<Item = SyntaxToken> {
+    node.descendants_with_tokens()
+        .filter_map(|e| e.into_token())
+        .filter(|t| !t.kind().is_trivia())
+        .take_while(move |t| usize::from(t.text_range().end()) <= offset)
+}
+
+/// The labels of `callee`'s parameters from number `active` on, as far as one
+/// can get by leaving out defaulted ones.
+fn open_labels(cx: DocumentCx<'_>, callee: Entity, active: usize) -> Vec<String> {
+    let mut labels = Vec::new();
+    for callable in signatures(cx, callee) {
+        for (label, has_default) in callable.into_iter().skip(active) {
+            labels.extend(label);
+            if !has_default {
+                break;
+            }
+        }
+    }
+    labels
+}
+
+/// Each way to call `callee`: its parameters' labels, and whether each may be
+/// left out. A type is called through its initializers, or, for a struct with
+/// none, with a value for each field.
+fn signatures(cx: DocumentCx<'_>, callee: Entity) -> Vec<Vec<(Option<String>, bool)>> {
+    let world = cx.world;
+    let of_callable = |entity: Entity| {
+        let callable = world.get::<Callable>(entity)?;
+        let label = |label: &Option<String>| label.clone().filter(|l| l != "_");
+        let params = callable.params.iter();
+        Some(
+            params
+                .map(|p| (label(&p.label), p.default_entity.is_some()))
+                .collect(),
+        )
+    };
+    if !matches!(
+        world.get::<NodeKind>(callee),
+        Some(NodeKind::Struct | NodeKind::Enum)
+    ) {
+        return of_callable(callee).into_iter().collect();
+    }
+    let inits = world.query_context().query(TypeMembersByName {
+        type_entity: callee,
+        name: "init".into(),
+        context: cx.file,
+        root: cx.root,
+    });
+    if !inits.is_empty() {
+        return inits.iter().filter_map(|m| of_callable(m.entity)).collect();
+    }
+    let fields = world.children_of(callee).iter().filter(|&&field| {
+        world
+            .get::<FieldClass>(field)
+            .is_some_and(FieldClass::is_declared_storage)
+    });
+    let memberwise = fields.map(|&field| {
+        let name = world.get::<Name>(field).map(|n| n.0.clone());
+        (name, world.has::<Valued>(field))
+    });
+    vec![memberwise.collect()]
+}
+
+// ===== Implicit members =====
+
+/// The cases of the enum that is expected at `offset`, for `.|`, and the
+/// type's static members.
+fn implicit_members(cx: DocumentCx<'_>, offset: usize) -> Vec<CompletionItem> {
+    let Some(body) = semantic::body_entity_at(cx.world, cx.file, offset) else {
+        return Vec::new();
+    };
+    let expected = expected_type(cx, body, offset)
+        .or_else(|| parameter_type(cx, offset).map(|entity| (entity, false)));
+    let Some((entity, is_pattern)) = expected else {
+        return Vec::new();
+    };
+    let ctx = cx.world.query_context();
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let members = ctx.query(kestrel_name_res::TypeMembers {
+        type_entity: entity,
+        root: cx.root,
+    });
+    for member in members.iter().map(|m| m.entity) {
+        let is_case = cx.world.get::<NodeKind>(member) == Some(&NodeKind::EnumCase);
+        if is_case || (!is_pattern && cx.world.has::<Static>(member)) {
+            push_member_if_visible(
+                &ctx, cx.world, cx.root, member, body, "", &mut out, &mut seen,
+            );
+        }
+    }
+    out
+}
+
+/// The nominal type of the parameter that the argument at `offset` fills.
+/// Inference types an argument before it looks at the parameter, so an
+/// unfinished `.` has no type there.
+fn parameter_type(cx: DocumentCx<'_>, offset: usize) -> Option<Entity> {
+    let call = call_site_at(cx.world, cx.file, offset, cx.root)?;
+    let ctx = cx.world.query_context();
+    call.candidates.into_iter().find_map(|entity| {
+        let types = ctx.query(LowerCallableTypes {
+            entity,
+            root: cx.root,
+        })?;
+        match types.get(call.active as usize)?.as_ref()? {
+            HirTy::Struct { entity, .. } | HirTy::Enum { entity, .. } => Some(*entity),
+            _ => None,
+        }
+    })
+}
+
+/// The nominal type inference expects of the `.name` at `offset` in `body`,
+/// and whether it is a pattern.
+fn expected_type(cx: DocumentCx<'_>, body: Entity, offset: usize) -> Option<(Entity, bool)> {
+    let lowered = semantic::lowered_body(cx.world, cx.root, body)?;
+    let typed = cx.world.query_context().query(InferBody {
+        entity: body,
+        root: cx.root,
+    })?;
+    let nominal = |ty: &ResolvedTy| match ty {
+        ResolvedTy::Named { entity, .. } => Some(*entity),
+        ResolvedTy::Ref { pointee, .. } => match pointee.as_ref() {
+            ResolvedTy::Named { entity, .. } => Some(*entity),
+            _ => None,
+        },
+        _ => None,
+    };
+    let hir = &lowered.body;
+    let around = |span: &kestrel_span::Span| span.start <= offset && offset <= span.end;
+
+    let pattern = hir
+        .pats
+        .iter()
+        .filter(|(_, pat)| matches!(pat, HirPat::ImplicitVariant { .. }))
+        .filter(|(_, pat)| around(&semantic::hir_pat_span(pat)))
+        .min_by_key(|(_, pat)| {
+            let span = semantic::hir_pat_span(pat);
+            span.end - span.start
+        });
+    if let Some((id, _)) = pattern {
+        return Some((nominal(typed.implicit_variant_types.get(&id)?)?, true));
+    }
+    let (id, _) = hir
+        .exprs
+        .iter()
+        .filter(|(_, expr)| matches!(expr, HirExpr::ImplicitMember { .. }))
+        .filter(|(_, expr)| around(&semantic::hir_expr_span(expr)))
+        .min_by_key(|(_, expr)| {
+            let span = semantic::hir_expr_span(expr);
+            span.end - span.start
+        })?;
+    Some((nominal(typed.expr_types.get(&id)?)?, false))
 }
 
 // ===== Member completion =====
@@ -558,60 +929,40 @@ fn push_decl_name(
     prefix: &str,
     out: &mut HashMap<String, CompletionItem>,
 ) {
-    let Some(name) = world.get::<Name>(entity) else {
-        return;
-    };
-    if !name.0.starts_with(prefix) || name.is_root() {
-        return;
+    if let Some(item) = decl_item(ctx, world, entity, prefix) {
+        out.entry(item.label.clone()).or_insert(item);
     }
-    let Some(tags) = completion_tags(ctx, entity, prefix) else {
-        return;
-    };
-    let kind = world.get::<NodeKind>(entity).cloned();
-    let item_kind = match kind {
+}
+
+/// How a declaration is listed outside its type. `None` for one that is not
+/// (see [`completion_tags`]) or doesn't start with `prefix`.
+fn decl_item(
+    ctx: &QueryContext<'_>,
+    world: &World,
+    entity: Entity,
+    prefix: &str,
+) -> Option<CompletionItem> {
+    let name = world.get::<Name>(entity)?;
+    if !name.0.starts_with(prefix) || name.is_root() {
+        return None;
+    }
+    let tags = completion_tags(ctx, entity, prefix)?;
+    let kind = match world.get::<NodeKind>(entity) {
         Some(NodeKind::Function) => CompletionItemKind::FUNCTION,
-        Some(NodeKind::Struct) | Some(NodeKind::Enum) => CompletionItemKind::CLASS,
+        Some(NodeKind::Struct | NodeKind::Enum) => CompletionItemKind::CLASS,
         Some(NodeKind::Protocol) => CompletionItemKind::INTERFACE,
-        Some(NodeKind::TypeAlias) => CompletionItemKind::TYPE_PARAMETER,
+        Some(NodeKind::TypeAlias | NodeKind::TypeParameter) => CompletionItemKind::TYPE_PARAMETER,
         Some(NodeKind::Module) => CompletionItemKind::MODULE,
-        Some(NodeKind::TypeParameter) => CompletionItemKind::TYPE_PARAMETER,
         Some(NodeKind::EnumCase) => CompletionItemKind::ENUM_MEMBER,
         _ => CompletionItemKind::VARIABLE,
     };
-    let detail = signature_detail(world, entity);
-    out.entry(name.0.clone()).or_insert_with(|| CompletionItem {
+    Some(CompletionItem {
         label: name.0.clone(),
-        kind: Some(item_kind),
-        detail,
+        kind: Some(kind),
+        detail: signature_detail(world, entity),
         tags,
         ..Default::default()
-    });
-}
-
-// ===== Top-level snippets =====
-
-/// Snippets that make sense at file / module top level — rendered as
-/// `CompletionItem`s with snippet text. Currently injected unconditionally
-/// when the cursor is at the file root; real "is at top level" detection
-/// (by inspecting the CST around the cursor) is left to a follow-up.
-pub fn top_level_snippets() -> Vec<CompletionItem> {
-    fn snip(label: &str, body: &str) -> CompletionItem {
-        CompletionItem {
-            label: label.into(),
-            kind: Some(CompletionItemKind::SNIPPET),
-            insert_text: Some(body.into()),
-            insert_text_format: Some(InsertTextFormat::SNIPPET),
-            ..Default::default()
-        }
-    }
-    vec![
-        snip("module", "module ${1:Name}\n"),
-        snip("import", "import ${1:Module}\n"),
-        snip("func", "func ${1:name}(${2}) {\n\t$0\n}"),
-        snip("struct", "struct ${1:Name} {\n\t$0\n}"),
-        snip("protocol", "protocol ${1:Name} {\n\t$0\n}"),
-        snip("extend", "extend ${1:Type}: ${2:Protocol} {\n\t$0\n}"),
-    ]
+    })
 }
 
 #[cfg(test)]

@@ -104,7 +104,8 @@ The [language guide](docs/language/) covers each feature in depth.
 | **Data** | [quill](lang/quill) with JSON, TOML, YAML, CSV, MessagePack and CBOR formats; [talon-sqlite](lang/talon-sqlite) |
 | **Terminal** | [clutch](lang/clutch) (CLI parsing), [tui](lang/tui), [ansi](lang/ansi) |
 | **Graphics** | [wgpu](lang/wgpu), [sdl](lang/sdl), [images](lang/images) with a dozen codecs |
-| **Utilities** | [regex](lang/regex), [datetime](lang/datetime), [bignum](lang/bignum), [containers](lang/containers), [deflate](lang/deflate), [zstd](lang/zstd), [crypto](lang/crypto) |
+| **Utilities** | [regex](lang/regex), [datetime](lang/datetime), [bignum](lang/bignum), [containers](lang/containers), [deflate](lang/deflate), [zstd](lang/zstd) |
+| **Security** | [crypto](lang/crypto), [jwt](lang/jwt) and [jwks](lang/jwks), [x509](lang/x509), [otp](lang/otp) |
 
 See [all packages](docs/packages.md).
 

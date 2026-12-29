@@ -13,8 +13,8 @@ struct LogoLayout {
     var top: Float32
     var cell: Float32
 
-    var width: Float32 { self.cell * Float32(from: uiLogoColumns) }
-    var height: Float32 { self.cell * Float32(from: uiLogoRows) }
+    var width: Float32 { self.cell * Float32(rounding: uiLogoColumns) }
+    var height: Float32 { self.cell * Float32(rounding: uiLogoRows) }
     /// The height of the lettering inside the logo, and where it starts.
     var textSize: Float32 { self.height * 0.62 }
     var textTop: Float32 { self.top + self.height * 0.14 }
@@ -34,9 +34,9 @@ extend Hud {
     /// The logo about 80% of the screen across, bobbing gently.
     func logoLayout(time: Float32) -> LogoLayout {
         let across = (self.width * 0.8).clamp(360.0, 1500.0).floor();
-        let cell = (across / Float32(from: uiLogoColumns)).floor();
+        let cell = (across / Float32(rounding: uiLogoColumns)).floor();
         let bob = (time * 1.3).sin() * cell * 0.05;
-        let width = cell * Float32(from: uiLogoColumns);
+        let width = cell * Float32(rounding: uiLogoColumns);
         LogoLayout(left: ((self.width - width) * 0.5).floor(), top: (self.height * 0.12 + bob).floor(), cell: cell)
     }
 
@@ -47,8 +47,8 @@ extend Hud {
         let cell = logo.cell;
         var quads = [OverlayQuad.sprite(.Glow, self.width * 0.5 - logo.width * 0.75, logo.top - cell * 0.6, logo.width * 1.5, logo.height + cell * 1.2, Vec4(x: 0.16, y: 0.18, z: 0.36, w: 0.4))];
         for i in 0..<(uiLogoRows * uiLogoColumns) {
-            let (c, r) = (Float32(from: i % uiLogoColumns), Float32(from: i / uiLogoColumns));
-            quads.append(OverlayQuad.ui(uiLogoLayer + Float32(from: i), logo.left + c * cell, logo.top + r * cell, cell, cell, white));
+            let (c, r) = (Float32(rounding: i % uiLogoColumns), Float32(rounding: i / uiLogoColumns));
+            quads.append(OverlayQuad.ui(uiLogoLayer + Float32(rounding: i), logo.left + c * cell, logo.top + r * cell, cell, cell, white));
         }
         quads
     }

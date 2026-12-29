@@ -147,8 +147,8 @@ struct World {
     /// nearest its middle first, as world positions of their centers with
     /// their `Block.glow` color in w.
     func lights(cx: Int64, cy: Int64, cz: Int64) -> [Vec4] {
-        let size = Float32(from: chunkSize);
-        let middle = Vec3(x: (Float32(from: cx) + 0.5) * size, y: (Float32(from: cy) + 0.5) * size, z: (Float32(from: cz) + 0.5) * size);
+        let size = Float32(rounding: chunkSize);
+        let middle = Vec3(x: (Float32(rounding: cx) + 0.5) * size, y: (Float32(rounding: cy) + 0.5) * size, z: (Float32(rounding: cz) + 0.5) * size);
         var found: [(Float32, Vec4)] = [];
         for (dx, dy, dz) in neighborhood() {
             found.append(contentsOf: self.lightsIn(cx + dx, cy + dy, cz + dz, near: middle, reach: size * 0.5 + lightRadius));
@@ -169,9 +169,9 @@ struct World {
         var found: [(Float32, Vec4)] = [];
         for i in chunk.emitters {
             let p = Vec3(
-                x: Float32(from: cx * chunkSize + i % chunkSize) + 0.5,
-                y: Float32(from: cy * chunkSize + i / (chunkSize * chunkSize)) + 0.5,
-                z: Float32(from: cz * chunkSize + (i / chunkSize) % chunkSize) + 0.5
+                x: Float32(rounding: cx * chunkSize + i % chunkSize) + 0.5,
+                y: Float32(rounding: cy * chunkSize + i / (chunkSize * chunkSize)) + 0.5,
+                z: Float32(rounding: cz * chunkSize + (i / chunkSize) % chunkSize) + 0.5
             );
             let d = p - near;
             if d.x.abs() <= reach and d.y.abs() <= reach and d.z.abs() <= reach {

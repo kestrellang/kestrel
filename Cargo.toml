@@ -12,6 +12,7 @@ kestrel-reporting = { path = "lib/kestrel-reporting" }
 kestrel-codegen = { path = "lib/kestrel-codegen" }
 kestrel-codegen-cranelift = { path = "lib/kestrel-codegen-cranelift" }
 kestrel-codegen-llvm = { path = "lib/kestrel-codegen-llvm" }
+kestrel-fmt = { path = "lib/kestrel-fmt" }
 kestrel-mir = { path = "lib/kestrel-mir" }
 codespan-reporting = { workspace = true }
 clap = { workspace = true }
@@ -35,7 +36,7 @@ rustc-hash = "2"
 stacker = "0.1.24"
 tokio = { version = "1.52.1", features = ["full"] }
 toml = "0.8"
-tower-lsp = "0.20"
+tower-lsp-server = "0.23"
 unicode-xid = "0.2"
 smallvec = "1"
 walkdir = "2"
@@ -67,6 +68,8 @@ members = [
     "lib/kestrel-codegen",
     "lib/kestrel-target",
     "lib/kestrel-doc",
+    "lib/kestrel-fmt",
+    "lib/kestrel-ide",
     "lib/kestrel-lsp",
     "lib/kestrel-mir",
     "lib/kestrel-mir-lower",

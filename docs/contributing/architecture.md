@@ -141,7 +141,9 @@ The authoritative catalogue is `lib/kestrel-ast-builder/src/components.rs`.
 | `kestrel-compiler-driver` | High-level orchestration used by the CLI and tests. |
 | `kestrel-debug` | Introspection utilities. |
 | `kestrel-doc` | Walks a compiled `World` and extracts public declarations into JSON for the rustdoc-style stdlib reference site. |
-| `kestrel-lsp` | Kestrel language server — LSP over stdio (tower-lsp). |
+| `kestrel-fmt` | Formats source from its CST. Shared by `kestrel fmt` and the language server. |
+| `kestrel-ide` | What a position means (names, calls, implementations) and fixes for diagnostics, free of any editor protocol. Shared by the language server and the CLI. |
+| `kestrel-lsp` | Kestrel language server — LSP over stdio (tower-lsp-server). |
 | `kestrel-reporting` | Diagnostic formatting (codespan-reporting wrapper). |
 | `kestrel-test-suite` | `.ks`-file test runner. Package name in `Cargo.toml` is `kestrel-test-suite`. |
 

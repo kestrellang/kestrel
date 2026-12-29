@@ -75,11 +75,20 @@ Every package in [`lang/`](../lang/), by area. Each links to its README.
 | [tui](../lang/tui) | Terminal UIs: widgets, layout, input, inline and fullscreen |
 | [ignore](../lang/ignore) | gitignore-style rules and a filtered file finder |
 
-## Graphics, games and native
+## Graphics and native libraries
 
 | Package | Description |
 | --- | --- |
 | [sdl](../lang/sdl) | SDL2 bindings |
 | [wgpu](../lang/wgpu) | WebGPU bindings over wgpu-native |
 | [talon-sqlite](../lang/talon-sqlite) | SQLite |
+
+## Security
+
+| Package | Description |
+| --- | --- |
 | [crypto](../lang/crypto) | Hashes, HMAC, KDFs, password hashing and AEAD |
+| [jwt](../lang/jwt) | Signed JSON Web Tokens and JWK sets |
+| [jwks](../lang/jwks) | Checks JWTs against the keys an identity provider publishes |
+| [x509](../lang/x509) | Reads X.509 certificates and checks who issued them, for whom and for what |
+| [otp](../lang/otp) | One-time passwords for two-factor login: TOTP and HOTP |

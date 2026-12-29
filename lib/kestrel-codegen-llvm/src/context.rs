@@ -24,6 +24,7 @@ use kestrel_mir::{FloatBits, ImmediateKind, IntBits};
 
 use crate::CodegenOptions;
 use crate::abi;
+use crate::crypto::CryptoInstructions;
 use crate::error::CodegenError;
 use crate::func;
 use crate::ty::{ScalarTy, TypeCache};
@@ -47,6 +48,8 @@ pub struct CodegenCtx<'ctx> {
     /// then generates the wasm, so the object conventions (e.g. wasm64
     /// table indices) match its libraries rather than this compiler's LLVM.
     pub emit_bitcode: bool,
+    /// The CPU's instructions for cryptography that code may use.
+    pub crypto: CryptoInstructions,
 
     pub func_ids: Vec<Option<FunctionValue<'ctx>>>,
     /// The target's C struct-passing rules (`kestrel_codegen::c_abi`).
@@ -84,7 +87,12 @@ impl<'ctx> CodegenCtx<'ctx> {
 
         // Host CPU/features matches the Cranelift backend's native ISA; a
         // cross target (e.g. WebAssembly) gets the generic CPU.
-        let (cpu, features) = if target.is_host() {
+        let crypto = if target.is_host() {
+            CryptoInstructions::of_host()
+        } else {
+            CryptoInstructions::default()
+        };
+        let (cpu, mut features) = if target.is_host() {
             (
                 TargetMachine::get_host_cpu_name().to_string(),
                 TargetMachine::get_host_cpu_features().to_string(),
@@ -92,6 +100,14 @@ impl<'ctx> CodegenCtx<'ctx> {
         } else {
             ("generic".to_string(), String::new())
         };
+        // Said outright, because selecting the instructions without it is a
+        // fatal error, and LLVM doesn't detect the features of every host.
+        for feature in crypto.features() {
+            if !features.is_empty() {
+                features.push(',');
+            }
+            features.push_str(feature);
+        }
         // WebAssembly has no position-independent code outside dynamic
         // linking; Emscripten links static objects.
         let reloc = if target.is_wasm() {
@@ -133,6 +149,7 @@ impl<'ctx> CodegenCtx<'ctx> {
             ptr_size,
             c_main_wrapper: target.is_wasm(),
             emit_bitcode: target.is_wasm(),
+            crypto,
             func_ids: vec![None; module.functions.len()],
             c_abi: target.c_abi(),
             c_symbols: HashMap::new(),

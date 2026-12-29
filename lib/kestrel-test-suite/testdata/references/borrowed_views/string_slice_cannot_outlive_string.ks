@@ -8,7 +8,7 @@ module Test
 
 import std.text.(String, StringSlice, CharsView)
 
-func sliceOfLocal() -> StringSlice {
+func sliceOfLocal() -> &StringSlice {
     let s: String = "hello";
     s.asSlice() // ERROR(E494)
 }
@@ -18,6 +18,6 @@ func viewOfLocal() -> CharsView {
     s.chars // ERROR(E494)
 }
 
-func sliceOfParam(s: String) -> StringSlice {
+func sliceOfParam(s: String) -> &StringSlice {
     s.asSlice()
 }

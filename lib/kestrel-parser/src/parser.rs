@@ -594,8 +594,8 @@ public struct B {}
         // Note: recovery deliberately refuses to consume tokens that
         // could begin an expression (identifiers, literals, `(`, …) so
         // tail expressions like `{ () }` aren't swallowed. Garbage that
-        // starts with an expression-starter is a follow-up — see the
-        // CHECKLIST under "Parser recovery".
+        // starts with one (`foo bar baz`) parses as statements that each
+        // miss their `;`.
         let source = "func f() { let x = 1; ?? let y = 7; }";
         let result = parse_source(source, 0);
 

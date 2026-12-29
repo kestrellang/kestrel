@@ -8,8 +8,8 @@ import crypto.bytes.(ByteValue)
 public struct DigestOutput: ByteValue, Equatable, Hashable {
     private var storage: Array[UInt8];
 
-    public init(bytes bytes: Array[UInt8]) {
-        self.storage = bytes;
+    public init(bytes bytes: &Slice[UInt8]) {
+        self.storage = bytes.toOwned();
     }
 
     /// The raw digest bytes.
@@ -49,5 +49,51 @@ extend Digest {
         var hasher = Self();
         hasher.update(bytes);
         hasher.finalize()
+    }
+
+    /// Feeds everything left in `reader` into the hash function, without
+    /// holding it in memory.
+    ///
+    /// # Errors
+    ///
+    /// Whatever reading fails with. The hasher has then seen part of the
+    /// data and is no use any more.
+    public mutating func update[R](mutating contentsOf reader: R) -> () throws IoError
+    where R: Readable, R: not Copyable, R: not Static {
+        var buffer = Array[UInt8](repeating: 0, count: 65536);
+        loop {
+            match reader.read(into: buffer.asMutableSlice()) {
+                .Ok(0) => { return .Ok(()); },
+                .Ok(count) => { self.update(buffer(0..<count)); },
+                .Err(error) => { if error.kind != .Interrupted { throw error; } }
+            };
+        }
+    }
+
+    /// Hashes everything left in `reader`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// var input = Stdin();
+    /// let digest = try SHA256.hash(contentsOf: input);
+    /// ```
+    public static func hash[R](mutating contentsOf reader: R) -> DigestOutput throws IoError
+    where R: Readable, R: not Copyable, R: not Static {
+        var hasher = Self();
+        try hasher.update(contentsOf: reader);
+        return .Ok(hasher.finalize());
+    }
+
+    /// Hashes a file of any size.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// let checksum = try SHA256.hash(contentsOfFile: "release.tar.gz").hexString;
+    /// ```
+    public static func hash(contentsOfFile path: Path) -> DigestOutput throws IoError {
+        var file = try File.open(path);
+        Self.hash(contentsOf: file)
     }
 }

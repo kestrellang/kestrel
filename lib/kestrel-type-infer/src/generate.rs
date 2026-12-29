@@ -869,11 +869,7 @@ fn gen_expr(ctx: &mut InferCtx<'_>, hir: &HirBody, id: HirExprId) -> TyVar {
                     span.clone(),
                 );
                 result_tv
-            } else {
-                let Some(name_str) = name.as_str() else {
-                    ctx.poison(result_tv);
-                    return result_tv;
-                };
+            } else if let Some(name_str) = name.as_str() {
                 // Check mode (bidi §2.1): look `.Case` up on the expected type,
                 // or on its promotion target (`.Red` against `Color?` is a
                 // `Color`, then promoted by the caller's coercion).
@@ -890,6 +886,15 @@ fn gen_expr(ctx: &mut InferCtx<'_>, hir: &HirBody, id: HirExprId) -> TyVar {
                 // Implicit constraint: decided here against the home just
                 // equated (or queued while the expected type is still open).
                 ctx.implicit(result_tv, name_str, arg_tvs, result_tv, id, span.clone());
+                result_tv
+            } else {
+                // `.` with no name yet, which the parser reported. It takes
+                // the type expected here, so that an editor can list that
+                // type's cases.
+                match expect {
+                    Some((expected, _)) => ctx.equal(result_tv, expected, span.clone()),
+                    None => ctx.poison(result_tv),
+                }
                 result_tv
             }
         },
@@ -1816,6 +1821,7 @@ fn gen_pat(
             // Skip pattern-level resolution when the case name is missing —
             // the parser already reported the gap. Walking sub-patterns
             // would still emit unification noise, so leave them unresolved.
+            ctx.implicit_variants.insert(pat_id, scrutinee_tv);
             if let Some(name_str) = name.as_str() {
                 gen_implicit_variant_pat(ctx, hir, name_str, args, scrutinee_tv, span, source);
             }

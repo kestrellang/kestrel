@@ -623,8 +623,14 @@ pub(super) fn solve_coerce(
     // `F`) fills it with a copy of its type, not the value's own type var:
     // the copy may still borrow its params for that call's `Args`
     // (`borrow_fn_param`) without retyping the value's other uses.
+    //
+    // A bare named function (`kind_flex`) is skipped: each of its uses is
+    // already a fresh TyVar, so it has no other uses to protect, and a copy
+    // would drop its flex mark — `NullableCFunction(onExport)` could then no
+    // longer adopt the C kind of an expected `NullableCFunction[CFn]`.
     if ctx.call_arg_exprs.contains(&expr)
         && !ctx.closure_literal_exprs.contains(&expr)
+        && !ctx.kind_flex.contains(&fr)
         && matches!(ctx.slot(tr), TySlot::Unresolved { literal: None })
         && let TySlot::Resolved(TyKind::Function {
             kind,

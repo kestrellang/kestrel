@@ -1,0 +1,11 @@
+[package]
+name = "x509"
+version = "0.1.0"
+description = "Reads X.509 certificates and checks who issued them, for whom and for what"
+author = "jkpdino"
+license = "MIT"
+repository = "https://github.com/kestrellang/kestrel"
+
+[dependencies]
+crypto = { path = "../crypto" }
+datetime = { path = "../datetime" }
