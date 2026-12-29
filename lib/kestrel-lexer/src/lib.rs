@@ -535,7 +535,152 @@ pub enum Token {
     At,
 }
 
+/// Words the parser treats as keywords only in certain positions
+/// (`Parser::nth_is_contextual`). They lex as [`Token::Identifier`], so any of
+/// them can also be a name.
+pub const CONTEXTUAL_KEYWORDS: &[&str] = &[
+    "any",
+    "didSet",
+    "escaping",
+    "extern",
+    "lazy",
+    "modifying",
+    "ref",
+    "willSet",
+];
+
+/// The broad class of a token, for tools that colour or describe source.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TokenClass {
+    Whitespace,
+    Comment,
+    Identifier,
+    Keyword,
+    String,
+    Number,
+    Operator,
+    Punctuation,
+}
+
 impl Token {
+    /// This token's class. Exhaustive on purpose: a new token must say what
+    /// it is, instead of falling into a catch-all wherever classes are used.
+    pub fn class(&self) -> TokenClass {
+        use Token as T;
+        match self {
+            T::Whitespace | T::Newline => TokenClass::Whitespace,
+            T::LineComment | T::BlockComment => TokenClass::Comment,
+            T::Identifier => TokenClass::Identifier,
+            T::String
+            | T::StringStart
+            | T::StringFragment
+            | T::StringEnd
+            | T::FormatSpec
+            | T::Char
+            | T::RawString => TokenClass::String,
+            T::Integer | T::Float => TokenClass::Number,
+            T::Boolean
+            | T::Null
+            | T::Some
+            | T::Extend
+            | T::Fileprivate
+            | T::Func
+            | T::Import
+            | T::Deinit
+            | T::Init
+            | T::Internal
+            | T::Let
+            | T::Module
+            | T::Mutating
+            | T::Private
+            | T::Protocol
+            | T::Public
+            | T::Static
+            | T::Struct
+            | T::Type
+            | T::Var
+            | T::Where
+            | T::Enum
+            | T::Case
+            | T::Indirect
+            | T::And
+            | T::Not
+            | T::Or
+            | T::As
+            | T::AsQuestion
+            | T::Is
+            | T::Break
+            | T::Consuming
+            | T::Continue
+            | T::Else
+            | T::For
+            | T::If
+            | T::In
+            | T::Loop
+            | T::Return
+            | T::Throw
+            | T::Try
+            | T::Unsafe
+            | T::Throws
+            | T::While
+            | T::Match
+            | T::Guard
+            | T::Get
+            | T::Set
+            | T::Subscript => TokenClass::Keyword,
+            T::Underscore
+            | T::InterpStart
+            | T::InterpEnd
+            | T::LParen
+            | T::RParen
+            | T::LBrace
+            | T::RBrace
+            | T::LBracket
+            | T::RBracket
+            | T::Semicolon
+            | T::Comma
+            | T::Dot
+            | T::Colon
+            | T::At => TokenClass::Punctuation,
+            T::Question
+            | T::Bang
+            | T::DotDotEquals
+            | T::DotDotLess
+            | T::DotDot
+            | T::LessLessEquals
+            | T::GreaterGreaterEquals
+            | T::LessLess
+            | T::GreaterGreater
+            | T::LessEquals
+            | T::GreaterEquals
+            | T::EqualsEquals
+            | T::BangEquals
+            | T::QuestionQuestion
+            | T::Arrow
+            | T::FatArrow
+            | T::PlusEquals
+            | T::MinusEquals
+            | T::StarEquals
+            | T::SlashEquals
+            | T::PercentEquals
+            | T::AmpersandEquals
+            | T::PipeEquals
+            | T::PipeGreater
+            | T::CaretEquals
+            | T::Equals
+            | T::Plus
+            | T::Minus
+            | T::Star
+            | T::Slash
+            | T::Percent
+            | T::Ampersand
+            | T::Pipe
+            | T::Caret
+            | T::Less
+            | T::Greater => TokenClass::Operator,
+        }
+    }
+
     /// Whether this token is trivia — carried through to the CST for fidelity,
     /// but skipped by every grammar rule.
     ///

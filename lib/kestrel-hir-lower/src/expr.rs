@@ -767,6 +767,7 @@ impl LowerCtx<'_> {
                         span.clone(),
                     )),
                 };
+                self.record_segments(&segments[resolved_index..=resolved_index], base);
                 self.lower_trailing_member_segments(base, &segments[resolved_index + 1..])
             },
             ValueResolution::FieldValue {
@@ -786,6 +787,7 @@ impl LowerCtx<'_> {
                     Some(kind) => self.lower_static_property(segments, resolved_index, kind),
                     None => self.alloc_expr(HirExpr::Def(entity, vec![], span.clone())),
                 };
+                self.record_segments(&segments[resolved_index..=resolved_index], base);
                 self.lower_trailing_member_segments(base, &segments[resolved_index + 1..])
             },
             // A qualified path ending in an associated type (`U.Item`,

@@ -124,7 +124,9 @@ fn base_ty(p: &mut Parser<'_>) -> Option<CompletedMarker> {
         Some(K::Bang) => Some(leaf(p, K::TyNever, K::Bang)),
         Some(K::Underscore) => Some(leaf(p, K::TyInferred, K::Underscore)),
         Some(K::Mutating | K::Consuming) if at_kinded_fn(p) => Some(kinded_fn(p)),
-        Some(K::Identifier) if p.nth_text(0) == "escaping" && at_kinded_fn(p) => Some(kinded_fn(p)),
+        Some(K::Identifier) if p.nth_is_contextual(0, "escaping") && at_kinded_fn(p) => {
+            Some(kinded_fn(p))
+        },
         Some(K::Identifier) if at_any_fn(p) => Some(any_fn(p)),
         Some(K::Identifier) if at_any_type(p) => Some(any_type(p)),
         Some(K::LParen) => paren_type(p),
@@ -197,7 +199,7 @@ fn kinded_fn(p: &mut Parser<'_>) -> CompletedMarker {
 /// `@extern(.C) (T) -> R`: a C function type. The convention is an
 /// `Attribute` child of the `TyFunction`; only `@extern(.C)` is accepted.
 fn c_fn(p: &mut Parser<'_>) -> CompletedMarker {
-    let is_extern_c = p.nth_text(1) == "extern"
+    let is_extern_c = p.nth_is_contextual(1, "extern")
         && p.nth_at(2, K::LParen)
         && p.nth_at(3, K::Dot)
         && p.nth_text(4) == "C"
@@ -389,7 +391,7 @@ fn type_argument_list_in(p: &mut Parser<'_>, allow_bindings: bool) {
 /// `any (…) ->`, `any mutating (…) ->` or `any consuming (…) ->` at the
 /// cursor: an erased closure type.
 fn at_any_fn(p: &Parser<'_>) -> bool {
-    if p.nth_text(0) != "any" {
+    if !p.nth_is_contextual(0, "any") {
         return false;
     }
     let open = match p.kind_at(p.token_pos() + 1) {
@@ -420,7 +422,7 @@ fn any_fn(p: &mut Parser<'_>) -> CompletedMarker {
 /// bracketed box and then a bound. Anything else (`any(where:)`, a type
 /// named `any`) is an ordinary identifier.
 fn at_any_type(p: &Parser<'_>) -> bool {
-    if p.nth_text(0) != "any" {
+    if !p.nth_is_contextual(0, "any") {
         return false;
     }
     if p.nth_at(1, K::Identifier) {

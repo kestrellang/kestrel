@@ -124,6 +124,10 @@ Two side-channels carry the results downstream:
   this is the single source of truth for the difference, never re-derived
   downstream.
 
+`TypedBody::implicit_variant_types` maps each `.Case` pattern to the type of
+the value it matches. The pattern names its enum only through that type, so
+editor tools need it to find the case.
+
 ## Existentials
 
 `any P` / `any[B] P` reach inference as an ordinary box type over
