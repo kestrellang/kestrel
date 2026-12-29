@@ -22,7 +22,7 @@ struct Dice {
     /// A number from 0 up to 1.
     mutating func roll() -> Float32 {
         self.state = (self.state * 1103515245 + 12345) % 2147483648;
-        Float32(from: self.state) / 2147483648.0
+        Float32(rounding: self.state) / 2147483648.0
     }
 
     /// A number from `low` up to `high`.
@@ -249,7 +249,7 @@ struct Flock {
         guard column.isLand else {
             return;
         }
-        let ground = Float32(from: column.top);
+        let ground = Float32(rounding: column.top);
         let kind: BirdKind = if column.lair { .Vulture } else { .Kestrel };
         let (rise, radius, speed) = match kind {
             .Kestrel => (self.dice.between(7.0, 16.0), self.dice.between(5.0, 11.0), self.dice.between(0.35, 0.6)),

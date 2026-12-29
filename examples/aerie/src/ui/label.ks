@@ -86,7 +86,7 @@ func cornerLabel(text: String, row row: Int64, alpha alpha: Float32) -> [Overlay
     let margin: Float32 = 14.0;
     let height: Float32 = 40.0;
     let pad: Float32 = 20.0;
-    let y = margin + Float32(from: row) * (height + 6.0);
+    let y = margin + Float32(rounding: row) * (height + 6.0);
     let label = Label(text: text, size: smallText, color: faded(white, alpha));
     var quads = OverlayQuad.sliced(.Panel, margin, y, label.width + pad * 2.0, height, label.color);
     quads.append(contentsOf: label.shadowed(margin + pad, y + (height - smallText) * 0.5));

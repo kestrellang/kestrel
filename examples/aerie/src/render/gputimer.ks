@@ -70,7 +70,7 @@ struct GpuTimer: not Copyable {
         };
         for pass in TimedPass.all {
             let (start, end) = (stamps(pass.index * 2), stamps(pass.index * 2 + 1));
-            self.totals(pass.index) = self.totals(pass.index) + Int64(from: end - start);
+            self.totals(pass.index) = self.totals(pass.index) + Int64(exactly: end - start)!;
         }
         self.samples = self.samples + 1;
         .Ok(())
@@ -83,7 +83,7 @@ struct GpuTimer: not Copyable {
         }
         var out = "gpu ms per frame:";
         for pass in TimedPass.all {
-            out = out + " \(pass.name) \(Float64(from: self.totals(pass.index) / self.samples) / 1000000.0),";
+            out = out + " \(pass.name) \(Float64(rounding: self.totals(pass.index) / self.samples) / 1000000.0),";
         }
         out
     }

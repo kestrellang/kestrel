@@ -15,12 +15,12 @@ struct ModelBox: FFISafe {
 
     /// The cracks over block (x, y, z) as it's broken, `progress` 0 to 1.
     static func crack(x: Int64, y: Int64, z: Int64, progress: Float32) -> ModelBox {
-        let stage = Int64(exactly: (progress * Float32(from: Layer.crackStages)).trunc()) ?? 0;
-        let layer = Layer.Crack0.number + Float32(from: stage.clamp(0, Layer.crackStages - 1));
+        let stage = Int64(exactly: (progress * Float32(rounding: Layer.crackStages)).trunc()) ?? 0;
+        let layer = Layer.Crack0.number + Float32(rounding: stage.clamp(0, Layer.crackStages - 1));
         // A hair bigger than the block, so the cracks sit on its faces.
         let half: Float32 = 0.503;
         ModelBox(
-            center: Vec4(x: Float32(from: x) + 0.5, y: Float32(from: y) + 0.5, z: Float32(from: z) + 0.5, w: layer),
+            center: Vec4(x: Float32(rounding: x) + 0.5, y: Float32(rounding: y) + 0.5, z: Float32(rounding: z) + 0.5, w: layer),
             axisX: Vec4(x: half, y: 0.0, z: 0.0, w: layer),
             axisY: Vec4(x: 0.0, y: half, z: 0.0, w: layer),
             axisZ: Vec4(x: 0.0, y: 0.0, z: half, w: 0.0)

@@ -19,8 +19,8 @@ struct Hud {
     var height: Float32
 
     init(width: Int64, height: Int64) {
-        self.width = Float32(from: width);
-        self.height = Float32(from: height);
+        self.width = Float32(rounding: width);
+        self.height = Float32(rounding: height);
     }
 
     /// The crosshair, the hotbar and the selected block's name, `time`
@@ -47,7 +47,7 @@ struct Hud {
 
     /// Where the hotbar's slots sit.
     func hotbarLayout(hotbar: Hotbar) -> HotbarLayout {
-        let count = Float32(from: hotbar.blocks.count);
+        let count = Float32(rounding: hotbar.blocks.count);
         let total = count * slotSize + (count - 1.0) * slotGap;
         HotbarLayout(left: ((self.width - total) * 0.5).floor(), top: self.height - slotSize - hotbarBottom, width: total)
     }
@@ -100,7 +100,7 @@ struct HotbarLayout {
     /// The top left corner of slot `i`; the chosen slot rises a little.
     func slotCorner(i: Int64, chosen chosen: Bool) -> (Float32, Float32) {
         let lift: Float32 = if chosen { 6.0 } else { 0.0 };
-        (self.left + Float32(from: i) * (slotSize + slotGap), self.top - lift)
+        (self.left + Float32(rounding: i) * (slotSize + slotGap), self.top - lift)
     }
 
     /// Slot `i`'s frame; the chosen one turns gold, in a warm glow.

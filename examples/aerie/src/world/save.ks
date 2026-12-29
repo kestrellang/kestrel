@@ -39,7 +39,7 @@ struct ByteWriter {
     /// The low `size` bytes of `value`.
     mutating func int(value: Int64, size size: Int64) {
         for i in 0..<size {
-            self.data.append(UInt8(from: (value >> (i * 8)) & 255));
+            self.data.append(UInt8(exactly: (value >> (i * 8)) & 255)!);
         }
     }
 
@@ -73,7 +73,7 @@ struct ByteReader {
 
     mutating func float() -> Float32? {
         let bits = (try self.int(size: 4));
-        .Some(Float32(bitPattern: UInt32(from: bits)))
+        .Some(Float32(bitPattern: UInt32(exactly: bits)!))
     }
 }
 
@@ -130,7 +130,7 @@ extend ByteReader {
         var blocks: [UInt16] = [];
         blocks.reserveCapacity(chunkSize * chunkSize * chunkSize);
         for _ in 0..<(chunkSize * chunkSize * chunkSize) {
-            blocks.append(UInt16(from: (try self.int(size: 2))));
+            blocks.append(UInt16(exactly: (try self.int(size: 2)))!);
         }
         .Some(blocks)
     }

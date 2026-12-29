@@ -74,9 +74,9 @@ struct Player {
     func overlaps(x: Int64, y: Int64, z: Int64) -> Bool {
         let low = self.low(self.position);
         let high = self.high(self.position);
-        Float32(from: x) < high.x and Float32(from: x + 1) > low.x
-            and Float32(from: y) < high.y and Float32(from: y + 1) > low.y
-            and Float32(from: z) < high.z and Float32(from: z + 1) > low.z
+        Float32(rounding: x) < high.x and Float32(rounding: x + 1) > low.x
+            and Float32(rounding: y) < high.y and Float32(rounding: y + 1) > low.y
+            and Float32(rounding: z) < high.z and Float32(rounding: z + 1) > low.z
     }
 
     /// Turn by `yaw` and tilt by `pitch` radians, never past straight up
@@ -170,7 +170,7 @@ struct Player {
         let steps = 1 + (Int64(exactly: ((self.velocity * dt).length / 0.4).floor()) ?? 0);
         self.onGround = false;
         for _ in 0..<steps {
-            self.step(world, self.velocity * (dt / Float32(from: steps)));
+            self.step(world, self.velocity * (dt / Float32(rounding: steps)));
         }
     }
 

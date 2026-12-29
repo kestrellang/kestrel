@@ -41,7 +41,7 @@ struct IconPass: not Copyable {
     /// Upload `boxes` for a `width` by `height` window, cut to what the
     /// buffer holds; returns how many.
     func write(device: Device, boxes boxes: [ModelBox], width width: Int64, height height: Int64) -> Int64 {
-        device.write(self.screen, value: Vec4(x: Float32(from: width), y: Float32(from: height), z: 0.0, w: 0.0));
+        device.write(self.screen, value: Vec4(x: Float32(rounding: width), y: Float32(rounding: height), z: 0.0, w: 0.0));
         var kept = boxes;
         if kept.count > maxIconBoxes {
             kept.removeSubrange(maxIconBoxes..<kept.count);

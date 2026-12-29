@@ -13,7 +13,7 @@ struct FaceInstance: FFISafe {
     /// The `face` of the block at (x, y, z) in its chunk, drawn with
     /// `layer` and shaded by `shade`.
     static func pack(x: Int64, y: Int64, z: Int64, face: Face, layer: Layer, shade: UInt32) -> FaceInstance {
-        let position = UInt32(from: x) | (UInt32(from: y) << 5) | (UInt32(from: z) << 10);
+        let position = UInt32(exactly: x)! | (UInt32(exactly: y)! << 5) | (UInt32(exactly: z)! << 10);
         FaceInstance(packed: position | (face.index << 15) | (layer.index << 19), shade: shade)
     }
 }
@@ -111,7 +111,7 @@ extend Padded {
         var (even, odd) = (0, 0);
         for i in 0..<4 {
             let level = self.cornerLevel(front, normal: face.step, corner: cubeCorners(first + i));
-            shade = shade | (UInt32(from: level) << (i * 2));
+            shade = shade | (UInt32(exactly: level)! << (i * 2));
             if i % 2 == 0 { even = even + level; } else { odd = odd + level; }
         }
         // Split along the brighter diagonal, so the darkening stays smooth

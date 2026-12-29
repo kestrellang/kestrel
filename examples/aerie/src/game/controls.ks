@@ -64,8 +64,8 @@ struct Controls {
             .MouseDown(.Right, _, _) => { self.placePressed = true },
             .MouseUp(.Left, _, _) => { self.breakHeld = false },
             .MouseMove(_, _, dx, dy) => {
-                self.mouseX = self.mouseX + Float32(from: dx);
-                self.mouseY = self.mouseY + Float32(from: dy);
+                self.mouseX = self.mouseX + Float32(rounding: dx);
+                self.mouseY = self.mouseY + Float32(rounding: dy);
             },
             .MouseWheel(clicks) => { self.wheel = self.wheel + clicks },
             .KeyDown(key) => { self.setKey(key, held: true) },

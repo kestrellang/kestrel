@@ -45,7 +45,7 @@ struct Settings {
     }
 
     /// How far chunks are drawn, in blocks.
-    var viewDistance: Float32 { Float32(from: self.viewRadius * chunkSize) }
+    var viewDistance: Float32 { Float32(rounding: self.viewRadius * chunkSize) }
 
     /// How the renderer should look and show frames.
     var graphics: Graphics {
