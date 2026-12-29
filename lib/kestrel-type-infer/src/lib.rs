@@ -134,7 +134,7 @@ fn infer_once(
     let resolver = WorldResolver {
         // see TypeResolver trait doc — body_owner is the body being inferred
         ctx: query_ctx,
-        root: root,
+        root,
         body_owner: entity,
     };
 
