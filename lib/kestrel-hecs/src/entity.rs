@@ -2,8 +2,8 @@ use std::fmt;
 
 /// Compact runtime handle. Index into the World's entity table.
 ///
-/// Cheap to copy and compare.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+/// Cheap to copy and compare. Ordered by spawn order.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Entity(u32);
 
 impl Entity {

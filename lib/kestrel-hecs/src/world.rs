@@ -398,21 +398,16 @@ impl World {
     /// *direct* readers qualify: a query that saw the entity only through a
     /// sub-query may be backdated and never re-run, so its values must stay.
     ///
-    /// Runs lazily, before a query can execute or values are read. Sweeping
-    /// in `despawn` would cost a scan of every memo per entity, and an LSP
-    /// edit despawns a whole file's subtree at once. Lazy is also exact: no
-    /// query runs between a despawn and the sweep, because both entry
-    /// points sweep first, so every memo it inspects predates the despawn.
+    /// Runs lazily, before a query can execute or values are read, so an LSP
+    /// edit that despawns a whole file's subtree sweeps once. Lazy is also
+    /// exact: no query runs between a despawn and the sweep, because both
+    /// entry points sweep first.
     fn sweep_despawned(&self) {
         if self.despawned.borrow().is_empty() {
             return;
         }
         let dead: FxHashSet<Entity> = self.despawned.take().into_iter().collect();
-        let readers = self.queries.borrow().readers_of(&dead);
-        let mut accumulators = self.accumulators.borrow_mut();
-        for query in &readers {
-            accumulators.remove_for_query(query);
-        }
+        self.accumulators.borrow_mut().remove_readers_of(&dead);
     }
 }
 

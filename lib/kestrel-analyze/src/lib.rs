@@ -300,8 +300,8 @@ pub fn analyze_bodies(
 ///
 /// Called from the compiler with entities gathered from `World::iter_component::<NodeKind>()`.
 /// Each (analyzer, entity) pair dispatches to `Analyze` sub-queries for memoization.
-/// The `Analyze` query filters by target_kinds, so entities that don't match an
-/// analyzer's targets are skipped cheaply.
+/// Pairs whose kind the analyzer doesn't target are skipped here: they are most
+/// of them, and a memo per skipped pair is one more to check on every edit.
 pub fn analyze_decls(
     ctx: &QueryContext<'_>,
     root: Entity,
@@ -311,13 +311,18 @@ pub fn analyze_decls(
         return vec![];
     };
 
-    let decl_ids: Vec<AnalyzerId> = registry.0.decl_checks.iter().map(|a| a.id()).collect();
     let mut all_diags = Vec::new();
 
     for &entity in decl_entities {
-        for &analyzer in &decl_ids {
+        let Some(kind) = ctx.get::<NodeKind>(entity) else {
+            continue;
+        };
+        for analyzer in &registry.0.decl_checks {
+            if !analyzer.target_kinds().contains(kind) {
+                continue;
+            }
             let diags = ctx.query(Analyze {
-                analyzer,
+                analyzer: analyzer.id(),
                 entity,
                 root,
             });
