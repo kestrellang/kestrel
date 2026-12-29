@@ -24,13 +24,20 @@ them imposed. They live here instead.
 
 | Type | Description |
 |------|-------------|
-| `CompilerDriver` | Wraps a borrowed `Compiler`. `infer_all`, `analyze_all(is_executable)`, `emit_diagnostics`, `emit_diagnostics_with_warnings`, `has_errors` |
+| `CompilerDriver` | Wraps a borrowed `Compiler`. `infer_all`, `analyze_all(is_executable)`, `check_files(wanted, stop)`, `emit_diagnostics`, `emit_diagnostics_with_warnings`, `has_errors` |
 | `InferSummary` | Per-body inference results: error counts, samples, a per-variant breakdown |
 | `AnalyzeSummary` | Analyzer results for the whole world |
 | `ErrorSample` | One error with the entity path it came from |
 
 `analyze_all(is_executable)` is what gates whole-program checks such as the
 missing-`@main` error (E618) to executable builds.
+
+`check_files` infers and analyzes only the wanted files (and the modules they
+belong to), and stops early when `stop` says so. The language server uses it to
+check open files first. It reports for a file what `analyze_all` would.
+
+Under each printed diagnostic, `emit_diagnostics` adds `fix: …` and the fixed
+line when `kestrel_ide::fixes` has one.
 
 ## Module Map
 
@@ -46,6 +53,7 @@ checklist in `lib/kestrel-type-infer/AGENTS.md`.
 | Crate | Usage |
 |-------|-------|
 | `kestrel-compiler` | `Compiler` |
+| `kestrel-ide` | Fixes to print |
 | `kestrel-type-infer` | `InferError` |
 | `kestrel-analyze` | Analyzer runs |
 | `kestrel-ast-builder`, `kestrel-hecs` | Entity paths |

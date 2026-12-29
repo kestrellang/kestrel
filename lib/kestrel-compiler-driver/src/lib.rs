@@ -6,14 +6,16 @@
 //! are the bits that are convenient for CLIs and test harnesses but that a
 //! library embedder (LSP, IDE) wouldn't want imposed on it.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::panic::AssertUnwindSafe;
 
-use kestrel_ast_builder::{Name, NodeKind, Valued};
+use kestrel_ast_builder::{DerivedFile, FileId, Name, NodeKind, Valued};
+use kestrel_compiler::components::SourceText;
 use kestrel_compiler::diagnostic::{SourceOrder, WorldFiles, source_order};
 use kestrel_compiler::{CheckDeclTypesWithDiagnostics, Compiler, InferWithDiagnostics};
 use kestrel_hecs::Entity;
+use kestrel_ide::fixes::{Problem, fixes};
 use kestrel_type_infer::error::InferError;
 
 /// Driver for running whole-program compilation phases on a borrowed `Compiler`.
@@ -41,7 +43,7 @@ pub struct CompilerDriver<'a> {
     /// their source-order key. A key, not a count: the accumulator's order is
     /// not append-only, so a count prefix could reprint one diagnostic and
     /// skip another.
-    emitted_accumulated: std::cell::RefCell<std::collections::HashSet<SourceOrder>>,
+    emitted_accumulated: std::cell::RefCell<HashSet<SourceOrder>>,
     /// Whether the analyzer half has already been printed.
     emitted_analyze: std::cell::Cell<bool>,
 }
@@ -216,6 +218,87 @@ impl<'a> CompilerDriver<'a> {
         summary
     }
 
+    /// Check part of the program: inference and analysis for the declarations
+    /// of the files `in_scope` accepts, then the whole-compilation analyzers.
+    ///
+    /// For an editor, which wants a few files' diagnostics now and can do
+    /// without the std's. `stop` is polled between declarations; once it says
+    /// so the check returns `None`. Running it again picks up where it left
+    /// off, because every finished declaration is in the query cache.
+    ///
+    /// Returns the analyzer half, limited to the files in scope. The
+    /// accumulated half is in [`Compiler::diagnostics`] as always, but is only
+    /// up to date for files in scope.
+    pub fn check_files(
+        &self,
+        in_scope: impl Fn(Entity) -> bool,
+        stop: impl Fn() -> bool,
+    ) -> Option<Vec<kestrel_analyze::AnalyzeDiagnostic>> {
+        let world = self.compiler.world();
+        let root = self.compiler.root();
+        let ctx = world.query_context();
+
+        // What `@derive` generated is checked with the file that asked for it.
+        let files: HashSet<Entity> = self
+            .compiler
+            .files()
+            .values()
+            .copied()
+            .filter(|&file| in_scope(file))
+            .collect();
+        let written_in = |file: Entity| world.get::<DerivedFile>(file).map_or(file, |d| d.origin);
+        let decls: Vec<Entity> = world
+            .iter_component::<FileId>()
+            .filter(|(_, file)| files.contains(&written_in(file.0)))
+            .map(|(entity, _)| entity)
+            .collect();
+
+        for &entity in &decls {
+            if stop() {
+                return None;
+            }
+            if world.get::<Valued>(entity).is_some() {
+                // One body the solver panics on must not hide the others'
+                // diagnostics.
+                let infer = || ctx.query(InferWithDiagnostics { entity, root }).is_some();
+                let _ = std::panic::catch_unwind(AssertUnwindSafe(infer));
+            }
+            if world.get::<NodeKind>(entity).is_some() {
+                ctx.query(CheckDeclTypesWithDiagnostics { entity, root });
+            }
+        }
+
+        // A module belongs to no one file, but is checked too (for two
+        // declarations of one name, say).
+        let modules: BTreeSet<Entity> = decls
+            .iter()
+            .filter_map(|&entity| world.parent_of(entity))
+            .filter(|&parent| world.get::<NodeKind>(parent) == Some(&NodeKind::Module))
+            .collect();
+
+        let mut diags = Vec::new();
+        for &entity in decls.iter().chain(&modules) {
+            if stop() {
+                return None;
+            }
+            if world.get::<Valued>(entity).is_some() {
+                diags.extend(kestrel_analyze::analyze_bodies(&ctx, root, &[entity]));
+            }
+            diags.extend(kestrel_analyze::analyze_decls(&ctx, root, &[entity]));
+        }
+        diags.extend(kestrel_analyze::analyze_compilation(&ctx, root, false));
+
+        let derived = kestrel_compiler::diagnostic::DerivedSources::new(world, root);
+        let files: HashSet<usize> = files.iter().map(|f| f.index()).collect();
+        Some(
+            diags
+                .into_iter()
+                .filter_map(|d| derived.remap_analyze(d))
+                .filter(|d| d.labels.iter().any(|l| files.contains(&l.span.file_id)))
+                .collect(),
+        )
+    }
+
     /// Analyzer diagnostics that belong on stderr: errors, plus warnings when
     /// `include_warnings` (`kestrel dump diagnostics` promises every
     /// diagnostic; `build` keeps its output to errors). Info stays in the
@@ -273,11 +356,46 @@ impl<'a> CompilerDriver<'a> {
         let files = WorldFiles::from_world(self.compiler.world(), self.compiler.files());
         let mut to_emit: Vec<codespan_reporting::diagnostic::Diagnostic<usize>> = fresh;
         to_emit.extend(analyzer_diags.iter().map(|d| analyze_to_codespan(d)));
+        to_emit.iter_mut().for_each(|d| self.note_fix(d));
 
         if analyze.is_some() {
             self.emitted_analyze.set(true);
         }
         kestrel_reporting::emit_all(&files, &to_emit)
+    }
+
+    /// End a printed diagnostic with the line that would fix it, when there
+    /// is one clear fix.
+    fn note_fix(&self, diagnostic: &mut codespan_reporting::diagnostic::Diagnostic<usize>) {
+        use codespan_reporting::diagnostic::LabelStyle;
+
+        let primary =
+            |l: &&codespan_reporting::diagnostic::Label<usize>| l.style == LabelStyle::Primary;
+        let (Some(code), Some(label)) = (
+            diagnostic.code.clone(),
+            diagnostic.labels.iter().find(primary),
+        ) else {
+            return;
+        };
+        let mut files = self.compiler.files().values().copied();
+        let Some(file) = files.find(|f| f.index() == label.file_id) else {
+            return;
+        };
+        let world = self.compiler.world();
+        let problem = Problem {
+            code,
+            message: diagnostic.message.clone(),
+            file,
+            range: label.range.clone(),
+        };
+        let fixes = fixes(world, self.compiler.root(), &problem);
+        let Some(fix) = fixes.iter().find(|f| f.preferred) else {
+            return;
+        };
+        let text = world.get::<SourceText>(file).map_or("", |t| t.0.as_str());
+        if let Some(line) = fix.preview(file, text) {
+            diagnostic.notes.push(format!("fix: {}\n{line}", fix.title));
+        }
     }
 
     /// Does this compilation have an error in **either** diagnostic half?

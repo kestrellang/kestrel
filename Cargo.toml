@@ -69,6 +69,7 @@ members = [
     "lib/kestrel-target",
     "lib/kestrel-doc",
     "lib/kestrel-fmt",
+    "lib/kestrel-ide",
     "lib/kestrel-lsp",
     "lib/kestrel-mir",
     "lib/kestrel-mir-lower",

@@ -898,6 +898,7 @@ dependencies = [
  "kestrel-ast-builder",
  "kestrel-compiler",
  "kestrel-hecs",
+ "kestrel-ide",
  "kestrel-reporting",
  "kestrel-type-infer",
 ]
@@ -978,6 +979,27 @@ dependencies = [
  "kestrel-reporting",
  "kestrel-span",
  "kestrel-syntax-tree",
+ "rowan",
+]
+
+[[package]]
+name = "kestrel-ide"
+version = "0.20.0"
+dependencies = [
+ "kestrel-ast-builder",
+ "kestrel-compiler",
+ "kestrel-compiler-driver",
+ "kestrel-debug",
+ "kestrel-hecs",
+ "kestrel-hir",
+ "kestrel-hir-lower",
+ "kestrel-lexer",
+ "kestrel-name-res",
+ "kestrel-pattern-matching",
+ "kestrel-semantics",
+ "kestrel-span",
+ "kestrel-syntax-tree",
+ "kestrel-type-infer",
  "rowan",
 ]
 
