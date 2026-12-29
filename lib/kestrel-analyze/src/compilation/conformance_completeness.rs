@@ -2492,6 +2492,39 @@ fn has_unrelated_pair(cx: &CompilationContext<'_>, protocols: &[Entity]) -> bool
     false
 }
 
+/// The protocols a method in `extend T: P, Q { … }` answers to: the ones its
+/// extension declares, with everything they refine. A method there witnesses
+/// only those — E463's own fix is one `extend T: P` block per protocol. `None`
+/// for a method declared elsewhere, which answers to every conformance.
+fn extension_protocol_scope(cx: &CompilationContext<'_>, method: Entity) -> Option<Vec<Entity>> {
+    let parent = cx.query.parent_of(method)?;
+    if cx.query.get::<NodeKind>(parent) != Some(&NodeKind::Extension) {
+        return None;
+    }
+    let declared: Vec<Entity> = cx
+        .query
+        .query(kestrel_semantics::ResolvedConformances {
+            entity: parent,
+            root: cx.root,
+        })
+        .positives()
+        .filter_map(|c| c.protocol())
+        .collect();
+    if declared.is_empty() {
+        return None;
+    }
+    let mut scope = declared.clone();
+    for p in declared {
+        scope.extend(cx.query.query(ConformingProtocols {
+            entity: p,
+            root: cx.root,
+        }));
+    }
+    scope.sort_unstable_by_key(|e| e.index());
+    scope.dedup();
+    Some(scope)
+}
+
 /// Check 9 (E463): An impl method that exactly satisfies the signature of
 /// method requirements from two or more DIFFERENT conformed protocols is
 /// ambiguous — the user must disambiguate (typically by extending each
@@ -2523,7 +2556,8 @@ fn check_ambiguous_method_satisfaction(
             // the refining protocol, so this naturally counts each distinct
             // declaration exactly once.
             let mut matching_protocols: Vec<Entity> = Vec::new();
-            for &proto in &conforming {
+            let scope = extension_protocol_scope(cx, impl_method);
+            for &proto in scope.as_ref().unwrap_or(&conforming) {
                 for child in util::children_of_kind(cx.query, proto, NodeKind::Function) {
                     let Some(child_name) = member_lookup_name(cx, child) else {
                         continue;
