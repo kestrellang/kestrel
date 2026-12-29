@@ -456,6 +456,39 @@ pub(crate) fn apply_type_param_defaults(ctx: &mut InferCtx<'_>) -> bool {
     progress
 }
 
+/// Stall breaker: an arm value nothing else typed takes the type its
+/// position pinned. `EqualDecayed` waits on an open value (it might yet turn
+/// out a ref to decay), but when every other rule is done the value can only
+/// be what the position holds: `let x: Int64 = try build(7)` types `try`'s
+/// `Tryable.Output`, which is `build`'s open `T`, from the annotation.
+pub(crate) fn apply_arm_value_from_target(ctx: &mut InferCtx<'_>) -> bool {
+    let pairs: Vec<(TyVar, TyVar)> = ctx
+        .constraints
+        .iter()
+        .filter_map(|c| match c {
+            Constraint::EqualDecayed { value, target, .. } => {
+                Some((ctx.resolve(*value), ctx.resolve(*target)))
+            },
+            _ => None,
+        })
+        .filter(|&(v, t)| {
+            matches!(ctx.slot(v), TySlot::Unresolved { literal: None })
+                && matches!(ctx.slot(t), TySlot::Resolved(k) if !matches!(k, TyKind::Ref { .. }))
+        })
+        .collect();
+    let mut progress = false;
+    for (value, target) in pairs {
+        if matches!(
+            ctx.slot(ctx.resolve(value)),
+            TySlot::Unresolved { literal: None }
+        ) {
+            kestrel_debug::ktrace!("lit-default", "arm value {value:?} from target {target:?}");
+            progress |= unify::unify(ctx, value, target).is_ok();
+        }
+    }
+    progress
+}
+
 /// Apply default types for unconstrained literal TyVars.
 ///
 /// Before applying the default (Int64/Float64), check if context already
