@@ -95,77 +95,112 @@ impl QueryFn for InferBody {
             root: self.root,
         })?;
 
-        // Create the type resolver
-        let resolver = WorldResolver {
-            // see TypeResolver trait doc — body_owner is the body being inferred
-            ctx: query_ctx,
-            root: self.root,
-            body_owner: self.entity,
-        };
-
-        // Create inference context
-        let mut infer_ctx = InferCtx::new(&resolver, query_ctx, self.entity, self.root);
-
-        // Create TyVars for params based on Callable component
-        let param_types = create_param_types(&mut infer_ctx, query_ctx, self.entity);
-
-        // Create return type TyVar from TypeAnnotation component
-        let return_ty = create_return_type(&mut infer_ctx, query_ctx, self.entity);
-
-        // Settle the assumptions as one batch, then check the body against
-        // them, deciding each constraint where it is emitted (bidi P5).
-        solver::fixpoint(&mut infer_ctx);
-        infer_ctx.eager = true;
-
-        // Generate constraints from HIR
-        generate::generate(&mut infer_ctx, &hir, &param_types, return_ty);
-
-        // Solve
-        obligations::finish_body(&mut infer_ctx, &hir);
-
-        // Settle each `?.` bind's method now that members are resolved.
-        optional_chain::decide_chain_modes(&mut infer_ctx, &hir);
-
-        // A failed `|>` reports one fix-it instead of its call's errors.
-        pipe::reword_pipe_errors(&mut infer_ctx, &hir);
-
-        // Detect circular opaque returns: if the concrete type behind `some P`
-        // is itself another opaque, the body never grounded to a real type.
-        // Otherwise, a plain `some P` (no `and not Copyable`) promises callers
-        // a duplicable value — reject a move-only concrete type behind it.
-        // (Cloneable underliers are fine: uses duplicate, MIR clone-elaborates.)
-        let opaque_check = infer_ctx.opaque_return.as_ref().map(|info| {
-            let resolved = infer_ctx.resolve(info.concrete_tv);
-            let is_circular = matches!(
-                &infer_ctx.types[resolved.0 as usize],
-                ty::TySlot::Resolved(ty::TyKind::Opaque { .. })
-            );
-            (
-                info.concrete_tv,
-                info.not_copyable,
-                info.span.clone(),
-                is_circular,
-            )
-        });
-        if let Some((concrete_tv, not_copyable, span, is_circular)) = opaque_check {
-            if is_circular {
-                // report_error keeps errors/error_details parallel (a bare
-                // errors.push would drop the detail in the analyze zip).
-                infer_ctx.report_error(error::InferError::CircularOpaqueReturn { span });
-            } else if !not_copyable
-                && solver::solver_copy_class(&infer_ctx, concrete_tv, 0)
-                    == kestrel_copy_fold::CopySemantics::NotCopyable
-            {
-                infer_ctx.report_error(error::InferError::OpaqueUnderlierNotCopyable {
-                    concrete: concrete_tv,
-                    span,
-                });
+        // A literal with no expected type takes the kind its body implies
+        // (a write to a capture makes it `mutating`), which needs the typed
+        // body to see. Re-infer with those kinds until they settle; only
+        // bodies with such a literal pay for a second pass.
+        let mut hints = HashMap::default();
+        for _ in 0..4 {
+            let typed = infer_once(query_ctx, self.entity, self.root, &hir, &hints);
+            let mut next = hints.clone();
+            next.extend(captures::implied_closure_kinds(
+                query_ctx, self.root, &typed, &hir,
+            ));
+            if next == hints {
+                return Some(Arc::new(typed));
             }
+            hints = next;
         }
-
-        // Build output
-        Some(Arc::new(result::build_result(&infer_ctx)))
+        Some(Arc::new(infer_once(
+            query_ctx,
+            self.entity,
+            self.root,
+            &hir,
+            &hints,
+        )))
     }
+}
+
+/// One inference pass over `hir`, building each closure literal with no
+/// expected type at its `hints` kind.
+fn infer_once(
+    query_ctx: &QueryContext<'_>,
+    entity: Entity,
+    root: Entity,
+    hir: &kestrel_hir::body::HirBody,
+    hints: &HashMap<kestrel_hir::body::HirExprId, kestrel_ast::FnTypeKind>,
+) -> TypedBody {
+    // Create the type resolver
+    let resolver = WorldResolver {
+        // see TypeResolver trait doc — body_owner is the body being inferred
+        ctx: query_ctx,
+        root,
+        body_owner: entity,
+    };
+
+    // Create inference context
+    let mut infer_ctx = InferCtx::new(&resolver, query_ctx, entity, root);
+    infer_ctx.closure_kind_hints = hints.clone();
+
+    // Create TyVars for params based on Callable component
+    let param_types = create_param_types(&mut infer_ctx, query_ctx, entity);
+
+    // Create return type TyVar from TypeAnnotation component
+    let return_ty = create_return_type(&mut infer_ctx, query_ctx, entity);
+
+    // Settle the assumptions as one batch, then check the body against
+    // them, deciding each constraint where it is emitted (bidi P5).
+    solver::fixpoint(&mut infer_ctx);
+    infer_ctx.eager = true;
+
+    // Generate constraints from HIR
+    generate::generate(&mut infer_ctx, hir, &param_types, return_ty);
+
+    // Solve
+    obligations::finish_body(&mut infer_ctx, hir);
+
+    // Settle each `?.` bind's method now that members are resolved.
+    optional_chain::decide_chain_modes(&mut infer_ctx, hir);
+
+    // A failed `|>` reports one fix-it instead of its call's errors.
+    pipe::reword_pipe_errors(&mut infer_ctx, hir);
+
+    // Detect circular opaque returns: if the concrete type behind `some P`
+    // is itself another opaque, the body never grounded to a real type.
+    // Otherwise, a plain `some P` (no `and not Copyable`) promises callers
+    // a duplicable value — reject a move-only concrete type behind it.
+    // (Cloneable underliers are fine: uses duplicate, MIR clone-elaborates.)
+    let opaque_check = infer_ctx.opaque_return.as_ref().map(|info| {
+        let resolved = infer_ctx.resolve(info.concrete_tv);
+        let is_circular = matches!(
+            &infer_ctx.types[resolved.0 as usize],
+            ty::TySlot::Resolved(ty::TyKind::Opaque { .. })
+        );
+        (
+            info.concrete_tv,
+            info.not_copyable,
+            info.span.clone(),
+            is_circular,
+        )
+    });
+    if let Some((concrete_tv, not_copyable, span, is_circular)) = opaque_check {
+        if is_circular {
+            // report_error keeps errors/error_details parallel (a bare
+            // errors.push would drop the detail in the analyze zip).
+            infer_ctx.report_error(error::InferError::CircularOpaqueReturn { span });
+        } else if !not_copyable
+            && solver::solver_copy_class(&infer_ctx, concrete_tv, 0)
+                == kestrel_copy_fold::CopySemantics::NotCopyable
+        {
+            infer_ctx.report_error(error::InferError::OpaqueUnderlierNotCopyable {
+                concrete: concrete_tv,
+                span,
+            });
+        }
+    }
+
+    // Build output
+    result::build_result(&infer_ctx)
 }
 
 /// Create TyVars for function parameters based on the Callable component.

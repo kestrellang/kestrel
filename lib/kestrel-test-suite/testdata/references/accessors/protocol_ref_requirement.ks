@@ -37,7 +37,9 @@ struct Plain: Holder {
     var item: Int64
 }
 
-extend Plain: Reader {}
+extend Plain: Reader {
+    type Item = Int64
+}
 
 struct Gen[T]: Holder {
     type Item = T

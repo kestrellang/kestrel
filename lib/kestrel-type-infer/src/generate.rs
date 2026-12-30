@@ -1251,7 +1251,7 @@ fn gen_expr(ctx: &mut InferCtx<'_>, hir: &HirBody, id: HirExprId) -> TyVar {
                     gen_concrete_closure(ctx, hir, id, params, body, dest)
                 },
                 None => {
-                    let tv = gen_closure(ctx, hir, params, body, expected_fn);
+                    let tv = gen_closure(ctx, hir, id, params, body, expected_fn);
                     let root = ctx.resolve(tv);
                     ctx.closure_literal_tvs.insert(root, id);
                     tv
@@ -2543,6 +2543,7 @@ fn block_diverges(hir: &HirBody, stmts: &[HirStmtId]) -> bool {
 fn gen_closure(
     ctx: &mut InferCtx<'_>,
     hir: &HirBody,
+    id: HirExprId,
     params: &[HirClosureParam],
     body: &HirBlock,
     expected: Option<TyVar>,
@@ -2591,16 +2592,17 @@ fn gen_closure(
     // closure-local `closure_ret_tv` (unifying the tail value and every
     // `return` in the body), never the raw `body_tv` (which is Never when the
     // tail diverges via `return`).
-    // Kind: a closure literal is ALWAYS built at `Normal`. There is no
-    // kind-on-literal syntax; the expected type retrofits the real kind in
-    // place during solving (`reconcile_fn_kinds`), exactly as it upgrades the
-    // param conventions above.
-    let fn_tv = ctx.function_conv(
-        kestrel_ast::FnTypeKind::Normal,
-        param_tvs,
-        conventions,
-        closure_ret_tv,
-    );
+    // Kind: there is no kind-on-literal syntax. A literal is built at
+    // `Normal`, or at the kind its body implies when a previous pass found it
+    // writes a capture (`closure_kind_hints`). An expected type still
+    // retrofits the real kind in place during solving (`reconcile_fn_kinds`),
+    // exactly as it upgrades the param conventions above.
+    let kind = ctx
+        .closure_kind_hints
+        .get(&id)
+        .copied()
+        .unwrap_or(kestrel_ast::FnTypeKind::Normal);
+    let fn_tv = ctx.function_conv(kind, param_tvs, conventions, closure_ret_tv);
 
     if params.is_empty() {
         // No explicit params, no `it` — adapts to any expected arity
