@@ -15,7 +15,6 @@ public struct DigestOutput: ByteValue, Equatable, Hashable {
     /// The raw digest bytes.
     public var bytes: Array[UInt8] { self.storage }
 
-
     public func hash[H](mutating into hasher: H) where H: Hasher {
         hasher.write(self.storage.asSlice());
     }
@@ -59,7 +58,7 @@ extend Digest {
     /// Whatever reading fails with. The hasher has then seen part of the
     /// data and is no use any more.
     public mutating func update[R](mutating contentsOf reader: R) -> () throws IoError
-    where R: Readable, R: not Copyable, R: not Static {
+        where R: Readable, R: not Copyable, R: not Static {
         var buffer = Array[UInt8](repeating: 0, count: 65536);
         loop {
             match reader.read(into: buffer.asMutableSlice()) {
@@ -79,7 +78,7 @@ extend Digest {
     /// let digest = try SHA256.hash(contentsOf: input);
     /// ```
     public static func hash[R](mutating contentsOf reader: R) -> DigestOutput throws IoError
-    where R: Readable, R: not Copyable, R: not Static {
+        where R: Readable, R: not Copyable, R: not Static {
         var hasher = Self();
         try hasher.update(contentsOf: reader);
         return .Ok(hasher.finalize());

@@ -56,7 +56,6 @@ public struct Styled: Formattable, Cloneable {
         s
     }
 
-
     /// Writes the link opener, style prefix, text, style suffix and link
     /// closer.
     public func format(mutating into writer: some Formatter, options: FormatOptions = FormatOptions.default()) {

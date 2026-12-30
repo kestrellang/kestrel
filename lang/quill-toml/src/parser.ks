@@ -761,11 +761,9 @@ func digitAt(cursor: TextCursor, offset: Int64) -> Bool {
 // BYTE CLASSES
 // ============================================================================
 
-
 func isHexDigit(b: UInt8) -> Bool {
     hexDigitValue(b).isSome
 }
-
 
 /// `A-Z a-z 0-9 _ -`: the bytes of a bare key.
 func isBareKeyByte(b: UInt8) -> Bool {

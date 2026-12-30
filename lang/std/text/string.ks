@@ -24,7 +24,7 @@ func _memcpyBytes(dst dst: Pointer[UInt8], src src: Pointer[UInt8], n n: Int64) 
     if n <= 0 {
         return
     }
-     unsafe memcpy(dst.asRaw(), src.asRaw(), n);
+    unsafe memcpy(dst.asRaw(), src.asRaw(), n);
 }
 
 /// Byte-wise equality of two regions via libc `memcmp`. Caller ensures

@@ -184,7 +184,6 @@ public protocol ExactSizeIterator: Iterator {
 /// iterator that applies its operation as elements flow through, without
 /// allocating intermediate collections.
 extend Iterator {
-
     /// Applies `transform` to each element. Lazy — the function only
     /// fires when the downstream pulls a value.
     ///
@@ -296,7 +295,6 @@ extend Iterator {
 
 /// Adapters that cut a sequence shorter or skip a prefix.
 extend Iterator {
-
     /// Yields at most the first `count` elements; stops early even if
     /// more are available.
     ///
@@ -358,7 +356,6 @@ extend Iterator {
 
 /// Adapters that fuse two iterators into one.
 extend Iterator {
-
     /// Pairs elements from `self` and `other`. Stops as soon as either
     /// side runs out.
     ///
@@ -393,7 +390,6 @@ extend Iterator {
 
 /// Adapters that don't change *what* is yielded but change *how*.
 extend Iterator {
-
     /// Wraps `self` so you can look at the next element without
     /// consuming it.
     ///
@@ -454,7 +450,6 @@ extend Iterator {
 /// `intersperse` lives in its own block to keep its `T: Copyable`-style
 /// requirements (the separator is copied per gap) close to the API.
 extend Iterator {
-
     /// Inserts `separator` between consecutive elements. Empty inputs
     /// stay empty; single-element inputs get no separator.
     ///
@@ -471,7 +466,6 @@ extend Iterator {
 
 /// Lazy-separator companion to `intersperse`.
 extend Iterator {
-
     /// Like `intersperse`, but builds each separator on demand by calling
     /// `separator()`. Use when the separator is expensive or needs to
     /// vary by call.
@@ -492,7 +486,6 @@ extend Iterator {
 /// `cycle` lives in its own block because it requires the inner iterator
 /// to be re-runnable (the adapter copies it on each lap).
 extend Iterator {
-
     /// Restarts iteration from the beginning whenever the inner iterator
     /// is exhausted, producing an infinite sequence. Always combine with
     /// `take` (or another short-circuiting consumer) — otherwise the
@@ -515,7 +508,6 @@ extend Iterator {
 
 /// Terminal operations that consume the iterator and produce a value.
 extend Iterator {
-
     /// Drains the iterator into an `Array[Item]`. Eager and `O(n)`. Use
     /// at the end of an adapter chain to materialise the result.
     ///
@@ -577,7 +569,6 @@ extend Iterator {
 
 /// `fold`/`reduce` family — collapse an iterator to a single value.
 extend Iterator {
-
     /// Left fold — start at `initial` and walk left to right, applying
     /// `combine(acc, element)`. Returns `initial` for an empty iterator.
     ///
@@ -680,7 +671,6 @@ extend Iterator {
 
 /// Side-effect-only consumers.
 extend Iterator {
-
     /// Calls `action` on every element, discarding return values. Use
     /// `tryForEach` if you need to short-circuit on failure.
     ///
@@ -702,7 +692,6 @@ extend Iterator {
 
 /// Boolean reductions that short-circuit.
 extend Iterator {
-
     /// True if any element satisfies `predicate`. Stops at the first
     /// match. False for an empty iterator.
     ///
@@ -748,7 +737,6 @@ extend Iterator {
 
 /// Element-locating consumers — all short-circuit on hit.
 extend Iterator {
-
     /// First element matching `predicate`, or `None`. Stops at the first
     /// match.
     ///
@@ -833,7 +821,6 @@ extend Iterator {
 /// `contains` lives behind `Item: Equatable` so the dispatch can compare
 /// elements with `==`.
 extend Iterator where Item: Equatable {
-
     /// True if any element equals `element`. Short-circuits.
     ///
     /// # Examples
@@ -853,7 +840,6 @@ extend Iterator where Item: Equatable {
 
 /// `min`/`max`/sort-checks/sorted require an ordering on `Item`.
 extend Iterator where Item: Comparable {
-
     /// Smallest element, or `None` for an empty iterator. Ties go to the
     /// first occurrence.
     ///
@@ -1030,7 +1016,6 @@ extend Iterator {
 
 /// `sum` is gated on `Item: Addable` so we have a `zero` and a `+`.
 extend Iterator where Item: Addable, Item.Output = Item {
-
     /// Sum of every element. Returns `Item.zero` for an empty iterator.
     ///
     /// # Examples
@@ -1047,7 +1032,6 @@ extend Iterator where Item: Addable, Item.Output = Item {
 
 /// `product` is gated on `Item: Multipliable` so we have a `one` and a `*`.
 extend Iterator where Item: Multipliable, Item.Output = Item {
-
     /// Product of every element. Returns `Item.one` for an empty
     /// iterator.
     ///
@@ -1069,7 +1053,6 @@ extend Iterator where Item: Multipliable, Item.Output = Item {
 
 /// `flatten` for the case where `Item` is itself an iterator.
 extend Iterator where Item: Iterator {
-
     /// Concatenates the inner iterators into one flat stream. Each inner
     /// iterator is fully drained before moving to the next. The
     /// already-have-iterators counterpart of `flatMap`.
@@ -1091,7 +1074,6 @@ extend Iterator where Item: Iterator {
 
 /// Reverse-iteration support for double-ended iterators.
 extend DoubleEndedIterator {
-
     /// Yields elements back-to-front by pulling `nextBack()` instead of
     /// `next()`. `O(1)` to construct — no buffering.
     ///
@@ -1110,7 +1092,6 @@ extend DoubleEndedIterator {
 /// `ReversedIterator` is itself double-ended when the wrapped iterator is, so
 /// `reversed().reversed()` gives back the original direction in `O(1)`.
 extend ReversedIterator[I]: DoubleEndedIterator where I: DoubleEndedIterator {
-
     /// Pulls from the back of the inner iterator (which is the front of
     /// the reversed view).
     public mutating func next() -> I.Item? {
@@ -1126,7 +1107,6 @@ extend ReversedIterator[I]: DoubleEndedIterator where I: DoubleEndedIterator {
 
 /// Convenience helper available on every `ExactSizeIterator`.
 extend ExactSizeIterator {
-
     /// `true` when no elements remain. Equivalent to `remaining == 0`.
     public func isEmpty() -> Bool {
         self.remaining == 0

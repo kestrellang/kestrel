@@ -71,7 +71,7 @@ func executeOnDb(db: RawPointer, sql: SQL) -> () throws SqliteError {
     try bindParams(stmtRaw, sql.bindings);
 
     let stepResult = unsafe ffi.sqlite3_step(stmtRaw);
-     unsafe ffi.sqlite3_finalize(stmtRaw);
+    unsafe ffi.sqlite3_finalize(stmtRaw);
 
     if stepResult != ffi.SQLITE_OK() and stepResult != ffi.SQLITE_DONE() and stepResult != ffi.SQLITE_ROW() {
         throw SqliteError.Error(errorMessage(db));
@@ -108,11 +108,11 @@ func queryOnDb[R](db: RawPointer, sql: SQL) -> Array[R] throws SqliteError where
             break
         } else {
             let msg = errorMessage(db);
-             unsafe ffi.sqlite3_finalize(stmtRaw);
+            unsafe ffi.sqlite3_finalize(stmtRaw);
             throw SqliteError.Error(msg);
         }
     }
-     unsafe ffi.sqlite3_finalize(stmtRaw);
+    unsafe ffi.sqlite3_finalize(stmtRaw);
     results
 }
 
@@ -135,7 +135,7 @@ func getCachedStmt(
     let cached = cache.value(template);
     match cached {
         .Some(stmt) => {
-             unsafe ffi.sqlite3_reset(stmt);
+            unsafe ffi.sqlite3_reset(stmt);
             .Ok(stmt)
         },
         .None => {
@@ -169,10 +169,10 @@ func executeCachedOnDb(
     let stepResult = unsafe ffi.sqlite3_step(stmt);
     if stepResult != ffi.SQLITE_OK() and stepResult != ffi.SQLITE_DONE() and stepResult != ffi.SQLITE_ROW() {
         let msg = errorMessage(db);
-         unsafe ffi.sqlite3_reset(stmt);
+        unsafe ffi.sqlite3_reset(stmt);
         throw SqliteError.Error(msg);
     }
-     unsafe ffi.sqlite3_reset(stmt);
+    unsafe ffi.sqlite3_reset(stmt);
     .Ok(())
 }
 
@@ -194,11 +194,11 @@ func queryCachedOnDb[R](
             break
         } else {
             let msg = errorMessage(db);
-             unsafe ffi.sqlite3_reset(stmt);
+            unsafe ffi.sqlite3_reset(stmt);
             throw SqliteError.Error(msg);
         }
     };
-     unsafe ffi.sqlite3_reset(stmt);
+    unsafe ffi.sqlite3_reset(stmt);
     results
 }
 
@@ -206,7 +206,7 @@ func queryCachedOnDb[R](
 // statements make `sqlite3_close` fail and leak the handle).
 func finalizeCachedStmts(cache: RcBox[Dictionary[String, RawPointer]]) {
     for entry in cache.value.iter() {
-         unsafe ffi.sqlite3_finalize(entry.1);
+        unsafe ffi.sqlite3_finalize(entry.1);
     }
 }
 
@@ -274,7 +274,7 @@ struct Connection: not Copyable {
 
         if result != ffi.SQLITE_OK() {
             if not dbRaw.isNull {
-                 unsafe ffi.sqlite3_close(dbRaw);
+                unsafe ffi.sqlite3_close(dbRaw);
             }
             throw SqliteError.Error("failed to open database: " + path);
         }
@@ -295,7 +295,7 @@ struct Connection: not Copyable {
 
     deinit {
         if not self.db.isNull {
-             unsafe ffi.sqlite3_close(self.db);
+            unsafe ffi.sqlite3_close(self.db);
         }
     }
 }

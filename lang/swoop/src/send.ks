@@ -111,7 +111,6 @@ public func sendRequest[S, C](
 
 /// Reads an HTTP response from a stream.
 func readResponse[S](mutating stream: S) -> Response throws SwoopError where S: Readable, S: not Copyable, S: not Static {
-
     var buf = [];
     var chunk = Array[UInt8](repeating: 0, count: 4096);
 

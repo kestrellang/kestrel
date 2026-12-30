@@ -1034,10 +1034,10 @@ public struct Dictionary[K, V, H = DefaultHasher, A = GlobalAllocator]: Iterable
             let maybeExisting = self(pair.0);
             match maybeExisting {
                 .Some(existing) => {
-                     self.insert( pair.0, combine(existing, pair.1));
+                    self.insert(pair.0, combine(existing, pair.1));
                 },
                 .None => {
-                     self.insert( pair.0, pair.1);
+                    self.insert(pair.0, pair.1);
                 }
             }
         }
@@ -1065,10 +1065,10 @@ public struct Dictionary[K, V, H = DefaultHasher, A = GlobalAllocator]: Iterable
             let maybeExisting = self(pair.0);
             match maybeExisting {
                 .Some(existing) => {
-                     self.insert( pair.0, combine(existing, pair.1));
+                    self.insert(pair.0, combine(existing, pair.1));
                 },
                 .None => {
-                     self.insert( pair.0, pair.1);
+                    self.insert(pair.0, pair.1);
                 }
             }
         }
@@ -1189,7 +1189,6 @@ public struct Dictionary[K, V, H = DefaultHasher, A = GlobalAllocator]: Iterable
         DictionaryIterator(storage: self.storage.clone())
     }
 
-
     // ========================================================================
     // SEARCHING AND PREDICATES
     // ========================================================================
@@ -1207,7 +1206,6 @@ public struct Dictionary[K, V, H = DefaultHasher, A = GlobalAllocator]: Iterable
     /// ["a": 1, "b": 2].contains { (k, v) in v > 3 };  // false
     /// ```
     public func contains(where predicate: some (&K, &V) -> Bool) -> Bool {
-
         for i in 0..<self.capacity {
             if let .Some(e) = self.entryAt(i) {
                 let key = e.key;
@@ -1260,7 +1258,6 @@ public struct Dictionary[K, V, H = DefaultHasher, A = GlobalAllocator]: Iterable
     /// [:].all { (k, v) in false };                    // true (vacuous)
     /// ```
     public func all(where predicate: some (&K, &V) -> Bool) -> Bool {
-
         for i in 0..<self.capacity {
             if let .Some(e) = self.entryAt(i) {
                 let key = e.key;
@@ -1342,7 +1339,7 @@ public struct Dictionary[K, V, H = DefaultHasher, A = GlobalAllocator]: Iterable
             if let .Some(e) = self.entryAt(i) {
                 let key = e.key;
                 let value = e.value;
-                 result.insert( key, transform(value));
+                result.insert(key, transform(value));
             }
         }
         result
@@ -1371,7 +1368,7 @@ public struct Dictionary[K, V, H = DefaultHasher, A = GlobalAllocator]: Iterable
                 let key = e.key;
                 let value = e.value;
                 if let .Some(transformed) = transform(value) {
-                     result.insert( key, transformed);
+                    result.insert(key, transformed);
                 }
             }
         }
@@ -1399,7 +1396,7 @@ public struct Dictionary[K, V, H = DefaultHasher, A = GlobalAllocator]: Iterable
                 let key = e.key;
                 let value = e.value;
                 if predicate(key, value) {
-                     result.insert( key, value);
+                    result.insert(key, value);
                 }
             }
         }
@@ -1425,7 +1422,7 @@ public struct Dictionary[K, V, H = DefaultHasher, A = GlobalAllocator]: Iterable
         -> Dictionary[K, V, H, A]
     {
         var result = self.clone();
-        result.merge( other, uniquingKeysWith: combine);
+        result.merge(other, uniquingKeysWith: combine);
         result
     }
 
@@ -1464,7 +1461,6 @@ public struct Dictionary[K, V, H = DefaultHasher, A = GlobalAllocator]: Iterable
 /// dictionaries with the same `(key, value)` pairs hash equal
 /// regardless of insertion order.
 extend Dictionary[K, V, H, A]: Hashable where K: Hashable, V: Hashable, H: Hasher, H: Defaultable {
-
     /// Order-independent hash: hashes each `(key, value)` entry with a
     /// fresh hasher (key then value) and combines the per-entry digests
     /// with a commutative (wrapping) sum, then feeds the count and the
@@ -1537,7 +1533,6 @@ extend Dictionary[K, V, H, A]: Equatable where K: Hashable, V: Equatable, H: Has
 
 /// Value-based search operations available when `V: Equatable`.
 extend Dictionary[K, V, H, A] where K: Hashable, V: Equatable, H: Hasher, H: Defaultable {
-
     /// `true` if any entry's value equals `value`.
     ///
     /// O(capacity) — every bucket is inspected because the dictionary
@@ -1551,7 +1546,6 @@ extend Dictionary[K, V, H, A] where K: Hashable, V: Equatable, H: Hasher, H: Def
     /// ["a": 1, "b": 2].containsValue(5);  // false
     /// ```
     public func containsValue(value: V) -> Bool {
-
         for i in 0..<self.capacity {
             if let .Some(e) = self.entryAt(i) {
                 let v = e.value;
@@ -1576,7 +1570,6 @@ extend Dictionary[K, V, H, A] where K: Hashable, V: Equatable, H: Hasher, H: Def
     /// ["a": 1, "b": 2].firstKey(of: 5);  // None
     /// ```
     public func firstKey(of value: V) -> K? {
-
         for i in 0..<self.capacity {
             if let .Some(e) = self.entryAt(i) {
                 let k = e.key;
@@ -1658,7 +1651,6 @@ extend Dictionary[K, V, H, A]: Formattable where K: Hashable, K: Formattable, V:
 /// Eager-copy variant of `clone()` for callers that don't want to
 /// inherit the COW share with the source.
 extend Dictionary[K, V, H, A] where K: Hashable, H: Hasher, H: Defaultable {
-
     /// Returns a fully-detached copy of the dictionary, with no shared
     /// storage.
     ///
@@ -1681,7 +1673,7 @@ extend Dictionary[K, V, H, A] where K: Hashable, H: Hasher, H: Defaultable {
             if let .Some(e) = self.entryAt(i) {
                 let key = e.key;
                 let value = e.value;
-                 result.insert( key, value);
+                result.insert(key, value);
             }
         }
         result
@@ -1691,7 +1683,6 @@ extend Dictionary[K, V, H, A] where K: Hashable, H: Hasher, H: Defaultable {
 /// Aggregation available when the value type forms an `Addable`
 /// monoid (`V + V = V` with a `Defaultable` zero).
 extend Dictionary[K, V, H, A] where K: Hashable, V: Addable, V.Output = V, V: Defaultable, H: Hasher, H: Defaultable {
-
     /// Returns the sum of every value, starting from `V()` (the
     /// default-constructed zero).
     ///
@@ -1716,7 +1707,6 @@ extend Dictionary[K, V, H, A] where K: Hashable, V: Addable, V.Output = V, V: De
         result
     }
 }
-
 
 // ============================================================================
 // KEYS VIEW
@@ -1936,7 +1926,6 @@ public struct ValuesView[K, V, A = GlobalAllocator]: Iterable where K: Hashable,
     }
 }
 
-
 // ============================================================================
 // LITERAL CONFORMANCE
 // ============================================================================
@@ -2003,7 +1992,7 @@ extend Dictionary[K, V, H, A] where A: Defaultable {
         self.init();
         var iter = pairs.iter();
         while let .Some(pair) = iter.next() {
-             self.insert( pair.0, pair.1);
+            self.insert(pair.0, pair.1);
         }
     }
 
@@ -2038,13 +2027,13 @@ extend Dictionary[K, V, H, A] where A: Defaultable {
             match maybeArray {
                 .Some(arr) => {
                     var newArr: Array[E] = arr;
-                    newArr.append( element);
-                     self.insert( key, newArr);
+                    newArr.append(element);
+                    self.insert(key, newArr);
                 },
                 .None => {
                     var arr = Array[E]();
-                    arr.append( element);
-                     self.insert( key, arr);
+                    arr.append(element);
+                    self.insert(key, arr);
                 }
             }
         }
@@ -2075,10 +2064,10 @@ extend Dictionary[K, V, H, A] where A: Defaultable {
         self.init();
         var iter = pairs.iter();
         while let .Some(pair) = iter.next() {
-            if self.contains( pair.0) {
+            if self.contains(pair.0) {
                 fatalError("Dictionary(uniquePairs:): duplicate key")
             }
-             self.insert( pair.0, pair.1);
+            self.insert(pair.0, pair.1);
         }
     }
 }
@@ -2128,7 +2117,7 @@ extend Dictionary[K, V, H, A]: std.core._ExpressibleByDictionaryLiteral, std.cor
         // Insert each key-value pair
         var iter = elements.iter();
         while let .Some(pair) = iter.next() {
-             self.insert(pair.0, pair.1);
+            self.insert(pair.0, pair.1);
         }
     }
 }

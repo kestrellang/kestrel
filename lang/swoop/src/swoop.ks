@@ -203,7 +203,6 @@ public struct Swoop: Cloneable {
 
     /// One request with no body, without following redirects.
     func executeOnce(method: HttpMethod, parsed: ClientUrl, headers: Headers) -> Response throws SwoopError {
-
         let response = if parsed.scheme == "https" {
             var tlsStream = match TlsStream.connect(parsed.host, parsed.port, timeout: .Some(self._timeout)) {
                 .Ok(s) => s,

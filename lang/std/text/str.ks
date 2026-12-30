@@ -19,7 +19,6 @@ import std.text.(Formattable, Formatter, FormatOptions, Char, decodeUtf8, String
 /// reaches them through its `Indirection` peel, and any parameter typed
 /// `&StringSlice` takes a `String` or a string literal as well.
 extend StringSlice {
-
     /// Number of terminal columns the text occupies when printed.
     ///
     /// Sums `Grapheme.displayWidth` over the graphemes, so wide CJK

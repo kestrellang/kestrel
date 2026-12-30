@@ -26,7 +26,7 @@ func addCarry(a: UInt64, b: UInt64, carry: UInt64) -> (UInt64, UInt64) {
     let sum = a.addWrapping(b).addWrapping(carry);
     // A carry leaves bit 63 when both operands had it set, or when one
     // did and the sum doesn't.
-    (sum, ((a & b) | ((a | b) & !sum)) >> 63)
+    (sum, ((a & b) | ((a | b) &!sum)) >> 63)
 }
 
 /// `a - b - borrow` as (difference, borrow out). `borrow` is 0 or 1.

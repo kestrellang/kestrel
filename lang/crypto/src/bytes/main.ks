@@ -132,7 +132,7 @@ func hexValue(c: UInt64) -> UInt64 {
     let lower = rangeMask(c, 0x61, 0x66);
     let upper = rangeMask(c, 0x41, 0x46);
     (digit & c.subtractWrapping(0x30)) | (lower & c.subtractWrapping(0x57)) | (upper & c.subtractWrapping(0x37))
-        | !(digit | lower | upper)
+        |!(digit | lower | upper)
 }
 
 func encodeBase64(bytes: Array[UInt8], style: Base64Style) -> String {
@@ -193,7 +193,7 @@ func decodeBase64(text: String, standardOnly standardOnly: Bool = false) -> Arra
         if bits >= 8 {
             bits -= 8;
             result.append(UInt8(truncating: buffer >> bits));
-            buffer = buffer & !((!UInt64.zero) << bits);
+            buffer = buffer &!((!UInt64.zero) << bits);
         }
     }
     if invalid >> 6 != 0 or buffer != 0 { return null; }
@@ -206,10 +206,10 @@ func base64Value(c: UInt64, standardOnly: Bool) -> UInt64 {
     let upper = rangeMask(c, 0x41, 0x5a);
     let lower = rangeMask(c, 0x61, 0x7a);
     let digit = rangeMask(c, 0x30, 0x39);
-    let urlSafe: UInt64 = if standardOnly { 0 } else { !UInt64.zero };
+    let urlSafe: UInt64 = if standardOnly { 0 } else {!UInt64.zero };
     let is62 = rangeMask(c, 0x2b, 0x2b) | (rangeMask(c, 0x2d, 0x2d) & urlSafe);
     let is63 = rangeMask(c, 0x2f, 0x2f) | (rangeMask(c, 0x5f, 0x5f) & urlSafe);
     (upper & c.subtractWrapping(0x41)) | (lower & c.subtractWrapping(0x61 - 26)) | (digit & c.addWrapping(52 - 0x30))
         | (is62 & 62) | (is63 & 63)
-        | !(upper | lower | digit | is62 | is63)
+        |!(upper | lower | digit | is62 | is63)
 }

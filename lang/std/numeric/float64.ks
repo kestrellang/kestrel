@@ -368,7 +368,7 @@ public struct Float64:
     /// ```
     public var isNaN: Bool { get {
         Bool(boolLiteral: lang.f64_is_nan(self.raw))
-    }}
+    } }
 
     /// True if `self` is `+infinity` or `-infinity`.
     ///
@@ -382,13 +382,13 @@ public struct Float64:
     /// ```
     public var isInfinite: Bool { get {
         Bool(boolLiteral: lang.f64_is_infinite(self.raw))
-    }}
+    } }
 
     /// True if `self` is finite — equivalently, not NaN and not infinite.
     /// Includes zero and subnormals.
     public var isFinite: Bool { get {
         not self.isNaN and not self.isInfinite
-    }}
+    } }
 
     /// True if `self` is a *normal* number — finite, non-zero, and at least
     /// `minPositive` in magnitude. Subnormals, zero, infinity, and NaN are
@@ -404,14 +404,14 @@ public struct Float64:
     /// ```
     public var isNormal: Bool { get {
         self.isFinite and not self.isZero and self.abs() >= Float64.minPositive
-    }}
+    } }
 
     /// True if `self` is subnormal (denormalized) — finite, non-zero, and
     /// smaller than `minPositive` in magnitude. Subnormals trade precision
     /// for range near zero.
     public var isSubnormal: Bool { get {
         self.isFinite and not self.isZero and self.abs() < Float64.minPositive
-    }}
+    } }
 
     // ========================================================================
     // SIGN INSPECTION (Properties)
@@ -442,29 +442,29 @@ public struct Float64:
         }
         else if self < 0.0 { Float64(raw: lang.f64_neg(1.0)) }
         else { Float64(floatLiteral: 1.0) }
-    }}
+    } }
 
     /// True if `self > 0.0`. False for `+0.0`, `-0.0`, `nan`, and negatives.
     public var isPositive: Bool { get {
         self > 0.0
-    }}
+    } }
 
     /// True if `self < 0.0`. False for `-0.0`, `nan`, zero, and positives.
     /// To detect signed zero specifically, use `sign`.
     public var isNegative: Bool { get {
         self < 0.0
-    }}
+    } }
 
     /// True if `self` is `+0.0` or `-0.0`. Both signed zeros compare equal.
     public var isZero: Bool { get {
         self == 0.0
-    }}
+    } }
 
     /// True if the sign bit is set: negatives, `-0.0`, and NaNs with the
     /// sign bit on. Unlike `isNegative`, this tells `-0.0` from `+0.0`.
     public var isSignMinus: Bool { get {
         self.bitPattern.shiftRight(by: 64 - 1) == 1
-    }}
+    } }
 
     /// The smaller of `self` and `other`, as IEEE 754-2019 `minimum`
     /// defines it: NaN if either is NaN, and `-0.0` below `+0.0`.
@@ -514,7 +514,7 @@ public struct Float64:
     /// ```
     public var bitPattern: UInt64 { get {
         UInt64(raw: lang.f64_to_bits(self.raw))
-    }}
+    } }
 
     /// Constructs a float by reinterpreting a raw IEEE-754 bit pattern (the
     /// inverse of `bitPattern`). No value conversion — the bits are used directly.
@@ -1409,8 +1409,7 @@ public struct Float64:
             numberOptions.sign = .Negative
         }
         writer.padIntegral(nonNegative: isNegative == false, prefix: prefix, digits: number, numberOptions)
-    }}
-
+    } }
 
 // ============================================================================
 // TYPE ALIASES

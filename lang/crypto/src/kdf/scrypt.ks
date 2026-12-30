@@ -92,21 +92,21 @@ public struct Scrypt {
         var w = x;
         for _ in 0..<4 {
             // Columns
-            Scrypt.step(w, 4, 0, 12, 7);   Scrypt.step(w, 8, 4, 0, 9);
-            Scrypt.step(w, 12, 8, 4, 13);  Scrypt.step(w, 0, 12, 8, 18);
-            Scrypt.step(w, 9, 5, 1, 7);    Scrypt.step(w, 13, 9, 5, 9);
-            Scrypt.step(w, 1, 13, 9, 13);  Scrypt.step(w, 5, 1, 13, 18);
-            Scrypt.step(w, 14, 10, 6, 7);  Scrypt.step(w, 2, 14, 10, 9);
-            Scrypt.step(w, 6, 2, 14, 13);  Scrypt.step(w, 10, 6, 2, 18);
-            Scrypt.step(w, 3, 15, 11, 7);  Scrypt.step(w, 7, 3, 15, 9);
-            Scrypt.step(w, 11, 7, 3, 13);  Scrypt.step(w, 15, 11, 7, 18);
+            Scrypt.step(w, 4, 0, 12, 7); Scrypt.step(w, 8, 4, 0, 9);
+            Scrypt.step(w, 12, 8, 4, 13); Scrypt.step(w, 0, 12, 8, 18);
+            Scrypt.step(w, 9, 5, 1, 7); Scrypt.step(w, 13, 9, 5, 9);
+            Scrypt.step(w, 1, 13, 9, 13); Scrypt.step(w, 5, 1, 13, 18);
+            Scrypt.step(w, 14, 10, 6, 7); Scrypt.step(w, 2, 14, 10, 9);
+            Scrypt.step(w, 6, 2, 14, 13); Scrypt.step(w, 10, 6, 2, 18);
+            Scrypt.step(w, 3, 15, 11, 7); Scrypt.step(w, 7, 3, 15, 9);
+            Scrypt.step(w, 11, 7, 3, 13); Scrypt.step(w, 15, 11, 7, 18);
             // Rows
-            Scrypt.step(w, 1, 0, 3, 7);    Scrypt.step(w, 2, 1, 0, 9);
-            Scrypt.step(w, 3, 2, 1, 13);   Scrypt.step(w, 0, 3, 2, 18);
-            Scrypt.step(w, 6, 5, 4, 7);    Scrypt.step(w, 7, 6, 5, 9);
-            Scrypt.step(w, 4, 7, 6, 13);   Scrypt.step(w, 5, 4, 7, 18);
-            Scrypt.step(w, 11, 10, 9, 7);  Scrypt.step(w, 8, 11, 10, 9);
-            Scrypt.step(w, 9, 8, 11, 13);  Scrypt.step(w, 10, 9, 8, 18);
+            Scrypt.step(w, 1, 0, 3, 7); Scrypt.step(w, 2, 1, 0, 9);
+            Scrypt.step(w, 3, 2, 1, 13); Scrypt.step(w, 0, 3, 2, 18);
+            Scrypt.step(w, 6, 5, 4, 7); Scrypt.step(w, 7, 6, 5, 9);
+            Scrypt.step(w, 4, 7, 6, 13); Scrypt.step(w, 5, 4, 7, 18);
+            Scrypt.step(w, 11, 10, 9, 7); Scrypt.step(w, 8, 11, 10, 9);
+            Scrypt.step(w, 9, 8, 11, 13); Scrypt.step(w, 10, 9, 8, 18);
             Scrypt.step(w, 12, 15, 14, 7); Scrypt.step(w, 13, 12, 15, 9);
             Scrypt.step(w, 14, 13, 12, 13); Scrypt.step(w, 15, 14, 13, 18);
         }

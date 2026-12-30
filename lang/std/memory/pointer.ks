@@ -419,7 +419,6 @@ public struct UnsafeSlice[T] {
             .None
         }
     }
-
 }
 
 /// `Iterable`, so raw slices work in `for`-`in` loops and generic
@@ -606,8 +605,6 @@ public struct MutRefSliceIterator[T]: Iterator {
 // A raw `Pointer[T]` is not an `Indirection`: reaching the pointee reads
 // memory the compiler can't vouch for, so it is spelled
 // `unsafe ptr.value.field`, never a silent `ptr.field` peel.
-
-
 
 /// Exchanges the contents of two mutable locations without cloning or
 /// dropping either — three bitwise moves, like Rust's `mem::swap`. For a

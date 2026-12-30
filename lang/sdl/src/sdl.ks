@@ -322,7 +322,7 @@ public struct Renderer {
     }
 }
 
-public struct SDLApp : not Copyable {
+public struct SDLApp: not Copyable {
     var window: lang.ptr[lang.i8]
     var rendererPtr: lang.ptr[lang.i8]
     var eventBuffer: Array[Int8]

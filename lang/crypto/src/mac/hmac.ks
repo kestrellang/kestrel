@@ -71,7 +71,7 @@ public struct HMAC[H] where H: Digest {
     /// Authenticates everything left in `reader`, without holding it in
     /// memory. After an error the state is no use any more.
     public mutating func update[R](mutating contentsOf reader: R) -> () throws IoError
-    where R: Readable, R: not Copyable, R: not Static {
+        where R: Readable, R: not Copyable, R: not Static {
         self.inner.update(contentsOf: reader)
     }
 

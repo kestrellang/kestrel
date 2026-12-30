@@ -118,7 +118,7 @@ public struct UUID: Equatable, Hashable, Formattable, Matchable {
 // Hex digit value lookup: index by (charValue - '0'). Covers '0'..'f' (55 entries).
 // Values 0-15 are valid nibbles; 255 marks an invalid entry.
 let HEX_TABLE: [UInt32] = [
-    0,  1,  2,  3,  4,  5,  6,  7,  8,  9,        // '0'-'9'
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9,        // '0'-'9'
     255, 255, 255, 255, 255, 255, 255,              // ':'-'@'
     10, 11, 12, 13, 14, 15,                         // 'A'-'F'
     255, 255, 255, 255, 255, 255, 255, 255,         // 'G'-'N'

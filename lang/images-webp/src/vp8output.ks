@@ -9,7 +9,7 @@ func multiplyHigh(v: Int64, coefficient: Int64) -> Int64 { (v * coefficient) >> 
 
 /// VP8Clip8: from 14-bit fixed point to a byte.
 func clip8(v: Int64) -> UInt8 {
-    if (v & !16383) == 0 { return UInt8(truncating: v >> 6); }
+    if (v &!16383) == 0 { return UInt8(truncating: v >> 6); }
     if v < 0 { return 0; }
     255
 }

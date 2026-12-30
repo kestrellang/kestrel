@@ -169,7 +169,7 @@ extend String {
         if ptr.isNull == false {
             if byteLen > 0 {
                 let srcPtr = RawPointer(raw: self.bytes.asRaw());
-                 unsafe memcpy(rawPtr, srcPtr, byteLen);
+                unsafe memcpy(rawPtr, srcPtr, byteLen);
             }
 
             unsafe ptr.offset(by: byteLen).write(0);

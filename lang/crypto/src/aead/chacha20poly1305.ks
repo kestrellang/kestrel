@@ -109,14 +109,14 @@ public struct ChaCha20Poly1305: AEAD {
     /// The 20-round ChaCha permutation, in place.
     static func permute(mutating w: Array[UInt32]) {
         for round in 0..<10 {
-            ChaCha20Poly1305.quarterRound(w, 0, 4,  8, 12);
-            ChaCha20Poly1305.quarterRound(w, 1, 5,  9, 13);
+            ChaCha20Poly1305.quarterRound(w, 0, 4, 8, 12);
+            ChaCha20Poly1305.quarterRound(w, 1, 5, 9, 13);
             ChaCha20Poly1305.quarterRound(w, 2, 6, 10, 14);
             ChaCha20Poly1305.quarterRound(w, 3, 7, 11, 15);
             ChaCha20Poly1305.quarterRound(w, 0, 5, 10, 15);
             ChaCha20Poly1305.quarterRound(w, 1, 6, 11, 12);
-            ChaCha20Poly1305.quarterRound(w, 2, 7,  8, 13);
-            ChaCha20Poly1305.quarterRound(w, 3, 4,  9, 14);
+            ChaCha20Poly1305.quarterRound(w, 2, 7, 8, 13);
+            ChaCha20Poly1305.quarterRound(w, 3, 4, 9, 14);
         }
     }
 

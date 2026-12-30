@@ -150,9 +150,9 @@ func areCongruent(a: Array[UInt64], b: Array[UInt64], modulus: Array[UInt64]) ->
     let (odd, shift) = withoutTwos(modulus);
     let oddModulus = Modulus(limbs: odd);
     if limbsAreEqual(oddModulus.reduced(wide: a), oddModulus.reduced(wide: b)) != 1 { return false; }
-    let all: UInt64 = !UInt64.zero;
+    let all: UInt64 =!UInt64.zero;
     for i in 0..=(shift / 64) {
-        let mask = if i < shift / 64 { all } else { !(all << (shift % 64)) };
+        let mask = if i < shift / 64 { all } else {!(all << (shift % 64)) };
         let left = if i < a.count { a(i) } else { 0 };
         let right = if i < b.count { b(i) } else { 0 };
         if (left ^ right) & mask != 0 { return false; }

@@ -52,7 +52,6 @@ public struct ExitCode: ExpressibleByIntLiteral, Equatable {
     public func isEqual(to other: ExitCode) -> Bool { self.value == other.value }
 }
 
-
 /// A type that a `@main` function may return: it knows how to produce a process
 /// exit code.
 ///
@@ -123,9 +122,9 @@ extend !: Exitable {
 extend Result[T, E]: Exitable where T: Exitable, E: Formattable, E: Copyable {
     consuming func report() -> ExitCode {
         match self {
-            .Ok(value)  => value.report(),
+            .Ok(value) => value.report(),
             .Err(error) => {
-                 eprintln(error);
+                eprintln(error);
                 ExitCode.failure
             }
         }

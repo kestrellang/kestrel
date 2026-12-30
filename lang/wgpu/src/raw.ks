@@ -796,7 +796,6 @@ public struct WGPUSurfaceTexture: FFISafe {
     public var status: UInt32
 }
 
-
 // ----- Textures, samplers, blending, stencil (full set) -----
 
 public let WGPUTextureFormat_R8Snorm: UInt32 = 2

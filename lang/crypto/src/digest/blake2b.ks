@@ -248,7 +248,7 @@ public struct BLAKE2b {
         v(12) = iv(4) ^ t0;
         v(13) = iv(5) ^ t1;
         if last {
-            v(14) = !iv(6);
+            v(14) =!iv(6);
         } else {
             v(14) = iv(6);
         }
@@ -259,16 +259,16 @@ public struct BLAKE2b {
             let s = sigma(round % 10);
 
             // Column step
-            BLAKE2b.mix(v, 0, 4,  8, 12, m(s(0)),  m(s(1)));
-            BLAKE2b.mix(v, 1, 5,  9, 13, m(s(2)),  m(s(3)));
-            BLAKE2b.mix(v, 2, 6, 10, 14, m(s(4)),  m(s(5)));
-            BLAKE2b.mix(v, 3, 7, 11, 15, m(s(6)),  m(s(7)));
+            BLAKE2b.mix(v, 0, 4, 8, 12, m(s(0)), m(s(1)));
+            BLAKE2b.mix(v, 1, 5, 9, 13, m(s(2)), m(s(3)));
+            BLAKE2b.mix(v, 2, 6, 10, 14, m(s(4)), m(s(5)));
+            BLAKE2b.mix(v, 3, 7, 11, 15, m(s(6)), m(s(7)));
 
             // Diagonal step
-            BLAKE2b.mix(v, 0, 5, 10, 15, m(s(8)),  m(s(9)));
+            BLAKE2b.mix(v, 0, 5, 10, 15, m(s(8)), m(s(9)));
             BLAKE2b.mix(v, 1, 6, 11, 12, m(s(10)), m(s(11)));
-            BLAKE2b.mix(v, 2, 7,  8, 13, m(s(12)), m(s(13)));
-            BLAKE2b.mix(v, 3, 4,  9, 14, m(s(14)), m(s(15)));
+            BLAKE2b.mix(v, 2, 7, 8, 13, m(s(12)), m(s(13)));
+            BLAKE2b.mix(v, 3, 4, 9, 14, m(s(14)), m(s(15)));
         }
 
         for i in 0..<8 {

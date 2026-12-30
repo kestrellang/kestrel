@@ -159,7 +159,7 @@ struct Polynomial {
         for x in self.coefficients {
             let negated = modulusQ - x;
             let size = x ^ ((x ^ negated) & maskIfLess(negated, x));
-            outside = outside | !maskIfLess(size, bound);
+            outside = outside |!maskIfLess(size, bound);
         }
         outside == 0
     }

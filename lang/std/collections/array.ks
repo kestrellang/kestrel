@@ -864,7 +864,6 @@ public struct Array[T, A = GlobalAllocator]: Iterable, Cloneable where A: Alloca
         self.storage.value.len = myLen - removeCount
     }
 
-
     /// Removes every element from the array, leaving capacity untouched.
     ///
     /// O(1). The buffer is kept so subsequent appends don't reallocate
@@ -1423,7 +1422,7 @@ extend Array[T, A]: ExpressibleByArrayLiteral, _ExpressibleByArrayLiteral, Defau
             if let .Some(rawPtr) = allocator.allocateBuffer(layout) {
                 let newPtr = rawPtr.cast[T]();
                 let stride = Int64(intLiteral: lang.sizeof[T]());
-                 unsafe memcpy(newPtr.asRaw(), Pointer[T](raw: _arrayLiteralPointer).asRaw(), count * stride);
+                unsafe memcpy(newPtr.asRaw(), Pointer[T](raw: _arrayLiteralPointer).asRaw(), count * stride);
                 self.storage = CowBox(ArrayStorage(ptr: newPtr, len: count, cap: count, allocator: allocator))
             } else {
                 fatalError("Array allocation failed")
@@ -1600,7 +1599,7 @@ extend Array[T, A] where T: Equatable {
     /// ```
     public mutating func remove(element: T) -> Bool {
         if let .Some(idx) = self.firstIndex(of: element) {
-             self.remove(at: idx);
+            self.remove(at: idx);
             true
         } else {
             false
@@ -1898,7 +1897,7 @@ extend Array[T, A] where T: Iterable {
         for i in 0..<self.count {
             var iter = unsafe self(unchecked: i).iter();
             while let .Some(item) = iter.next() {
-                result.append( item)
+                result.append(item)
             }
         }
         result

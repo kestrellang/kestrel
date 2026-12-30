@@ -325,22 +325,22 @@ public struct Int32:
         if Bool(boolLiteral: lang.i32_signed_lt(self.raw, 0)) { Int32(intLiteral: lang.i64_neg(1)) }
         else if Bool(boolLiteral: lang.i32_eq(self.raw, 0)) { Int32.zero }
         else { Int32.one }
-    }}
+    } }
 
     /// True when `self > 0`.
     public var isPositive: Bool { get {
         Bool(boolLiteral: lang.i32_signed_gt(self.raw, 0))
-    }}
+    } }
 
     /// True when `self < 0`.
     public var isNegative: Bool { get {
         Bool(boolLiteral: lang.i32_signed_lt(self.raw, 0))
-    }}
+    } }
 
     /// True when `self == 0`.
     public var isZero: Bool { get {
         Bool(boolLiteral: lang.i32_eq(self.raw, 0))
-    }}
+    } }
 
     // ========================================================================
     // BIT INSPECTION (Properties)
@@ -362,7 +362,7 @@ public struct Int32:
     public var isPowerOfTwo: Bool { get {
         if Bool(boolLiteral: lang.i32_signed_lt(self.raw, 1)) { false }
         else { Bool(boolLiteral: lang.i32_eq(lang.i32_and(self.raw, lang.i32_sub(self.raw, 1)), 0)) }
-    }}
+    } }
 
     /// Population count — the number of `1` bits in the binary representation.
     ///
@@ -377,12 +377,12 @@ public struct Int32:
     /// ```
     public var countOnes: Int64 { get {
         Int64(raw: lang.cast_i32_i64(lang.i32_popcount(self.raw)))
-    }}
+    } }
 
     /// Complement of `countOnes`: equal to `bitWidth - countOnes`.
     public var countZeros: Int64 { get {
         32 - self.countOnes
-    }}
+    } }
 
     /// Number of leading zero bits, counting from the most-significant end.
     ///
@@ -396,20 +396,20 @@ public struct Int32:
     /// ```
     public var leadingZeros: Int64 { get {
         Int64(raw: lang.cast_i32_i64(lang.i32_clz(self.raw)))
-    }}
+    } }
 
     /// Number of trailing zero bits. Equal to `log2(self & -self)` for non-zero
     /// values; returns `bitWidth` for zero. Useful for finding the largest
     /// power of two dividing the value.
     public var trailingZeros: Int64 { get {
         Int64(raw: lang.cast_i32_i64(lang.i32_ctz(self.raw)))
-    }}
+    } }
 
     /// Value with its byte order reversed. Use to convert between big- and
     /// little-endian; lowered to a `bswap` intrinsic.
     public var byteSwapped: Int32 { get {
         Int32(raw: lang.i32_bswap(self.raw))
-    }}
+    } }
 
     // ========================================================================
     // COMPARISON
@@ -1331,28 +1331,28 @@ public struct Int32:
         if n == Int32.zero {
             digits.appendByte(48)
         } else {
-        // Convert to unsigned magnitude so minValue formats correctly.
-        // negate() overflows on minValue; unsigned subtraction from zero does not.
-        let mag: UInt32 = if isNegative {
-            UInt32.zero.subtractWrapping(UInt32(truncating: n))
-        } else {
-            UInt32(truncating: n)
-        };
-        let radixVal: UInt32 = UInt32(truncating: radix);
-        var m = mag;
-        while m != UInt32.zero {
-            let digit: UInt32 = m % radixVal;
-            let digitVal: Int64 = Int64(from: digit);
-            let charCode: Int64 = if digitVal < 10 {
-                digitVal + 48
-            } else if options.uppercase {
-                digitVal - 10 + 65
+            // Convert to unsigned magnitude so minValue formats correctly.
+            // negate() overflows on minValue; unsigned subtraction from zero does not.
+            let mag: UInt32 = if isNegative {
+                UInt32.zero.subtractWrapping(UInt32(truncating: n))
             } else {
-                digitVal - 10 + 97
+                UInt32(truncating: n)
             };
-            digits.appendByte(UInt8(truncating: charCode));
-            m = m / radixVal
-        }
+            let radixVal: UInt32 = UInt32(truncating: radix);
+            var m = mag;
+            while m != UInt32.zero {
+                let digit: UInt32 = m % radixVal;
+                let digitVal: Int64 = Int64(from: digit);
+                let charCode: Int64 = if digitVal < 10 {
+                    digitVal + 48
+                } else if options.uppercase {
+                    digitVal - 10 + 65
+                } else {
+                    digitVal - 10 + 97
+                };
+                digits.appendByte(UInt8(truncating: charCode));
+                m = m / radixVal
+            }
         }
 
         // The radix prefix shows only under `alternate` (`0xff`).
@@ -1376,5 +1376,4 @@ public struct Int32:
         }
 
         writer.padIntegral(nonNegative: isNegative == false, prefix: prefix, digits: result, options)
-    }}
-
+    } }

@@ -275,7 +275,7 @@ public struct RSAPSSVerifyingKey[H]: VerifyingKey where H: SignatureDigest {
         digest.append(contentsOf: encoded(dbCount..<(length - 1)));
         // Bits of the first byte beyond `encodedBits` must be clear.
         let topMask: UInt8 = 0xff >> (8 * length - encodedBits);
-        if encoded(0) & !topMask != 0 { return false; }
+        if encoded(0) &!topMask != 0 { return false; }
 
         // DB = maskedDB xor MGF1(H) = PS (zeros) ‖ 0x01 ‖ salt
         let mask = maskGeneration[H](digest, dbCount);

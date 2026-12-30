@@ -793,7 +793,7 @@ public struct StepByIterator[I]: Iterator where I: Iterator, I: not Copyable, I:
 
         var i = 0;
         while i < self.step - 1 {
-             self.inner.next();
+            self.inner.next();
             i = i + 1;
         }
         self.inner.next()
@@ -823,8 +823,6 @@ public struct ReversedIterator[I]: Iterator where I: DoubleEndedIterator, I: Ite
         self.inner = inner;
     }
 }
-
-
 
 // ============================================================================
 // SCANNING ADAPTERS
