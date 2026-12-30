@@ -8,6 +8,7 @@ Kept current with the compiler. Start here.
 
 - **[Language Guide](language/)** — syntax, features, and how to write Kestrel code
   - Recent feature pages: [References (`&T`)](language/references.md), [Error Handling](language/error-handling.md), [Entry Points (`@main`)](language/entry-points.md), [Opaque Types (`some P`)](language/opaque-types.md), [String Interpolation](language/string-interpolation.md)
+- **[Stability list (0.20)](stability.md)** — which Preview 2 features are stable and which may still change
 - **[Memory Model](memory-model/)** — value semantics, copy/move, access modes, drops, ABI
 - **[Standard Library Reference](stdlib/)** — generated API docs for the stdlib
 - **[Tooling](tooling.md)** — the `kestrel` CLI, backends, and optimization levels
