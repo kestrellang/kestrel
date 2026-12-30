@@ -1,110 +1,141 @@
-# Preview 2 Stability List (0.20)
+# Preview 2 Stability Index (0.20)
 
-0.20 is the last Preview 2 release. This page says which parts of the language
-and toolchain you can build on, and which may still change in Preview 3.
+0.20 is the last Preview 2 release. This page gives each part of the language
+and toolchain a **stability score from 1 to 10**: how safe it is to build on
+today, and how likely your code is to need edits in a later release.
 
-> **Draft.** This is a proposed classification. Items marked **(decide)** are
-> open questions for the maintainer; see [Open decisions](#open-decisions).
-
-## What the tiers mean
-
-- **Stable.** Written code keeps compiling and means the same thing. A change
-  that breaks it needs a deprecation warning (`@deprecated`) for at least one
-  release first. Bugs get fixed, and a fix can reject code that only compiled
-  because of the bug. **(decide: the promise itself)**
-- **May change.** It works and is tested, but its spelling, rules or API can
-  change in any release without a deprecation period. Fine for experiments and
-  your own projects; expect to edit code when you upgrade.
-- **Known gaps.** Things inside stable features that are missing or unsound
-  today. Each one lists a workaround.
+> **Draft.** This is a proposed scoring. Items marked **(decide)** are open
+> questions for the maintainer; see [Open decisions](#open-decisions).
 
 Nothing here is a 1.0 promise. Kestrel stays pre-1.0 until the Release
 Candidate.
 
----
+## The scale
 
-## Stable
-
-### Core language
-
-| Feature | Since | Guide |
+| Score | Meaning | What an upgrade can do to your code |
 |---|---|---|
-| Structs, fields, methods, memberwise and explicit `init` | Preview 1 | [structs](language/structs.md) |
-| Enums with associated values, generic enums, `@default` cases | Preview 1 | [enums](language/enums.md) |
-| `indirect enum` / `indirect case` | 0.20 | [enums](language/enums.md) |
-| Functions: labels, overloading, default parameters, expression bodies | Preview 1 | [functions](language/functions.md) |
-| `let` / `var` / `static`, globals | Preview 1 | [variables](language/let-var-static-computed.md) |
-| Modules, imports, visibility | Preview 1 | [modules](language/modules.md) |
-| Control flow: `if`, `while`, `loop`, `for`, labeled `break` / `continue` | Preview 1 | [syntax](language/syntax.md) |
-| Operators, compound assignment, ranges (including `..n`, `n..`) | Preview 1, 0.16 | [compound assignment](language/compound-assignment.md) |
-| Literals, string interpolation and format specifiers | Preview 1 | [string interpolation](language/string-interpolation.md) |
-| Pattern matching, `if let` / `guard let` / `while let`, exhaustiveness | Preview 1, 0.16 | [pattern matching](language/pattern-matching.md) |
-| Optionals, `??`, optional chaining (`?.`) | Preview 1, 0.18 | [optional chaining](language/optional-chaining.md) |
-| `Result`, `throws`, `try`, `throw` expressions | Preview 1 | [error handling](language/error-handling.md) |
-| `@main` entry points and `Exitable` return types | 0.16 | [entry points](language/entry-points.md) |
+| **10** | Settled. Core to the language since Preview 1. | Nothing. Only bug fixes. |
+| **9** | Settled and widely used. | A rare edge case may change, always with a `@deprecated` warning first. |
+| **8** | Shipped, documented and used by the std, with small rough edges left. | Small, warned changes. |
+| **7** | Stable design, but a known gap whose fix may reject code that compiles today. | Code that relied on the gap may stop compiling. |
+| **6** | Documented and working; details are still being tuned. | Small changes without a deprecation period. |
+| **5** | Working, but part of the design is still open. | Rules or spellings may change. |
+| **4** | New or undocumented; a redesign is possible. | Expect edits. |
+| **3** | Planned to be replaced by a later feature. | Expect it to go away. |
+| **2** | For compiler work, not programs. | Anything. |
+| **1** | Internal to the std. Don't use it. | Anything, in any commit. |
 
-### Types and protocols
-
-| Feature | Since | Guide |
-|---|---|---|
-| Protocols, inheritance, associated types, default implementations | Preview 1 | [protocols](language/protocols.md) |
-| Extensions, retroactive and specialized conformances | Preview 1 | [extensions](language/extensions.md) |
-| Generics, defaults, `where` clauses | Preview 1 | [generics](language/generics.md) |
-| Conditional conformance (`extend Box[T]: P where T: P`) | 0.19 | [extensions](language/extensions.md) |
-| Opaque return types (`some P`) | 0.16 | [opaque types](language/opaque-types.md) |
-| Existentials (`any P`, `any[CowBox] P`, `any[OwnedBox] P`), `as?`, `is`, `is` patterns | 0.18 | [existentials](language/existentials.md) |
-| `@derive(Equatable, Hashable, Cloneable, Comparable)` | 0.18 | [derive](language/derive.md) |
-
-### Properties and access
-
-| Feature | Since | Guide |
-|---|---|---|
-| Computed properties and subscripts | Preview 1 | [computed properties](language/computed-properties.md), [subscripts](language/subscripts.md) |
-| `modifying get` / `modifying ref` **(decide)** | 0.19 | [computed properties](language/computed-properties.md) |
-| `willSet` / `didSet` observers | 0.19 | [computed properties](language/computed-properties.md) |
-| `lazy var` | 0.19 | [computed properties](language/computed-properties.md) |
-
-### Memory model
-
-| Feature | Since | Guide |
-|---|---|---|
-| Access modes: `borrow`, `mutating`, `consuming` | Preview 1 | [access modes](memory-model/access-modes.md) |
-| `Copyable`, `Cloneable`, `not Copyable`, field-level inference | Preview 1 | [copy semantics](memory-model/copy-semantics.md) |
-| `deinit` and drop order | Preview 1 | [drop semantics](memory-model/drop-semantics.md) |
-| References (`&T`, `&mutating T`) and escape checking, with no lifetime annotations | 0.16 | [references](language/references.md) |
-| Partial moves out of owned values | 0.20 | [memory model](memory-model/overview.md) |
-| Integer overflow: traps at `-O0`, wraps at `-O1` / `-O2`, `--overflow-checks on\|off` | 0.20 | [design](design/integer-overflow.md) |
-
-References are stable with a known hole: views into a heap buffer are not
-checked against changes to their owner. See [Known gaps](#known-gaps).
+**8 and above** count as *stable*: no breaking change without at least one
+release of `@deprecated` warnings. Bug fixes may still reject code that only
+compiled because of the bug. **(decide: the promise, and the cut-off at 8)**
 
 ---
 
-## May change
+## Core language
 
-| Feature | Since | Why it may change |
+| Feature | Score | Since | Notes |
+|---|---|---|---|
+| Structs, fields, methods, memberwise and explicit `init` | 10 | Preview 1 | [structs](language/structs.md) |
+| Enums with associated values, generic enums | 10 | Preview 1 | [enums](language/enums.md) |
+| Pattern matching, `if let` / `guard let` / `while let`, exhaustiveness | 10 | Preview 1 | [pattern matching](language/pattern-matching.md) |
+| Control flow: `if`, `while`, `loop`, `for`, labeled `break` / `continue` | 10 | Preview 1 | [syntax](language/syntax.md) |
+| Functions: labels, overloading, default parameters, expression bodies | 10 | Preview 1 | [functions](language/functions.md) |
+| `let` / `var` / `static`, globals | 10 | Preview 1 | [variables](language/let-var-static-computed.md) |
+| Modules, imports, visibility | 9 | Preview 1 | [modules](language/modules.md) |
+| Operators, compound assignment, ranges (including `..n`, `n..`) | 9 | Preview 1, 0.16 | [compound assignment](language/compound-assignment.md) |
+| Literals, string interpolation and format specifiers | 9 | Preview 1 | [string interpolation](language/string-interpolation.md) |
+| Optionals, `??`, optional chaining (`?.`) | 9 | Preview 1, 0.18 | [optional chaining](language/optional-chaining.md) |
+| `Result`, `throws`, `try`, `throw` expressions | 9 | Preview 1 | `catch` blocks would be additive. [error handling](language/error-handling.md) |
+| `@main` entry points and `Exitable` return types | 9 | 0.16 | [entry points](language/entry-points.md) |
+| `indirect enum` / `indirect case`, `@default` cases | 8 | 0.20, 0.18 | Very long lists overflow the stack on drop. [enums](language/enums.md) |
+
+## Types and protocols
+
+| Feature | Score | Since | Notes |
+|---|---|---|---|
+| Protocols, inheritance, associated types, default implementations | 10 | Preview 1 | [protocols](language/protocols.md) |
+| Extensions, retroactive and specialized conformances | 10 | Preview 1 | [extensions](language/extensions.md) |
+| Generics, defaults, `where` clauses | 9 | Preview 1 | [generics](language/generics.md) |
+| `@derive(Equatable, Hashable, Cloneable, Comparable)` | 9 | 0.18 | [derive](language/derive.md) |
+| Conditional conformance (`extend Box[T]: P where T: P`) | 8 | 0.19 | [extensions](language/extensions.md) |
+| Opaque return types (`some P`) | 8 | 0.16 | `some ConcreteStruct` is accepted and will become an error. [opaque types](language/opaque-types.md) |
+| Existentials (`any P`, `any[CowBox] P`, `any[OwnedBox] P`), `as?`, `is`, `is` patterns | 8 | 0.18 | [existentials](language/existentials.md) |
+| Your own box type (`any[B] P` with a custom `B`) | 5 | 0.18 | Tied to the allocator story below. |
+
+## Properties and access
+
+| Feature | Score | Since | Notes |
+|---|---|---|---|
+| Computed properties and subscripts | 10 | Preview 1 | [computed properties](language/computed-properties.md), [subscripts](language/subscripts.md) |
+| `modifying get` / `modifying ref` **(decide)** | 8 | 0.19 | Spelling settled in the stdlib API review. |
+| `willSet` / `didSet` observers | 8 | 0.19 | [computed properties](language/computed-properties.md) |
+| `lazy var` | 8 | 0.19 | [computed properties](language/computed-properties.md) |
+
+## Memory model
+
+| Feature | Score | Since | Notes |
+|---|---|---|---|
+| Access modes: `borrow`, `mutating`, `consuming` | 10 | Preview 1 | [access modes](memory-model/access-modes.md) |
+| `deinit` and drop order | 10 | Preview 1 | [drop semantics](memory-model/drop-semantics.md) |
+| `Copyable`, `Cloneable`, `not Copyable`, field-level inference | 9 | Preview 1 | [copy semantics](memory-model/copy-semantics.md) |
+| Partial moves out of owned values | 8 | 0.20 | [memory model](memory-model/overview.md) |
+| References (`&T`, `&mutating T`) and escape checking | 7 | 0.16 | Heap views aren't checked against changes to their owner; kept as is for 0.20. [references](language/references.md) |
+| Integer overflow: traps at `-O0`, wraps at `-O1` / `-O2`, `--overflow-checks on\|off` | 7 | 0.20 | Two old wrapping tests still need a decision. [design](design/integer-overflow.md) |
+
+## Closures
+
+| Feature | Score | Since | Notes |
+|---|---|---|---|
+| Closure literals, trailing closures, `it` | 9 | Preview 1 | [closures](language/closures.md) |
+| Pipe operator (`\|>`) | 6 | 0.18 | |
+| Placeholder arguments (`_`) | 5 | 0.18 | How `_` binds inside nested calls may be refined. |
+| Closure types: `Callable` / `MutatingCallable` / `ConsumingCallable`, `some (A) -> R`, `any (A) -> R`, closure kinds **(decide)** | 5 | 0.20 | New in 0.20, and `escaping` was just renamed `any`. A closure that writes a capture needs an expected type to pick its kind, and `consuming` in function types is missing. |
+
+## Advanced and low-level
+
+| Feature | Score | Since | Notes |
+|---|---|---|---|
+| Indirection protocols (`DecaysFrom` and friends), member and argument peel | 5 | 0.20 | Mostly for library authors; rules still being tuned with the std. [indirection](language/indirection.md) |
+| `unsafe func`, `unsafe` expressions and blocks, unsafe protocols | 4 | 0.20 | The Release Candidate plans more escape hatches. [unsafe](language/unsafe.md) |
+| `GlobalAllocator` | 3 | 0.17 | Preview 4 plans to move it to `given Allocator`. |
+| `lang.*` intrinsics, `@builtin` | 1 | Preview 1 | The std's implementation layer. |
+
+## Attributes
+
+| Feature | Score | Since | Notes |
+|---|---|---|---|
+| `@main`, `@derive` | 9 | 0.16, 0.18 | |
+| `@inline`, `@deprecated`, `@unavailable` | 6 | 0.18 | Not yet in the language guide. |
+| `@doc`, `@nonExhaustive` | 5 | 0.18 | Not yet in the language guide. |
+| `@align`, `@layout` | 4 | 0.18 | Not yet in the language guide; arguments may change. |
+
+## Standard library **(decide)**
+
+| Area | Score | Notes |
 |---|---|---|
-| Closure types: `Callable` / `MutatingCallable` / `ConsumingCallable`, `some (A) -> R`, `any (A) -> R`, closure kinds **(decide)** | 0.20 | New in 0.20, and `escaping` was just renamed `any`. Kind inference without an expected type is not finished (a closure that writes a capture is rejected today), and `consuming` in function types is missing. |
-| Pipe operator (`\|>`) and placeholder arguments (`_`) | 0.18 | Young sugar; how `_` binds inside nested calls may be refined. |
-| Indirection protocols (`DecaysFrom` and friends) and member / argument peel | 0.20 | Mostly a library-author surface; the rules are still being tuned with the std. |
-| `unsafe func`, `unsafe` expressions and blocks, unsafe protocols | 0.20 | The Release Candidate plans more unsafe escape hatches, which may reshape these. |
-| Attributes other than `@main` and `@derive`: `@inline`, `@deprecated`, `@unavailable`, `@doc`, `@nonExhaustive`, `@align`, `@layout` | 0.18 | Not yet in the language guide; arguments and spellings may change. |
-| Standard library API **(decide)** | 0.20 | Reorganized in 0.20 (`std.files`, `std.streams`, `std.network`, `std.system`, `std.time`). Stdlib stabilization is a later milestone. |
-| `GlobalAllocator` and custom boxes (`Box`, `any[B] P` with your own `B`) | 0.17 | Preview 4 plans to move allocation to `given Allocator`. |
-| Packages in `lang/` (compression, `quill-*`, images, `tui`, `jwt`, `regex`, …) **(decide)** | 0.20 | Versioned on their own through flock; each package sets its own stability. |
-| `flock` and `jessup` commands, `flock` lockfile and manifest format | 0.20 | Tooling is still growing; the lockfile format may get a version bump. |
-| `kestrel` CLI flags other than `build` / `run` / `-O` | 0.16 | Subcommands such as `dump` are for compiler work. |
+| Core types: `Optional`, `Result`, `Array`, `String`, `Dictionary`, `Set`, ranges, literal and operator protocols | 8 | |
+| Slices and views: `Slice[T]`, `StringSlice` | 7 | Same heap-view gap as references. |
+| `std.files`, `std.streams`, `std.network`, `std.system`, `std.time` | 4 | Reorganized in 0.20. |
+| New collections: `OrderedDictionary`, `OrderedSet`, `SortedDictionary`, `SortedSet`; the `Error` protocol | 5 | New in 0.20. |
 
-### Not for use outside the std
+Packages in `lang/` (compression, `quill-*`, images, `tui`, `jwt`, `regex`, …)
+have their own version numbers and aren't scored here. **(decide)**
 
-- `lang.*` intrinsics (`lang.i64_add`, `lang.overflow_checks`, …) and `@builtin`. These are the
-  std's implementation layer and can change in any commit.
+## Tooling
+
+| Tool | Score | Notes |
+|---|---|---|
+| `kestrel build` / `run`, `-O 0\|1\|2` | 9 | [tooling](tooling.md) |
+| `flock` commands | 5 | Still growing. |
+| `jessup` commands | 5 | Still growing. |
+| `flock` lockfile and manifest format | 4 | The lockfile format may get a version bump. |
+| Other `kestrel` subcommands (`dump`, …) | 2 | For compiler work. |
 
 ---
 
 ## Known gaps
 
-These are holes in stable features. Each is a bug to fix or a deliberate
+Holes in features scored 7 and above. Each is a bug to fix or a deliberate
 limit, not a sign that the feature will be redesigned.
 
 | Gap | Area | Workaround |
@@ -127,11 +158,11 @@ in extensions. See [memory model limitations](memory-model/limitations.md).
 
 ## Not in Preview 2
 
-Planned for later previews, so nothing here is stable or available yet:
-classes, `===` and weak references (Preview 3), generators and `async` /
-`await` (Preview 3), built-in tests, `sealed` protocols and `TypeId` (0.21),
-`using` / `given` (Preview 4), WebAssembly, `const` evaluation (Release
-Candidate), macros and reflection (2.0), and algebraic effects (3.0). See the
+Planned for later previews, so nothing here is available yet: classes, `===`
+and weak references (Preview 3), generators and `async` / `await` (Preview 3),
+built-in tests, `sealed` protocols and `TypeId` (0.21), `using` / `given`
+(Preview 4), WebAssembly, `const` evaluation (Release Candidate), macros and
+reflection (2.0), and algebraic effects (3.0). See the
 [roadmap](../ROADMAP.md).
 
 ---
@@ -140,20 +171,17 @@ Candidate), macros and reflection (2.0), and algebraic effects (3.0). See the
 
 These need a maintainer call before 0.20 ships. Each has a proposed answer.
 
-1. **What "stable" promises.** Proposed: no breaking change without one release
-   of `@deprecated` warning, and bug fixes may reject code that relied on the
-   bug.
-2. **Closure types.** Proposed: *may change*, because they landed in 0.20 and
-   kind inference is unfinished. The alternative is to call them stable, since
-   the std is already built on them.
-3. **Standard library.** Proposed: core types (`Optional`, `Result`, `Array`,
-   `String`, `Dictionary`, `Set`, ranges, and the literal and operator
-   protocols) are stable, and the rest of the std may change until stdlib
-   stabilization. The alternative is to mark all of the std as *may change*.
-4. **`modifying get` / `modifying ref`.** Proposed: stable. The spelling was
-   already settled once in the stdlib API review.
-5. **Packages in `lang/`.** Proposed: out of scope for this list; each package
-   follows its own version number.
+1. **What 8 and above promises.** Proposed: no breaking change without one
+   release of `@deprecated` warnings, and bug fixes may reject code that relied
+   on the bug.
+2. **Closure types.** Proposed: 5, because they landed in 0.20 and kind
+   inference is unfinished. The std is already built on them, which argues for
+   a higher score.
+3. **Standard library.** Proposed: core types at 8 and the reorganized modules
+   at 4, until stdlib stabilization.
+4. **`modifying get` / `modifying ref`.** Proposed: 8.
+5. **Packages in `lang/`.** Proposed: not scored here; each package follows its
+   own version number.
 6. **Wrapping overflow tests.** Two old tests (`uintN_overflow_behavior.ks`,
    `int_div_min_value_wraps.ks`) now trap at `-O0`. They should be updated or
-   kept as records once the trapping default is confirmed as stable.
+   kept as records once the trapping default is confirmed.
