@@ -146,11 +146,13 @@ The first Preview 3 release, before the concurrency work starts:
 
 `sealed` and `TypeId` are independent of the rest and can move if 0.21 runs long.
 
-**Debug info and panic backtraces.** Neither backend emits debug info today, so a debugger or crash report shows raw addresses. This release adds:
+**Debug info and panic backtraces** *(beta in 0.21)*. Neither backend emits debug info today, so a debugger or crash report shows raw addresses. This release adds:
 
-- **DWARF from both backends** — line tables, function names, and local variables and their types, from LLVM's `DIBuilder` and Cranelift's value labels (written out with `gimli`). `kestrel build -g` turns it on; `-O0` builds get it by default.
-- **Stack-walk support** — frame pointers or unwind tables (`.eh_frame`), so a running program can walk its own stack.
-- **Backtraces on panic** — `fatalError` prints the message, then a symbolized backtrace, then traps. Panics still abort; this needs no unwinding. The trap keeps every frame live for a debugger or core dump. See the [panic unwinding exploration](https://claude.ai/artifact/5C5wVCXbRU2tdMieyMGSRy) for why Kestrel keeps abort.
+- **DWARF from both backends** — line tables, function names, and local variables and their types. `-g full|lines|none` sets the level; debug builds get `full` and optimized builds get `lines` by default.
+- **Stack walking** — frame pointers in every build, plus unwind tables (`.eh_frame`) for debuggers.
+- **Backtraces on panic** — a panic prints its message, then a backtrace with function names and lines, then traps. Panics still abort and nothing unwinds, so every frame stays in place for a debugger or core dump.
+
+See the [debug info](docs/proposals/0005-debug-info.md) and [panic backtraces](docs/proposals/0006-panic-backtraces.md) proposals.
 
 ---
 
