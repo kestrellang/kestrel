@@ -18,7 +18,7 @@ module Main
 
 import wgpu.(Instance, Device, Buffer, RenderPass, SurfaceSource, Texture, TextureFormat, WgpuError, ColorTarget, VertexBufferLayout, VertexAttribute, VertexFormat, Color, DepthTest, BindingLayout)
 import sdl.(SDLWindow, NativeWindow, Event, Key, monotonicMs)
-import linalg.(Vec2, Vec3, Vec4, Mat4, radians)
+import vecmath.(Vec2, Vec3, Vec4, Mat4, radians)
 
 let shader: String = "
 struct Uniforms {

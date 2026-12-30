@@ -2,7 +2,7 @@ module Aerie
 
 import wgpu.(WgpuError)
 import sdl.(Event)
-import linalg.(Vec3)
+import vecmath.(Vec3)
 
 /// The game, driven one event and one frame at a time. Nothing here owns
 /// the main loop, so a browser build can call `frame` from

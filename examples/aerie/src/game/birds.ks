@@ -1,6 +1,6 @@
 module Aerie
 
-import linalg.(Vec3)
+import vecmath.(Vec3)
 
 /// Birds circle over the islands near the player: kestrels over the dream
 /// islands, vultures over the lairs. They're scenery: each bird circles a

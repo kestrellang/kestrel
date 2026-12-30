@@ -1,6 +1,6 @@
 module Aerie
 
-import linalg.(Vec3, Vec4, Mat4)
+import vecmath.(Vec3, Vec4, Mat4)
 
 /// What a view-projection can see: six planes, each (a, b, c, d) with the
 /// inside where ax + by + cz + d >= 0.

@@ -1,6 +1,6 @@
 module Aerie
 
-import linalg.(Vec3)
+import vecmath.(Vec3)
 
 /// One column of an island: solid from `bottom` to `top` inclusive, or
 /// empty when `top < bottom`. `strength` is how far inside an island the

@@ -1,7 +1,7 @@
 module Aerie
 
 import wgpu.(Device, Buffer, BindGroup, RenderPipeline, RenderPass, ShaderModule, TextureView, Sampler, ColorTarget, VertexBufferLayout, DepthTest, BindingLayout)
-import linalg.(Vec4)
+import vecmath.(Vec4)
 
 /// One overlay rectangle: `rect` is (x, y, width, height) in pixels from
 /// the top left. `tile.x` is a layer to draw tinted by `color`, or negative

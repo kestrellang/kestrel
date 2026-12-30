@@ -481,6 +481,11 @@ pub struct InferCtx<'a> {
     /// convention upgrade to literals only — a named function value's
     /// conventions reflect its real ABI and must not be rewritten.
     pub(crate) closure_literal_exprs: HashSet<HirExprId>,
+    /// The kind each closure literal with no expected type is built at, from
+    /// a previous pass's capture plan (`InferBody`): a literal that writes a
+    /// capture is `mutating` (docs/design/closures.md, Inference). Absent
+    /// means `Normal`.
+    pub(crate) closure_kind_hints: HashMap<HirExprId, kestrel_ast::FnTypeKind>,
     /// The closure literal each view-typed literal TyVar was generated for,
     /// so a later coercion into an erased closure can retype the literal as
     /// its own owning closure type (`retype_literal_as_closure`).
@@ -708,6 +713,7 @@ impl<'a> InferCtx<'a> {
             literal_pats: HashMap::default(),
             implicit_variants: HashMap::default(),
             closure_literal_exprs: HashSet::default(),
+            closure_kind_hints: HashMap::default(),
             closure_literal_tvs: HashMap::default(),
             postponed_literal_args: HashSet::default(),
             never_fallback_targets: HashSet::default(),

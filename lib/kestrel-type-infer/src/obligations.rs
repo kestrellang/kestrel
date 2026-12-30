@@ -100,6 +100,12 @@ pub fn finish_body(ctx: &mut InferCtx<'_>, hir: &HirBody) {
         apply_defaults(ctx);
     }
 
+    // An arm value nothing typed takes its pinned position's type.
+    if solver::apply_arm_value_from_target(ctx) {
+        fixpoint(ctx);
+        apply_defaults(ctx);
+    }
+
     // A ref whose pointee no default resolved coerces into its
     // `DecaysFrom` target now, which may pin the pointee itself.
     ctx.decay_wait_gate = false;

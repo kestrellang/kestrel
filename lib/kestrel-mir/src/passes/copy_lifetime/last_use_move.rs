@@ -399,7 +399,7 @@ fn move_in_function(mono: &MonoModule, body: &mut OssaBody, facts: &mut TypeFact
         if slot.escapes || slot.cands.is_empty() || facts.observable(mono, slot_ty[s]) {
             continue;
         }
-        moved += plan_slot(&cfg, body.entry.index(), slot, &mut rewrites);
+        moved += plan_slot(&cfg, body, body.entry.index(), slot, &mut rewrites);
     }
     if moved > 0 {
         rewrites.apply(body);
@@ -590,11 +590,14 @@ fn whole_names(def_kind: &[Def], edges: &[(ValueId, ValueId)]) -> Vec<bool> {
 
 struct Cfg {
     succs: Vec<Vec<usize>>,
+    preds: Vec<Vec<usize>>,
+    /// The block each value is defined in (param or instruction result).
+    def_block: FxHashMap<ValueId, usize>,
 }
 
 impl Cfg {
     fn new(body: &OssaBody) -> Self {
-        let succs = body
+        let succs: Vec<Vec<usize>> = body
             .blocks
             .iter()
             .map(|b| {
@@ -606,7 +609,30 @@ impl Cfg {
                     .collect()
             })
             .collect();
-        Self { succs }
+        let mut preds = vec![Vec::new(); succs.len()];
+        for (b, ts) in succs.iter().enumerate() {
+            for &t in ts {
+                if !preds[t].contains(&b) {
+                    preds[t].push(b);
+                }
+            }
+        }
+        let mut def_block = FxHashMap::default();
+        for (b, block) in body.blocks.iter().enumerate() {
+            for p in &block.params {
+                def_block.insert(p.value, b);
+            }
+            for inst in &block.insts {
+                for r in inst.kind.results() {
+                    def_block.insert(r, b);
+                }
+            }
+        }
+        Self {
+            succs,
+            preds,
+            def_block,
+        }
     }
 }
 
@@ -631,7 +657,13 @@ impl Moved {
 
 /// Decide which of `slot`'s candidate reads become moves, recording the edits.
 /// Returns how many reads were moved.
-fn plan_slot(cfg: &Cfg, entry: usize, slot: &Slot, rewrites: &mut Rewrites) -> usize {
+fn plan_slot(
+    cfg: &Cfg,
+    body: &OssaBody,
+    entry: usize,
+    slot: &Slot,
+    rewrites: &mut Rewrites,
+) -> usize {
     let n_blocks = cfg.succs.len();
     let mut per_block: Vec<Vec<(usize, Event)>> = vec![Vec::new(); n_blocks];
     for &(b, i, e) in &slot.events {
@@ -680,16 +712,29 @@ fn plan_slot(cfg: &Cfg, entry: usize, slot: &Slot, rewrites: &mut Rewrites) -> u
         if chosen.is_empty() {
             return 0;
         }
-        let (site_state, ok) = forward_states(cfg, entry, &per_block, &chosen);
+        let (site_state, state_out, ok) = forward_states(cfg, entry, &per_block, &chosen);
         if !ok {
             return 0;
         }
+        // A contested `destroy_addr` that opens a join block sinks into the
+        // join's still-initialized predecessors, so the moved paths need none.
+        let mut sinks: Vec<((usize, usize), Vec<usize>)> = Vec::new();
         let contested: FxHashSet<(usize, usize)> = site_state
             .iter()
             .filter(|(_, m)| **m == Moved::Maybe)
             .map(|(site, _)| *site)
+            .filter(
+                |&site| match sink_targets(cfg, body, &per_block, &state_out, site) {
+                    Some(preds) => {
+                        sinks.push((site, preds));
+                        false
+                    },
+                    None => true,
+                },
+            )
             .collect();
         if contested.is_empty() {
+            rewrites.sinks.extend(sinks);
             for (site, m) in &site_state {
                 if *m == Moved::Yes {
                     rewrites.kills.push(*site);
@@ -742,9 +787,10 @@ fn forward_states(
     entry: usize,
     per_block: &[Vec<(usize, Event)>],
     chosen: &FxHashSet<usize>,
-) -> (FxHashMap<(usize, usize), Moved>, bool) {
+) -> (FxHashMap<(usize, usize), Moved>, Vec<Moved>, bool) {
     let n_blocks = cfg.succs.len();
     let mut state_in = vec![Moved::Unreached; n_blocks];
+    let mut state_out = vec![Moved::Unreached; n_blocks];
     state_in[entry] = Moved::No;
     let mut sites: FxHashMap<(usize, usize), Moved> = FxHashMap::default();
     let mut work: Vec<usize> = vec![entry];
@@ -771,6 +817,7 @@ fn forward_states(
                 },
             }
         }
+        state_out[b] = st;
         for &t in &cfg.succs[b] {
             let joined = state_in[t].join(st);
             if joined != state_in[t] {
@@ -781,7 +828,38 @@ fn forward_states(
     }
     // Sites were joined from every visit; a site first seen as `No` and later
     // as `Yes` is `Maybe`. Init kills need no rewrite whatever their state.
-    (sites, ok)
+    (sites, state_out, ok)
+}
+
+/// The predecessors a contested `destroy_addr` at `site` can sink into: it is
+/// the first event of a join block, every reaching predecessor leaves the
+/// slot all moved or all initialized, each initialized one jumps only here,
+/// and the address is defined outside the join (so it dominates them).
+fn sink_targets(
+    cfg: &Cfg,
+    body: &OssaBody,
+    per_block: &[Vec<(usize, Event)>],
+    state_out: &[Moved],
+    (b, i): (usize, usize),
+) -> Option<Vec<usize>> {
+    if per_block[b].first() != Some(&(i, Event::Destroy)) {
+        return None;
+    }
+    let InstKind::DestroyAddr { address, .. } = body.blocks[b].insts[i].kind else {
+        return None;
+    };
+    if cfg.def_block.get(&address).is_none_or(|&d| d == b) {
+        return None;
+    }
+    let mut init_preds = Vec::new();
+    for &p in &cfg.preds[b] {
+        match state_out[p] {
+            Moved::Unreached | Moved::Yes => {},
+            Moved::No if cfg.succs[p].len() == 1 => init_preds.push(p),
+            _ => return None,
+        }
+    }
+    Some(init_preds)
 }
 
 /// Kill sites reachable from event `k` of block `b` before any other kill.
@@ -822,6 +900,8 @@ struct Rewrites {
     cands: Vec<Cand>,
     /// (block, inst) of kills reached only by moves.
     kills: Vec<(usize, usize)>,
+    /// A join's `destroy_addr` and the initialized predecessors it moves to.
+    sinks: Vec<((usize, usize), Vec<usize>)>,
 }
 
 impl Rewrites {
@@ -858,6 +938,14 @@ impl Rewrites {
                 _ => {},
             }
         }
+        // Copies go at the ends of the predecessors, after every indexed edit.
+        let mut appends: Vec<(usize, Instruction)> = Vec::new();
+        for ((b, i), preds) in &self.sinks {
+            delete.insert((*b, *i));
+            for &p in preds {
+                appends.push((p, body.blocks[*b].insts[*i].clone()));
+            }
+        }
         for (b, block) in body.blocks.iter_mut().enumerate() {
             let mut i = 0usize;
             block.insts.retain(|_| {
@@ -865,6 +953,9 @@ impl Rewrites {
                 i += 1;
                 keep
             });
+        }
+        for (p, inst) in appends {
+            body.blocks[p].insts.push(inst);
         }
     }
 }
