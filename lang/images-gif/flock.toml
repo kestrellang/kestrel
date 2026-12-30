@@ -1,6 +1,7 @@
 [package]
 name = "images-gif"
 version = "0.1.0"
+kestrel = ">=0.20"
 description = "GIF decoding and encoding for the images package: still and animated"
 author = "jkpdino"
 license = "MIT"

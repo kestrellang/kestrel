@@ -1,6 +1,7 @@
 [package]
 name = "images-jxl"
 version = "0.1.0"
+kestrel = ">=0.20"
 description = "JPEG XL image descriptions for the images package"
 author = "jkpdino"
 license = "MIT"

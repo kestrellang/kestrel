@@ -1,6 +1,7 @@
 [package]
 name = "images"
 version = "0.1.0"
+kestrel = ">=0.20"
 description = "Image decoding, encoding and processing: PNG, QOI, BMP and ICO built in, more by registration"
 author = "jkpdino"
 license = "MIT"

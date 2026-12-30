@@ -1,6 +1,7 @@
 [package]
 name = "datetime"
 version = "0.1.0"
+kestrel = ">=0.20"
 description = "Date, time, and timezone library for Kestrel"
 author = "jkpdino"
 license = "MIT"

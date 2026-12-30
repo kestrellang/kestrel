@@ -1,6 +1,7 @@
 [package]
 name = "tar"
 version = "0.1.0"
+kestrel = ">=0.20"
 description = "Read and write tar archives (ustar, PAX and GNU) over any stream"
 author = "jkpdino"
 license = "MIT"

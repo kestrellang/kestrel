@@ -1,6 +1,7 @@
 [package]
 name = "flock"
 version = "0.3.0"
+kestrel = ">=0.20"
 description = "Package manager for Kestrel"
 author = "jkpdino"
 license = "MIT"

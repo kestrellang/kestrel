@@ -1,6 +1,7 @@
 [package]
 name = "wgpu"
 version = "0.1.0"
+kestrel = ">=0.20"
 description = "WebGPU bindings for Kestrel, over wgpu-native"
 author = "jkpdino"
 license = "MIT"

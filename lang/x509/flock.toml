@@ -1,6 +1,7 @@
 [package]
 name = "x509"
 version = "0.1.0"
+kestrel = ">=0.20"
 description = "Reads X.509 certificates and checks who issued them, for whom and for what"
 author = "jkpdino"
 license = "MIT"

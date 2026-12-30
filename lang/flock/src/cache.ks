@@ -15,7 +15,7 @@ import flock.error.(FlockError)
 import semver.(Version)
 import flock.source.(joinPath, flockHome)
 import flock.store.(Store)
-import tar.(TarReader, TarWriter)
+import tar.(TarReader, TarWriter, TarHeader)
 import deflate.(GzipDecoder, GzipEncoder)
 import crypto.digest.(SHA256)
 import std.streams.(Buffer)
@@ -127,22 +127,40 @@ func unpackInto(archive: Array[UInt8], dir dir: String) -> () throws FlockError 
 }
 
 /// Packs `files` (each a path relative to `root`) into a .tar.gz in memory,
-/// as `./<path>` entries in the order given.
-public func packArchive(root: String, files: Array[String]) -> Array[UInt8] throws FlockError {
-    match packTarGz(root, files) {
+/// as `./<path>` entries in the order given. `manifest` is packed as
+/// flock.toml in place of the file on disk.
+public func packArchive(root: String, files: Array[String], manifest manifest: String) -> Array[UInt8] throws FlockError {
+    match packTarGz(root, files, manifest) {
         .Ok(bytes) => .Ok(bytes),
         .Err(e) => .Err(FlockError.CacheError("cannot pack the archive: \(e)"))
     }
 }
 
-func packTarGz(root: String, files: Array[String]) -> Result[Array[UInt8], IoError] {
+/// Packs `files` from `root`, with `manifest` as the archive's flock.toml in
+/// place of the one on disk (publishing rewrites its path dependencies).
+func packTarGz(root: String, files: Array[String], manifest: String) -> Result[Array[UInt8], IoError] {
     var writer = TarWriter(TransformWriter(Buffer(), transform: GzipEncoder()));
     for rel in files {
+        if rel == "flock.toml" {
+            try writer.append(try manifestHeader(root, manifest), data: manifest.bytes);
+            continue
+        }
         try writer.appendPath(from: Path(joinPath(base: root, rel: rel)), as: "./\(rel)");
     }
     var gzip = try writer.finish();
     let buffer = try gzip.finish();
     .Ok(buffer.toArray())
+}
+
+/// The tar header for the packed flock.toml: the size of `manifest`, with
+/// the mode and time of the file on disk.
+func manifestHeader(root: String, manifest: String) -> TarHeader throws IoError {
+    let meta = try Metadata.ofSymbolicLink(Path(joinPath(base: root, rel: "flock.toml")));
+    var header = TarHeader.file(path: "./flock.toml", size: manifest.bytes.count);
+    header.mode = meta.permissions.mode & 4095;
+    // Metadata times are nanoseconds; tar's are seconds.
+    header.modified = meta.modified / 1000000000;
+    .Ok(header)
 }
 
 /// Total size and package count of the cache, for `flock cache`.

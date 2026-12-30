@@ -230,6 +230,14 @@ What is published follows `.gitignore` and `.flockignore`; `target/`,
 object files and built binaries are always left out. `flock publish
 --dry-run` lists the files without uploading.
 
+A path dependency only resolves next to its sibling's source, so the packed
+flock.toml names it as a registry dependency instead: `http = { path =
+"../http" }` goes out as `"kestrel/http" = "^0.3.0"`, using the version in
+the sibling's own flock.toml and its `[package] org` (else the org this
+package publishes under). The flock.toml on disk is left alone. Publishing
+fails until the sibling is in the store at that version, so publish packages
+in dependency order. Path dev-dependencies are dropped from the archive.
+
 Package archives are `.tar.gz`. flock packs and unpacks them itself, using
 the `tar` and `deflate` packages, so no `tar` binary is needed, and talks to
 stores with `swoop`, so no `curl` either. Unpacking refuses entries that

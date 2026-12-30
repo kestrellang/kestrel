@@ -1,6 +1,7 @@
 [package]
 name = "regex"
 version = "0.1.0"
+kestrel = ">=0.20"
 description = "Regular expressions in pure Kestrel, matched in linear time"
 author = "jkpdino"
 license = "MIT"

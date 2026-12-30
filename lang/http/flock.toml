@@ -1,6 +1,7 @@
 [package]
 name = "http"
 version = "0.2.2"
+kestrel = ">=0.20"
 description = "Shared HTTP types for Kestrel"
 author = "jkpdino"
 license = "MIT"

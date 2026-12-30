@@ -13,6 +13,9 @@ import flock.error.(FlockError)
 import flock.source.(joinPath)
 import flock.context.(Project)
 import flock.dependency.(DependencySpec)
+import flock.manifest.(readManifest)
+import flock.edit.(setEntry, removeEntry, tomlString)
+import semver.(VersionReq)
 import flock.discover.(discoverBins)
 import flock.store.(Store, StoreSet, VersionEntry, entryNames)
 import flock.cache.(packArchive, checksumOf)
@@ -56,12 +59,14 @@ public func publish(project: Project, options options: PublishOptions) -> Bool t
     if not files.contains("flock.toml") {
         throw FlockError.ManifestParse("flock.toml is ignored, so it can't be published")
     }
-    let archive = try packArchive(project.rootDir, files);
+    let published = try publishedManifest(project, org: org);
+    let archive = try packArchive(project.rootDir, files, manifest: published.text);
 
     status("Packaging", "\(name) v\(version)");
     detail("\(files.count) files, \(formatBytes(archive.count)) compressed");
     let skipped = skippedTopLevel(project.rootDir, files);
     if not skipped.isEmpty { detail("skipped: \(skipped.joined(by: ", "))"); }
+    for (from, to) in published.rewritten { detail("\(from) (path) -> \(to)"); }
 
     if options.dryRun {
         for f in files { println(f); }
@@ -77,17 +82,87 @@ public func publish(project: Project, options options: PublishOptions) -> Bool t
         if answer != .Some(true) { return .Ok(false) }
     }
 
+    try requirePublished(store, published.siblings);
     let docs = generateDocs(project);
-    var deps = Array[(String, String)]();
-    for dep in manifest.dependencies {
-        if let .Registry(req) = dep.spec { deps.append((dep.name.clone(), "\(req)")); }
-    }
-    var entry = VersionEntry(version: version.clone(), checksum: .Some(checksumOf(archive.asSlice())), description: manifest.package.description.clone(), dependencies: deps);
+    var entry = VersionEntry(version: version.clone(), checksum: .Some(checksumOf(archive.asSlice())), description: manifest.package.description.clone(), dependencies: published.dependencies.clone());
     entry.kestrel = manifest.package.kestrel.map({ "\(it)" });
     status("Uploading", "\(name) v\(version) to \(store.name)");
     try store.publish(name, entry: entry, archive: archive, docs: docs);
     status("Published", "\(name) v\(version)");
     .Ok(true)
+}
+
+/// The flock.toml that goes in the archive, and what the store's index
+/// records about its dependencies.
+struct PublishedManifest {
+    /// The manifest text, with path dependencies rewritten.
+    var text: String
+    /// Every `[dependencies]` entry as (`org/pkg` or name, requirement), for
+    /// the index.
+    var dependencies: Array[(String, String)]
+    /// The rewritten path dependencies as (`org/pkg`, requirement): each must
+    /// already be in the store.
+    var siblings: Array[(String, String)]
+    /// What each path dependency became, for the summary:
+    /// ("http", "kestrel/http ^0.3.0").
+    var rewritten: Array[(String, String)]
+}
+
+/// The manifest to publish. Each path dependency becomes a registry one on
+/// `<org>/<name>` at `^<version>`, read from the sibling's own flock.toml,
+/// so its version has one source. The org is the sibling's `[package] org`,
+/// else the one this package publishes under. Path dev-dependencies are
+/// dropped: only `flock test` in this package reads them.
+func publishedManifest(project: Project, org org: String) -> PublishedManifest throws FlockError {
+    let path = joinPath(base: project.rootDir, rel: "flock.toml");
+    var text = match File.readText(Path(path)) {
+        .Ok(t) => t,
+        .Err(e) => throw FlockError.IoError("cannot read \(path): \(e)")
+    };
+    var result = PublishedManifest(text: "", dependencies: [], siblings: [], rewritten: []);
+    for dep in project.manifest.dependencies {
+        guard let .Path(rel) = dep.spec else {
+            if let .Registry(req) = dep.spec { result.dependencies.append((dep.name.clone(), "\(req)")); }
+            continue
+        }
+        let sibling = try readManifest(joinPath(base: project.rootDir, rel: rel));
+        let key = "\(sibling.package.org ?? org)/\(sibling.package.name)";
+        let req = "^\(sibling.package.version)";
+        text = try replaceEntry(text, table: "dependencies", from: dep.name, to: key, value: tomlString(req));
+        result.dependencies.append((key.clone(), req.clone()));
+        result.siblings.append((key.clone(), req.clone()));
+        result.rewritten.append((dep.name.clone(), "\(key) \(req)"));
+    }
+    for dep in project.manifest.devDependencies {
+        guard let .Path(_) = dep.spec else { continue }
+        text = (try removeEntry(text, table: "dev-dependencies", key: dep.name)) ?? text;
+    }
+    result.text = text;
+    .Ok(result)
+}
+
+/// `text` with `[<table>]`'s `from` entry replaced by `to = value`.
+func replaceEntry(text: String, table table: String, from from: String, to to: String, value value: String) -> String throws FlockError {
+    guard let some removed = try removeEntry(text, table: table, key: from) else {
+        throw FlockError.ManifestParse("can't find \(from) under [\(table)] in flock.toml to rewrite it for publishing")
+    }
+    setEntry(removed, table: table, key: to, value: value)
+}
+
+/// Fails unless `store` has a version of each sibling that its requirement
+/// matches, so nothing is published that can't be installed.
+func requirePublished(store: Store, siblings: Array[(String, String)]) -> () throws FlockError {
+    for (name, text) in siblings {
+        let req = try VersionReq.parse(text);
+        var found = false;
+        for entry in try store.versions(of: name) {
+            if req.matches(entry.version) { found = true; break }
+        }
+        if not found {
+            throw FlockError.DependencyNotFound("\(name) \(text) isn't in store \(store.name); publish it first, since this package depends on it by path")
+        }
+    }
+    .Ok(())
 }
 
 /// The org to publish under: `FLOCK_ORG`, else `[package] org`.

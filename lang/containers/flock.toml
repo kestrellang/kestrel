@@ -1,6 +1,7 @@
 [package]
 name = "containers"
 version = "0.1.0"
+kestrel = ">=0.20"
 description = "Collections beyond the std for Kestrel: SlotMap, LruCache and BitSet"
 author = "jkpdino"
 license = "MIT"

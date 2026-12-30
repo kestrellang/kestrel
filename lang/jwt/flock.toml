@@ -1,6 +1,7 @@
 [package]
 name = "jwt"
 version = "0.1.0"
+kestrel = ">=0.20"
 description = "Signed JSON Web Tokens (JWS), claims validation and JWK sets"
 author = "jkpdino"
 license = "MIT"
