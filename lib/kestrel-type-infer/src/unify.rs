@@ -8,7 +8,7 @@
 
 use crate::ctx::InferCtx;
 use crate::ty::{LiteralKind, TyKind, TySlot, TyVar};
-use kestrel_ast_builder::{Intrinsic, Name, NodeKind};
+use kestrel_ast_builder::{Intrinsic, Name, NodeKind, TypeParams};
 use kestrel_hecs::Entity;
 use kestrel_hir::Builtin;
 use kestrel_name_res::expand_protocol_closure;
@@ -50,6 +50,15 @@ pub enum UnifyError {
     LiteralGuard,
     /// Occurs check: TyVar appears in its own type (infinite type).
     OccursCheck,
+    /// Two function types agree structurally but disagree on their closure
+    /// KIND, at the top level or nested inside a param/return. Reported as
+    /// E624 rather than a generic "type mismatch": the shapes match and the
+    /// only defect is the tier. `actual` is the LHS of the failing `unify`
+    /// (the value side on a coercion), `expected` the RHS.
+    KindMismatch {
+        expected: kestrel_ast::FnTypeKind,
+        actual: kestrel_ast::FnTypeKind,
+    },
 }
 
 /// Unify two type variables, making them equivalent.
@@ -107,6 +116,15 @@ pub fn unify(ctx: &mut InferCtx<'_>, a: TyVar, b: TyVar) -> Result<(), UnifyErro
                             | (LiteralKind::Float, LiteralKind::Integer)
                     ) {
                         Some(LiteralKind::Float)
+                    } else if matches!(
+                        (x, y),
+                        (LiteralKind::String, LiteralKind::StringInterpolation)
+                            | (LiteralKind::StringInterpolation, LiteralKind::String)
+                    ) {
+                        // `match n { 0 => "Fizz", _ => "\(n)" }`: the
+                        // interpolation is the narrower requirement, and
+                        // both default to `String`.
+                        Some(LiteralKind::StringInterpolation)
                     } else {
                         return Err(UnifyError::Mismatch);
                     }
@@ -145,7 +163,9 @@ pub fn unify(ctx: &mut InferCtx<'_>, a: TyVar, b: TyVar) -> Result<(), UnifyErro
         (TySlot::Unresolved { literal: Some(lit) }, TySlot::Resolved(kind)) => {
             if conforms_to_literal_protocol(ctx, kind, *lit) {
                 occurs_check(ctx, a, b)?;
+                let kind = kind.clone();
                 ctx.types[a.0 as usize] = TySlot::Redirect(b);
+                defer_open_arg_defaults(ctx, &kind);
                 Ok(())
             } else {
                 Err(UnifyError::LiteralGuard)
@@ -154,7 +174,9 @@ pub fn unify(ctx: &mut InferCtx<'_>, a: TyVar, b: TyVar) -> Result<(), UnifyErro
         (TySlot::Resolved(kind), TySlot::Unresolved { literal: Some(lit) }) => {
             if conforms_to_literal_protocol(ctx, kind, *lit) {
                 occurs_check(ctx, b, a)?;
+                let kind = kind.clone();
                 ctx.types[b.0 as usize] = TySlot::Redirect(a);
+                defer_open_arg_defaults(ctx, &kind);
                 Ok(())
             } else {
                 Err(UnifyError::LiteralGuard)
@@ -162,15 +184,50 @@ pub fn unify(ctx: &mut InferCtx<'_>, a: TyVar, b: TyVar) -> Result<(), UnifyErro
         },
 
         // Both concrete: structural unification
-        (TySlot::Resolved(kind_a), TySlot::Resolved(kind_b)) => unify_concrete(ctx, kind_a, kind_b),
+        (TySlot::Resolved(kind_a), TySlot::Resolved(kind_b)) => {
+            unify_concrete(ctx, kind_a, kind_b, a, b)
+        },
 
         // Redirect should be resolved by resolve()
         _ => unreachable!("resolve() should have followed redirects"),
     }
 }
 
-/// Structural unification of two concrete types.
-fn unify_concrete(ctx: &mut InferCtx<'_>, a: &TyKind, b: &TyKind) -> Result<(), UnifyError> {
+/// A literal adopting a nominal type whose defaulted params are still open
+/// (`[8, 9]` passed as `Array[Int64, B]` for a generic `B`) is the value
+/// that forms that type, so those params take their declared defaults if
+/// nothing else pins them, as at a constructor call.
+fn defer_open_arg_defaults(ctx: &mut InferCtx<'_>, kind: &TyKind) {
+    let (TyKind::Struct { entity, args } | TyKind::Enum { entity, args }) = kind else {
+        return;
+    };
+    let Some(params) = ctx
+        .query_ctx
+        .get::<TypeParams>(*entity)
+        .map(|tp| tp.0.clone())
+    else {
+        return;
+    };
+    for (&arg, param) in args.iter().zip(params) {
+        if matches!(
+            ctx.slot(ctx.resolve(arg)),
+            TySlot::Unresolved { literal: None }
+        ) {
+            ctx.defer_type_param_default(arg, param);
+        }
+    }
+}
+
+/// Structural unification of two concrete types. `a_tv` / `b_tv` are the
+/// resolved ROOTS the two kinds live in — needed by the `Function` arm, which
+/// consults (and rewrites) the `kind_flex` slots keyed on those roots.
+fn unify_concrete(
+    ctx: &mut InferCtx<'_>,
+    a: &TyKind,
+    b: &TyKind,
+    a_tv: TyVar,
+    b_tv: TyVar,
+) -> Result<(), UnifyError> {
     match (a, b) {
         // Nominal types: same entity + unify type args pairwise. Each nominal
         // category only unifies with itself (Struct with Struct, Enum with Enum, etc.).
@@ -252,14 +309,26 @@ fn unify_concrete(ctx: &mut InferCtx<'_>, a: &TyKind, b: &TyKind) -> Result<(), 
             Ok(())
         },
 
-        // Functions: same arity + unify params + unify return
+        // Functions: same arity + EQUAL kind + unify params + unify return.
+        //
+        // Kind equality mirrors the `Ref` mutability rule below: unify is
+        // symmetric, so admitting `normal → mutating` here would also admit
+        // `mutating → normal`. The one-way passing table (closures.md
+        // "Passing: What Fits Where") lives in `solve_coerce`.
+        //
+        // The single exception is a BARE callable value (`kind_flex`): it has
+        // no environment and satisfies every kind, so when exactly one side is
+        // flex it ADOPTS the other side's kind in place. Each `Def` use gets a
+        // fresh instantiation TyVar, so adoption never re-kinds another site.
         (
             TyKind::Function {
+                kind: ka,
                 params: pa,
                 ret: ra,
                 ..
             },
             TyKind::Function {
+                kind: kb,
                 params: pb,
                 ret: rb,
                 ..
@@ -267,6 +336,22 @@ fn unify_concrete(ctx: &mut InferCtx<'_>, a: &TyKind, b: &TyKind) -> Result<(), 
         ) => {
             if pa.len() != pb.len() {
                 return Err(UnifyError::Mismatch);
+            }
+            if ka != kb {
+                match (ctx.kind_flex.contains(&a_tv), ctx.kind_flex.contains(&b_tv)) {
+                    // Exactly one side is bare — it adopts.
+                    (true, false) => ctx.set_function_kind(a_tv, *kb),
+                    (false, true) => ctx.set_function_kind(b_tv, *ka),
+                    // Both bare (both built at Normal, so unreachable today) or
+                    // neither: kinds must already agree.
+                    (true, true) => {},
+                    (false, false) => {
+                        return Err(UnifyError::KindMismatch {
+                            expected: *kb,
+                            actual: *ka,
+                        });
+                    },
+                }
             }
             let pairs: Vec<(TyVar, TyVar)> = pa.iter().copied().zip(pb.iter().copied()).collect();
             for (a, b) in pairs {
@@ -360,23 +445,47 @@ fn unify_concrete(ctx: &mut InferCtx<'_>, a: &TyKind, b: &TyKind) -> Result<(), 
             Ok(())
         },
 
-        // Opaque types: same origin + same index → pairwise unify bound args
+        // Opaque types: same origin + same index → pairwise unify the
+        // origin's args and the bound args. The hidden type is a function of
+        // the origin's args (`wrap[T](x: T) -> some P`), so `wrap(Sq())` and
+        // `wrap(Ci())` are different types with the same bounds.
         (
             TyKind::Opaque {
                 origin: oa,
                 bounds: ba,
+                bindings: pa,
+                origin_args: aa,
                 index: ia,
                 ..
             },
             TyKind::Opaque {
                 origin: ob,
                 bounds: bb,
+                bindings: pb,
+                origin_args: ab,
                 index: ib,
                 ..
             },
         ) => {
-            if oa != ob || ia != ib || ba.len() != bb.len() {
+            if oa != ob
+                || ia != ib
+                || ba.len() != bb.len()
+                || pa.len() != pb.len()
+                || aa.len() != ab.len()
+            {
                 return Err(UnifyError::Mismatch);
+            }
+            for (a, b) in aa
+                .iter()
+                .copied()
+                .zip(ab.iter().copied())
+                .collect::<Vec<_>>()
+            {
+                unify(ctx, a, b)?;
+            }
+            let pins: Vec<(TyVar, TyVar)> = pa.iter().zip(pb).map(|(a, b)| (a.1, b.1)).collect();
+            for (a, b) in pins {
+                unify(ctx, a, b)?;
             }
             // Pairwise unify the protocol type args within each bound
             for (bound_a, bound_b) in ba.iter().zip(bb.iter()) {
@@ -392,6 +501,76 @@ fn unify_concrete(ctx: &mut InferCtx<'_>, a: &TyKind, b: &TyKind) -> Result<(), 
                 for (a, b) in pairs {
                     unify(ctx, a, b)?;
                 }
+            }
+            Ok(())
+        },
+
+        // Raw existentials: the same canonical bound list and pinned
+        // associated types → unify the type args and pinned types pairwise.
+        (
+            TyKind::RawExistential {
+                bounds: ba,
+                bindings: pa,
+            },
+            TyKind::RawExistential {
+                bounds: bb,
+                bindings: pb,
+            },
+        ) => {
+            let same_shape = ba.len() == bb.len()
+                && pa.len() == pb.len()
+                && ba
+                    .iter()
+                    .zip(bb.iter())
+                    .all(|(x, y)| x.0 == y.0 && x.1.len() == y.1.len())
+                && pa.iter().zip(pb.iter()).all(|(x, y)| x.0 == y.0);
+            if !same_shape {
+                return Err(UnifyError::Mismatch);
+            }
+            let pairs: Vec<(TyVar, TyVar)> = ba
+                .iter()
+                .zip(bb.iter())
+                .flat_map(|(x, y)| x.1.iter().copied().zip(y.1.iter().copied()))
+                .chain(pa.iter().zip(pb.iter()).map(|(x, y)| (x.1, y.1)))
+                .collect();
+            for (a, b) in pairs {
+                unify(ctx, a, b)?;
+            }
+            Ok(())
+        },
+
+        // Closure literal types: one literal is one type.
+        (
+            TyKind::Closure {
+                owner: oa,
+                expr: ea,
+                sig: sa,
+                ..
+            },
+            TyKind::Closure {
+                owner: ob,
+                expr: eb,
+                sig: sb,
+                ..
+            },
+        ) => {
+            if oa != ob || ea != eb {
+                return Err(UnifyError::Mismatch);
+            }
+            let (Some((pa, ra)), Some((pb, rb))) = (sa.fn_parts(), sb.fn_parts()) else {
+                return Err(UnifyError::Mismatch);
+            };
+            if pa.len() != pb.len() {
+                return Err(UnifyError::Mismatch);
+            }
+            let pairs: Vec<(TyVar, TyVar)> = pa
+                .iter()
+                .copied()
+                .zip(pb.iter().copied())
+                .chain(std::iter::once((ra, rb)))
+                .collect();
+            for (a, b) in pairs {
+                unify(ctx, a, b)?;
             }
             Ok(())
         },
@@ -433,9 +612,17 @@ fn occurs_check(ctx: &InferCtx<'_>, tv: TyVar, target: TyVar) -> Result<(), Unif
             occurs_check(ctx, tv, *ret)
         },
         TySlot::Resolved(TyKind::Ref { pointee, .. }) => occurs_check(ctx, tv, *pointee),
+        TySlot::Resolved(closure @ TyKind::Closure { .. }) => {
+            let (params, ret) = closure.fn_parts().expect("closure sig is a function");
+            for &p in params {
+                occurs_check(ctx, tv, p)?;
+            }
+            occurs_check(ctx, tv, ret)
+        },
         TySlot::Resolved(TyKind::AssocProjection { base, .. }) => occurs_check(ctx, tv, *base),
         TySlot::Resolved(TyKind::Opaque {
             bounds,
+            bindings,
             origin_args,
             ..
         }) => {
@@ -444,8 +631,22 @@ fn occurs_check(ctx: &InferCtx<'_>, tv: TyVar, target: TyVar) -> Result<(), Unif
                     occurs_check(ctx, tv, arg)?;
                 }
             }
+            for &(_, t) in bindings {
+                occurs_check(ctx, tv, t)?;
+            }
             for &arg in origin_args {
                 occurs_check(ctx, tv, arg)?;
+            }
+            Ok(())
+        },
+        TySlot::Resolved(TyKind::RawExistential { bounds, bindings }) => {
+            for (_, args) in bounds {
+                for &arg in args {
+                    occurs_check(ctx, tv, arg)?;
+                }
+            }
+            for &(_, t) in bindings {
+                occurs_check(ctx, tv, t)?;
             }
             Ok(())
         },
@@ -470,9 +671,7 @@ pub fn conforms_to_literal_protocol(ctx: &InferCtx<'_>, ty: &TyKind, lit: Litera
         LiteralKind::Null => Builtin::ExpressibleByNullLiteral,
         LiteralKind::Array => Builtin::InternalExpressibleByArrayLiteral,
         LiteralKind::Dictionary => Builtin::InternalExpressibleByDictionaryLiteral,
-        // Accumulator type — InterpolationLink validates the type through
-        // associated type resolution, so accept any concrete type here.
-        LiteralKind::StringInterpolation => return true,
+        LiteralKind::StringInterpolation => Builtin::ExpressibleByStringInterpolation,
     };
     let Some(protocol) = ctx.resolver.builtin(feature) else {
         return false;

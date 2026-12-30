@@ -74,45 +74,62 @@ Parser rewrite, symbol-mangling refactor, the deferred-resolution inference engi
 
 ---
 
-# Preview 2: Types & Expressiveness (0.16 → 0.23)
+# Preview 2: Types & Expressiveness (0.16 → 0.22)
 
-This preview rounds out the type system surface — opaque and existential types, attribute-driven derives, expression sugar that's been deferred, the property model (lazy / observed / `mutating get`), conditional conformance, and the class runtime. Each version is a 3-week train cycle.
+This preview rounds out the type system surface — opaque and existential types, attribute-driven derives, expression sugar that's been deferred, the property model (lazy / observed / `mutating get`), conditional conformance, and the class runtime. Each version is a 3-week train cycle. 0.17 is the latest release (`v0.17.0`); 0.18 and 0.19 are implemented on nightly, and nightly is at 0.20.
 
-## 0.16 — Opaque types & language gaps
+## 0.16 — Opaque types & language gaps *(shipped)*
 
-`some Protocol` opaque return types, plus the long-tail of small language gaps that have been collecting: computed properties allowed in protocol extensions, name-collision rules between methods and computed properties, keywords usable as labels, `some` patterns, null patterns, chained guards, normal guard, `Self` constructors, prefix/suffix half-open ranges (`..n`, `n..`), and optional / throwing constructors.
+Shipped `some Protocol` opaque return types, plus the long-tail of small language gaps that had been collecting: computed properties allowed in protocol extensions, name-collision rules between methods and computed properties, keywords usable as labels, `some` patterns, null patterns, chained guards, normal guard, `Self` constructors, prefix/suffix half-open ranges (`..n`, `n..`), and optional / throwing constructors.
 
-## 0.17 — Boxing & existentials
+Beyond the original scope, this cycle also landed:
+
+- **References (`&T`)** — borrowed views of a value with compile-time *escape checking* (provenance-based; no lifetime annotations, and none planned). Includes reference conformances (`extend &T: P`), `Optional[&T]` comparison, and reference-yielding iteration. Shipped 2026-06-18.
+- **Explicit entry points** — `@main` replaces name-based `main`; entry functions may return `ExitCode`, integer types, `()`, `!`, or a throwing `Result` via the `Exitable` protocol.
+- **A second backend** — LLVM 18 codegen, used for optimized builds (`-O1`, `-O2`); Cranelift builds `-O0`.
+- **Optimized builds & tool installs** — `kestrel build -O 0|1|2`, and `flock install`, which builds optimized binaries into `~/.flock/bin` by default.
+
+## 0.17 — Boxing & existentials *(shipped)*
 
 Existential types (`any Protocol`) — boxed via `GlobalAllocator`, with vtables carrying drop / size / align plus the protocol methods. `any P` is non-Copyable; `Cloneable` is conditional on `P: Cloneable`. Escaping closures get the same boxing treatment when a closure outlives its frame. `indirect case` enum variants heap-box their payloads via the same allocator.
 
 > **TODO — `Pointer(to: <non-place>)` silently addresses a temporary.** `Pointer(to:)` should only be expressible against a *place* (a local `var`, a stored field, etc.), where it addresses real storage and write-through works. Today it also accepts an rvalue — most insidiously a subscript getter result like `Pointer(to: arr(i))` — and silently takes the address of a throwaway stack temporary. The value-semantics are technically correct (you got a pointer to *a* copy of the value), but it's a sharp FFI footgun: a C out-param write (e.g. `kestrel_system_timezone_name(Pointer(to: buf(0)), 256)`) overflows the 1-byte temporary → stack corruption, not a buffer fill. `arr.asPointer()` is the correct idiom for element storage. Fix in 0.17: reject `Pointer(to: <non-place>)` at the type-check layer with a diagnostic that points at `.asPointer()` / suggests binding to a `var` first. (Surfaced 2026-06-02 in datetime's `TimeZone.system`/`name`/`abbreviationAt`.)
 
-## 0.18 — Attribute system
+## 0.18 — Attributes, existentials & expression sugar
 
-The full attribute pipeline parsed and propagated through AST → HIR → MIR. Auto-derived protocols arrive (`@derive(Equatable, Hashable, Cloneable, Comparable)`), along with built-in attributes (`@inline`, `@deprecated`).
+*(Implemented on nightly.)* The full attribute pipeline parsed and propagated through AST → HIR → MIR. Auto-derived protocols arrive (`@derive(Equatable, Hashable, Cloneable, Comparable)`, with `@default` on enum cases), along with built-in attributes (`@inline`, `@deprecated`, `@unavailable`, `@doc`, `@nonExhaustive`, `@align`, `@layout`).
 
-## 0.19 — Expression sugar
+Existentials (`any P`, `any[B] P`), planned for 0.17, land here: function tables with dynamic dispatch, `as?` / `is` and `is` patterns, and self-conformance (`any P: P`).
 
-Optional chaining, the pipe operator (`|>`), and placeholder arguments (`_` for partial application).
+The expression sugar first planned as its own release ships here too: optional chaining, the pipe operator (`|>`), and placeholder arguments (`_` for partial application).
 
-## 0.20 — Properties & conditional conformance
+Designs: [attributes](docs/plans/attributes/attributes-design.md) · [existentials](docs/plans/existentials/existentials-design.md) · [optional chaining](docs/plans/optional-chaining/optional-chaining-design.md) · [pipe operator](docs/plans/pipe-operator/pipe-operator-design.md) · [placeholder arguments](docs/plans/placeholder-arguments/placeholder-arguments-design.md).
 
-Lazy properties (`lazy let expensive = compute()`), property observers (`willSet` / `didSet`), `mutating get` on computed properties and subscripts, and conditional conformance (`Box[T]: Copyable where T: Copyable`).
+## 0.19 — Properties & conditional conformance
 
-> **`mutating get` matters more than it looks.** It lets a getter modify `self` (value types only); the call site requires a `var` receiver. This unblocks insert-on-read APIs like `Dictionary.subscript(key:inserting:)`, which was removed in 0.13's stdlib because without `mutating get` the documented "insert default on miss" contract couldn't be honored. Keep an eye on what other APIs become expressible once this lands.
+*(Implemented on nightly.)* Lazy properties (`lazy var expensive = compute()`), property observers (`willSet` / `didSet`), a getter that may modify `self`, and conditional conformance (`Box[T]: Copyable where T: Copyable`).
 
-## 0.21 — Standard library & polish
+> **The self-modifying getter is spelled `modifying get`** (and `modifying ref`), settled in the stdlib API review; this roadmap first called it `mutating get`. It lets a getter modify `self` (value types only); the call site requires a `var` receiver (E203). See [computed properties](docs/language/computed-properties.md). It unblocks insert-on-read APIs like `Dictionary.subscript(key:inserting:)`, which was removed in 0.13's stdlib and hasn't been added back yet.
 
-Standard-library expansion and depth, compiler-speed work, stdlib speedups, and language refinements informed by 0.16 → 0.20 usage.
+## 0.20 — Standard library & polish
 
-## 0.22 — Class runtime
+Standard-library expansion and depth, compiler-speed work, stdlib speedups, and language refinements informed by 0.16 → 0.19 usage.
+
+Landed on nightly so far:
+
+- **Indirect enums** — `indirect enum` / `indirect case` with Rust-`Box` semantics (planned for 0.19, see the [plan](docs/plans/indirect-enums/indirect-enums-plan.md)).
+- **Closure types** — the calling protocols (`Callable`, `MutatingCallable`, `ConsumingCallable`), `some (A) -> R` parameters and returns that take any callable without boxing, `&T` parameters in function types, and `any (A) -> R` (formerly `escaping`) closures as boxed existentials. See [closures](docs/language/closures.md) and the [design](docs/plans/closure-types/closure-types-design.md).
+- **A reorganized std** — `std.io`, `std.net` and `std.os` are replaced by `std.files` (paths, directories, `walk`, globs), `std.streams` (readable / writable streams, buffering, `Transform` adapters), `std.network` (TCP, UDP, Unix sockets, lookup), `std.system` (processes, environment, platform) and `std.time` (`Duration`, clocks). New collections: `OrderedDictionary`, `OrderedSet`, `SortedDictionary`, `SortedSet`. An `Error` protocol with causes.
+- **Packages** — compression (`deflate`, `brotli`, `zstd`, `tar`), serialization formats (`quill-yaml`, `quill-csv`, `quill-msgpack`, `quill-cbor`, `quill-form`, `quill-env`, JSON5 and JSON Lines), image codecs (`images` plus JPEG, WebP, GIF, TIFF, EXR, HDR, DDS, TGA, PNM, PSD, and HEIF/JXL metadata), terminal tools (`ansi`, `tui`, `ignore`), security (`jwt`, `jwks`, `x509`, `otp`), and `bignum`, `containers`, `encoding`, `regex`, `semver`, `linalg`, `wgpu`.
+- **Tooling** — flock gains stores, a checksummed lockfile, `add` / `remove` / `test` / `tree` / `outdated` / `search` / `browse` and minimum Kestrel versions; jessup gains verified installs, per-project toolchains, `which` / `run` / `doctor`.
+
+## 0.21 — Class runtime
 
 Class declarations with reference semantics, reference counting with control blocks, `===` identity, RTTI via extended vtables, `@weak` / `@unowned` reference attributes, and `@final` classes.
 
-## 0.23 — Refinements (Preview 2 milestone)
+## 0.22 — Refinements (Preview 2 milestone)
 
-Bug fixes and rough edges from 0.16 → 0.22 usage. Class runtime hardening informed by real-world adoption. Documentation and stdlib polish. Stabilization of the Preview 2 surface area.
+Bug fixes and rough edges from 0.16 → 0.21 usage. Class runtime hardening informed by real-world adoption. Documentation and stdlib polish. Stabilization of the Preview 2 surface area.
 
 ---
 
@@ -128,13 +145,13 @@ The shape of the work: generators (`generator` / `yield`, CPS / state-machine lo
 
 Implicits land here: `using` / `given` implicit parameters, with `GlobalAllocator` migrating to `given Allocator`, and async context (executors, cancellation tokens) migrating to `using`. The effect-lite generalization carries implicit propagation, handler blocks, and effect inference — a stepping-stone to 3.0's algebraic effects.
 
-The rest of the preview is shaped by real-world usage: language features informed by what 0.16 → 0.23 made awkward, the standard library's final shape and depth, and ecosystem tooling.
+The rest of the preview is shaped by real-world usage: language features informed by what 0.16 → 0.22 made awkward, the standard library's final shape and depth, and ecosystem tooling.
 
 ---
 
 # Release Candidate
 
-LLVM backend, WebAssembly target, `const` compile-time evaluation, `unsafe` blocks and escape hatches, and standard-library stabilization.
+WebAssembly target, `const` compile-time evaluation, `unsafe` blocks and escape hatches, and standard-library stabilization. The LLVM backend itself already exists (shipped alongside 0.16) and builds every optimized (`-O1`/`-O2`) program; what remains here is hardening it to full parity with Cranelift.
 
 ---
 

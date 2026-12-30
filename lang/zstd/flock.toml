@@ -1,0 +1,13 @@
+[package]
+name = "zstd"
+version = "0.1.0"
+description = "Zstandard compression for Kestrel, over the system libzstd"
+author = "jkpdino"
+license = "MIT"
+repository = "https://github.com/kestrellang/kestrel"
+
+[dependencies]
+http = { path = "../http" }
+
+[build]
+link = ["zstd"]

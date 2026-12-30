@@ -1,6 +1,6 @@
 [package]
 name = "flock"
-version = "0.2.2"
+version = "0.3.0"
 description = "Package manager for Kestrel"
 author = "jkpdino"
 license = "MIT"
@@ -13,3 +13,10 @@ quill-toml = { path = "../quill-toml" }
 quill-json = { path = "../quill-json" }
 http = { path = "../http" }
 swoop = { path = "../swoop" }
+deflate = { path = "../deflate" }
+tar = { path = "../tar" }
+semver = { path = "../semver" }
+ignore = { path = "../ignore" }
+ansi = { path = "../ansi" }
+tui = { path = "../tui" }
+crypto = { path = "../crypto" }

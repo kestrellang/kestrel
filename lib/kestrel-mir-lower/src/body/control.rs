@@ -5,11 +5,14 @@
 //! @owned values live before the branch must be destroyed in each arm
 //! (or threaded through block args). Match lowering lives in `pattern.rs`.
 
-use kestrel_hir::body::{HirBlock, HirExprId};
-use kestrel_mir::value::Ownership;
-use kestrel_mir::{FieldIdx, Immediate, TyId, ValueId};
+use std::collections::{HashMap, HashSet};
 
-use super::{ArmExit, LoopInfo, OssaBodyCtx};
+use kestrel_hir::body::{HirBlock, HirExpr, HirExprId};
+use kestrel_hir::res::LocalId as HirLocalId;
+use kestrel_mir::value::Ownership;
+use kestrel_mir::{Immediate, TyId, ValueId};
+
+use super::{ArmExit, LoopInfo, OssaBodyCtx, VarInit};
 
 impl OssaBodyCtx<'_, '_> {
     // ================================================================
@@ -23,8 +26,28 @@ impl OssaBodyCtx<'_, '_> {
         then_body: &HirBlock,
         else_body: Option<&HirBlock>,
     ) -> ValueId {
+        let returns = std::mem::take(&mut self.return_tail);
         let mark = self.ref_watermark();
         let cond_val = self.lower_expr(condition);
+        // `HirExpr::If` is the single shape that `if`, `else if`, desugared
+        // `while` / `guard … else`, and the non-binding link of both
+        // `if let p = e, cond` and multi-condition `while let p = e, cond` all
+        // lower into — so this one call covers six condition positions.
+        // Must run BEFORE `end_stale_refs_since`: the witness call is part of
+        // computing the condition, so any ref it borrows is still in use here.
+        let kind = if self.hir.while_conditions.contains(&condition) {
+            "while"
+        } else {
+            "if"
+        };
+        // The synthesized scalar is left scope-tracked on purpose. `consume`ing
+        // it here fails OSSA verify ("@owned value is live at block exit but
+        // never consumed" at bb0) because the branch terminator reads it but
+        // does not consume it. Leaving it tracked lets `lower_if`'s existing
+        // liveness threading carry it through both arms to the merge and
+        // destroy it there — no `extra_vals` mechanism needed. It is a trivial
+        // `lang.i1` scalar, and it only exists on the non-`Bool` path.
+        let cond_val = self.coerce_condition_to_i1(cond_val, kind);
         // The condition is a complete expression: any ref (single-use) born
         // inside it and still tracked was fully used — end it now, or the
         // branch terminator reports a false E497
@@ -58,7 +81,20 @@ impl OssaBodyCtx<'_, '_> {
         self.switch_to(then_block);
         self.rebind_scope_values(&live_vals, &then_params);
         self.push_scope();
+        self.return_tail = returns;
         let then_val = self.lower_hir_block(then_body);
+        // An `if` with no `else` is a unit statement: a then-tail of another
+        // type (`if c { println("x") }`, whose tail is a `Result`) is
+        // discarded — the arm exit drops it with the arm's other temporaries
+        // — and the arm carries unit to the merge like the implicit else.
+        let then_val = if else_body.is_none()
+            && !self.is_terminated()
+            && self.body.value(then_val).ty != result_ty
+        {
+            self.emit_literal(Immediate::unit())
+        } else {
+            then_val
+        };
         // Arm-value decay copies in `capture_arm_exit` diagnose at the
         // branch's value expression (a tail-less block's value is unit —
         // never a ref/NotCopyable — so the enclosing span is fine there).
@@ -76,6 +112,7 @@ impl OssaBodyCtx<'_, '_> {
         self.rebind_scope_values(&live_vals, &else_params);
         self.push_scope();
         let else_exit = if let Some(else_body) = else_body {
+            self.return_tail = returns;
             let else_val = self.lower_hir_block(else_body);
             let prev_span = self.current_span.clone();
             if let Some(tail) = else_body.tail_expr {
@@ -140,7 +177,7 @@ impl OssaBodyCtx<'_, '_> {
         // edges contribute nothing, so `if c { .Some(&local) } else { .None }`
         // joins to the local taint (conservative on the .None path — the
         // sound direction).
-        if self.ctx.module.ty_arena.contains_ref(result_ty) {
+        if self.ctx.module.escape_carry(result_ty).any() {
             let convs = self.current_param_convs();
             let mut joined: Option<kestrel_mir::value::RootProvenance> = None;
             for exit in &reaching {
@@ -180,41 +217,13 @@ impl OssaBodyCtx<'_, '_> {
     /// A var taken on some-but-not-all edges becomes `MaybeUninit`.
     pub(crate) fn fold_var_inits(&mut self, reaching: &[&ArmExit]) {
         for (local, _) in self.scope_var_inits() {
-            let mut joined: Option<super::VarInit> = None;
-            for exit in reaching {
-                if let Some((_, ai)) = exit.var_inits.iter().find(|(l, _)| *l == local) {
-                    joined = Some(match joined {
-                        None => *ai,
-                        Some(j) => j.join(*ai),
-                    });
-                }
-            }
+            let joined = reaching
+                .iter()
+                .filter_map(|exit| exit.var_inits.iter().find(|(l, _)| *l == local))
+                .map(|(_, st)| st.clone())
+                .reduce(|a, b| a.join(&b));
             if let Some(j) = joined {
-                self.set_var_init(local, j);
-            }
-        }
-        self.fold_field_inits(reaching);
-    }
-
-    /// Join per-arm `self`-field init-states over the reaching edges (the same
-    /// `VarInit::join` lattice as vars) and write the result onto `field_inits`.
-    /// A field assigned on some-but-not-all edges becomes `MaybeUninit`, so a
-    /// later reassignment flag-guards its drop (#154). Only meaningful in an
-    /// init body; `field_inits` is empty elsewhere.
-    pub(crate) fn fold_field_inits(&mut self, reaching: &[&ArmExit]) {
-        let fields: Vec<FieldIdx> = self.field_inits.iter().map(|(f, _)| *f).collect();
-        for field in fields {
-            let mut joined: Option<super::VarInit> = None;
-            for exit in reaching {
-                if let Some((_, fi)) = exit.field_inits.iter().find(|(f, _)| *f == field) {
-                    joined = Some(match joined {
-                        None => *fi,
-                        Some(j) => j.join(*fi),
-                    });
-                }
-            }
-            if let Some(j) = joined {
-                self.set_field_init(field, j);
+                self.set_var_state(local, &j);
             }
         }
     }
@@ -270,25 +279,22 @@ impl OssaBodyCtx<'_, '_> {
             label: label.map(|s| s.to_string()),
             scope_depth,
             tracker_len: self.tracker.len(),
+            break_var_inits: Vec::new(),
         });
 
-        // Init-body `self`-field state across the loop: a field can only become
-        // MORE initialized in the body (no field move-out), so the post-loop
-        // state is `pre.join(body_end)` — a field first-assigned inside the loop
-        // is `MaybeUninit` after (the loop may run zero times). In-body stores of
-        // a `DefUninit` field already take the flag-guarded path (see
-        // `store_init_self_field`'s loop check), sound for any trip count.
-        let pre_field_inits = self.snapshot_field_inits();
+        self.assume_emptied_by_loop(body);
 
         self.push_scope();
         let _ = self.lower_hir_block(body);
-        // Capture body-end field states BEFORE the exit `restore_scope` resets
-        // `field_inits` to the pre-loop snapshot.
-        let post_field_inits = self.snapshot_field_inits();
-
         if !self.is_terminated() {
             let back_edge_vals = self.tracker.values();
             self.destroy_scope_except(&back_edge_vals);
+            // A guarded destroy in the scope exit renames threaded values —
+            // resolve to their current names before the back-edge jump.
+            let back_edge_vals: Vec<ValueId> = back_edge_vals
+                .iter()
+                .map(|v| self.resolve_value(*v))
+                .collect();
             self.pop_scope();
             for &v in &back_edge_vals {
                 self.pop_owned_from_scope(v);
@@ -298,24 +304,83 @@ impl OssaBodyCtx<'_, '_> {
             self.pop_scope();
         }
 
-        self.loop_stack.pop();
+        let break_var_inits = self
+            .loop_stack
+            .pop()
+            .map(|info| info.break_var_inits)
+            .unwrap_or_default();
         self.switch_to(exit_block);
         // Restore scope/local_map to the pre-loop state so that
         // rebind_scope_values can find the initial_args values.
         self.restore_scope(&saved_snapshot);
+        // Every exit is a `break`; join the vars' init-states over them (the
+        // restored pre-loop state would call a var moved in the loop Init).
+        for (local, _) in self.scope_var_inits() {
+            let joined = break_var_inits
+                .iter()
+                .filter_map(|inits| inits.iter().find(|(l, _)| *l == local))
+                .map(|(_, st)| st.clone())
+                .reduce(|a, b| a.join(&b));
+            if let Some(j) = joined {
+                self.set_var_state(local, &j);
+            }
+        }
         self.rebind_scope_values(&initial_args, &exit_params);
         self.tracker = saved_tracker;
         self.tracker.rebind(&initial_args, &exit_params);
-        // Reconcile init-body field states: join the pre-loop state with the
-        // body-end state (see `pre_field_inits`). `restore_scope` above reset
-        // `field_inits` to the pre-loop snapshot, so join against the captured
-        // `post_field_inits` rather than the current (restored) state.
-        for (field, pre) in pre_field_inits {
-            if let Some((_, post)) = post_field_inits.iter().find(|(f, _)| *f == field) {
-                self.set_field_init(field, pre.join(*post));
+        let unit = self.emit_literal(Immediate::unit());
+        // No `break` reaches the exit: the loop only leaves by `return`, so
+        // the exit block is dead. Leave no open block (as a match whose arms
+        // all diverge does), or a function tail would return this unit.
+        if break_var_inits.is_empty() {
+            self.current_block = None;
+        }
+        unit
+    }
+
+    /// The body lowers once, but a later iteration can find a local empty that
+    /// the first finds filled (`x = f(); g(x);` moves out what it assigned)
+    /// or the other way round (`var x: T;` first assigned in the loop). For
+    /// each local the body assigns, let its drop flag say which.
+    fn assume_emptied_by_loop(&mut self, body: &HirBlock) {
+        let exprs = self.hir.exprs_in_block(body);
+        let local = |e: HirExprId| match self.hir.exprs[e] {
+            HirExpr::Local(local, _) => Some(local),
+            _ => None,
+        };
+        let mut assigned = HashSet::new();
+        // Locals used only by projecting a part out of them never move whole.
+        let mut uses: HashMap<HirLocalId, isize> = HashMap::new();
+        for &e in &exprs {
+            match self.hir.exprs[e] {
+                HirExpr::Local(l, _) => *uses.entry(l).or_default() += 1,
+                HirExpr::Assign { target, .. } => {
+                    if let Some(l) = local(target) {
+                        assigned.insert(l);
+                        *uses.entry(l).or_default() -= 1;
+                    }
+                },
+                HirExpr::Field { base, .. } | HirExpr::TupleIndex { base, .. } => {
+                    if let Some(l) = local(base) {
+                        *uses.entry(l).or_default() -= 1;
+                    }
+                },
+                _ => {},
             }
         }
-        self.emit_literal(Immediate::unit())
+        for (local, mut state) in self.scope_var_inits() {
+            let ty = self.resolve_local_type(local);
+            let may_move = uses.get(&local).is_some_and(|&n| n > 0)
+                && (self.is_non_copyable(ty) || self.copy_behavior_is_mono_dependent(ty));
+            if assigned.contains(&local)
+                && self.var_flag(local).is_some()
+                && (may_move || state.whole != VarInit::DefInit)
+            {
+                state.whole = VarInit::MaybeUninit;
+                state.paths.fill(VarInit::MaybeUninit);
+                self.set_var_state(local, &state);
+            }
+        }
     }
 
     // ================================================================
@@ -327,6 +392,15 @@ impl OssaBodyCtx<'_, '_> {
             let exit = info.exit_block;
             let depth = info.scope_depth;
             let tracker_len = info.tracker_len;
+            let var_inits = self.scope_var_inits();
+            if let Some(info) = self
+                .loop_stack
+                .iter_mut()
+                .rev()
+                .find(|l| kestrel_hir::label_selects_loop(label, l.label.as_deref()))
+            {
+                info.break_var_inits.push(var_inits);
+            }
             // The active tracker (possibly the loop's or a nested if's)
             // starts with the loop's tracked values in its first N slots.
             // These are the values that need to be threaded to the exit block.
@@ -335,7 +409,12 @@ impl OssaBodyCtx<'_, '_> {
             // Destroy inner scopes (loop body + any nested ones),
             // keeping the values we're threading to the exit block.
             self.destroy_scopes_to_depth(depth, &exit_vals);
+            // A guarded destroy in the exit renames threaded values.
+            let exit_vals: Vec<ValueId> =
+                exit_vals.iter().map(|v| self.resolve_value(*v)).collect();
             self.emit_jump(exit, exit_vals);
+        } else {
+            self.emit_no_enclosing_loop_backstop("break", label);
         }
         self.emit_literal(Immediate::unit())
     }
@@ -363,24 +442,67 @@ impl OssaBodyCtx<'_, '_> {
             // Destroy the crossed scopes (inner loop bodies + nested ones),
             // keeping the values threaded back to the header.
             self.destroy_scopes_to_depth(depth, &header_vals);
+            // A guarded destroy in the exit renames threaded values.
+            let header_vals: Vec<ValueId> =
+                header_vals.iter().map(|v| self.resolve_value(*v)).collect();
             self.emit_jump(header, header_vals);
+        } else {
+            self.emit_no_enclosing_loop_backstop("continue", label);
         }
         self.emit_literal(Immediate::unit())
+    }
+
+    /// Backstop for a `break`/`continue` that reaches MIR with no matching
+    /// enclosing loop.
+    ///
+    /// hir-lower's `validate_break_continue` rejects this first ("'break'
+    /// outside of loop" / "undeclared label"), so this fires only for shapes it
+    /// cannot see. Without it the lowering falls through to a unit literal and
+    /// the `break` becomes a **silent no-op** — the loop runs to completion and
+    /// the program keeps going with a well-formed but wrong body. That is how
+    /// `break` inside a closure inside a loop behaved: the closure body
+    /// inherited the enclosing loop stack, so validation passed, and MIR then
+    /// found no loop to jump to.
+    fn emit_no_enclosing_loop_backstop(&mut self, keyword: &str, label: Option<&str>) {
+        let span = self
+            .current_span
+            .clone()
+            .unwrap_or_else(|| kestrel_span::Span::synthetic(0));
+        let described = match label {
+            Some(l) => format!("`{keyword} {l}`"),
+            None => format!("`{keyword}`"),
+        };
+        self.ctx.query.accumulate(
+            kestrel_reporting::Diagnostic::error()
+                .with_message(format!(
+                    "internal compiler error: {described} reached MIR lowering \
+                     with no matching enclosing loop"
+                ))
+                .with_labels(vec![
+                    kestrel_reporting::Label::primary(span.file_id, span.range())
+                        .with_message("an earlier phase should have diagnosed this"),
+                ])
+                .with_notes(vec![
+                    "this would otherwise compile to a no-op; please file a bug \
+                     with the program that triggered it"
+                        .into(),
+                ]),
+        );
     }
 
     // ================================================================
     // Helpers
     // ================================================================
 
+    /// Resolve a `break`/`continue` label against the enclosing loop stack.
+    ///
+    /// The rule itself lives in `kestrel_hir::label_selects_loop` so that
+    /// analyze and MIR share it by construction. Searching innermost-first with
+    /// an always-true predicate for `None` is exactly `last()`.
     fn find_loop(&self, label: Option<&str>) -> Option<&LoopInfo> {
-        match label {
-            Some(label) => self
-                .loop_stack
-                .iter()
-                .rev()
-                .find(|l| l.label.as_deref() == Some(label)),
-            None => self.loop_stack.last(),
-        }
+        self.loop_stack
+            .iter()
+            .rev()
+            .find(|l| kestrel_hir::label_selects_loop(label, l.label.as_deref()))
     }
-
 }

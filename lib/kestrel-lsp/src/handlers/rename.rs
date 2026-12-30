@@ -8,26 +8,25 @@
 //! `TextEdit`s into a `WorkspaceEdit`.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 
-use kestrel_ast_builder::{CstNode, DeclSpan, FilePath, Name, NodeKind};
+use kestrel_ast_builder::{DeclSpan, FilePath, Name, NodeKind};
 use kestrel_hecs::{Entity, World};
-use kestrel_hir::body::{HirBody, HirExpr, HirExprId};
-use kestrel_hir::res::LocalId;
 use kestrel_hir_lower::LowerBody;
 use kestrel_lexer::{Token, lex};
 use kestrel_name_res::{NameResolution, ResolveName};
 use kestrel_span::Span;
 use kestrel_syntax_tree::utils::get_name_span;
-use kestrel_type_infer::InferBody;
-use tower_lsp::jsonrpc::{Error as RpcError, ErrorCode};
-use tower_lsp::lsp_types::{
-    PrepareRenameResponse, RenameParams, TextDocumentPositionParams, TextEdit, Url, WorkspaceEdit,
+use tower_lsp_server::jsonrpc::{Error as RpcError, ErrorCode};
+use tower_lsp_server::ls_types::{
+    PrepareRenameResponse, RenameParams, TextDocumentPositionParams, TextEdit, Uri, WorkspaceEdit,
 };
 
-use crate::position::LineIndex;
-use crate::references::{self, RefKind, ReferenceSite, clip_to_identifier};
-use crate::semantic;
-use crate::server::{SharedState, path_to_url, url_to_path};
+use crate::references::{self, ReferenceSite, span_spells_name};
+use crate::request::{DocumentCx, document_of, in_document};
+use crate::semantic::{self, Target, target_at};
+use crate::server::{SharedState, is_workspace_file};
+use crate::sources::Sources;
 
 // ===== prepareRename =====
 
@@ -37,43 +36,30 @@ pub async fn prepare(
 ) -> Result<Option<PrepareRenameResponse>, RpcError> {
     let uri = params.text_document.uri;
     let pos = params.position;
-    let path = url_to_path(&uri);
+    let roots = state.lock().await.workspace_roots.clone();
 
-    let (handle, stdlib, user, sources, line_index) = {
-        let s = state.lock().await;
-        let Some(li) = s.docs.get(&uri).map(|d| d.line_index.clone()) else {
-            return Ok(None);
-        };
-        let (stdlib, user) = s.partition_sources();
-        (
-            s.compiler_handle.clone(),
-            stdlib,
-            user,
-            s.sources.clone(),
-            li,
-        )
-    };
-    let offset = line_index.position_to_offset(pos);
+    let result = in_document(&state, &uri, move |cx| {
+        let DocumentCx {
+            world,
+            root,
+            sources,
+            line_index,
+            file: file_entity,
+            ..
+        } = cx;
+        let offset = cx.offset(pos);
 
-    let result = handle
-        .with_compiler(
-            stdlib,
-            user,
-            move |compiler, _by_path| -> Option<PrepareRenameResponse> {
-                let file_entity = semantic::file_entity_for_path(compiler, &path)?;
-                let world = compiler.world();
-                let root = compiler.root();
+        let target = target_at(world, root, file_entity, offset)?;
+        if !is_own(world, sources, &roots, &target) {
+            return None;
+        }
+        let (placeholder, span) = identifier_for_target(world, root, &target, sources)?;
+        let li = line_index;
+        let range = li.range_for(span.start, span.end);
 
-                let target = target_at(world, file_entity, offset, root)?;
-                let (placeholder, span) = identifier_for_target(world, root, &target)?;
-                let li = LineIndex::new(sources.get(&path)?.clone());
-                let range = li.range_for(span.start, span.end);
-
-                Some(PrepareRenameResponse::RangeWithPlaceholder { range, placeholder })
-            },
-        )
-        .await
-        .flatten();
+        Some(PrepareRenameResponse::RangeWithPlaceholder { range, placeholder })
+    })
+    .await;
 
     Ok(result)
 }
@@ -87,7 +73,6 @@ pub async fn rename(
     let uri = params.text_document_position.text_document.uri;
     let pos = params.text_document_position.position;
     let new_name = params.new_name.clone();
-    let path = url_to_path(&uri);
 
     if let Err(msg) = validate_identifier(&new_name) {
         return Err(RpcError {
@@ -97,125 +82,89 @@ pub async fn rename(
         });
     }
 
-    let (handle, stdlib, user, sources, line_index) = {
-        let s = state.lock().await;
-        let Some(li) = s.docs.get(&uri).map(|d| d.line_index.clone()) else {
-            return Ok(None);
-        };
-        let (stdlib, user) = s.partition_sources();
-        (
-            s.compiler_handle.clone(),
-            stdlib,
-            user,
-            s.sources.clone(),
-            li,
-        )
-    };
-    let offset = line_index.position_to_offset(pos);
-
-    let outcome: Result<Option<WorkspaceEdit>, RpcError> = handle
-        .with_compiler(
-            stdlib,
-            user,
-            move |compiler, _by_path| -> Result<Option<WorkspaceEdit>, RpcError> {
-                let file_entity = match semantic::file_entity_for_path(compiler, &path) {
-                    Some(f) => f,
-                    None => return Ok(None),
-                };
-                let world = compiler.world();
-                let root = compiler.root();
-
-                let target = match target_at(world, file_entity, offset, root) {
-                    Some(t) => t,
-                    None => return Ok(None),
-                };
-
-                // Stdlib / overload-set guard. identifier_for_target returns None
-                // for both, so prepareRename already filters most of these — but
-                // a client can call rename without prepareRename, so re-check.
-                if identifier_for_target(world, root, &target).is_none() {
-                    return Err(RpcError {
-                        code: ErrorCode::InvalidRequest,
-                        message: "this symbol cannot be renamed".into(),
-                        data: None,
-                    });
-                }
-
-                let mut sites = collect_sites(world, root, &target);
-
-                // Add the declaration site itself so its text changes too.
-                push_decl_site(world, root, &target, &mut sites);
-
-                check_collisions(world, root, &target, &new_name, &sites)?;
-
-                let edit = build_workspace_edit(world, &sources, &sites, &new_name);
-                Ok(Some(edit))
-            },
-        )
-        .await
-        .unwrap_or_else(|| Err(RpcError::internal_error()));
-
-    outcome
-}
-
-// ===== Shared dispatch =====
-
-/// What the cursor resolves to (mirrors `references.rs::Target`).
-enum Target {
-    Entity(Entity),
-    Local { body: Entity, id: LocalId },
-}
-
-fn target_at(world: &World, file_entity: Entity, offset: usize, root: Entity) -> Option<Target> {
-    if let Some(body_entity) = semantic::body_entity_at(world, file_entity, offset) {
-        let ctx = world.query_context();
-        if let Some(hir) = ctx.query(LowerBody {
-            entity: body_entity,
+    let roots = state.lock().await.workspace_roots.clone();
+    in_document(&state, &uri, move |cx| {
+        let DocumentCx {
+            world,
             root,
-        }) && let Some(expr_id) = semantic::hir_expr_at(&hir, offset)
-            && let Some(t) = resolve_expr(&hir, body_entity, expr_id, &ctx, root)
-        {
-            return Some(t);
-        }
-    }
-    let decl = semantic::enclosing_decl_at(world, file_entity, offset)?;
-    Some(Target::Entity(decl))
+            sources,
+            file: file_entity,
+            ..
+        } = cx;
+        let offset = cx.offset(pos);
+        let target = target_at(world, root, file_entity, offset)?;
+        let outcome = (|| {
+            if !is_own(world, sources, &roots, &target) {
+                return Err(RpcError {
+                    code: ErrorCode::InvalidRequest,
+                    message: "this is declared in the standard library or a package, \
+                              so it can't be renamed from here"
+                        .into(),
+                    data: None,
+                });
+            }
+            // Overload-set / not-an-identifier-span guard.
+            // identifier_for_target returns None for all of them, so
+            // prepareRename already filters most of these — but a client
+            // can call rename without prepareRename, so re-check.
+            if identifier_for_target(world, root, &target, sources).is_none() {
+                return Err(RpcError {
+                    code: ErrorCode::InvalidRequest,
+                    message: "this symbol cannot be renamed".into(),
+                    data: None,
+                });
+            }
+
+            let sites = collect_sites(world, root, &target, sources);
+            check_collisions(world, root, &target, &new_name, &sites)?;
+
+            Ok(build_workspace_edit(world, sources, &sites, &new_name))
+        })();
+        Some(outcome)
+    })
+    .await
+    .transpose()
 }
 
-fn resolve_expr(
-    hir: &HirBody,
-    body: Entity,
-    expr_id: HirExprId,
-    ctx: &kestrel_hecs::QueryContext<'_>,
-    root: Entity,
-) -> Option<Target> {
-    match &hir.exprs[expr_id] {
-        HirExpr::Def(entity, _, _) => Some(Target::Entity(*entity)),
-        HirExpr::Local(local_id, _) => Some(Target::Local {
-            body,
-            id: *local_id,
-        }),
-        HirExpr::OverloadSet { .. } => None, // ambiguous — disqualify
-        HirExpr::MethodCall { .. }
-        | HirExpr::Field { .. }
-        | HirExpr::Call { .. }
-        | HirExpr::ImplicitMember { .. }
-        | HirExpr::ProtocolCall { .. } => {
-            let typed = ctx.query(InferBody { entity: body, root })?;
-            typed.resolutions.get(&expr_id).copied().map(Target::Entity)
-        },
-        _ => None,
-    }
+/// Whether `target` is declared in a file that is the user's to change.
+fn is_own(world: &World, sources: &Sources, roots: &[PathBuf], target: &Target) -> bool {
+    let (Target::Entity(owner) | Target::Local { body: owner, .. }) = target;
+    semantic::entity_file_path(world, *owner)
+        .is_some_and(|path| is_workspace_file(sources, roots, &path))
+}
+
+/// Source text of the file that owns `entity`, keyed the way the server keys
+/// `sources` (canonical `FilePath`). `None` for stdlib entities (no `FilePath`
+/// ancestor) and for files the server has no text for.
+fn source_of<'a>(world: &World, sources: &'a Sources, entity: Entity) -> Option<&'a str> {
+    let file = crate::semantic::entity_file(world, entity)?;
+    let path = world.get::<FilePath>(file).map(|p| p.0.clone())?;
+    sources.get(&path).map(|s| s.text())
 }
 
 /// Get the identifier text + span we'd rename for a target. Returns `None`
 /// for targets we refuse to rename: stdlib entities (no source span we can
-/// edit) and overload sets (would need to fix every overload).
-fn identifier_for_target(world: &World, root: Entity, target: &Target) -> Option<(String, Span)> {
-    match target {
+/// edit), modules, locals the source does not spell (`self`, an implicit
+/// `it`, desugaring temporaries — the body's source map has no declaration
+/// for them), and — the guard that makes this fail *closed* — any target
+/// whose span does not literally spell its own name.
+///
+/// A local's span is its declaring identifier, from the body's
+/// [`BodySourceMap`](kestrel_hir_lower::BodySourceMap) — never
+/// `Local::span`, which covers the whole declaration (a `let` statement) or
+/// nothing at all (`Span::synthetic(0)` for a parameter) and would corrupt
+/// the file if edited. The spelling check stays as defence in depth for both
+/// kinds of target.
+fn identifier_for_target(
+    world: &World,
+    root: Entity,
+    target: &Target,
+    sources: &Sources,
+) -> Option<(String, Span)> {
+    let (owner, name, span) = match target {
         Target::Entity(e) => {
-            // Reject stdlib entities — they have no FilePath ancestor.
-            crate::references::entity_file(world, *e)?;
+            // Reject intrinsics (`lang.i64`): they are in no file.
+            crate::semantic::entity_file(world, *e)?;
             // Reject if no `Name` (anonymous decl).
             let name = world.get::<Name>(*e).map(|n| n.0.clone())?;
             // Reject modules — `module` declaration spans the whole file in
@@ -223,44 +172,51 @@ fn identifier_for_target(world: &World, root: Entity, target: &Target) -> Option
             if matches!(world.get::<NodeKind>(*e), Some(&NodeKind::Module)) {
                 return None;
             }
-            let cst = world.get::<CstNode>(*e)?;
+            let cst = kestrel_ast_builder::syntax::cst_node(world, *e)?;
             let decl_span = world.get::<DeclSpan>(*e)?;
-            let span = get_name_span(&cst.0, decl_span.0.file_id)?;
-            Some((name, span))
+            let span = get_name_span(&cst, decl_span.0.file_id)?;
+            (*e, name, span)
         },
+        // The local's declaring identifier, from the body's source map;
+        // `None` for a local the source does not spell (`self`, an
+        // implicit `it`, desugaring temporaries).
         Target::Local { body, id } => {
-            let ctx = world.query_context();
-            let hir = ctx.query(LowerBody {
+            let (_, span) = semantic::local_name_site(world, root, *body, *id)?;
+            let hir = world.query_context().query(LowerBody {
                 entity: *body,
                 root,
             })?;
-            let local = &hir.locals[*id];
-            Some((local.name.clone(), local.span.clone()))
+            (*body, hir.locals[*id].name.clone(), span)
         },
+    };
+
+    // Fail closed: only rename a span that already reads as the name.
+    let source = source_of(world, sources, owner)?;
+    if !span_spells_name(source, &span, &name) {
+        return None;
     }
+    Some((name, span))
 }
 
-fn collect_sites(world: &World, root: Entity, target: &Target) -> Vec<ReferenceSite> {
-    match target {
-        Target::Entity(e) => references::references_to(world, root, *e),
-        Target::Local { body, id } => references::local_references(world, *body, root, *id),
-    }
-}
-
-fn push_decl_site(world: &World, root: Entity, target: &Target, sites: &mut Vec<ReferenceSite>) {
-    if let Some((_, span)) = identifier_for_target(world, root, target) {
-        let file = match target {
-            Target::Entity(e) => crate::references::entity_file(world, *e),
-            Target::Local { body, .. } => crate::references::entity_file(world, *body),
-        };
-        if let Some(file) = file {
-            sites.push(ReferenceSite {
-                file,
-                span,
-                kind: RefKind::Direct,
-            });
-        }
-    }
+/// What a rename rewrites: every site that spells the symbol's name, its
+/// declaration included. A site that names it some other way (an operator, a
+/// call that runs an `init`, an import alias) keeps its text.
+fn collect_sites(
+    world: &World,
+    root: Entity,
+    target: &Target,
+    sources: &Sources,
+) -> Vec<ReferenceSite> {
+    let Some((name, _)) = identifier_for_target(world, root, target, sources) else {
+        return Vec::new();
+    };
+    let spells_name = |site: &ReferenceSite| {
+        document_of(world, sources, site.file)
+            .is_some_and(|(_, text)| span_spells_name(text.text(), &site.span, &name))
+    };
+    let mut sites = references::sites(world, root, target, true, None);
+    sites.retain(spells_name);
+    sites
 }
 
 // ===== Validation =====
@@ -270,10 +226,7 @@ fn validate_identifier(s: &str) -> Result<(), &'static str> {
         return Err("rename target cannot be empty");
     }
     let mut tokens = lex(s, 0).filter(|t| match t {
-        Ok(spanned) => !matches!(
-            spanned.value,
-            Token::Whitespace | Token::Newline | Token::LineComment | Token::BlockComment
-        ),
+        Ok(spanned) => !spanned.value.is_trivia(),
         Err(_) => true,
     });
     let first = tokens.next();
@@ -325,7 +278,7 @@ fn check_collisions(
     let ctx = world.query_context();
     for site in sites {
         // Find the smallest enclosing decl at the site for scope context.
-        let context = match semantic::enclosing_decl_at(world, site.file, site.span.start) {
+        let context = match semantic::enclosing_decl_at(world, root, site.file, site.span.start) {
             Some(c) => c,
             None => continue,
         };
@@ -365,40 +318,21 @@ fn would_collide(res: &NameResolution, target: Entity) -> bool {
 
 fn build_workspace_edit(
     world: &World,
-    sources: &HashMap<String, String>,
+    sources: &Sources,
     sites: &[ReferenceSite],
     new_name: &str,
 ) -> WorkspaceEdit {
-    let mut by_url: HashMap<Url, Vec<TextEdit>> = HashMap::new();
-    let mut indices: HashMap<Entity, LineIndex> = HashMap::new();
+    let mut by_url: HashMap<Uri, Vec<TextEdit>> = HashMap::new();
 
     for site in sites {
-        let Some(file_path) = world.get::<FilePath>(site.file).map(|p| p.0.clone()) else {
+        let Some((url, li)) = document_of(world, sources, site.file) else {
             continue;
         };
-        let Some(url) = path_to_url(&file_path) else {
-            continue;
-        };
-        let Some(source) = sources.get(&file_path) else {
-            continue;
-        };
-        let li = indices
-            .entry(site.file)
-            .or_insert_with(|| LineIndex::new(source.clone()));
-
-        let clipped = clip_to_identifier(source, &site.span, site.kind);
-        let range = li.range_for(clipped.start, clipped.end);
+        let range = li.range_for(site.span.start, site.span.end);
         by_url.entry(url).or_default().push(TextEdit {
             range,
             new_text: new_name.to_string(),
         });
-    }
-
-    // Dedupe identical edits within a file (decl span is added by
-    // push_decl_site even when references_to already returned it).
-    for edits in by_url.values_mut() {
-        edits.sort_by_key(|e| (e.range.start.line, e.range.start.character));
-        edits.dedup_by(|a, b| a.range == b.range);
     }
 
     WorkspaceEdit {
@@ -411,8 +345,10 @@ fn build_workspace_edit(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::position::LineIndex;
     use kestrel_ast_builder::FileId;
     use kestrel_compiler::Compiler;
+    use kestrel_hir::res::LocalId;
 
     fn find_decl(world: &World, file: Entity, name: &str) -> Entity {
         for (e, n) in world.iter_component::<Name>() {
@@ -426,6 +362,291 @@ mod tests {
             }
         }
         panic!("no decl `{name}` in file");
+    }
+
+    /// Find a local by name inside `body`'s lowered HIR. Compiler-generated
+    /// locals (`$iter`, `$let_tmp`, `_cparam_0`, …) have no clickable source
+    /// text, so tests that need them address them by name through here rather
+    /// than through a cursor offset.
+    fn find_local(world: &World, body: Entity, root: Entity, name: &str) -> LocalId {
+        let ctx = world.query_context();
+        let hir = ctx
+            .query(LowerBody { entity: body, root })
+            .expect("body lowers");
+        hir.locals
+            .iter()
+            .find(|(_, l)| l.name == name)
+            .map(|(id, _)| id)
+            .unwrap_or_else(|| {
+                let have: Vec<&str> = hir.locals.iter().map(|(_, l)| l.name.as_str()).collect();
+                panic!("no local `{name}`; body has {have:?}")
+            })
+    }
+
+    /// Build the `sources` map the handlers take, for a single-file fixture.
+    fn sources_of(path: &str, src: &str) -> Sources {
+        let mut sources = Sources::default();
+        sources.set_text(path.to_string(), src);
+        sources
+    }
+
+    /// One function, one parameter, one `let` local, uses of each.
+    const LOCALS_SRC: &str = "module Test\n\
+                              func foo(bar: lang.i64) -> lang.i64 { let count = bar; count + bar }\n";
+
+    /// The byte ranges `rename` would rewrite for the target at `offset`
+    /// (`prepareRename` must accept it), sorted.
+    fn rename_ranges(src: &str, path: &str, offset: usize) -> Vec<(usize, usize)> {
+        let mut c = Compiler::new();
+        let f = c.set_source(path, src.into());
+        c.build(f);
+        let (world, root) = (c.world(), c.root());
+        let sources = sources_of(path, src);
+        let target = target_at(world, root, f, offset).expect("cursor resolves");
+        assert!(
+            identifier_for_target(world, root, &target, &sources).is_some(),
+            "prepareRename refuses the target at {offset}"
+        );
+        let sites = collect_sites(world, root, &target, &sources);
+        let edit = build_workspace_edit(world, &sources, &sites, "renamed");
+        let li = LineIndex::new(src.to_string());
+        let mut ranges: Vec<(usize, usize)> = edit
+            .changes
+            .into_iter()
+            .flat_map(|c| c.into_values())
+            .flatten()
+            .map(|e| {
+                assert_eq!(e.new_text, "renamed");
+                (
+                    li.position_to_offset(e.range.start),
+                    li.position_to_offset(e.range.end),
+                )
+            })
+            .collect();
+        ranges.sort();
+        ranges
+    }
+
+    /// Every occurrence of the identifier `name` in `src` (a whole word).
+    fn occurrences(src: &str, name: &str) -> Vec<(usize, usize)> {
+        src.match_indices(name)
+            .filter(|(i, _)| {
+                let before = src[..*i].chars().next_back();
+                let after = src[i + name.len()..].chars().next();
+                !before.is_some_and(references::is_ident_char)
+                    && !after.is_some_and(references::is_ident_char)
+            })
+            .map(|(i, _)| (i, i + name.len()))
+            .collect()
+    }
+
+    // ===== F2: renaming a local or parameter =====
+    //
+    // Stage 1 refused these renames because `Local::span` is not the
+    // binding's identifier (it is the whole `let` statement, or
+    // `Span::synthetic(0)` for a parameter), so any edit derived from it
+    // damaged the file. The body's source map now names each local's
+    // declaring identifier and every use of it, so they rename exactly the
+    // binding and its uses — from either end.
+
+    #[test]
+    fn only_the_users_own_declarations_can_be_renamed() {
+        use crate::sources::{Origin, SourceFile};
+        let mut c = Compiler::new();
+        let mut sources = Sources::default();
+        let text = "module Std\npublic struct Text {}\n";
+        let file = c.set_std_source("/std/text.ks", text.into());
+        c.build(file);
+        sources.insert("/std/text.ks".into(), SourceFile::new(Origin::Std, text));
+        let target = Target::Entity(find_decl(c.world(), file, "Text"));
+        let own = |roots: &[PathBuf]| is_own(c.world(), &sources, roots, &target);
+        assert!(!own(&[PathBuf::from("/home/me/app")]));
+        // Working on the std itself.
+        assert!(own(&[PathBuf::from("/std")]));
+    }
+
+    #[test]
+    fn local_let_rename_from_use() {
+        let use_site = LOCALS_SRC.rfind("count").expect("use site") + 1;
+        let ranges = rename_ranges(LOCALS_SRC, "/tmp/rename_local_use.ks", use_site);
+        assert_eq!(ranges, occurrences(LOCALS_SRC, "count"));
+    }
+
+    #[test]
+    fn local_let_rename_from_declaration() {
+        // The most natural rename gesture: cursor on the binding in
+        // `let count = bar;` itself. It used to fall through to
+        // `enclosing_decl_at` and rename the *enclosing function*.
+        let decl = LOCALS_SRC.find("count").expect("binding site") + 1;
+        let ranges = rename_ranges(LOCALS_SRC, "/tmp/rename_local_decl.ks", decl);
+        assert_eq!(ranges, occurrences(LOCALS_SRC, "count"));
+
+        // `Local::span` keeps covering the statement (type inference anchors
+        // "could not infer type" there); rename no longer reads it.
+        let mut c = Compiler::new();
+        let f = c.set_source("/tmp/rename_local_span.ks", LOCALS_SRC.into());
+        c.build(f);
+        let foo = find_decl(c.world(), f, "foo");
+        let id = find_local(c.world(), foo, c.root(), "count");
+        let hir = c
+            .world()
+            .query_context()
+            .query(LowerBody {
+                entity: foo,
+                root: c.root(),
+            })
+            .expect("hir");
+        let span = &hir.locals[id].span;
+        assert_eq!(&LOCALS_SRC[span.start..span.end], "let count = bar;");
+    }
+
+    #[test]
+    fn parameter_rename_from_use() {
+        let use_site = LOCALS_SRC.rfind("bar").expect("use site") + 1;
+        let ranges = rename_ranges(LOCALS_SRC, "/tmp/rename_param_use.ks", use_site);
+        // The signature's `bar` and both uses — and nothing at offset 0,
+        // where a parameter's synthetic `Local::span` points.
+        assert_eq!(ranges, occurrences(LOCALS_SRC, "bar"));
+    }
+
+    #[test]
+    fn parameter_rename_from_declaration() {
+        // Cursor on `bar` in the signature: outside the body, so only the
+        // body's source map (which records parameter names) can see it.
+        let decl = LOCALS_SRC.find("bar").expect("param declaration") + 1;
+        let ranges = rename_ranges(LOCALS_SRC, "/tmp/rename_param_decl.ks", decl);
+        assert_eq!(ranges, occurrences(LOCALS_SRC, "bar"));
+    }
+
+    #[test]
+    fn parameter_label_is_not_renamed() {
+        // `of value`: the label is part of the signature, not the binding.
+        let src = "module Test\n\
+                   func id(of value: lang.i64) -> lang.i64 { value }\n";
+        let decl = src.find("value").unwrap() + 1;
+        let ranges = rename_ranges(src, "/tmp/rename_param_label.ks", decl);
+        assert_eq!(ranges, occurrences(src, "value"));
+    }
+
+    #[test]
+    fn closure_parameter_rename() {
+        let src = "module Test\n\
+                   func apply(f: (lang.i64) -> lang.i64) -> lang.i64 { f(1) }\n\
+                   func g() -> lang.i64 { apply({ (n) in lang.i64_add(n, n) }) }\n";
+        let expected = occurrences(src, "n");
+        assert_eq!(expected.len(), 3);
+        let from_decl = rename_ranges(src, "/tmp/rename_cparam.ks", expected[0].0);
+        assert_eq!(from_decl, expected);
+        let from_use = rename_ranges(src, "/tmp/rename_cparam2.ks", expected[2].0);
+        assert_eq!(from_use, expected);
+    }
+
+    #[test]
+    fn shadowing_locals_rename_independently() {
+        // Two bindings spelled `x`: renaming the inner one leaves the outer
+        // binding and its use alone.
+        let src = "module Test\n\
+                   func f() -> lang.i64 { let x = 1; let y = { let x = 2; x }; x }\n";
+        let all = occurrences(src, "x");
+        assert_eq!(all.len(), 4);
+        let inner = rename_ranges(src, "/tmp/rename_shadow.ks", all[2].0);
+        assert_eq!(inner, vec![all[1], all[2]]);
+    }
+
+    #[test]
+    fn self_rename_is_refused() {
+        // `self` is the permanent case: refusal here is correct forever, not a
+        // Stage-1 stopgap. `ReceiverKind` (`ast-builder/src/components.rs`) is
+        // derived from the presence of `mutating` / `consuming` keywords —
+        // there is no `self:` token in a Kestrel signature to point a span at,
+        // so `self` can never acquire a name span to rewrite.
+        let src = "module Test\n\
+                   struct S { var field: lang.i64; }\n\
+                   extend S { func read() -> lang.i64 { self.field } }\n";
+        let mut c = Compiler::new();
+        let path = "/tmp/rename_self.ks";
+        let f = c.set_source(path, src.into());
+        c.build(f);
+        let (world, root) = (c.world(), c.root());
+        let sources = sources_of(path, src);
+
+        let offset = src.find("self.field").expect("receiver use") + 1;
+        let target = target_at(world, root, f, offset).expect("cursor resolves");
+        assert!(
+            matches!(target, Target::Local { .. }),
+            "cursor on `self` should resolve to the `self` local"
+        );
+        assert!(
+            identifier_for_target(world, root, &target, &sources).is_none(),
+            "`self` can never be renamed"
+        );
+    }
+
+    #[test]
+    fn desugared_local_rename_is_refused() {
+        // Desugaring temps (`$iter`, `$try_value`, `$dsi`, `$opts`,
+        // `$let_tmp`, `_cparam_N`) have no source text at all, but do carry a
+        // real, non-synthetic span — the span of the construct that produced
+        // them. A client can't click one, but it can send a rename whose
+        // offset resolves to one, and `Target::Local` is reachable from other
+        // paths, so the refusal is checked directly.
+        //
+        // This one stays a refusal after Stage 2/3: there is nothing in the
+        // file to rewrite.
+        //
+        // The temp used here is `$let_tmp` (destructuring `let`) rather than
+        // `$iter`: `for … in` desugaring needs the `Iterable` builtin, and
+        // `Compiler::new()` in these unit tests has no stdlib, so a `for` loop
+        // short-circuits to `HirExpr::Error` and never defines `$iter`. Both
+        // temps take the enclosing construct's span, so the guard sees the
+        // same shape.
+        let src = "module Test\n\
+                   func pair_sum() -> lang.i64 {\n  \
+                     let (a, b) = (1, 2);\n  \
+                     a + b\n\
+                   }\n";
+        let mut c = Compiler::new();
+        let path = "/tmp/rename_desugar.ks";
+        let f = c.set_source(path, src.into());
+        c.build(f);
+        let (world, root) = (c.world(), c.root());
+        let sources = sources_of(path, src);
+
+        let body = find_decl(world, f, "pair_sum");
+        let id = find_local(world, body, root, "$let_tmp");
+        let target = Target::Local { body, id };
+        assert!(
+            identifier_for_target(world, root, &target, &sources).is_none(),
+            "a desugaring temp has no identifier in the source and must be refused"
+        );
+    }
+
+    #[test]
+    fn rename_from_type_reference_in_body_targets_the_type() {
+        // `rename` used to lack the `type_at_cursor` pre-check that
+        // find-references and document-highlight had, so a cursor on `Foo`
+        // in `let x: Foo = …` fell back to `enclosing_decl_at` and renamed
+        // the *enclosing function*. The three handlers now share one
+        // `semantic::target_at`, so it names the type.
+        let src = "module Test\n\
+                   struct Foo { var a: lang.i64; }\n\
+                   func use_it() -> lang.i64 { let x: Foo = Foo(a: 1); x.a }\n";
+        let mut c = Compiler::new();
+        let path = "/tmp/rename_type_ref.ks";
+        let f = c.set_source(path, src.into());
+        c.build(f);
+        let (world, root) = (c.world(), c.root());
+
+        let offset = src.find(": Foo").expect("type annotation") + 2;
+        let target = target_at(world, root, f, offset);
+        let resolved = target.as_ref().map(|t| match t {
+            Target::Entity(e) => world
+                .get::<Name>(*e)
+                .map(|n| n.0.clone())
+                .unwrap_or_default(),
+            Target::Local { .. } => "<local>".to_string(),
+        });
+        assert_eq!(resolved.as_deref(), Some("Foo"));
     }
 
     #[test]
@@ -458,10 +679,11 @@ mod tests {
                    func bar() -> lang.i64 { foo() }\n";
         let f = c.set_source("/tmp/rename_collision.ks", src.into());
         c.build(f);
+        let sources = sources_of("/tmp/rename_collision.ks", src);
 
         let foo = find_decl(c.world(), f, "foo");
         let target = Target::Entity(foo);
-        let sites = collect_sites(c.world(), c.root(), &target);
+        let sites = collect_sites(c.world(), c.root(), &target, &sources);
 
         // Renaming `foo` → `bar` should collide because `bar` already exists.
         let result = check_collisions(c.world(), c.root(), &target, "bar", &sites);
@@ -476,10 +698,11 @@ mod tests {
                    func bar() -> lang.i64 { foo() }\n";
         let f = c.set_source("/tmp/rename_ok.ks", src.into());
         c.build(f);
+        let sources = sources_of("/tmp/rename_ok.ks", src);
 
         let foo = find_decl(c.world(), f, "foo");
         let target = Target::Entity(foo);
-        let sites = collect_sites(c.world(), c.root(), &target);
+        let sites = collect_sites(c.world(), c.root(), &target, &sources);
 
         let result = check_collisions(c.world(), c.root(), &target, "fresh_unused_name", &sites);
         assert!(result.is_ok(), "expected no collision, got {result:?}");
@@ -496,11 +719,8 @@ mod tests {
 
         let foo = find_decl(c.world(), f, "foo");
         let target = Target::Entity(foo);
-        let mut sites = collect_sites(c.world(), c.root(), &target);
-        push_decl_site(c.world(), c.root(), &target, &mut sites);
-
-        let mut sources = HashMap::new();
-        sources.insert("/tmp/rename_edit.ks".to_string(), src.to_string());
+        let sources = sources_of("/tmp/rename_edit.ks", src);
+        let sites = collect_sites(c.world(), c.root(), &target, &sources);
 
         let edit = build_workspace_edit(c.world(), &sources, &sites, "renamed");
         let changes = edit.changes.expect("changes present");

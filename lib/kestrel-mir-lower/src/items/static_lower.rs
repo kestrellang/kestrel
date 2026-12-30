@@ -7,14 +7,16 @@
 
 use std::path::PathBuf;
 
-use kestrel_ast::ast_body::{AstExpr, AstLiteral};
-use kestrel_ast_builder::{Attributes, Body, FileId, FilePath, Settable};
+use kestrel_ast_builder::attrs::attrs_of;
+use kestrel_ast_builder::{FileId, FilePath, Settable, Valued};
 use kestrel_hecs::Entity;
 use kestrel_mir::body::OssaBody;
 use kestrel_mir::item::function::{FunctionDef, FunctionKind};
 use kestrel_mir::item::static_def::{FileConstantData, StaticDef};
 use kestrel_mir::op::IntBits;
-use kestrel_mir::{FieldIdx, Immediate, MirTy, TyId, WitnessMethodKey};
+use kestrel_mir::{FieldIdx, Immediate, MirTy, TyId};
+use kestrel_syntax_tree::SyntaxKind;
+use kestrel_syntax_tree::ast::{self, AstNode};
 
 use crate::context::LowerCtx;
 use crate::ty::resolve_type_annotation;
@@ -50,9 +52,10 @@ pub fn synthesize_static_inits(ctx: &mut LowerCtx) {
         .statics
         .values()
         .filter(|s| s.file_constant_data.is_none())
-        .filter(|s| ctx.world.get::<Body>(s.entity).is_some())
+        .filter(|s| ctx.world.get::<Valued>(s.entity).is_some())
         .map(|s| (s.entity, s.ty))
         .collect();
+    let with_init = dependency_order(ctx, with_init);
 
     // Per-static thunks + master init (only when there are statics to initialize).
     let master = if with_init.is_empty() {
@@ -71,6 +74,37 @@ pub fn synthesize_static_inits(ctx: &mut LowerCtx) {
     // The entry point itself — synthesized whenever a `@main` exists, even with
     // no statics to initialize.
     synthesize_main_wrapper(ctx, master);
+}
+
+/// Order initializers so each runs after the globals it reads
+/// (`let a = b + 1; let b = 2` initializes `b` first). Post-order DFS over
+/// `GlobalInitDeps`; a cycle is already an analyzer error (E633), so the
+/// visited set only has to stop the walk.
+fn dependency_order(ctx: &mut LowerCtx, statics: Vec<(Entity, TyId)>) -> Vec<(Entity, TyId)> {
+    let ty_of: std::collections::HashMap<Entity, TyId> = statics.iter().copied().collect();
+    let mut order = Vec::with_capacity(statics.len());
+    let mut visited = std::collections::HashSet::new();
+    let mut stack: Vec<(Entity, bool)> = statics.iter().rev().map(|&(e, _)| (e, false)).collect();
+    while let Some((e, children_done)) = stack.pop() {
+        if children_done {
+            order.push((e, ty_of[&e]));
+            continue;
+        }
+        if !visited.insert(e) {
+            continue;
+        }
+        stack.push((e, true));
+        let deps = ctx.query.query(kestrel_hir_lower::GlobalInitDeps {
+            entity: e,
+            root: ctx.root,
+        });
+        for d in deps.into_iter().rev() {
+            if ty_of.contains_key(&d) && !visited.contains(&d) {
+                stack.push((d, false));
+            }
+        }
+    }
+    order
 }
 
 /// Synthesize the real C `main`: a wrapper `__kestrel_main() -> i64` that runs
@@ -183,8 +217,9 @@ fn synthesize_main_wrapper(ctx: &mut LowerCtx, master_init: Option<Entity>) {
             vec![],
         );
 
-        let ret_val = match (exitable, exitcode_ent) {
-            (Some(exitable), Some(exitcode_ent)) => {
+        let report = ctx.builtin_witness_key(Builtin::ExitableReport);
+        let ret_val = match (exitable, exitcode_ent, report) {
+            (Some(exitable), Some(exitcode_ent), Some(report)) => {
                 let exitcode_ty = ctx.module.ty_arena.named(exitcode_ent, vec![]);
                 let i8_ty = ctx.module.ty_arena.i8();
                 let field = ctx
@@ -199,7 +234,7 @@ fn synthesize_main_wrapper(ctx: &mut LowerCtx, master_init: Option<Entity>) {
                     Some(code),
                     Callee::Witness {
                         protocol: exitable,
-                        method: WitnessMethodKey::simple("report"),
+                        method: report,
                         self_type: run_ret,
                         method_type_args: vec![],
                     },
@@ -385,45 +420,41 @@ fn synthesize_master_init(ctx: &mut LowerCtx, thunks: &[(Entity, Entity, TyId)])
     entity
 }
 
-/// If the initializer body is a single literal expression (no statements),
+/// If the initializer is a single decimal integer, float or bool literal,
 /// extract it as an Immediate so it can be baked into the static data section
-/// without needing an init thunk.
+/// without needing an init thunk. Anything else (including hex or `_`-grouped
+/// integers, which this does not parse) gets an init thunk.
 fn extract_literal_initializer(ctx: &LowerCtx, entity: Entity, ty: TyId) -> Option<Immediate> {
-    let body = &ctx.world.get::<Body>(entity)?.0;
-    if !body.statements.is_empty() {
-        return None;
-    }
-    let tail = body.tail_expr?;
-    match &body.exprs[tail] {
-        AstExpr::Literal { kind, .. } => match kind {
-            AstLiteral::Integer(s) => {
-                let v: i128 = s.parse().ok()?;
-                Some(match ctx.module.ty_arena.get(ty) {
-                    MirTy::I8 => Immediate::i8(v),
-                    MirTy::I16 => Immediate::i16(v),
-                    MirTy::I32 => Immediate::i32(v),
-                    _ => Immediate::i64(v),
-                })
-            },
-            AstLiteral::Float(s) => {
-                let v: f64 = s.parse().ok()?;
-                Some(match ctx.module.ty_arena.get(ty) {
-                    MirTy::F32 => Immediate::f32(v),
-                    _ => Immediate::f64(v),
-                })
-            },
-            AstLiteral::Bool(v) => Some(Immediate::bool(*v)),
-            _ => None,
+    ctx.world.get::<Valued>(entity)?;
+    let node = kestrel_ast_builder::syntax::valued_node(ctx.world, entity)?;
+    let literal = ast::Expression::cast(node)?.expr()?;
+    let token = kestrel_syntax_tree::ast::first_token(literal.syntax())?;
+    let text = token.text();
+    match literal.syntax().kind() {
+        SyntaxKind::ExprInteger => {
+            let v: i128 = text.parse().ok()?;
+            Some(match ctx.module.ty_arena.get(ty) {
+                MirTy::I8 => Immediate::i8(v),
+                MirTy::I16 => Immediate::i16(v),
+                MirTy::I32 => Immediate::i32(v),
+                _ => Immediate::i64(v),
+            })
         },
+        SyntaxKind::ExprFloat => {
+            let v: f64 = text.parse().ok()?;
+            Some(match ctx.module.ty_arena.get(ty) {
+                MirTy::F32 => Immediate::f32(v),
+                _ => Immediate::f64(v),
+            })
+        },
+        SyntaxKind::ExprBool => Some(Immediate::bool(text == "true")),
         _ => None,
     }
 }
 
 fn extract_file_constant(ctx: &LowerCtx, entity: Entity, ty: TyId) -> Option<FileConstantData> {
-    let attrs = ctx.world.get::<Attributes>(entity)?;
-    let attr = attrs.0.iter().find(|a| a.name == "fileconstant")?;
-    let raw = &attr.args.first()?.value;
-    let relative_path = raw.strip_prefix('"').and_then(|s| s.strip_suffix('"'))?;
+    let attrs = attrs_of(&ctx.query, entity);
+    let relative_path = attrs.file_constant()?;
 
     let element_ty = match ctx.module.ty_arena.get(ty) {
         MirTy::Named { type_args, .. } if type_args.len() == 1 => type_args[0],

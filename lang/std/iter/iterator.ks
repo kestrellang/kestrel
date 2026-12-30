@@ -92,8 +92,8 @@ public protocol Iterator {
 /// `Iterable` is one level above `Iterator`: a collection conforms to
 /// `Iterable` and produces a fresh `Iter` each call to `iter()`, leaving
 /// the source intact. (Compare with `Iterator`, which is consumed in
-/// place.) Every `Iterator` is also `Iterable` via the blanket
-/// conformance below — `iter()` on an iterator returns itself.
+/// place.) An `Iterator` is not itself `Iterable`; a `for` loop over an
+/// iterator uses it directly.
 ///
 /// # Examples
 ///
@@ -113,29 +113,18 @@ public protocol Iterable {
     /// `TargetIterator.Item` matches `Self.Item`.
     type TargetIterator: Iterator where TargetIterator.Item = Item
 
-    /// Builds a fresh iterator over the contents.
+    /// Builds a fresh iterator over the contents. Borrows `self`: the
+    /// collection outlives the iterator it hands out.
     @builtin(.IterableIterMethod)
     func iter() -> TargetIterator
 }
 
-// ============================================================================
-// ITERATOR IS ITERABLE
-// ============================================================================
+// An `Iterator` is NOT `Iterable` (no blanket conformance): `for x in it`
+// consumes an iterator as the loop's iterator directly (the compiler decides
+// per loop — `TypedBody.direct_iterators`), so an adapter chain still drops
+// into a `for` loop without an `iter()` call.
 
-/// Blanket conformance: every `Iterator` is `Iterable` (returning itself).
-/// This is what lets the result of an adapter chain — a `MapIterator`,
-/// `FilterIterator`, etc. — drop into a `for-in` loop without an extra
-/// `iter()` call.
-extend Iterator: Iterable {
-    type Iterable.Item = Self.Item
-    type Iterable.TargetIterator = Self
-
-    /// Returns `self`. The blanket conformance pivot — iterators *are*
-    /// iterables.
-    func iter() -> Self { self }
-}
-
-/// An iterator that can also yield from the back. Powers `rev()` and
+/// An iterator that can also yield from the back. Powers `reversed()` and
 /// efficient "last N elements" patterns without first materialising the
 /// whole sequence.
 ///
@@ -205,7 +194,7 @@ extend Iterator {
     /// [1, 2, 3].iter().map { it * 2 }.collect();         // [2, 4, 6]
     /// ["hi", "yo"].iter().map { it.count }.collect();    // [2, 2]
     /// ```
-    public func map[U](consuming as transform: (Item) -> U) -> MapIterator[Self, U] {
+    public consuming func map[U, F](consuming as transform: F) -> MapIterator[Self, U, F] where F: mutating (Item) -> U, F: not Copyable, F: not Static {
         MapIterator(inner: self, as: transform)
     }
 
@@ -217,7 +206,7 @@ extend Iterator {
     /// ```
     /// [1, 2, 3, 4, 5].iter().filter { it % 2 == 0 }.collect();   // [2, 4]
     /// ```
-    public func filter(consuming where predicate: (Item) -> Bool) -> FilterIterator[Self] {
+    public consuming func filter[F](consuming where predicate: F) -> FilterIterator[Self, F] where F: mutating (Item) -> Bool, F: not Copyable, F: not Static {
         FilterIterator(inner: self, where: predicate)
     }
 
@@ -232,7 +221,7 @@ extend Iterator {
     ///     .filterMap { Int64.parse(it) }
     ///     .collect();   // [1, 3]
     /// ```
-    public func filterMap[U](consuming as transform: (Item) -> U?) -> FilterMapIterator[Self, U] {
+    public consuming func filterMap[U, F](consuming as transform: F) -> FilterMapIterator[Self, U, F] where F: mutating (Item) -> U?, F: not Copyable, F: not Static {
         FilterMapIterator(inner: self, as: transform)
     }
 
@@ -246,8 +235,8 @@ extend Iterator {
     /// let xs: [Int64?] = [.Some(1), .None, .Some(2), .None, .Some(3)];
     /// xs.iter().compactMap().collect();   // [1, 2, 3]
     /// ```
-    public func compactMap[T]() -> FilterMapIterator[Self, T] where Item = Optional[T] {
-        FilterMapIterator(inner: self, as: { it })
+    public consuming func compactMap[T]() -> FilterMapIterator[Self, T, OptionalIdentity[T]] where Item = Optional[T] {
+        FilterMapIterator(inner: self, as: OptionalIdentity())
     }
 
     /// Pairs each element with its zero-based position.
@@ -256,10 +245,10 @@ extend Iterator {
     ///
     /// ```
     /// for (i, item) in arr.iter().enumerate() {
-    ///     print("Index \{i}: \{item}")
+    ///     print("Index \(i): \(item)")
     /// };
     /// ```
-    public func enumerate() -> EnumerateIterator[Self] {
+    public consuming func enumerate() -> EnumerateIterator[Self] {
         EnumerateIterator(inner: self)
     }
 
@@ -280,7 +269,7 @@ extend Iterator {
     ///     .flatMap { if it % 2 == 0 { [it, it].iter() } else { [].iter() } }
     ///     .collect();   // [2, 2]
     /// ```
-    public func flatMap[U](consuming as transform: (Item) -> U) -> FlatMapIterator[Self, U] where U: Iterator {
+    public consuming func flatMap[U, F](consuming as transform: F) -> FlatMapIterator[Self, U, F] where U: Iterator, U: not Copyable, F: mutating (Item) -> U, F: not Copyable, F: not Static {
         FlatMapIterator(inner: self, as: transform)
     }
 
@@ -296,7 +285,7 @@ extend Iterator {
     ///     .scan(from: 0) { (acc, x) in acc + x }
     ///     .collect();   // [1, 3, 6, 10]
     /// ```
-    public func scan[Acc](from initial: Acc, consuming by combine: (Acc, Item) -> Acc) -> ScanIterator[Self, Acc] {
+    public consuming func scan[Acc, F](consuming from initial: Acc, consuming by combine: F) -> ScanIterator[Self, Acc, F] where Acc: Copyable, F: mutating (Acc, Item) -> Acc, F: not Copyable, F: not Static {
         ScanIterator(inner: self, from: initial, by: combine)
     }
 }
@@ -317,7 +306,7 @@ extend Iterator {
     /// [1, 2, 3, 4, 5].iter().take(3).collect();   // [1, 2, 3]
     /// [1, 2].iter().take(10).collect();           // [1, 2]
     /// ```
-    public func take(count: Int64) -> TakeIterator[Self] {
+    public consuming func take(count: Int64) -> TakeIterator[Self] {
         TakeIterator(inner: self, count: count)
     }
 
@@ -331,7 +320,7 @@ extend Iterator {
     ///     .takeWhile { it < 4 }
     ///     .collect();   // [1, 2, 3]
     /// ```
-    public func takeWhile(consuming where predicate: (Item) -> Bool) -> TakeWhileIterator[Self] {
+    public consuming func takeWhile[F](consuming where predicate: F) -> TakeWhileIterator[Self, F] where F: mutating (Item) -> Bool, F: not Copyable, F: not Static {
         TakeWhileIterator(inner: self, where: predicate)
     }
 
@@ -343,7 +332,7 @@ extend Iterator {
     /// [1, 2, 3, 4, 5].iter().skip(2).collect();   // [3, 4, 5]
     /// [1, 2].iter().skip(10).collect();           // []
     /// ```
-    public func skip(count: Int64) -> SkipIterator[Self] {
+    public consuming func skip(count: Int64) -> SkipIterator[Self] {
         SkipIterator(inner: self, count: count)
     }
 
@@ -358,7 +347,7 @@ extend Iterator {
     ///     .skipWhile { it < 3 }
     ///     .collect();   // [3, 4, 1, 2]
     /// ```
-    public func skipWhile(consuming where predicate: (Item) -> Bool) -> SkipWhileIterator[Self] {
+    public consuming func skipWhile[F](consuming where predicate: F) -> SkipWhileIterator[Self, F] where F: mutating (Item) -> Bool, F: not Copyable, F: not Static {
         SkipWhileIterator(inner: self, where: predicate)
     }
 }
@@ -381,7 +370,7 @@ extend Iterator {
     /// names.iter().zip(ages.iter()).collect();
     /// // [("Alice", 30), ("Bob", 25), ("Charlie", 35)]
     /// ```
-    public func zip[Other](other: Other) -> ZipIterator[Self, Other] where Other: Iterator {
+    public consuming func zip[Other](consuming other: Other) -> ZipIterator[Self, Other] where Other: Iterator {
         ZipIterator(first: self, second: other)
     }
 
@@ -393,7 +382,7 @@ extend Iterator {
     /// ```
     /// [1, 2].iter().chain([3, 4].iter()).collect();   // [1, 2, 3, 4]
     /// ```
-    public func chain[Other](other: Other) -> ChainIterator[Self, Other] where Other: Iterator, Other.Item = Item {
+    public consuming func chain[Other](consuming other: Other) -> ChainIterator[Self, Other] where Other: Iterator, Other.Item = Item {
         ChainIterator(first: self, second: other)
     }
 }
@@ -417,7 +406,7 @@ extend Iterator {
     /// it.next();   // Some(1) — now consumed
     /// it.peek();   // Some(2)
     /// ```
-    public func peekable() -> PeekableIterator[Self] {
+    public consuming func peekable() -> PeekableIterator[Self] where Item: Copyable {
         PeekableIterator(inner: self)
     }
 
@@ -425,7 +414,7 @@ extend Iterator {
     /// fused (i.e. that may produce more elements after returning `None`
     /// once). After the first `None`, this adapter returns `None`
     /// forever.
-    public func fuse() -> FusedIterator[Self] {
+    public consuming func fuse() -> FusedIterator[Self] {
         FusedIterator(inner: self)
     }
 
@@ -437,24 +426,27 @@ extend Iterator {
     ///
     /// ```
     /// [1, 2, 3].iter()
-    ///     .inspect { print("before filter: \{it}") }
+    ///     .inspect { print("before filter: \(it)") }
     ///     .filter { it > 1 }
-    ///     .inspect { print("after filter: \{it}") }
+    ///     .inspect { print("after filter: \(it)") }
     ///     .collect();
     /// ```
-    public func inspect(consuming inspector: (Item) -> ()) -> InspectIterator[Self] {
+    public consuming func inspect[F](consuming inspector: F) -> InspectIterator[Self, F] where F: mutating (Item) -> (), F: not Copyable, F: not Static {
         InspectIterator(inner: self, inspector: inspector)
     }
 
-    /// Yields every `n`-th element, starting at the first. `n == 0` is
-    /// undefined (the adapter will spin forever).
+    /// Yields every `n`-th element, starting at the first.
+    ///
+    /// # Errors
+    ///
+    /// Panics with `"Iterator.stepBy: step must be >= 1"` when `n < 1`.
     ///
     /// # Examples
     ///
     /// ```
     /// [0, 1, 2, 3, 4, 5, 6].iter().stepBy(2).collect();   // [0, 2, 4, 6]
     /// ```
-    public func stepBy(n: Int64) -> StepByIterator[Self] {
+    public consuming func stepBy(n: Int64) -> StepByIterator[Self] {
         StepByIterator(inner: self, step: n)
     }
 }
@@ -472,7 +464,7 @@ extend Iterator {
     /// [1, 2, 3].iter().intersperse(with: 0).collect();
     /// // [1, 0, 2, 0, 3]
     /// ```
-    public func intersperse(with separator: Item) -> IntersperseIterator[Self] {
+    public consuming func intersperse(consuming with separator: Item) -> IntersperseIterator[Self] where Item: Copyable {
         IntersperseIterator(inner: self, with: separator)
     }
 }
@@ -492,7 +484,7 @@ extend Iterator {
     ///     .intersperseWith { counter += 1; counter * 10 }
     ///     .collect();   // [1, 10, 2, 20, 3]
     /// ```
-    public func intersperseWith(consuming with separator: () -> Item) -> IntersperseWithIterator[Self] {
+    public consuming func intersperseWith[F](consuming with separator: F) -> IntersperseWithIterator[Self, F] where F: mutating () -> Item, F: not Copyable, F: not Static {
         IntersperseWithIterator(inner: self, with: separator)
     }
 }
@@ -512,7 +504,7 @@ extend Iterator {
     /// [1, 2, 3].iter().cycle().take(7).collect();
     /// // [1, 2, 3, 1, 2, 3, 1]
     /// ```
-    public func cycle() -> CycleIterator[Self] {
+    public consuming func cycle() -> CycleIterator[Self] where Self: Copyable {
         CycleIterator(iter: self)
     }
 }
@@ -596,7 +588,7 @@ extend Iterator {
     /// [1, 2, 3].iter().fold(from: 1) { (acc, x) in acc * x };      // 6
     /// [].iter().fold(from: 42) { (acc, x) in acc + x };            // 42
     /// ```
-    public consuming func fold[Acc](from initial: Acc, by combine: (Acc, Item) -> Acc) -> Acc {
+    public consuming func fold[Acc](from initial: Acc, by combine: some (Acc, Item) -> Acc) -> Acc {
         var acc = initial;
         while let .Some(item) = self.next() {
             acc = combine(acc, item);
@@ -615,7 +607,7 @@ extend Iterator {
     /// [5].iter().reduce { (a, b) in a + b };            // Some(5)
     /// [].iter().reduce { (a, b) in a + b };             // None
     /// ```
-    public consuming func reduce(by combine: (Item, Item) -> Item) -> Item? {
+    public consuming func reduce(by combine: some (Item, Item) -> Item) -> Item? {
         if let .Some(first) = self.next() {
             .Some(self.fold(from: first, by: combine))
         } else {
@@ -647,7 +639,7 @@ extend Iterator {
     ///         }
     ///     };   // Err("parse error")
     /// ```
-    public mutating func tryFold[Acc, E](from initial: Acc, by combine: (Acc, Item) -> Result[Acc, E]) -> Result[Acc, E] {
+    public mutating func tryFold[Acc, E](from initial: Acc, by combine: some (Acc, Item) -> Result[Acc, E]) -> Result[Acc, E] {
         var acc = initial;
         while let .Some(item) = self.next() {
             match combine(acc, item) {
@@ -668,8 +660,17 @@ extend Iterator {
     ///     File.delete(path)   // Result[(), IoError]
     /// };   // stops on first failure
     /// ```
-    public mutating func tryForEach[E](consuming action: (Item) -> Result[(), E]) -> Result[(), E] {
-        self.tryFold(from: (), by: { (_, item) in action(item) })
+    public mutating func tryForEach[E](mutating action: some mutating (Item) -> Result[(), E]) -> Result[(), E] {
+        // A direct loop, not a `tryFold` forward: forwarding would capture the
+        // `mutating` action in a literal and force `tryFold` (a normal-closure
+        // fold API) to become `mutating` as an implementation artifact.
+        // docs/design/closures-stdlib-audit.md, "mutating: Eager Write-Back".
+        while let .Some(item) = self.next() {
+            if let .Err(err) = action(item) {
+                return .Err(err)
+            }
+        }
+        .Ok(())
     }
 }
 
@@ -688,7 +689,7 @@ extend Iterator {
     /// ```
     /// [1, 2, 3].iter().forEach { print(it) };
     /// ```
-    public consuming func forEach(action: (Item) -> ()) {
+    public consuming func forEach(mutating action: some mutating (Item) -> ()) {
         while let .Some(item) = self.next() {
             action(item);
         }
@@ -712,7 +713,7 @@ extend Iterator {
     /// [1, 2, 3].iter().any { it > 10 };      // false
     /// [].iter().any { true };                // false
     /// ```
-    public mutating func any(where predicate: (Item) -> Bool) -> Bool {
+    public mutating func any(where predicate: some (Item) -> Bool) -> Bool {
         while let .Some(item) = self.next() {
             if predicate(item) {
                 return true
@@ -731,7 +732,7 @@ extend Iterator {
     /// [2, 3, 4].iter().all { it % 2 == 0 };   // false (stops at 3)
     /// [].iter().all { false };                // true (empty)
     /// ```
-    public mutating func all(where predicate: (Item) -> Bool) -> Bool {
+    public mutating func all(where predicate: some (Item) -> Bool) -> Bool {
         while let .Some(item) = self.next() {
             if not predicate(item) {
                 return false
@@ -754,10 +755,10 @@ extend Iterator {
     /// # Examples
     ///
     /// ```
-    /// [1, 2, 3, 4, 5].iter().first { it > 3 };   // Some(4)
-    /// [1, 2, 3].iter().first { it > 10 };        // None
+    /// [1, 2, 3, 4, 5].iter().find { it > 3 };   // Some(4)
+    /// [1, 2, 3].iter().find { it > 10 };        // None
     /// ```
-    public mutating func first(where predicate: (Item) -> Bool) -> Item? {
+    public mutating func find(where predicate: some (&Item) -> Bool) -> Item? {
         while let .Some(item) = self.next() {
             if predicate(item) {
                 return .Some(item)
@@ -774,7 +775,7 @@ extend Iterator {
     /// ["a", "b", "c"].iter().firstIndex(where: { it == "b" });   // Some(1)
     /// [1, 2, 3].iter().firstIndex(where: { it > 10 });           // None
     /// ```
-    public mutating func firstIndex(where predicate: (Item) -> Bool) -> Int64? {
+    public mutating func firstIndex(where predicate: some (Item) -> Bool) -> Int64? {
         var index = 0;
         while let .Some(item) = self.next() {
             if predicate(item) {
@@ -887,6 +888,49 @@ extend Iterator where Item: Comparable {
         arr
     }
 
+    /// True if elements come out in ascending order. True for empty or
+    /// single-element iterators (vacuous). Short-circuits on the first
+    /// out-of-order pair.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// [1, 2, 3, 4, 5].iter().isSorted();   // true
+    /// [1, 3, 2, 4, 5].iter().isSorted();   // false
+    /// [1, 1, 2, 2, 3].iter().isSorted();   // true (equal allowed)
+    /// ```
+    public consuming func isSorted() -> Bool {
+        if let .Some(first) = self.next() {
+            var prev = first;
+            while let .Some(item) = self.next() {
+                if item.compare(prev) == Ordering.Less {
+                    return false
+                }
+                prev = item;
+            }
+        }
+        true
+    }
+
+    /// True if elements come out in descending order. Mirror of
+    /// `isSorted`.
+    public consuming func isSortedDescending() -> Bool {
+        if let .Some(first) = self.next() {
+            var prev = first;
+            while let .Some(item) = self.next() {
+                if item.compare(prev) == Ordering.Greater {
+                    return false
+                }
+                prev = item;
+            }
+        }
+        true
+    }
+}
+
+/// Ordering helpers that don't require `Item: Comparable`: keyed
+/// `min`/`max` compare the key, and the sort checks take a comparator.
+extend Iterator {
     /// The element with the smallest `key(element)`. Ties go to the
     /// first occurrence.
     ///
@@ -931,49 +975,6 @@ extend Iterator where Item: Comparable {
         }
     }
 
-    /// True if elements come out in ascending order. True for empty or
-    /// single-element iterators (vacuous). Short-circuits on the first
-    /// out-of-order pair.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// [1, 2, 3, 4, 5].iter().isSorted();   // true
-    /// [1, 3, 2, 4, 5].iter().isSorted();   // false
-    /// [1, 1, 2, 2, 3].iter().isSorted();   // true (equal allowed)
-    /// ```
-    public consuming func isSorted() -> Bool {
-        if let .Some(first) = self.next() {
-            var prev = first;
-            while let .Some(item) = self.next() {
-                if item.compare(prev) == Ordering.Less {
-                    return false
-                }
-                prev = item;
-            }
-        }
-        true
-    }
-
-    /// True if elements come out in descending order. Mirror of
-    /// `isSorted`.
-    public consuming func isSortedDescending() -> Bool {
-        if let .Some(first) = self.next() {
-            var prev = first;
-            while let .Some(item) = self.next() {
-                if item.compare(prev) == Ordering.Greater {
-                    return false
-                }
-                prev = item;
-            }
-        }
-        true
-    }
-}
-
-/// Sort-check variants that don't require `Item: Comparable`.
-extend Iterator {
-
     /// True if every adjacent pair satisfies `comparator(prev, next)` —
     /// i.e. they are already in the order `comparator` defines.
     ///
@@ -985,7 +986,7 @@ extend Iterator {
     /// // By absolute value
     /// [-1, 2, -3, 4].iter().isSorted { (a, b) in a.abs() <= b.abs() };   // true
     /// ```
-    public consuming func isSorted(by comparator: (Item, Item) -> Bool) -> Bool {
+    public consuming func isSorted(by comparator: some (&Item, &Item) -> Bool) -> Bool {
         if let .Some(first) = self.next() {
             var prev = first;
             while let .Some(item) = self.next() {
@@ -1007,8 +1008,19 @@ extend Iterator {
     /// let words = ["a", "bb", "ccc"];
     /// words.iter().isSorted { it.count };   // true
     /// ```
-    public consuming func isSorted[K](consuming byKey key: (Item) -> K) -> Bool where K: Comparable {
-        self.isSorted(by: { (a, b) in key(a).compare(key(b)) != Ordering.Greater })
+    public consuming func isSorted[K](consuming byKey key: some (Item) -> K) -> Bool where K: Comparable {
+        // Carry the previous key so each element's key is computed once.
+        if let .Some(first) = self.next() {
+            var prevKey = key(first);
+            while let .Some(item) = self.next() {
+                let k = key(item);
+                if k.compare(prevKey) == Ordering.Less {
+                    return false
+                }
+                prevKey = k;
+            }
+        }
+        true
     }
 }
 
@@ -1068,7 +1080,7 @@ extend Iterator where Item: Iterator {
     /// let nested = [[1, 2], [3, 4], [5]].iter().map { it.iter() };
     /// nested.flatten().collect();   // [1, 2, 3, 4, 5]
     /// ```
-    public func flatten() -> FlattenIterator[Self] {
+    public consuming func flatten() -> FlattenIterator[Self] {
         FlattenIterator(inner: self)
     }
 }
@@ -1086,17 +1098,17 @@ extend DoubleEndedIterator {
     /// # Examples
     ///
     /// ```
-    /// [1, 2, 3, 4, 5].iter().rev().collect();                        // [5, 4, 3, 2, 1]
-    /// [1, 2, 3, 4, 5].iter().rev().take(3).collect();         // [5, 4, 3]
-    /// [1, 2, 3, 4, 5].iter().rev().first { it % 2 == 0 };            // Some(4)
+    /// [1, 2, 3, 4, 5].iter().reversed().collect();                        // [5, 4, 3, 2, 1]
+    /// [1, 2, 3, 4, 5].iter().reversed().take(3).collect();         // [5, 4, 3]
+    /// [1, 2, 3, 4, 5].iter().reversed().find { it % 2 == 0 };            // Some(4)
     /// ```
-    public func rev() -> ReversedIterator[Self] {
+    public consuming func reversed() -> ReversedIterator[Self] {
         ReversedIterator(inner: self)
     }
 }
 
 /// `ReversedIterator` is itself double-ended when the wrapped iterator is, so
-/// `rev().rev()` gives back the original direction in `O(1)`.
+/// `reversed().reversed()` gives back the original direction in `O(1)`.
 extend ReversedIterator[I]: DoubleEndedIterator where I: DoubleEndedIterator {
 
     /// Pulls from the back of the inner iterator (which is the front of

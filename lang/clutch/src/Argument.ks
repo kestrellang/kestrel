@@ -52,7 +52,7 @@ public enum ArgumentKind: Cloneable {
 ///
 /// Eight fields: a `name` and `kind`, optional long/short flags, optional
 /// help text and placeholder, a required flag, and an optional default
-/// value. All `Optional[String]` fields start as `.None`.
+/// value. All `String?` fields start as `.None`.
 ///
 /// # Examples
 ///
@@ -87,25 +87,29 @@ public struct Argument: Cloneable {
 
     /// The long flag string, without the `--` prefix. `.None` for
     /// positional arguments.
-    public var longFlag: Optional[String]
+    public var longFlag: String?
 
     /// The single-character short flag, without the `-` prefix.
     /// `.None` if no short alias is defined.
-    public var shortFlag: Optional[String]
+    public var shortFlag: String?
 
     /// Human-readable description shown in the help text.
-    public var helpText: Optional[String]
+    public var helpText: String?
 
     /// Placeholder name shown in the help column (e.g., `FILE` renders
     /// as `--output <FILE>`). Defaults to `VALUE` when absent.
-    public var valueName: Optional[String]
+    public var valueName: String?
 
     /// Whether the parser should reject input that omits this argument.
     public var isRequired: Bool
 
     /// Fallback value applied when the argument is absent from input
     /// and `isRequired` is `false`.
-    public var defaultValue: Optional[String]
+    public var defaultValue: String?
+
+    /// Whether a positional takes every remaining positional token
+    /// (`flock add a b c`, `run -- args`). Only the last positional may.
+    public var isMultiple: Bool
 
     /// @name Default
     /// Creates an option argument with the given name.
@@ -131,6 +135,7 @@ public struct Argument: Cloneable {
         self.valueName = .None;
         self.isRequired = false;
         self.defaultValue = .None;
+        self.isMultiple = false;
     }
 
     /// @name Flag
@@ -154,6 +159,7 @@ public struct Argument: Cloneable {
         self.valueName = .None;
         self.isRequired = false;
         self.defaultValue = .None;
+        self.isMultiple = false;
     }
 
     /// @name Flag with Description
@@ -175,6 +181,7 @@ public struct Argument: Cloneable {
         self.valueName = .None;
         self.isRequired = false;
         self.defaultValue = .None;
+        self.isMultiple = false;
     }
 
     /// @name Flag with Short Alias and Description
@@ -196,6 +203,7 @@ public struct Argument: Cloneable {
         self.valueName = .None;
         self.isRequired = false;
         self.defaultValue = .None;
+        self.isMultiple = false;
     }
 
     /// @name Positional
@@ -220,6 +228,7 @@ public struct Argument: Cloneable {
         self.valueName = .None;
         self.isRequired = true;
         self.defaultValue = .None;
+        self.isMultiple = false;
     }
 
     /// @name Positional with Description
@@ -241,6 +250,7 @@ public struct Argument: Cloneable {
         self.valueName = .None;
         self.isRequired = true;
         self.defaultValue = .None;
+        self.isMultiple = false;
     }
 
     /// @name Option with Description
@@ -264,6 +274,7 @@ public struct Argument: Cloneable {
         self.valueName = .None;
         self.isRequired = false;
         self.defaultValue = .None;
+        self.isMultiple = false;
     }
 
     /// @name Option with Short Alias and Description
@@ -284,6 +295,7 @@ public struct Argument: Cloneable {
         self.valueName = .None;
         self.isRequired = false;
         self.defaultValue = .None;
+        self.isMultiple = false;
     }
 
     /// @name Option with Description and Placeholder
@@ -304,6 +316,7 @@ public struct Argument: Cloneable {
         self.valueName = .Some(placeholder);
         self.isRequired = false;
         self.defaultValue = .None;
+        self.isMultiple = false;
     }
 
     /// @name Option with Short Alias, Description, and Placeholder
@@ -325,6 +338,7 @@ public struct Argument: Cloneable {
         self.valueName = .Some(placeholder);
         self.isRequired = false;
         self.defaultValue = .None;
+        self.isMultiple = false;
     }
 
     /// Creates a deep copy of every field.
@@ -337,6 +351,7 @@ public struct Argument: Cloneable {
         if let .Some(s) = self.valueName { a.valueName = .Some(s.clone()); } else { a.valueName = .None; }
         a.isRequired = self.isRequired;
         if let .Some(s) = self.defaultValue { a.defaultValue = .Some(s.clone()); } else { a.defaultValue = .None; }
+        a.isMultiple = self.isMultiple;
         a
     }
 
@@ -441,6 +456,22 @@ public struct Argument: Cloneable {
     public func optional() -> Argument {
         var copy = self.clone();
         copy.isRequired = false;
+        copy
+    }
+
+    /// Returns a copy that collects every remaining positional token,
+    /// read back with `ArgumentMatches.allPositionals(of:)`. Use it on
+    /// the last positional only.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// let arg = Argument(positional: "packages", about: "Packages to add").multiple();
+    /// // mycli add a b c  =>  matches.allPositionals(of: "packages") == ["a", "b", "c"]
+    /// ```
+    public func multiple() -> Argument {
+        var copy = self.clone();
+        copy.isMultiple = true;
         copy
     }
 

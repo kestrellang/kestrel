@@ -62,7 +62,11 @@ pub struct RunResult {
 ///
 /// Returns Err if compilation or linking fails.
 /// The temporary directory is cleaned up after execution.
-pub fn compile_and_run(compiler: &Compiler, backend: Backend) -> Result<RunResult, String> {
+pub fn compile_and_run(
+    compiler: &Compiler,
+    backend: Backend,
+    extra_c_sources: &[PathBuf],
+) -> Result<RunResult, String> {
     // Skip execution if env var is set (for CI speed)
     if std::env::var("KESTREL_SKIP_CODEGEN").is_ok() {
         return Ok(RunResult {
@@ -77,9 +81,13 @@ pub fn compile_and_run(compiler: &Compiler, backend: Backend) -> Result<RunResul
 
     let exe_path = temp_dir.join(if cfg!(windows) { "test.exe" } else { "test" });
 
+    let c_sources: Vec<PathBuf> = stdlib_c_sources()
+        .into_iter()
+        .chain(extra_c_sources.iter().cloned())
+        .collect();
     let link_result = if backend == Backend::Llvm {
         let options = kestrel_codegen_llvm::CodegenOptions {
-            c_sources: stdlib_c_sources(),
+            c_sources: c_sources.clone(),
             ..Default::default()
         };
         compiler
@@ -87,7 +95,7 @@ pub fn compile_and_run(compiler: &Compiler, backend: Backend) -> Result<RunResul
             .map_err(|e| format!("{e}"))
     } else {
         let options = kestrel_codegen_cranelift::CodegenOptions {
-            c_sources: stdlib_c_sources(),
+            c_sources,
             ..Default::default()
         };
         compiler
@@ -141,18 +149,11 @@ fn temp_dir() -> PathBuf {
 }
 
 /// Collect C shim sources from the stdlib directory.
+///
+/// Same resolver as the compiler proper — this had its own copy that skipped
+/// the `exists()` check on `KESTREL_STD`, so a stale value silently linked
+/// without the libc shims.
 fn stdlib_c_sources() -> Vec<PathBuf> {
-    let std_dir = if let Ok(path) = std::env::var("KESTREL_STD") {
-        PathBuf::from(path)
-    } else {
-        let manifest = env!("CARGO_MANIFEST_DIR");
-        std::path::Path::new(manifest)
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .join("lang/std")
-    };
-    let shim = std_dir.join("io/libc_shims.c");
-    if shim.exists() { vec![shim] } else { vec![] }
+    let std_dir = kestrel_compiler::stdlib_path::default_std_path().ok();
+    kestrel_compiler::stdlib_path::stdlib_c_sources(std_dir.as_deref())
 }

@@ -26,7 +26,8 @@ module std.ffi
 import std.ffi.(FFISafe, malloc, free, memcpy)
 import std.numeric.(Int64, UInt8)
 import std.memory.(Pointer, RawPointer)
-import std.core.(Convertible, Bool)
+import std.core.(Convertible, Bool, Defaultable)
+import std.collections.(Slice)
 import std.text.(String)
 
 /// A null-terminated, non-owning byte pointer suitable for `@extern(.C)` boundaries.
@@ -107,7 +108,7 @@ public struct CString: FFISafe {
             return 0
         }
         var len = 0;
-        while self.raw.offset(by: len).read() != 0 {
+        while unsafe self.raw.offset(by: len).read() != 0 {
             len = len + 1;
         }
         len
@@ -127,7 +128,7 @@ public struct CString: FFISafe {
     /// etc.) is undefined behaviour.
     public func free() {
         if not self.raw.isNull {
-            std.ffi.free(self.raw.asRaw());
+            unsafe std.ffi.free(self.raw.asRaw());
         }
     }
 }
@@ -140,7 +141,7 @@ public struct CString: FFISafe {
 extend String {
     /// Allocates a fresh null-terminated copy of this string and returns it as a `CString`.
     ///
-    /// Sizes the buffer to `byteCount + 1`, copies the source bytes
+    /// Sizes the buffer to `bytes.count + 1`, copies the source bytes
     /// via `memcpy`, and writes the trailing `\0`. The caller takes
     /// ownership and must release the buffer with `cstr.free()`.
     ///
@@ -159,19 +160,19 @@ extend String {
     /// cstr.free();
     /// ```
     public func toCString() -> CString {
-        let byteCount = self.byteCount;
-        let totalSize = byteCount + 1;
+        let byteLen = self.bytes.count;
+        let totalSize = byteLen + 1;
 
-        let rawPtr = malloc(totalSize);
+        let rawPtr = unsafe malloc(totalSize);
         let ptr = rawPtr.cast[UInt8]();
 
         if ptr.isNull == false {
-            if byteCount > 0 {
+            if byteLen > 0 {
                 let srcPtr = RawPointer(raw: self.bytes.asRaw());
-                 memcpy(rawPtr, srcPtr, byteCount);
+                 unsafe memcpy(rawPtr, srcPtr, byteLen);
             }
 
-            ptr.offset(by: byteCount).write(0);
+            unsafe ptr.offset(by: byteLen).write(0);
         }
 
         return CString(raw: ptr);
@@ -183,9 +184,14 @@ extend String {
 // ============================================================================
 
 /// String can be explicitly converted from a CString.
-extend String: Convertible[CString] {
+extend String[A]: Convertible[CString] where A: Defaultable {
     /// @name From CString
     /// Builds a `String` by copying the bytes out of `cstring`, excluding the null terminator.
+    ///
+    /// Bytes that aren't valid UTF-8 become U+FFFD, as with
+    /// `String(fromUtf8Lossy:)`, so the result is always a valid
+    /// `String`: C strings such as file names and environment values are
+    /// often not UTF-8.
     ///
     /// O(n) — `cstring.length` walks to the terminator and the byte
     /// copy is linear. Empty `CString`s (length zero) yield the
@@ -207,8 +213,11 @@ extend String: Convertible[CString] {
         if cstring.length == 0 {
             self.init();
         } else {
-            // Copy bytes from CString (excluding null terminator)
-            self = String.fromBytesUnchecked(cstring.raw, cstring.length);
+            // Copy bytes from CString (excluding null terminator). The
+            // checked copy is the fast path; only invalid input pays for
+            // the lossy decode.
+            let bytes = unsafe Slice.lend(start: cstring.raw, count: cstring.length);
+            self = String[A](fromUtf8: bytes) ?? String[A](fromUtf8Lossy: bytes);
         }
     }
 }

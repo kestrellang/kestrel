@@ -2,7 +2,9 @@
 // stdlib: false
 
 module Test
-import Prelude
+
+@builtin(.Copyable)
+protocol Copyable {}
 
 struct Resource: not Copyable {
     var id: lang.i64

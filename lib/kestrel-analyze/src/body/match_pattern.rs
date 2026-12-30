@@ -126,12 +126,6 @@ static DESCRIPTORS: &[DiagnosticDescriptor] = &[
         default_severity: Severity::Error,
         category: Category::Correctness,
     },
-    DiagnosticDescriptor {
-        id: "E316",
-        name: "many_arm_string_match",
-        default_severity: Severity::Warning,
-        category: Category::Correctness,
-    },
 ];
 
 fn descriptor(id: &str) -> &'static DiagnosticDescriptor {
@@ -156,7 +150,7 @@ impl BodyCheck for MatchPatternAnalyzer {
     fn check(&self, cx: &BodyContext<'_>) -> Vec<AnalyzeDiagnostic> {
         let mut diags = Vec::new();
 
-        for (match_id, expr) in cx.hir.exprs.iter() {
+        for (_, expr) in cx.hir.exprs.iter() {
             let HirExpr::Match {
                 scrutinee,
                 arms,
@@ -183,73 +177,9 @@ impl BodyCheck for MatchPatternAnalyzer {
                 // Or-pattern binding-name consistency.
                 check_or_consistency(cx, arm.pattern, &mut diags);
             }
-
-            // E316: warn on byte-equality-heavy string matches. Each literal
-            // arm becomes a `Matchable.matches` call at runtime, so a long
-            // chain is `O(arms × len)` — past a small threshold an `if/else if`
-            // chain is just as readable and conveys the cost up front.
-            if scrut_ty.is_some_and(|ty| is_string_type(cx, ty)) {
-                let lit_count: usize = arms
-                    .iter()
-                    .map(|arm| count_string_literal_alts(cx, arm.pattern))
-                    .sum();
-                if lit_count > MANY_STRING_ARM_THRESHOLD {
-                    let d = descriptor("E316");
-                    diags.push(AnalyzeDiagnostic {
-                        descriptor_id: d.id,
-                        severity: d.default_severity,
-                        message: format!(
-                            "match on `String` with {} literal arms does byte-equality \
-                             per arm (O(arms × len))",
-                            lit_count
-                        ),
-                        labels: vec![DiagLabel {
-                            span: util::expr_span(cx.hir, match_id),
-                            message: "consider an `if`/`else if` chain on `==` instead".into(),
-                            is_primary: true,
-                        }],
-                        notes: vec![],
-                    });
-                }
-            }
         }
 
         diags
-    }
-}
-
-/// E316 fires once a match has more than this many string-literal alternatives.
-/// Chosen to allow small finite-tag lookups (status codes, tokens) but flag
-/// switch-table-style use where a pre-built map or `if`-chain communicates
-/// intent better.
-const MANY_STRING_ARM_THRESHOLD: usize = 4;
-
-/// Returns true if `ty` is the stdlib `String` type. Match-by-name uses the
-/// entity's `Name` component (same idiom as `describe_named`/`is_named_enum`).
-fn is_string_type(cx: &BodyContext<'_>, ty: &ResolvedTy) -> bool {
-    let ResolvedTy::Named { entity, .. } = ty else {
-        return false;
-    };
-    cx.query
-        .get::<Name>(*entity)
-        .is_some_and(|n| n.0 == "String")
-}
-
-/// Count the number of *string-literal* leaves directly under an arm pattern.
-/// Descends into or-patterns and `@`-bindings (each branch the user wrote
-/// counts as one runtime byte-equality call); other shapes contribute 0.
-fn count_string_literal_alts(cx: &BodyContext<'_>, pat: HirPatId) -> usize {
-    match &cx.hir.pats[pat] {
-        HirPat::Literal {
-            value: HirLiteral::String { .. },
-            ..
-        } => 1,
-        HirPat::Or { alternatives, .. } => alternatives
-            .iter()
-            .map(|&p| count_string_literal_alts(cx, p))
-            .sum(),
-        HirPat::At { subpattern, .. } => count_string_literal_alts(cx, *subpattern),
-        _ => 0,
     }
 }
 
@@ -401,6 +331,8 @@ fn walk_pat(
         HirPat::At { subpattern, .. } => {
             walk_pat(cx, *subpattern, expected, diags);
         },
+        // The payload's own type is the target, not the scrutinee's.
+        HirPat::TypeTest { sub, .. } => walk_pat(cx, *sub, None, diags),
 
         HirPat::Wildcard { .. }
         | HirPat::Binding { .. }
@@ -425,7 +357,11 @@ fn variant_arity(cx: &BodyContext<'_>, case: Entity) -> usize {
 /// Look up an enum case by name on a resolved enum type. Returns the case
 /// entity if found, `None` otherwise (caller distinguishes "unknown case"
 /// from "scrutinee isn't an enum").
-fn lookup_enum_case(cx: &BodyContext<'_>, ty: &ResolvedTy, name: &str) -> Option<Entity> {
+pub(crate) fn lookup_enum_case(
+    cx: &BodyContext<'_>,
+    ty: &ResolvedTy,
+    name: &str,
+) -> Option<Entity> {
     let ResolvedTy::Named { entity, .. } = ty else {
         return None;
     };
@@ -541,6 +477,15 @@ fn walk_dup(
                 emit_duplicate(cx, pat_id, &name, diags);
             }
             walk_dup(cx, *subpattern, seen, diags);
+        },
+        HirPat::TypeTest { binding, sub, .. } => {
+            if let Some(binding) = binding {
+                let name = cx.hir.locals[*binding].name.clone();
+                if name != "_" && !seen.insert(name.clone()) {
+                    emit_duplicate(cx, pat_id, &name, diags);
+                }
+            }
+            walk_dup(cx, *sub, seen, diags);
         },
         HirPat::Tuple { prefix, suffix, .. } | HirPat::Array { prefix, suffix, .. } => {
             for &p in prefix.iter().chain(suffix.iter()) {
@@ -678,6 +623,15 @@ fn gather_bindings(cx: &BodyContext<'_>, pat_id: HirPatId, out: &mut BTreeSet<St
             }
             gather_bindings(cx, *subpattern, out);
         },
+        HirPat::TypeTest { binding, sub, .. } => {
+            if let Some(binding) = binding {
+                let name = &cx.hir.locals[*binding].name;
+                if name != "_" {
+                    out.insert(name.clone());
+                }
+            }
+            gather_bindings(cx, *sub, out);
+        },
         HirPat::Array {
             prefix,
             rest,
@@ -713,6 +667,7 @@ fn pat_children(pat: &HirPat) -> Vec<HirPatId> {
         HirPat::Struct { fields, .. } => fields.iter().filter_map(|f| f.pattern).collect(),
         HirPat::Or { alternatives, .. } => alternatives.clone(),
         HirPat::At { subpattern, .. } => vec![*subpattern],
+        HirPat::TypeTest { sub, .. } => vec![*sub],
         HirPat::Wildcard { .. }
         | HirPat::Binding { .. }
         | HirPat::Literal { .. }
@@ -799,6 +754,7 @@ pub fn is_invalid(cx: &BodyContext<'_>, pat_id: HirPatId, expected: Option<&Reso
                 || alternatives.iter().any(|&a| is_invalid(cx, a, expected))
         },
         HirPat::At { subpattern, .. } => is_invalid(cx, *subpattern, expected),
+        HirPat::TypeTest { sub, .. } => is_invalid(cx, *sub, None),
         HirPat::Literal {
             value: HirLiteral::Float(_),
             ..
@@ -841,6 +797,7 @@ pub fn has_inconsistent_or(hir: &HirBody, pat_id: HirPatId) -> bool {
             .iter()
             .any(|f| f.pattern.is_some_and(|p| has_inconsistent_or(hir, p))),
         HirPat::At { subpattern, .. } => has_inconsistent_or(hir, *subpattern),
+        HirPat::TypeTest { sub, .. } => has_inconsistent_or(hir, *sub),
         HirPat::Wildcard { .. }
         | HirPat::Binding { .. }
         | HirPat::Literal { .. }
@@ -873,6 +830,15 @@ fn gather_bindings_pure(hir: &HirBody, pat_id: HirPatId, out: &mut BTreeSet<Stri
                 out.insert(name.clone());
             }
             gather_bindings_pure(hir, *subpattern, out);
+        },
+        HirPat::TypeTest { binding, sub, .. } => {
+            if let Some(binding) = binding {
+                let name = &hir.locals[*binding].name;
+                if name != "_" {
+                    out.insert(name.clone());
+                }
+            }
+            gather_bindings_pure(hir, *sub, out);
         },
         HirPat::Array {
             prefix,

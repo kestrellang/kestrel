@@ -1,135 +1,143 @@
 //! Server state shared between request handlers.
 //!
-//! Strategy: a single canonical `sources: HashMap<path, text>` map plus
-//! a `CompilerHandle` to a worker thread that owns the persistent
-//! `Compiler`. Every handler request and every diagnostics refresh
-//! sends a job through the handle; the worker syncs its `Compiler` to
-//! the requested source state (Phase 1: stdlib loaded once, user code
-//! rebuilt as a unit on any user-side change) and runs the closure.
-//! See [`crate::compiler_worker`] for the invalidation policy.
+//! [`ServerState::sources`] is the only copy of any file's text: open-document
+//! edits and disk loads both write there, and every request answers from a
+//! snapshot of it. The persistent `Compiler` lives on a worker thread behind
+//! [`CompilerHandle`]; see [`crate::compiler_worker`] for how it follows the
+//! sources.
 
-use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use tokio::sync::Mutex;
-use tower_lsp::lsp_types::Url;
+use tower_lsp_server::ls_types::Uri;
 
 use crate::compiler_worker::CompilerHandle;
 use crate::documents::OpenDocs;
-use crate::position::LineIndex;
+use crate::handlers::diagnostics::Publication;
+use crate::sources::{Origin, Sources};
+use crate::workspace::Settings;
+
+/// What this client can do, from its `initialize` request.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ClientFeatures {
+    /// It asks for an open document's diagnostics (`textDocument/diagnostic`),
+    /// so the server must not push them as well.
+    pub pulls_diagnostics: bool,
+    pub refreshes_diagnostics: bool,
+    pub refreshes_semantic_tokens: bool,
+    pub refreshes_inlay_hints: bool,
+    pub work_done_progress: bool,
+    pub configuration: bool,
+    /// Completion items may be snippets.
+    pub snippets: bool,
+    /// It can be told, once running, that there is a type hierarchy.
+    pub registers_type_hierarchy: bool,
+}
 
 pub struct ServerState {
-    /// Compiler-key (canonical path) → source text. Single source of truth
-    /// for what we feed into the compiler each pass. Open-doc edits and
-    /// project loads both write here.
-    pub sources: HashMap<String, String>,
-    /// Subset of `sources` that came from `kestrel.stdlibPath`. The
-    /// worker treats these as immutable and never despawns their
-    /// entities (see [`crate::compiler_worker`]). Workspace files are
-    /// "user code" — anything in `sources` not in this set.
-    pub stdlib_paths: HashSet<String>,
-    /// Per-URL editor state (line index, version).
+    pub sources: Sources,
     pub docs: OpenDocs,
-    /// LSP-side line indices for project files we've loaded from disk
-    /// but the editor hasn't opened. Keyed by compiler path. Used so we
-    /// can publish diagnostics in non-open files (e.g. when an open file
-    /// triggers an error in a closed dep).
-    pub disk_line_indices: HashMap<String, LineIndex>,
-    /// Workspace roots received from `initialize`.
+    /// Workspace roots received from `initialize`, canonical.
     pub workspace_roots: Vec<PathBuf>,
-    /// URLs we've published diagnostics for at least once. We send empty
-    /// diagnostics on `didClose` so stale squiggles disappear.
-    pub published: HashSet<Url>,
-    /// Bumped on every edit. Stale analysis tasks compare against this and
-    /// drop their results if the world has moved on.
-    pub revision_token: u64,
-    /// `kestrel.stdlibPath` from `initializationOptions`. When set, the
-    /// project loader walks this directory for `.ks` sources and includes
-    /// them in every build. Empty/None = compiler-default behaviour.
-    pub stdlib_path: Option<PathBuf>,
-    /// `kestrel.flockCachePath` from `initializationOptions`. Overrides
-    /// flock's `~/.flock/packages` when resolving registry deps.
-    pub flock_cache_path: Option<PathBuf>,
-    /// Handle to the worker thread that owns the persistent `Compiler`.
-    /// Cloneable; handler tasks clone this to send their own jobs.
+    /// The diagnostics last pushed for each file, so that the next pass sends
+    /// only what changed and clears what went away.
+    pub published: HashMap<String, Publication>,
+    pub settings: Settings,
+    pub client: ClientFeatures,
     pub compiler_handle: CompilerHandle,
 }
 
-impl Default for ServerState {
-    fn default() -> Self {
-        Self::new()
+impl ServerState {
+    pub fn new(compiler_handle: CompilerHandle) -> Self {
+        Self {
+            sources: Sources::default(),
+            docs: OpenDocs::default(),
+            workspace_roots: Vec::new(),
+            published: HashMap::new(),
+            settings: Settings::default(),
+            client: ClientFeatures::default(),
+            compiler_handle,
+        }
+    }
+
+    /// Whether problems in `path` are shown without it being open.
+    pub fn is_workspace_file(&self, path: &str) -> bool {
+        is_workspace_file(&self.sources, &self.workspace_roots, path)
+    }
+
+    /// The address to show `path` under: the client's own when it is open.
+    pub fn uri_of(&self, path: &str) -> Option<Uri> {
+        match self.docs.get(path) {
+            Some(doc) => Some(doc.uri.clone()),
+            None => path_to_url(path),
+        }
     }
 }
 
-impl ServerState {
-    pub fn new() -> Self {
-        Self {
-            sources: HashMap::new(),
-            stdlib_paths: HashSet::new(),
-            docs: OpenDocs::default(),
-            disk_line_indices: HashMap::new(),
-            workspace_roots: Vec::new(),
-            published: HashSet::new(),
-            revision_token: 0,
-            stdlib_path: None,
-            flock_cache_path: None,
-            compiler_handle: CompilerHandle::spawn(),
-        }
-    }
-
-    /// Set the source for a path, overwriting any previous text. Returns
-    /// `true` if the value actually changed.
-    pub fn set_source(&mut self, path: String, text: String) -> bool {
-        match self.sources.get(&path) {
-            Some(existing) if existing == &text => false,
-            _ => {
-                self.sources.insert(path, text);
-                true
-            },
-        }
-    }
-
-    /// Snapshot the current source set into stdlib + user maps for
-    /// shipping to the compiler worker. Both maps are cheap to clone
-    /// out of the state lock — they're shared via `Arc` from there on.
-    pub fn partition_sources(
-        &self,
-    ) -> (Arc<HashMap<String, String>>, Arc<HashMap<String, String>>) {
-        let mut stdlib = HashMap::new();
-        let mut user = HashMap::new();
-        for (path, text) in &self.sources {
-            if self.stdlib_paths.contains(path) {
-                stdlib.insert(path.clone(), text.clone());
-            } else {
-                user.insert(path.clone(), text.clone());
-            }
-        }
-        (Arc::new(stdlib), Arc::new(user))
-    }
+/// Whether `path` is the user's to change: one of their own files, or any
+/// file under a workspace folder (which is how one works on the std). The
+/// rest is the std and the packages they depend on.
+pub fn is_workspace_file(sources: &Sources, roots: &[PathBuf], path: &str) -> bool {
+    let is_user = |f: &crate::sources::SourceFile| f.origin == Origin::User;
+    sources.file(path).is_some_and(is_user)
+        || roots.iter().any(|root| Path::new(path).starts_with(root))
 }
 
 pub type SharedState = Arc<Mutex<ServerState>>;
 
-/// Convert a Kestrel file path (compiler key) to an LSP `Url`.
-pub fn path_to_url(path: &str) -> Option<Url> {
-    let pb = PathBuf::from(path);
-    if pb.is_absolute() {
-        Url::from_file_path(&pb).ok()
-    } else {
-        None
+/// Convert a Kestrel file path (compiler key) to an LSP `Uri`.
+pub fn path_to_url(path: &str) -> Option<Uri> {
+    let path = Path::new(path);
+    path.is_absolute()
+        .then(|| Uri::from_file_path(path))
+        .flatten()
+}
+
+/// Convert an LSP `Uri` to a compiler-friendly path string. Canonicalizes
+/// when the file exists so two URLs that point at the same on-disk file
+/// land on the same compiler entity.
+pub fn url_to_path(uri: &Uri) -> String {
+    match file_path(uri) {
+        Some(path) => canonical_key(&path),
+        None => uri.to_string(),
     }
 }
 
-/// Convert an LSP `Url` to a compiler-friendly path string. Canonicalizes
-/// when the file exists so two URLs that point at the same on-disk file
-/// land on the same compiler entity.
-pub fn url_to_path(uri: &Url) -> String {
-    if let Ok(pb) = uri.to_file_path() {
-        if let Ok(canon) = pb.canonicalize() {
-            return canon.to_string_lossy().into_owned();
-        }
-        return pb.to_string_lossy().into_owned();
+/// The path a `file:` address names. `Uri::to_file_path` alone would turn
+/// `untitled:Untitled-1` into a relative path.
+pub fn file_path(uri: &Uri) -> Option<PathBuf> {
+    let is_file = uri.scheme().as_str().eq_ignore_ascii_case("file");
+    is_file
+        .then(|| uri.to_file_path().map(std::borrow::Cow::into_owned))
+        .flatten()
+}
+
+/// The compiler key of a path on disk.
+pub fn canonical_key(path: &Path) -> String {
+    let canonical = path.canonicalize();
+    canonical
+        .as_deref()
+        .unwrap_or(path)
+        .to_string_lossy()
+        .into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unsaved_buffer_is_not_a_path() {
+        let uri: Uri = "untitled:Untitled-1".parse().unwrap();
+        assert_eq!(file_path(&uri), None);
+        assert_eq!(url_to_path(&uri), "untitled:Untitled-1");
     }
-    uri.to_string()
+
+    #[test]
+    fn paths_survive_the_round_trip() {
+        let uri = path_to_url("/no/such dir/é+(1).ks").unwrap();
+        assert_eq!(url_to_path(&uri), "/no/such dir/é+(1).ks");
+    }
 }

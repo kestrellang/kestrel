@@ -9,32 +9,32 @@ use kestrel_ast_builder::{CstNode, DeclSpan, FileId, Name, NodeKind};
 use kestrel_hecs::{Entity, World};
 use kestrel_syntax_tree::utils::get_name_span;
 use serde_json::json;
-use tower_lsp::lsp_types::{CodeLens, CodeLensParams, Command};
+use tower_lsp_server::ls_types::{CodeLens, CodeLensParams, Command};
 
 use crate::position::LineIndex;
-use crate::semantic;
-use crate::server::{SharedState, url_to_path};
+use crate::request::{DocumentCx, in_document};
+use crate::server::SharedState;
 
 pub async fn handle(state: SharedState, params: CodeLensParams) -> Option<Vec<CodeLens>> {
-    let uri = params.text_document.uri.clone();
-    let path = url_to_path(&uri);
+    let uri = params.text_document.uri;
+    let lens_uri = uri.clone();
 
-    let (handle, stdlib, user, line_index) = {
-        let s = state.lock().await;
-        let li = s.docs.get(&uri).map(|d| d.line_index.clone())?;
-        let (stdlib, user) = s.partition_sources();
-        (s.compiler_handle.clone(), stdlib, user, li)
-    };
+    let lenses = in_document(&state, &uri, move |cx| {
+        let DocumentCx {
+            world,
+            line_index,
+            file: file_entity,
+            ..
+        } = cx;
 
-    let lenses = handle
-        .with_compiler(stdlib, user, move |compiler, _by_path| -> Vec<CodeLens> {
-            let world = compiler.world();
-            let Some(file_entity) = semantic::file_entity_for_path(compiler, &path) else {
-                return Vec::new();
-            };
-            collect_main_lenses(world, file_entity, &uri, &line_index)
-        })
-        .await?;
+        Some(collect_main_lenses(
+            world,
+            file_entity,
+            &lens_uri,
+            line_index,
+        ))
+    })
+    .await?;
 
     if lenses.is_empty() {
         None
@@ -49,7 +49,7 @@ pub async fn handle(state: SharedState, params: CodeLensParams) -> Option<Vec<Co
 fn collect_main_lenses(
     world: &World,
     file_entity: Entity,
-    uri: &tower_lsp::lsp_types::Url,
+    uri: &tower_lsp_server::ls_types::Uri,
     li: &LineIndex,
 ) -> Vec<CodeLens> {
     let mut lenses = Vec::new();
@@ -79,9 +79,10 @@ fn collect_main_lenses(
         // the lens to the start of the range's line.
         let range = world
             .get::<CstNode>(entity)
+            .and(kestrel_ast_builder::syntax::cst_node(world, entity))
             .and_then(|cst| {
                 let file_id = world.get::<DeclSpan>(entity).map(|d| d.0.file_id)?;
-                get_name_span(&cst.0, file_id)
+                get_name_span(&cst, file_id)
             })
             .map(|s| li.range_for(s.start, s.end))
             .unwrap_or_else(|| {
@@ -109,7 +110,7 @@ fn collect_main_lenses(
 mod tests {
     use super::*;
     use kestrel_compiler::Compiler;
-    use tower_lsp::lsp_types::Url;
+    use tower_lsp_server::ls_types::Uri;
 
     #[test]
     fn one_lens_per_main() {
@@ -118,7 +119,7 @@ mod tests {
         let f = c.set_source("/tmp/main_lens.ks", src.into());
         c.build(f);
         let li = LineIndex::new(src.to_string());
-        let uri = Url::parse("file:///tmp/main_lens.ks").unwrap();
+        let uri = "file:///tmp/main_lens.ks".parse::<Uri>().unwrap();
         let lenses = collect_main_lenses(c.world(), f, &uri, &li);
         assert_eq!(lenses.len(), 1, "expected one Run lens, got {lenses:?}");
         assert_eq!(
@@ -134,7 +135,7 @@ mod tests {
         let f = c.set_source("/tmp/no_main.ks", src.into());
         c.build(f);
         let li = LineIndex::new(src.to_string());
-        let uri = Url::parse("file:///tmp/no_main.ks").unwrap();
+        let uri = "file:///tmp/no_main.ks".parse::<Uri>().unwrap();
         let lenses = collect_main_lenses(c.world(), f, &uri, &li);
         assert!(lenses.is_empty(), "expected no lenses, got {lenses:?}");
     }

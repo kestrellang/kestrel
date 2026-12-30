@@ -58,10 +58,31 @@ pub enum TyKind {
 
     /// Function type: (params) → return. `conventions` is parallel to `params`
     /// (a `mutating` closure/function param is `MutBorrow`, else `Consuming`).
+    /// `kind` is the whole-type closure tier (`escaping (T) -> R`) and is
+    /// orthogonal to the per-param `conventions`; `unify` requires it to be
+    /// EQUAL (the directional passing table lives in `solve_coerce`), except
+    /// for bare function values registered in `InferCtx::kind_flex`, which
+    /// adopt the other side's kind.
     Function {
+        kind: kestrel_ast::FnTypeKind,
         params: Vec<TyVar>,
         conventions: Vec<kestrel_ast::ParamConvention>,
         ret: TyVar,
+    },
+
+    /// A closure literal's own concrete type (closure-types design,
+    /// "Closure literal types"): each literal is a distinct type, named by
+    /// its site (`owner` body + `expr`). `sig` is the `TyKind::Function` it
+    /// is called as (inline, so the resolver can read its shape), whose
+    /// `kind` is the calling tier its holder asked for (`Normal`, `Mutating`
+    /// or `Consuming`). `owned`: the environment holds its captures by value
+    /// (a `some` return, a `some consuming` param) instead of viewing the
+    /// frame. Only a `some` destination creates one.
+    Closure {
+        owner: Entity,
+        expr: kestrel_hir::body::HirExprId,
+        sig: Box<TyKind>,
+        owned: bool,
     },
 
     /// Type parameter from a generic declaration.
@@ -77,14 +98,29 @@ pub enum TyKind {
     /// Unifies with anything.
     Never,
 
+    /// The raw existential `any P and Q` (the payload of a box): bounds in
+    /// canonical order, with their type args, and the associated types the
+    /// existential pins (`Item = Int64`). Unsized; never `Copyable`.
+    RawExistential {
+        bounds: Vec<(Entity, Vec<TyVar>)>,
+        bindings: Vec<(Entity, TyVar)>,
+    },
+
     /// Opaque return type: `some P`. Callers see only the protocol bounds;
     /// the concrete type is hidden. Created at call sites for functions with
     /// opaque return types. Never created inside the defining body.
+    /// `not_copyable` mirrors an `and not Copyable` negative bound on the
+    /// origin's annotation: the value must be treated as move-only.
     Opaque {
         origin: Entity,
         bounds: Vec<(Entity, Vec<TyVar>)>,
+        /// Associated types the annotation pins, as for `RawExistential`:
+        /// `some (A) -> R` is `some Callable` with `Args = (A,)`,
+        /// `Result = R`, so callers can type `f(x)`.
+        bindings: Vec<(Entity, TyVar)>,
         origin_args: Vec<TyVar>,
         index: u32,
+        not_copyable: bool,
     },
 
     /// Second-class reference `&T` / `&mutating T` (stage 1). Legal ONLY as
@@ -109,6 +145,15 @@ impl TyKind {
             | TyKind::Protocol { entity, .. }
             | TyKind::TypeAlias { entity, .. } => Some(*entity),
             TyKind::Param { entity } | TyKind::SelfType { entity } => Some(*entity),
+            _ => None,
+        }
+    }
+
+    /// The params and result of a `Function`, or of a `Closure`'s signature.
+    pub fn fn_parts(&self) -> Option<(&[TyVar], TyVar)> {
+        match self {
+            TyKind::Function { params, ret, .. } => Some((params, *ret)),
+            TyKind::Closure { sig, .. } => sig.fn_parts(),
             _ => None,
         }
     }
@@ -154,6 +199,8 @@ pub enum LiteralKind {
     Array,
     /// Dictionary literal — default: `@builtin(.DefaultDictionaryLiteralType)[_, _]`
     Dictionary,
-    /// String interpolation accumulator — default: `@builtin(.DefaultStringInterpolation)`
+    /// Interpolated string literal (the `init(interpolation:)` result) —
+    /// default: `@builtin(.DefaultStringLiteralType)`; protocol:
+    /// `@builtin(.ExpressibleByStringInterpolation)`
     StringInterpolation,
 }

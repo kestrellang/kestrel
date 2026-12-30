@@ -2,6 +2,19 @@
 
 Pattern matching provides a powerful way to destructure values and control flow based on their shape. Kestrel supports pattern matching in match expressions, if-let, while-let, guard-let, and destructuring bindings.
 
+## On this page
+
+- [Match Expressions](#match-expressions)
+- [Pattern Types](#pattern-types)
+- [If-Let Expressions](#if-let-expressions)
+- [While-Let Expressions](#while-let-expressions)
+- [Guard-Let Statements](#guard-let-statements)
+- [Destructuring Bindings](#destructuring-bindings)
+- [Exhaustiveness](#exhaustiveness)
+- [Errors](#errors)
+- [Grammar](#grammar)
+- [Future Considerations](#future-considerations)
+
 ## Match Expressions
 
 Match expressions evaluate a value (the scrutinee) against a series of patterns, executing the body of the first matching arm.
@@ -120,6 +133,25 @@ Matches any value, binds to an identifier:
 value => use(value)           // immutable binding
 var value => { value = 1 }    // mutable binding
 ```
+
+### Reference Binding Pattern
+
+`&name` binds a shared reference into the matched value instead of copying it out; `&mutating name` binds a mutable one, so writes land in the matched place:
+
+```kestrel
+var s = Slot.Filled(1);
+if let .Filled(&mutating v) = s { v = 2; }   // s is now .Filled(2)
+
+var t = (1, 2);
+let (&mutating x, y) = t;                    // x writes t.0 in place
+
+func sum((&a, &b): (Int64, Int64)) -> Int64 { a + b }
+```
+
+Reference binders work in every pattern position: `match` arms, `if let`, `while let`, `guard let`, `let` destructuring, `for` patterns, and function and closure parameter patterns. The scrutinee is matched in place.
+
+- `&mutating` needs a mutable place to match (E210).
+- A `let` destructure of a temporary (`let (&x, y) = (1, 2);`) is rejected (E499), because the temporary dies at the end of the statement. Bind the value first, then destructure the binding.
 
 ### Literal Pattern
 
@@ -350,6 +382,31 @@ x @ (.Some(_) or .None) => use(x)
 x @ .Some(_) or .None => use(x)
 ```
 
+### Type-Test Patterns
+
+On an [existential](existentials.md) (`any P`), an `is` pattern tests the payload's concrete type:
+
+```kestrel
+func classify(s: any Shape) -> Int64 {
+    match s {
+        is Circle => 1,                       // test only
+        q is Square => q.side * 10,           // test, bind q: &Square
+        is Rect { w: 0, .. } => 2,            // test, then a struct pattern
+        r is Rect { w, .. } => r.h * 100 + w, // both
+        _ => 0,
+    }
+}
+
+if let c is Circle = s { use(c.r) }
+guard let q is Square = s else { return -1 }
+```
+
+- The binding **borrows** the payload (`&T`, which decays to a copy when `T: Copyable`), so `var c is Circle` is an error (E153). To move the payload out, use `consuming x as? T`.
+- `x @ is Circle` binds the whole existential, as `@` always does.
+- `c is Circle or c is Square` is rejected: `c` would have two different types. `is Circle or is Square` is fine.
+- The scrutinee must be an existential (E152). A target that can't conform to the existential's protocols never matches (warning E149).
+- A struct pattern on an existential (`Rect { .. }` without `is`) is not a type test; type tests always say `is`.
+
 ## If-Let Expressions
 
 Use `if let` for conditional pattern matching when you only care about one pattern:
@@ -467,6 +524,7 @@ Match expressions must be exhaustive - all possible values must be covered.
 | Array | Requires `_` or `[..]` wildcard |
 | Char | Requires `_` wildcard |
 | Int/String | Requires `_` wildcard |
+| Existential (`any P`) | Requires `_` wildcard: the set of payload types is open, so `is` arms never cover it. A repeated `is T` arm is unreachable |
 
 Guards are treated conservatively - the compiler assumes they may fail:
 
@@ -487,38 +545,28 @@ match opt {
 
 ## Errors
 
+Pattern diagnostics are the **E300–E316** family. The authoritative table —
+message text, severity and worked examples — is
+[`docs/error-codes.md`](../error-codes.md#e300e316--patterns--exhaustiveness);
+it is checked against the analyzer registry, so it cannot drift from what the
+compiler actually emits.
+
+The ones you are most likely to meet:
+
 | Code | Description |
 |------|-------------|
-| E0501 | Non-exhaustive match - missing pattern cases |
-| E0502 | Refutable pattern in irrefutable context (use `if let` or `guard let`) |
-| E0503 | Pattern type mismatch |
-| E0504 | Inconsistent bindings in or-pattern |
-| E0505 | Unknown enum case in pattern |
-| E0506 | Missing associated value label |
-| E0507 | Wrong associated value label |
-| W0508 | Unreachable match arm |
-| W0509 | Irrefutable pattern in `if let` (use plain `let` instead) |
-| E0510 | Duplicate binding in pattern |
-| E0511 | Inconsistent mutability in or-pattern |
-| E0512 | Guard condition must be Bool |
-| E0513 | Wrong number of elements in tuple pattern |
-| E0514 | Wrong number of associated values in enum pattern |
-| E0515 | Guard-let else block must diverge |
-| W0516 | Unused binding in pattern (use `_` or `_name` prefix) |
-| E0517 | Empty match on non-Never type |
-| W0518 | Binding name matches enum case (did you mean `.Case`?) |
-| E0519 | Invalid @-pattern (left side must be a binding) |
-| E0520 | Multiple rest patterns in tuple |
-| E0521 | Invalid range pattern bounds (lower > upper) |
-| E0522 | Range pattern type mismatch |
-| E0523 | Range pattern on unsupported type (only Int and Char) |
-| E0524 | Float literal in pattern (use guard instead) |
-| E0525 | Private field in struct pattern |
-| E0526 | Unknown field in struct pattern |
-| E0527 | Missing fields in struct pattern (use `..` to ignore) |
-| E0528 | Multiple rest patterns in array |
-| W0529 | Overlapping range patterns |
-| W0530 | Duplicate pattern |
+| E300 | Refutable pattern in a `let` binding — use `if let` / `guard let` |
+| E304 | Empty `match` on an inhabited type |
+| E305 | Non-exhaustive `match` — the message lists the missing cases |
+| E306 *(warning)* | Unreachable pattern: an earlier arm already covers it |
+| E310 | Duplicate binding in one pattern |
+| E311 | Float literal in a pattern — match a range instead |
+| E312 | Unknown enum case in a pattern |
+| E313 | Wrong payload arity for an enum case |
+| E314 | Tuple pattern arity doesn't match the tuple type |
+| E315 | Inconsistent bindings across `|` alternatives |
+| E210 | `&mutating` binder on an immutable scrutinee |
+| E499 | `&` binder in a `let` destructure of a temporary |
 
 ## Grammar
 
@@ -578,6 +626,7 @@ assoc_binding :=
     | "_"
     | IDENT
     | "var" IDENT
+    | "&" "mutating"? IDENT
     | IDENT ":" or_pattern
 
 if_let_expr := "if" condition_list block ("else" (block | if_expr))?

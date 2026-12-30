@@ -19,7 +19,6 @@ pub enum AnalyzerId {
     ExhaustiveReturn,
     DeadCode,
     GuardDivergence,
-    TypeCheck,
     ConditionCheck,
     ParamPattern,
     Assignment,
@@ -27,6 +26,7 @@ pub enum AnalyzerId {
     Initializer,
     Closure,
     AccessMode,
+    ExclusiveArgs,
     MoveTracking,
     DangleRef,
     RefutablePattern,
@@ -35,13 +35,26 @@ pub enum AnalyzerId {
     Exhaustiveness,
     StringEscape,
     IntegerLiteralRange,
+    TypeTest,
+    RestrictedUse,
+    UnsafeUse,
+    CFunction,
+    PackedFieldBorrow,
+    OptionalChain,
+    ViewConversion,
 
     // Decl checks
     FunctionBody,
     ProtocolMethod,
     StaticContext,
     StaticValueType,
+    ClosureField,
+    UnsizedParam,
+    ExistentialBox,
+    ExistentialBoxBody,
     BuiltinMarkerProtocol,
+    BoxBinding,
+    DuplicateBuiltin,
     ConformanceRules,
     DuplicateDeinit,
     CopyableDeinit,
@@ -50,33 +63,45 @@ pub enum AnalyzerId {
     Field,
     Subscript,
     PlaceAccessor,
+    Observer,
+    Lazy,
+    LazyBody,
     RefReturn,
     ExternFfiSafe,
     DefaultParamOrdering,
     CloneableField,
+    ClosureKindConvention,
     DuplicateSymbol,
     DuplicateCallable,
+    FieldMethodCollision,
     ExtensionConflictDeclStub,
     ExtensionValidation,
+    ConformanceTarget,
+    ImportTarget,
     RecursiveEnum,
-    IndirectEnum,
-    ParentProtocolConformance,
+    OpaqueCycle,
+    UnsafeField,
     ProtocolFieldConformance,
     Generics,
     TypeArgArity,
     Visibility,
     TypeAliasValidation,
+    RestrictedSignature,
+    AttributeSemantics,
+    DeriveSite,
 
     // Compilation checks (run via `analyze_compilation`, never the `Analyze` query)
     TypeAliasCycles,
+    GlobalInitCycles,
     StructCycles,
     ProtocolCycles,
     ConstraintCycles,
     ExtensionConflict,
     ConformanceCompleteness,
     TypeAnnotationResolution,
-    UnknownAttribute,
+    AttributeValidation,
     EntryPoint,
+    ModuleDeclaration,
 }
 
 impl AnalyzerId {
@@ -86,7 +111,6 @@ impl AnalyzerId {
             AnalyzerId::ExhaustiveReturn => "exhaustive_return",
             AnalyzerId::DeadCode => "dead_code",
             AnalyzerId::GuardDivergence => "guard_divergence",
-            AnalyzerId::TypeCheck => "type_check",
             AnalyzerId::ConditionCheck => "condition_check",
             AnalyzerId::ParamPattern => "param_pattern",
             AnalyzerId::Assignment => "assignment",
@@ -94,6 +118,7 @@ impl AnalyzerId {
             AnalyzerId::Initializer => "initializer",
             AnalyzerId::Closure => "closure",
             AnalyzerId::AccessMode => "access_mode",
+            AnalyzerId::ExclusiveArgs => "exclusive_args",
             AnalyzerId::MoveTracking => "move_tracking",
             AnalyzerId::DangleRef => "dangle_ref",
             AnalyzerId::RefutablePattern => "refutable_pattern",
@@ -102,11 +127,24 @@ impl AnalyzerId {
             AnalyzerId::Exhaustiveness => "exhaustiveness",
             AnalyzerId::StringEscape => "string_escape",
             AnalyzerId::IntegerLiteralRange => "integer_literal_range",
+            AnalyzerId::TypeTest => "type_test",
+            AnalyzerId::RestrictedUse => "restricted_use",
+            AnalyzerId::UnsafeUse => "unsafe_use",
+            AnalyzerId::CFunction => "c_function",
+            AnalyzerId::PackedFieldBorrow => "packed_field_borrow",
+            AnalyzerId::OptionalChain => "optional_chain",
+            AnalyzerId::ViewConversion => "view_conversion",
             AnalyzerId::FunctionBody => "function_body",
             AnalyzerId::ProtocolMethod => "protocol_method",
             AnalyzerId::StaticContext => "static_context",
             AnalyzerId::StaticValueType => "static_value_type",
+            AnalyzerId::ClosureField => "closure_field",
+            AnalyzerId::UnsizedParam => "unsized_param",
+            AnalyzerId::ExistentialBox => "existential_box",
+            AnalyzerId::ExistentialBoxBody => "existential_box_body",
             AnalyzerId::BuiltinMarkerProtocol => "builtin_marker_protocol",
+            AnalyzerId::BoxBinding => "box_binding",
+            AnalyzerId::DuplicateBuiltin => "duplicate_builtin",
             AnalyzerId::ConformanceRules => "conformance_rules",
             AnalyzerId::DuplicateDeinit => "duplicate_deinit",
             AnalyzerId::CopyableDeinit => "copyable_deinit",
@@ -115,31 +153,43 @@ impl AnalyzerId {
             AnalyzerId::Field => "field",
             AnalyzerId::Subscript => "subscript",
             AnalyzerId::PlaceAccessor => "place_accessor",
+            AnalyzerId::Observer => "observer",
+            AnalyzerId::Lazy => "lazy",
+            AnalyzerId::LazyBody => "lazy_body",
             AnalyzerId::RefReturn => "ref_return",
             AnalyzerId::ExternFfiSafe => "extern_ffi_safe",
             AnalyzerId::DefaultParamOrdering => "default_param_ordering",
             AnalyzerId::CloneableField => "cloneable_field",
+            AnalyzerId::ClosureKindConvention => "closure_kind_convention",
             AnalyzerId::DuplicateSymbol => "duplicate_symbol",
             AnalyzerId::DuplicateCallable => "duplicate_callable",
+            AnalyzerId::FieldMethodCollision => "field_method_collision",
             AnalyzerId::ExtensionConflictDeclStub => "extension_conflict_decl_stub",
             AnalyzerId::ExtensionValidation => "extension_validation",
+            AnalyzerId::ConformanceTarget => "conformance_target",
+            AnalyzerId::ImportTarget => "import_target",
             AnalyzerId::RecursiveEnum => "recursive_enum",
-            AnalyzerId::IndirectEnum => "indirect_enum",
-            AnalyzerId::ParentProtocolConformance => "parent_protocol_conformance",
+            AnalyzerId::OpaqueCycle => "opaque_cycle",
+            AnalyzerId::UnsafeField => "unsafe_field",
             AnalyzerId::ProtocolFieldConformance => "protocol_field_conformance",
             AnalyzerId::Generics => "generics",
             AnalyzerId::TypeArgArity => "type_arg_arity",
             AnalyzerId::Visibility => "visibility",
             AnalyzerId::TypeAliasValidation => "type_alias_validation",
+            AnalyzerId::RestrictedSignature => "restricted_signature",
+            AnalyzerId::AttributeSemantics => "attribute_semantics",
+            AnalyzerId::DeriveSite => "derive_site",
             AnalyzerId::TypeAliasCycles => "type_alias_cycles",
+            AnalyzerId::GlobalInitCycles => "global_init_cycles",
             AnalyzerId::StructCycles => "struct_cycles",
             AnalyzerId::ProtocolCycles => "protocol_cycles",
             AnalyzerId::ConstraintCycles => "constraint_cycles",
             AnalyzerId::ExtensionConflict => "extension_conflict",
             AnalyzerId::ConformanceCompleteness => "conformance_completeness",
             AnalyzerId::TypeAnnotationResolution => "type_annotation_resolution",
-            AnalyzerId::UnknownAttribute => "unknown_attribute",
+            AnalyzerId::AttributeValidation => "attribute_validation",
             AnalyzerId::EntryPoint => "entry_point",
+            AnalyzerId::ModuleDeclaration => "module_declaration",
         }
     }
 }
@@ -155,8 +205,20 @@ pub trait Describe: Send + Sync + 'static {
     /// Unique analyzer identifier (e.g. `AnalyzerId::ExhaustiveReturn`).
     fn id(&self) -> AnalyzerId;
 
-    /// Diagnostic descriptors this analyzer can produce.
+    /// Diagnostic descriptors this analyzer OWNS — the codes allocated to it.
     fn descriptors(&self) -> &'static [DiagnosticDescriptor];
+
+    /// Descriptors this analyzer emits but does **not** own — codes allocated
+    /// to another analyzer that report the same fact from a different position.
+    ///
+    /// Sharing is legitimate (`cannot find type 'X' in this scope` is E476
+    /// whether the annotation is a binding's or a where-clause subject's), but
+    /// it has to be declared. Emitting an unlisted code is how E436 came to
+    /// mean two unrelated things at once (F16); `registry.rs`'s ownership test
+    /// walks owned ∪ borrowed and rejects anything outside it.
+    fn borrowed_descriptors(&self) -> &'static [&'static DiagnosticDescriptor] {
+        &[]
+    }
 }
 
 /// Analyze function/init bodies (Roslyn: RegisterOperationBlockAction).

@@ -6,7 +6,7 @@
 //!
 //! ## Diagnostics
 //!
-//! ### E606 -- `function_missing_body` (Error, Correctness)
+//! ### E623 -- `function_missing_body` (Error, Correctness)
 //!
 //! **Message:** "function '{name}' requires a body"
 //!
@@ -21,10 +21,11 @@ use crate::context::DeclContext;
 use crate::diagnostic::*;
 use crate::traits::{AnalyzerId, DeclCheck, Describe};
 use crate::util;
-use kestrel_ast_builder::{Attributes, Body, Intrinsic, NodeKind, Valued};
+use kestrel_ast_builder::attrs::attrs_of;
+use kestrel_ast_builder::{Intrinsic, NodeKind, Valued};
 
 static DESCRIPTORS: &[DiagnosticDescriptor] = &[DiagnosticDescriptor {
-    id: "E606",
+    id: "E623",
     name: "function_missing_body",
     default_severity: Severity::Error,
     category: Category::Correctness,
@@ -60,18 +61,15 @@ impl DeclCheck for FunctionBodyAnalyzer {
         }
 
         // Skip extern and builtin functions
-        if let Some(attrs) = cx.query.get::<Attributes>(cx.entity)
-            && attrs
-                .0
-                .iter()
-                .any(|a| a.name == "extern" || a.name == "builtin")
-        {
+        // `mentions`: a malformed `@extern` is reported by AttributeValidation;
+        // asking for a body as well would be a second error for one mistake.
+        let attrs = attrs_of(cx.query, cx.entity);
+        if attrs.mentions("extern") || attrs.mentions("builtin") {
             return vec![];
         }
 
         // Function has a body or computed value -- no error
-        if cx.query.get::<Body>(cx.entity).is_some() || cx.query.get::<Valued>(cx.entity).is_some()
-        {
+        if cx.query.get::<Valued>(cx.entity).is_some() {
             return vec![];
         }
 

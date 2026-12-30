@@ -7,19 +7,20 @@
 
 pub mod arg_binding;
 pub mod ast_type;
+pub mod attrs;
 pub mod build;
 pub mod builders;
 pub mod components;
+pub mod derive;
 pub mod lang_module;
-pub mod lower;
-pub mod string_token;
+pub mod qualified_name;
+pub mod syntax;
+pub mod unsafety;
 
-// Re-export kestrel-ast types for backward compatibility
-pub use kestrel_ast::arena;
-pub use kestrel_ast::ast_body;
-pub use kestrel_ast::ast_body::*;
-pub use kestrel_ast::{Arena, AstType, Idx, PathSegment};
+// Re-export the type syntax declarations are built from.
+pub use kestrel_ast::{AstType, FnTypeKind, PathSegment};
 
 pub use build::build_declarations;
 pub use components::*;
 pub use lang_module::seed_lang_module;
+pub use qualified_name::{EntityTree, qualified_name};

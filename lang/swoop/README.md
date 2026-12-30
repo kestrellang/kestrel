@@ -14,23 +14,31 @@ Requires OpenSSL 3.x for HTTPS support. On macOS: `brew install openssl@3`
 ## Usage
 
 ```kestrel
+import swoop.swoop.(Swoop)
+import swoop.content.(JsonBody)
+import http.content.(Form)
+import quill.value.(Value)
+import quill.object.(Object)
+
 // Simple GET request
-let response = try Swoop().fetch("http://example.com/api/users")
-let _ = println(response.body)
+let response = try Swoop().fetch("http://example.com/api/users");
+println(response.body);
 
 // Configure a reusable client
 let api = Swoop(baseUrl: "https://api.example.com")
     .header("Authorization", "Bearer my-token")
-    .header("Accept", "application/json")
+    .header("Accept", "application/json");
 
-let users = try api.fetch("/users")
-let user = try api.fetch("/users/42")
+let users = try api.fetch("/users");
+let user = try api.fetch("/users/42");
 
 // POST with JSON content
-let result = try api.post("/users", JsonBody("{\"name\":\"Alice\"}"))
+var obj = Object();
+obj.insert("name", Value.Str("Alice"));
+let created = try api.post("/users", JsonBody(fromRaw: Value.Obj(obj)));
 
 // POST with form data
-let result = try api.post("/login", Form([("username", "alice"), ("password", "secret")]))
+let login = try api.post("/login", Form([("username", "alice"), ("password", "secret")]));
 ```
 
 ## Key Types
@@ -59,4 +67,15 @@ Instance methods on a configured client:
 - Automatic TLS for `https://` URLs
 - Base URL with path resolution
 - Custom headers and timeouts
+- Compressed responses: sends `Accept-Encoding: gzip, deflate, br` and decodes
+  the body, removing `Content-Encoding` and `Content-Length` from the
+  response headers. A header you set yourself wins, and
+  `.contentDecoders(ContentDecoders.none())` turns decoding off. Decoded
+  bodies are capped at 1 GiB.
 - Extensible content types via `Content` protocol
+
+## Tests
+
+`tests/run.sh` fetches gzip, deflate, br and stacked responses from a local
+Python server (`tests/gzip_server.py`). The br pages need python's `brotli`
+module and are skipped without it.

@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use kestrel_hecs::Entity;
+use kestrel_span::Span;
 
 use crate::body::OssaBody;
 use crate::callee::Callee;
@@ -25,7 +26,8 @@ use crate::{MonoFuncId, TyId, ValueId};
 pub fn expand_destroy_copy(
     module: &mut MonoModule,
     generic_functions: &indexmap::IndexMap<Entity, FunctionDef>,
-) {
+) -> Vec<InstantiationFinding> {
+    let mut findings: Vec<InstantiationFinding> = Vec::new();
     let shim_lookup = build_drop_shim_lookup(module, generic_functions);
     let clone_lookup = build_clone_lookup(module, generic_functions);
 
@@ -39,7 +41,7 @@ pub fn expand_destroy_copy(
     // Narrow map for the CopyValue→clone guard: only a type's own clone
     // implementation may suppress cloning a copy of itself (to avoid
     // recursion). Ordinary methods that copy `self` must still clone.
-    let clone_impl_to_nominal = build_clone_impl_to_nominal_map(generic_functions);
+    let clone_impl_to_nominal = build_clone_impl_to_nominal_map(module);
 
     // Pre-intern Pointer(Named) types for cloneable types so the expand
     // pass can create BeginBorrow values without mutable arena access.
@@ -75,6 +77,7 @@ pub fn expand_destroy_copy(
         .collect();
 
     for fi in 0..module.functions.len() {
+        let first_finding = findings.len();
         let source = module.functions[fi].source;
         // Per-instantiation drop-recursion guard: skip ONLY a DestroyValue of
         // this shim's exact monomorphic self type, reconstructed as
@@ -96,8 +99,83 @@ pub fn expand_destroy_copy(
             skip_self.as_ref(),
             skip_clone_nominal,
             &not_copyable,
+            &mut findings,
+        );
+        for f in &mut findings[first_finding..] {
+            f.func_idx = fi;
+        }
+    }
+
+    report_instantiation_findings(&findings);
+    module.instantiation_findings = findings.clone();
+    findings
+}
+
+/// Summarise instantiation findings on stderr when the `instantiation`
+/// `KESTREL_DEBUG` category is on. Default (unset) is silent, so this is inert until deliberately
+/// switched on — the same staging the F34 flow verifier uses.
+///
+/// These are collected unconditionally (the check is a hash lookup on a set the
+/// pass already builds) and returned to the caller, so promoting them to real
+/// user-facing diagnostics later is a caller-side change, not a rework here.
+fn report_instantiation_findings(findings: &[InstantiationFinding]) {
+    if findings.is_empty() || !kestrel_debug::is_enabled("instantiation") {
+        return;
+    }
+    kestrel_debug::ktrace!(
+        "instantiation",
+        "{} invariant-1 violation(s) — a Copyable-default type \
+         parameter was instantiated with a `not Copyable` argument, and the generic body \
+         duplicates it:",
+        findings.len(),
+    );
+    for f in findings {
+        kestrel_debug::ktrace!(
+            "instantiation",
+            "  {}: block {} inst {}: {}",
+            f.func_name,
+            f.block,
+            f.inst,
+            f.message
         );
     }
+}
+
+/// A `CopyValue` of a SLOT BORROW that monomorphized to a `not Copyable`
+/// instantiation — a detected violation of "invariant 1" (a Copyable-default
+/// type param is never instantiated with a non-Copyable argument), caught at
+/// the instantiation where it actually became wrong.
+///
+/// The trigger is simply REACHING the not-Copyable degrade at all. MEASURED on
+/// `try_err_noncopyable_no_double_deinit`, whose payload is a `not Copyable`
+/// `E2` flowing through `Result.tryExtract[Int64, E2]`:
+///
+/// | build | degrades | result |
+/// |---|---|---|
+/// | pre-mono classifier says "move a bare `T`" | 0 | exit 0 |
+/// | classifier says "a bare `T` is Copyable" | 8 | exit 2 (double deinit) |
+///
+/// Zero in the healthy build and non-zero exactly when the double-free appears,
+/// so the degrade is a precise signal rather than routine housekeeping.
+///
+/// A narrower predicate was tried first — only flag a `CopyValue` whose operand
+/// is a `BeginBorrowAddr` result (the `emit_copy_addr` shape), on the theory
+/// that aliasing a slot borrow leaves the slot's own `DestroyAddr` live. That
+/// predicate is INERT: the real degrades are value-sourced (`copy_value` of a
+/// PARAMETER, in `tryExtract` and `__clone$Result`), so it caught nothing.
+/// Don't reintroduce an operand-shape filter without re-measuring.
+///
+/// Reported rather than silently degraded because a silent degrade is how this
+/// class fails: at RUNTIME, as a double deinit, with the pre-mono verifier
+/// reporting nothing (it cannot see instantiations).
+#[derive(Debug, Clone)]
+pub struct InstantiationFinding {
+    pub func_idx: usize,
+    pub func_name: String,
+    pub block: usize,
+    pub inst: usize,
+    pub span: Option<Span>,
+    pub message: String,
 }
 
 /// Maps (nominal_entity, type_args) -> MonoFuncId for drop shim dispatch.
@@ -130,8 +208,11 @@ fn build_drop_impl_to_nominal_map(
     map
 }
 
-/// Build func_entity → nominal for *clone implementations only* — the
-/// synthesized `__clone$T` shim and the user-written `T.clone()` method.
+/// Build func_entity → nominal for *clone implementations only*, by inverting
+/// the `type_info.clone_impl` the clone-shim pass recorded. `MonoStruct`/
+/// `MonoEnum` clone their `TypeInfo` wholesale from the generic def, so the
+/// per-nominal decision survives monomorphization intact (only `.copy` is
+/// refined per instance).
 ///
 /// CopyValue→clone expansion is suppressed inside a type's own clone
 /// implementation, where expanding a copy of `T` would recurse
@@ -141,53 +222,33 @@ fn build_drop_impl_to_nominal_map(
 /// `RcBox` is bumped. Using the broad `method_to_nominal` map there left the
 /// returned slice as a bitwise alias with no refcount bump → the alias's
 /// later release over-decremented the count → double-free of the storage.
-fn build_clone_impl_to_nominal_map(
-    generic_functions: &indexmap::IndexMap<Entity, FunctionDef>,
-) -> HashMap<Entity, Entity> {
+fn build_clone_impl_to_nominal_map(module: &MonoModule) -> HashMap<Entity, Entity> {
     let mut map = HashMap::new();
-    for f in generic_functions.values() {
-        match &f.kind {
-            FunctionKind::CloneShim { nominal } => {
-                map.insert(f.entity, *nominal);
-            },
-            FunctionKind::Method { parent, .. } if f.name.ends_with(".clone") => {
-                map.insert(f.entity, *parent);
-            },
-            _ => {},
+    let structs = module.structs.values().map(|s| (s.source, &s.type_info));
+    let enums = module.enums.values().map(|e| (e.source, &e.type_info));
+    for (source, type_info) in structs.chain(enums) {
+        if let Some(func) = type_info.clone_impl {
+            map.insert(func, source);
         }
     }
     map
 }
 
-/// Build (nominal_entity, type_args) → MonoFuncId for clone functions.
-/// Finds both synthesized CloneShim functions and user-written .clone() methods
-/// via FunctionKind matching.
+/// Build (nominal_entity, type_args) → MonoFuncId for clone functions, from the
+/// single `type_info.clone_impl` decision. Covers both the synthesized
+/// `__clone$T` and a user-written `T.clone()` — the clone-shim pass already
+/// resolved which one applies, so there is no fallback chain here.
 fn build_clone_lookup(
     module: &MonoModule,
     generic_functions: &indexmap::IndexMap<Entity, FunctionDef>,
 ) -> DropShimLookup {
-    // Map clone function entity → nominal parent.
-    // Include ALL clone shims and user .clone() methods regardless of CopyBehavior.
-    let mut clone_func_to_parent: HashMap<Entity, Entity> = HashMap::new();
-    for f in generic_functions.values() {
-        match &f.kind {
-            FunctionKind::CloneShim { nominal } => {
-                clone_func_to_parent.insert(f.entity, *nominal);
-            },
-            FunctionKind::Method { parent, .. } if f.name.ends_with(".clone") => {
-                // Prefer the self-param nominal: an `extend`-defined `clone()`
-                // doesn't reliably set `parent` to the extended type.
-                let nominal = f
-                    .clone_method_self_nominal(&module.ty_arena)
-                    .unwrap_or(*parent);
-                clone_func_to_parent.insert(f.entity, nominal);
-            },
-            _ => {},
-        }
-    }
+    // Clone function entity → nominal, for every nominal regardless of
+    // CopyBehavior (a Bitwise instance is filtered out below, per instance).
+    let clone_func_to_parent = build_clone_impl_to_nominal_map(module);
 
-    if std::env::var("KESTREL_DEBUG_CLONE").is_ok() {
-        eprintln!(
+    if kestrel_debug::is_enabled("clone-shim") {
+        kestrel_debug::ktrace!(
+            "clone-shim",
             "[clone_lookup] clone_func_to_parent: {} entries",
             clone_func_to_parent.len()
         );
@@ -201,7 +262,7 @@ fn build_clone_lookup(
                 .get(parent)
                 .map(|s| s.as_str())
                 .unwrap_or("?");
-            eprintln!("  clone func: {name} → parent={parent_name}");
+            kestrel_debug::ktrace!("clone-shim", "  clone func: {name} → parent={parent_name}");
         }
     }
 
@@ -230,26 +291,38 @@ fn build_clone_lookup(
     for (mi, mf) in module.functions.iter().enumerate() {
         if let Some(&nominal) = clone_func_to_parent.get(&mf.source) {
             if skip_clone_instances.contains(&(nominal, mf.type_args.clone())) {
-                if std::env::var("KESTREL_DEBUG_CLONE").is_ok() {
-                    eprintln!(
+                if kestrel_debug::is_enabled("clone-shim") {
+                    kestrel_debug::ktrace!(
+                        "clone-shim",
                         "[clone_lookup] SKIPPED (bitwise/not-copyable): {} source={:?} nominal={:?} type_args={:?}",
-                        mf.name, mf.source, nominal, mf.type_args
+                        mf.name,
+                        mf.source,
+                        nominal,
+                        mf.type_args
                     );
                 }
                 continue;
             }
-            if std::env::var("KESTREL_DEBUG_CLONE").is_ok() {
-                eprintln!(
+            if kestrel_debug::is_enabled("clone-shim") {
+                kestrel_debug::ktrace!(
+                    "clone-shim",
                     "[clone_lookup] ADDED: {} source={:?} nominal={:?} type_args={:?}",
-                    mf.name, mf.source, nominal, mf.type_args
+                    mf.name,
+                    mf.source,
+                    nominal,
+                    mf.type_args
                 );
             }
             lookup.insert((nominal, mf.type_args.clone()), MonoFuncId::new(mi));
         }
     }
 
-    if std::env::var("KESTREL_DEBUG_CLONE").is_ok() {
-        eprintln!("[clone_lookup] final lookup: {} entries", lookup.len());
+    if kestrel_debug::is_enabled("clone-shim") {
+        kestrel_debug::ktrace!(
+            "clone-shim",
+            "[clone_lookup] final lookup: {} entries",
+            lookup.len()
+        );
     }
 
     lookup
@@ -500,6 +573,7 @@ fn expand_function(
     skip_self: Option<&(Entity, Vec<TyId>)>,
     skip_clone_nominal: Option<Entity>,
     not_copyable: &HashSet<(Entity, Vec<TyId>)>,
+    findings: &mut Vec<InstantiationFinding>,
 ) {
     let Some(body) = &mut func.body else { return };
 
@@ -560,7 +634,7 @@ fn expand_function(
         let old_insts = std::mem::take(&mut body.blocks[block_idx].insts);
         let mut new_insts: Vec<Instruction> = Vec::with_capacity(old_insts.len());
 
-        for inst in old_insts {
+        for (inst_idx, inst) in old_insts.into_iter().enumerate() {
             match &inst.kind {
                 InstKind::DestroyValue { operand } => {
                     let operand = *operand;
@@ -568,8 +642,9 @@ fn expand_function(
 
                     // Skip destroy on values that were moved (not-Copyable copy_value).
                     if moved_values.contains(&remapped) {
-                        if std::env::var("KESTREL_DEBUG_CLONE").is_ok() {
-                            eprintln!(
+                        if kestrel_debug::is_enabled("clone-shim") {
+                            kestrel_debug::ktrace!(
+                                "clone-shim",
                                 "[expand] SKIP destroy on moved value {remapped:?} (orig {operand:?}) in {}",
                                 func.name
                             );
@@ -665,7 +740,15 @@ fn expand_function(
                 // path `lang.drop_in_place` lowers to — so dropping array
                 // elements (e.g. the `(String, String)` pairs in `Headers`)
                 // flows through here.
-                InstKind::DestroyAddr { address, ty } => {
+                //
+                // The Named and Tuple takes alias the address (`independent:
+                // false`, no memcpy): `%tmp` is consumed by the drop right
+                // here, and the address is dead from this point (it is what
+                // is being destroyed), so nothing reinitializes it while
+                // `%tmp` is live. The copy was the hot spot of every
+                // recursive drop (an indirect enum node's payload memcpy'd to
+                // the stack before each level).
+                InstKind::DestroyAddr { address, ty, .. } => {
                     let address = remap_value(*address, &value_remap);
                     let ty = *ty;
                     let span = inst.span.clone();
@@ -681,7 +764,7 @@ fn expand_function(
                                             result: tmp,
                                             address,
                                             ty,
-                                            independent: true,
+                                            independent: false,
                                         },
                                         span: span.clone(),
                                     });
@@ -710,7 +793,7 @@ fn expand_function(
                                         result: tmp,
                                         address,
                                         ty,
-                                        independent: true,
+                                        independent: false,
                                     },
                                     span: span.clone(),
                                 });
@@ -887,18 +970,20 @@ fn expand_function(
                         // so refcounted fields stay balanced (see double-free note).
                         if skip_clone_nominal != Some(*entity) {
                             let key = (*entity, type_args.clone());
-                            if std::env::var("KESTREL_DEBUG_CLONE").is_ok() {
+                            if kestrel_debug::is_enabled("clone-shim") {
                                 let found = clone_lookup.get(&key).is_some();
                                 if !found {
-                                    eprintln!(
+                                    kestrel_debug::ktrace!(
+                                        "clone-shim",
                                         "[expand] CopyValue on Named {entity:?} — NOT in clone_lookup (type_args={:?})",
                                         type_args
                                     );
                                 }
                             }
                             if let Some(&clone_id) = clone_lookup.get(&key) {
-                                if std::env::var("KESTREL_DEBUG_CLONE").is_ok() {
-                                    eprintln!(
+                                if kestrel_debug::is_enabled("clone-shim") {
+                                    kestrel_debug::ktrace!(
+                                        "clone-shim",
                                         "[expand] CopyValue EXPANDED to clone call for {entity:?} in func {}",
                                         func.name
                                     );
@@ -943,9 +1028,28 @@ fn expand_function(
                     if let MirTy::Named { entity, type_args } = ty_arena.get(value_def.ty)
                         && not_copyable.contains(&(*entity, type_args.clone()))
                     {
+                        // Reaching this arm at all is the violation signal —
+                        // see `InstantiationFinding` for the measurement.
+                        {
+                            findings.push(InstantiationFinding {
+                                func_idx: usize::MAX, // set by the caller loop
+                                func_name: func.name.clone(),
+                                block: block_idx,
+                                inst: inst_idx,
+                                span: inst.span.clone(),
+                                message: "the generic body duplicates this value, but this \
+                                          monomorphization is `not Copyable` and cannot be \
+                                          duplicated. The type parameter is Copyable-by-default, \
+                                          so this instantiation violates invariant 1 and should \
+                                          have been rejected. Degrading the copy to an alias here \
+                                          releases the payload twice"
+                                    .to_string(),
+                            });
+                        }
                         let target = remap_value(operand, &value_remap);
-                        if std::env::var("KESTREL_DEBUG_CLONE").is_ok() {
-                            eprintln!(
+                        if kestrel_debug::is_enabled("clone-shim") {
+                            kestrel_debug::ktrace!(
+                                "clone-shim",
                                 "[expand] MOVE (not-Copyable): {result:?} = copy_value {operand:?} → alias to {target:?} in {}",
                                 func.name
                             );
@@ -1003,6 +1107,7 @@ fn remap_inst_operands(kind: &mut InstKind, remap: &HashMap<ValueId, ValueId>) {
     match kind {
         InstKind::CopyValue { operand, .. }
         | InstKind::MoveValue { operand, .. }
+        | InstKind::CoerceFnKind { operand, .. }
         | InstKind::DestroyValue { operand }
         | InstKind::BeginBorrow { operand, .. }
         | InstKind::EndBorrow { operand }
@@ -1069,7 +1174,7 @@ fn remap_inst_operands(kind: &mut InstKind, remap: &HashMap<ValueId, ValueId>) {
                 arg.value = remap_value(arg.value, remap);
             }
             match callee {
-                Callee::Thin(v) | Callee::Thick(v) => {
+                Callee::Thin(v) | Callee::Thick(v) | Callee::C(v) => {
                     *v = remap_value(*v, remap);
                 },
                 _ => {},
@@ -1082,7 +1187,7 @@ fn remap_inst_operands(kind: &mut InstKind, remap: &HashMap<ValueId, ValueId>) {
                 *v = remap_value(*v, remap);
             }
             match callee {
-                Callee::Thin(v) | Callee::Thick(v) => {
+                Callee::Thin(v) | Callee::Thick(v) | Callee::C(v) => {
                     *v = remap_value(*v, remap);
                 },
                 _ => {},
@@ -1199,6 +1304,7 @@ mod tests {
             extern_info: None,
             is_main: false,
             ret_borrow: false,
+            inline: None,
         }
     }
 
@@ -1267,6 +1373,8 @@ mod tests {
                 body: None,
                 extern_info: None,
                 is_main: false,
+                provides_protocol_default: false,
+                inline: None,
             },
         );
         expand_destroy_copy(&mut module, &generic_functions);
@@ -1443,6 +1551,8 @@ mod tests {
                 body: None,
                 extern_info: None,
                 is_main: false,
+                provides_protocol_default: false,
+                inline: None,
             },
         );
         expand_destroy_copy(&mut module, &generic_functions);

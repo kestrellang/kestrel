@@ -4,14 +4,21 @@
 //! Each desugaring function takes AST-level inputs and produces HIR nodes.
 //! Protocol entities are resolved via ResolveBuiltin (entity IDs, not strings).
 
-use kestrel_ast::ast_body::*;
+use kestrel_ast::{BinaryOp, CompoundAssignOp, PostfixOp, UnaryOp};
 use kestrel_hir::Builtin;
 use kestrel_hir::body::*;
 use kestrel_name_res::ResolveBuiltin;
 use kestrel_reporting::{Diagnostic, Label};
 use kestrel_span::Span;
+use kestrel_syntax_tree::{SyntaxElement, SyntaxKind, SyntaxNode};
 
 use crate::ctx::LowerCtx;
+use crate::syntax::{BlockSyntax, Cond, ExprSrc, PatSrc, expr_children, first_expr, token};
+
+/// The method each string-interpolation hole calls on the accumulator. A
+/// language-defined hook name (like an operator's spelling), not a lang-item
+/// lookup: accumulators declare their own overloads of it.
+const INTERPOLATION_HOOK: &str = "appendInterpolation";
 
 /// True if `expr` is syntactically shaped like a place expression (an
 /// expression that could appear on the LHS of `=`/`+=`). Conservative —
@@ -21,12 +28,26 @@ use crate::ctx::LowerCtx;
 ///
 /// This is a syntactic check used by `desugar_compound_assign`. Mutability
 /// of the resolved binding is enforced later by the assignment analyzer.
-fn ast_is_place_expr(body: &AstBody, expr: ExprId) -> bool {
-    match &body.exprs[expr] {
-        AstExpr::Path { .. } | AstExpr::MemberAccess { .. } | AstExpr::TupleIndex { .. } => true,
-        AstExpr::Paren { inner, .. } => ast_is_place_expr(body, *inner),
+pub(crate) fn is_place_syntax(expr: &SyntaxNode) -> bool {
+    match expr.kind() {
+        SyntaxKind::ExprPath | SyntaxKind::ExprTupleIndex => true,
+        // `unsafe p.value += 1`: the prefix marks a region, the place is its operand.
+        SyntaxKind::ExprGrouping | SyntaxKind::ExprUnsafe => first_expr(expr)
+            .map(|inner| crate::syntax::unwrap_expr(&inner))
+            .is_some_and(|inner| is_place_syntax(&inner)),
         _ => false,
     }
+}
+
+/// One piece of an interpolated string.
+enum StringPart {
+    /// Decoded literal text.
+    Literal(String),
+    /// `\(expr)` or `\(expr:spec)`.
+    Hole {
+        expr: ExprSrc,
+        format: Option<String>,
+    },
 }
 
 impl LowerCtx<'_> {
@@ -42,7 +63,7 @@ impl LowerCtx<'_> {
         span: &Span,
     ) -> HirExprId {
         // Short-circuit ops wrap RHS in a closure
-        if let Some((proto, method, label)) = lookup_short_circuit_op(&op) {
+        if let Some(op_req) = lookup_short_circuit_op(&op) {
             let rhs_closure = self.alloc_expr(HirExpr::Closure {
                 params: Vec::new(),
                 body: HirBlock {
@@ -51,77 +72,22 @@ impl LowerCtx<'_> {
                 },
                 span: span.clone(),
             });
-            if let Some(protocol) = self.resolve_builtin(proto) {
-                return self.alloc_expr(HirExpr::ProtocolCall {
-                    receiver: lhs,
-                    protocol,
-                    method: HirName::name(method),
-                    type_args: None,
-                    args: vec![HirCallArg {
-                        label: label.map(|l| l.to_string()),
-                        value: rhs_closure,
-                    }],
-                    span: span.clone(),
-                });
+            if let Some(protocol) = self.resolve_builtin(op_req.protocol) {
+                return self.operator_call(op_req, protocol, lhs, vec![rhs_closure], span);
             }
             self.emit_missing_operator_diagnostic(&op, span);
             return self.alloc_expr(HirExpr::Error { span: span.clone() });
         }
 
         // Regular binary op
-        if let Some((proto, method, label)) = lookup_binary_op(&op)
-            && let Some(protocol) = self.resolve_builtin(proto)
+        if let Some(op_req) = lookup_binary_op(&op)
+            && let Some(protocol) = self.resolve_builtin(op_req.protocol)
         {
-            return self.alloc_expr(HirExpr::ProtocolCall {
-                receiver: lhs,
-                protocol,
-                method: HirName::name(method),
-                type_args: None,
-                args: vec![HirCallArg {
-                    label: label.map(|l| l.to_string()),
-                    value: rhs,
-                }],
-                span: span.clone(),
-            });
+            return self.operator_call(op_req, protocol, lhs, vec![rhs], span);
         }
 
         self.emit_missing_operator_diagnostic(&op, span);
         self.alloc_expr(HirExpr::Error { span: span.clone() })
-    }
-
-    /// Desugar && to a ProtocolCall (used by if-condition chains).
-    pub(crate) fn desugar_logical_and(
-        &mut self,
-        lhs: HirExprId,
-        rhs: HirExprId,
-        span: &Span,
-    ) -> HirExprId {
-        // Wrap RHS in closure for short-circuit
-        let rhs_closure = self.alloc_expr(HirExpr::Closure {
-            params: Vec::new(),
-            body: HirBlock {
-                stmts: Vec::new(),
-                tail_expr: Some(rhs),
-            },
-            span: span.clone(),
-        });
-
-        if let Some(protocol) = self.resolve_builtin(Builtin::LogicalAndOperatorProtocol) {
-            self.alloc_expr(HirExpr::ProtocolCall {
-                receiver: lhs,
-                protocol,
-                method: HirName::name("logicalAnd"),
-                type_args: None,
-                args: vec![HirCallArg {
-                    label: None,
-                    value: rhs_closure,
-                }],
-                span: span.clone(),
-            })
-        } else {
-            // Fallback: just return lhs if protocol not found
-            lhs
-        }
     }
 
     // ===== Unary operators =====
@@ -129,27 +95,24 @@ impl LowerCtx<'_> {
     /// Desugar a unary operator to a ProtocolCall.
     pub(crate) fn desugar_unary_op(
         &mut self,
-        body: &AstBody,
         op: &UnaryOp,
-        operand: ExprId,
+        operand: &ExprSrc,
         span: &Span,
     ) -> HirExprId {
         // +x is identity
         if *op == UnaryOp::Pos {
-            return self.lower_expr(body, operand);
+            return self.lower_expr_src(operand);
         }
 
         // Prefix `&`/`&mutating` parse but are not free-standing expressions:
         // a borrow expression is legal only as a `let` initializer (named ref
         // binding — that path intercepts before this desugar).
         if matches!(op, UnaryOp::Borrow | UnaryOp::BorrowMutating) {
-            self.lower_expr(body, operand); // still lower for downstream diags
+            self.lower_expr_src(operand); // still lower for downstream diags
             self.ctx.accumulate(
                 Diagnostic::error()
                     .with_code("E488")
-                    .with_message(
-                        "a borrow expression is only allowed as a `let` initializer",
-                    )
+                    .with_message("a borrow expression is only allowed as a `let` initializer")
                     .with_labels(vec![Label::primary(span.file_id, span.range())])
                     .with_notes(vec![
                         "arguments borrow by signature: a parameter `x: T` already borrows, \
@@ -161,23 +124,17 @@ impl LowerCtx<'_> {
             return self.alloc_expr(HirExpr::Error { span: span.clone() });
         }
 
-        let lowered_operand = self.lower_expr(body, operand);
+        let lowered_operand = self.lower_expr_src(operand);
 
-        if let Some((proto, method)) = lookup_unary_op(op)
-            && let Some(protocol) = self.resolve_builtin(proto)
+        if let Some(op_req) = lookup_unary_op(op)
+            && let Some(protocol) = self.resolve_builtin(op_req.protocol)
         {
-            return self.alloc_expr(HirExpr::ProtocolCall {
-                receiver: lowered_operand,
-                protocol,
-                method: HirName::name(method),
-                type_args: None,
-                args: Vec::new(),
-                span: span.clone(),
-            });
+            return self.operator_call(op_req, protocol, lowered_operand, Vec::new(), span);
         }
 
         self.ctx.accumulate(
             Diagnostic::error()
+                .with_code("E122")
                 .with_message(format!(
                     "unsupported unary operator '{}'",
                     unary_op_symbol(op)
@@ -193,28 +150,21 @@ impl LowerCtx<'_> {
     /// Desugar a postfix operator to a ProtocolCall (e.g. `x..` → `x.rangeFrom()`).
     pub(crate) fn desugar_postfix_op(
         &mut self,
-        body: &AstBody,
         op: &PostfixOp,
-        operand: ExprId,
+        operand: &ExprSrc,
         span: &Span,
     ) -> HirExprId {
-        let lowered_operand = self.lower_expr(body, operand);
+        let lowered_operand = self.lower_expr_src(operand);
 
-        if let Some((proto, method)) = lookup_postfix_op(op)
-            && let Some(protocol) = self.resolve_builtin(proto)
+        if let Some(op_req) = lookup_postfix_op(op)
+            && let Some(protocol) = self.resolve_builtin(op_req.protocol)
         {
-            return self.alloc_expr(HirExpr::ProtocolCall {
-                receiver: lowered_operand,
-                protocol,
-                method: HirName::name(method),
-                type_args: None,
-                args: Vec::new(),
-                span: span.clone(),
-            });
+            return self.operator_call(op_req, protocol, lowered_operand, Vec::new(), span);
         }
 
         self.ctx.accumulate(
             Diagnostic::error()
+                .with_code("E124")
                 .with_message(format!(
                     "unsupported postfix operator '{}'",
                     postfix_op_symbol(op)
@@ -238,10 +188,9 @@ impl LowerCtx<'_> {
     /// shape.
     pub(crate) fn desugar_compound_assign(
         &mut self,
-        body: &AstBody,
-        lhs: ExprId,
+        lhs: &ExprSrc,
         op: &CompoundAssignOp,
-        rhs: ExprId,
+        rhs: &ExprSrc,
         span: &Span,
     ) -> HirExprId {
         // AST-level place check: compound-assign requires a settable LHS.
@@ -252,10 +201,18 @@ impl LowerCtx<'_> {
         // `&mutating T` (`arr.mutableAt(index: i) += v`) is a writable place,
         // but only the typed layer can tell it apart from a temporary — the
         // assignment analyzer rejects the non-ref ones.
-        let call_shaped = matches!(&body.exprs[lhs], AstExpr::Call { .. });
-        if !ast_is_place_expr(body, lhs) && !call_shaped {
+        let lhs_node = lhs.inner();
+        let call_shaped = lhs_node.as_ref().is_some_and(|n| {
+            let n = match n.kind() {
+                SyntaxKind::ExprUnsafe => first_expr(n).map(|i| crate::syntax::unwrap_expr(&i)),
+                _ => Some(n.clone()),
+            };
+            n.is_some_and(|n| n.kind() == SyntaxKind::ExprCall)
+        });
+        if !lhs_node.as_ref().is_some_and(is_place_syntax) && !call_shaped {
             self.ctx.accumulate(
                 Diagnostic::error()
+                    .with_code("E213")
                     .with_message("left-hand side of compound assignment is not assignable")
                     .with_labels(vec![Label::primary(span.file_id, span.range())]),
             );
@@ -267,23 +224,13 @@ impl LowerCtx<'_> {
             });
         }
 
-        let lowered_lhs = self.lower_expr(body, lhs);
-        let lowered_rhs = self.lower_expr(body, rhs);
+        let lowered_lhs = self.lower_expr_src(lhs);
+        let lowered_rhs = self.lower_expr_src(rhs);
 
-        if let Some((proto, method, label)) = lookup_compound_assign_op(op)
-            && let Some(protocol) = self.resolve_builtin(proto)
+        if let Some(op_req) = lookup_compound_assign_op(op)
+            && let Some(protocol) = self.resolve_builtin(op_req.protocol)
         {
-            let pcall = self.alloc_expr(HirExpr::ProtocolCall {
-                receiver: lowered_lhs,
-                protocol,
-                method: HirName::name(method),
-                type_args: None,
-                args: vec![HirCallArg {
-                    label: label.map(|l| l.to_string()),
-                    value: lowered_rhs,
-                }],
-                span: span.clone(),
-            });
+            let pcall = self.operator_call(op_req, protocol, lowered_lhs, vec![lowered_rhs], span);
             return self.alloc_expr(HirExpr::Sugar {
                 kind: SugarKind::CompoundAssign,
                 inner: pcall,
@@ -293,6 +240,7 @@ impl LowerCtx<'_> {
 
         self.ctx.accumulate(
             Diagnostic::error()
+                .with_code("E126")
                 .with_message(format!(
                     "unsupported compound assignment operator '{}'",
                     compound_assign_op_symbol(op)
@@ -317,13 +265,12 @@ impl LowerCtx<'_> {
     /// where while conditions only need Bool or BooleanConditional, not Not.
     pub(crate) fn desugar_while(
         &mut self,
-        body: &AstBody,
         label: Option<&str>,
-        condition: ExprId,
-        while_body: &AstBlock,
+        condition: &ExprSrc,
+        while_body: &BlockSyntax,
         span: &Span,
     ) -> HirExprId {
-        let lowered_cond = self.lower_expr(body, condition);
+        let lowered_cond = self.lower_expr_src(condition);
         self.while_conditions.push(lowered_cond);
 
         let break_expr = self.alloc_expr(HirExpr::Break {
@@ -352,7 +299,7 @@ impl LowerCtx<'_> {
 
         // Lower while body (push loop label so break/continue can validate)
         self.push_loop(label);
-        let lowered_body = self.lower_block(body, while_body);
+        let lowered_body = self.lower_block(while_body);
         self.pop_loop();
 
         // Build loop body: if_break + body statements
@@ -394,22 +341,21 @@ impl LowerCtx<'_> {
     /// to the if-break-merge desugaring for those.
     pub(crate) fn desugar_while_let(
         &mut self,
-        body: &AstBody,
         label: Option<&str>,
-        conditions: &[IfCondition],
-        while_body: &AstBlock,
+        conditions: &[Cond],
+        while_body: &BlockSyntax,
         span: &Span,
     ) -> HirExprId {
         // Single-`let` shape: lower to `loop { match v { pat => body, _ => break } }`
         // — same structure as `desugar_for_loop`. No CFG merge before the body,
         // so the move-check dataflow keeps the binding-then-use correlation.
         if conditions.len() == 1
-            && let IfCondition::Let { pattern, value } = &conditions[0]
+            && let Cond::Let { pat, value } = &conditions[0]
         {
-            return self.desugar_while_let_single(body, label, *pattern, *value, while_body, span);
+            return self.desugar_while_let_single(label, pat, value, while_body, span);
         }
 
-        self.desugar_while_let_chain(body, label, conditions, while_body, span)
+        self.desugar_while_let_chain(label, conditions, while_body, span)
     }
 
     /// Single-let shape: `while let pat = value { body }` →
@@ -418,29 +364,29 @@ impl LowerCtx<'_> {
     /// bindings as `DefinitelyInit` at the body without a merge.
     fn desugar_while_let_single(
         &mut self,
-        body: &AstBody,
         label: Option<&str>,
-        pattern: PatId,
-        value: ExprId,
-        while_body: &AstBlock,
+        pattern: &PatSrc,
+        value: &ExprSrc,
+        while_body: &BlockSyntax,
         span: &Span,
     ) -> HirExprId {
-        let lowered_value = self.lower_expr(body, value);
+        let lowered_value = self.lower_let_value(value);
 
         // Pattern bindings are visible inside the loop body but not after.
         self.push_scope();
-        let lowered_pat = self.lower_pat(body, pattern);
+        let lowered_pat = self.lower_pat(pattern);
 
         // Lower body inside the same scope as the pattern bindings, with
         // the loop label in scope so `break` / `continue` can validate.
         self.push_loop(label);
-        let lowered_body = self.lower_block(body, while_body);
+        let lowered_body = self.lower_block(while_body);
         self.pop_loop();
         self.pop_scope();
 
         let body_expr = self.alloc_expr(HirExpr::Block {
             body: lowered_body,
             span: span.clone(),
+            own_scope: false,
         });
 
         let wildcard_pat = self.alloc_pat(HirPat::Wildcard { span: span.clone() });
@@ -492,10 +438,9 @@ impl LowerCtx<'_> {
     /// bindings and tripped OSSA verification (issue #126's while-let twin).
     fn desugar_while_let_chain(
         &mut self,
-        body: &AstBody,
         label: Option<&str>,
-        conditions: &[IfCondition],
-        while_body: &AstBlock,
+        conditions: &[Cond],
+        while_body: &BlockSyntax,
         span: &Span,
     ) -> HirExprId {
         // Success: run the body for one iteration (inside the pattern scopes so
@@ -503,11 +448,12 @@ impl LowerCtx<'_> {
         // break/continue). Fail: break out of the loop.
         let mut on_success = |this: &mut Self| {
             this.push_loop(label);
-            let lowered_body = this.lower_block(body, while_body);
+            let lowered_body = this.lower_block(while_body);
             this.pop_loop();
             this.alloc_expr(HirExpr::Block {
                 body: lowered_body,
                 span: span.clone(),
+                own_scope: false,
             })
         };
         let mut on_fail = |this: &mut Self| {
@@ -517,7 +463,6 @@ impl LowerCtx<'_> {
             })
         };
         let match_expr = self.lower_condition_chain(
-            body,
             conditions,
             MatchSource::WhileLet,
             span,
@@ -544,7 +489,10 @@ impl LowerCtx<'_> {
 
     /// Desugar `for pattern in iterable { body }` to:
     /// ```text
-    /// let $iter = iterable.iter()   // via Iterable protocol
+    /// let $seq = iterable           // only for a temporary (see below)
+    /// let $iter = iterable.iter()   // via Iterable protocol — or the
+    ///                               // iterable itself if it is an Iterator
+    ///                               // (decided by inference)
     /// loop {
     ///     match $iter.next() {       // via Iterator protocol
     ///         .Some(pattern) => { body }
@@ -554,14 +502,13 @@ impl LowerCtx<'_> {
     /// ```
     pub(crate) fn desugar_for_loop(
         &mut self,
-        body: &AstBody,
         label: Option<&str>,
-        pattern: PatId,
-        iterable: ExprId,
-        for_body: &AstBlock,
+        pattern: &PatSrc,
+        iterable: &ExprSrc,
+        for_body: &BlockSyntax,
         span: &Span,
     ) -> HirExprId {
-        let lowered_iterable = self.lower_expr(body, iterable);
+        let mut lowered_iterable = self.lower_expr_src(iterable);
 
         // $iter = iterable.iter() via Iterable protocol.
         // If the IterableProtocol builtin isn't available (e.g. tests with
@@ -571,6 +518,7 @@ impl LowerCtx<'_> {
         let Some(iter_protocol) = self.resolve_builtin(Builtin::IterableProtocol) else {
             self.ctx.accumulate(
                 Diagnostic::error()
+                    .with_code("E127")
                     .with_message("`for` loop requires the `Iterable` protocol")
                     .with_labels(vec![Label::primary(span.file_id, span.range())])
                     .with_notes(vec!["is the standard library imported?".to_string()]),
@@ -582,10 +530,38 @@ impl LowerCtx<'_> {
                 span: span.clone(),
             });
         };
+        // `iter()` borrows its receiver and the iterator may point into it, so
+        // a TEMPORARY iterable (`for k in makeDict()`) must outlive the loop:
+        // bind it to a hidden local scoped to the loop block. A place
+        // (local, global, field chain) is borrowed where it lives — binding
+        // it would move or copy the user's value.
+        let mut stmts = Vec::new();
+        // (Syntactic: a computed property reads like a field, so it counts as
+        // a place and is not kept alive — fine unless its value's iterator
+        // points into the temporary.)
+        let is_place = self.is_place_expr(lowered_iterable)
+            || matches!(self.exprs[lowered_iterable], HirExpr::Def(..));
+        if !is_place {
+            let seq_local = self.define_local("$seq", false, span.clone());
+            stmts.push(self.alloc_stmt(HirStmt::Let {
+                local: seq_local,
+                ty: None,
+                value: Some(lowered_iterable),
+                span: span.clone(),
+            }));
+            lowered_iterable = self.alloc_expr(HirExpr::Local(seq_local, span.clone()));
+        }
+        let Some(iter_method) =
+            self.require_builtin(Builtin::IterableIterMethod, "`for` loop", span)
+        else {
+            return self.error_sugar(SugarKind::ForLoop, span);
+        };
         let iterate_call = self.alloc_expr(HirExpr::ProtocolCall {
+            requirement: Some(iter_method),
+            from_operator: false,
             receiver: lowered_iterable,
             protocol: iter_protocol,
-            method: HirName::name("iter"),
+            method: self.member_name(iter_method),
             type_args: None,
             args: Vec::new(),
             span: span.clone(),
@@ -599,42 +575,41 @@ impl LowerCtx<'_> {
             span: span.clone(),
         });
 
-        // $iter.next() via Iterator protocol
-        let iter_ref = self.alloc_expr(HirExpr::Local(iter_local, span.clone()));
-        let next_call = if let Some(protocol) = self.resolve_builtin(Builtin::IteratorProtocol) {
-            self.alloc_expr(HirExpr::ProtocolCall {
-                receiver: iter_ref,
-                protocol,
-                method: HirName::name("next"),
-                type_args: None,
-                args: Vec::new(),
-                span: span.clone(),
-            })
-        } else {
-            self.alloc_expr(HirExpr::MethodCall {
-                receiver: iter_ref,
-                method: HirName::name("next"),
-                type_args: None,
-                args: Vec::new(),
-                span: span.clone(),
-            })
+        // $iter.next() via the Iterator protocol's tagged requirement.
+        let (Some(protocol), Some(next_method)) = (
+            self.require_builtin(Builtin::IteratorProtocol, "`for` loop", span),
+            self.require_builtin(Builtin::IteratorNextMethod, "`for` loop", span),
+        ) else {
+            return self.error_sugar(SugarKind::ForLoop, span);
         };
-
-        // Pattern for .Some(pattern)
-        self.push_scope();
-        let lowered_pat = self.lower_pat(body, pattern);
-        let some_pat = self.alloc_pat(HirPat::ImplicitVariant {
-            name: HirName::name("Some"),
-            args: vec![HirPatArg {
-                label: None,
-                pattern: lowered_pat,
-            }],
+        let iter_ref = self.alloc_expr(HirExpr::Local(iter_local, span.clone()));
+        let next_call = self.alloc_expr(HirExpr::ProtocolCall {
+            requirement: Some(next_method),
+            from_operator: false,
+            receiver: iter_ref,
+            protocol,
+            method: self.member_name(next_method),
+            type_args: None,
+            args: Vec::new(),
             span: span.clone(),
         });
 
+        // Pattern for .Some(pattern)
+        self.push_scope();
+        let lowered_pat = self.lower_pat(pattern);
+        let some_pat = self.lang_case_pat(
+            Builtin::OptionalSomeCase,
+            vec![HirPatArg {
+                label: None,
+                pattern: lowered_pat,
+            }],
+            "`for` loop",
+            span,
+        );
+
         // Lower for body (push loop label so break/continue can validate)
         self.push_loop(label);
-        let lowered_for_body = self.lower_block(body, for_body);
+        let lowered_for_body = self.lower_block(for_body);
         self.pop_loop();
         self.pop_scope();
 
@@ -642,14 +617,12 @@ impl LowerCtx<'_> {
         let body_expr = self.alloc_expr(HirExpr::Block {
             body: lowered_for_body,
             span: span.clone(),
+            own_scope: false,
         });
 
         // .None => break
-        let none_pat = self.alloc_pat(HirPat::ImplicitVariant {
-            name: HirName::name("None"),
-            args: Vec::new(),
-            span: span.clone(),
-        });
+        let none_pat =
+            self.lang_case_pat(Builtin::OptionalNoneCase, Vec::new(), "`for` loop", span);
         let break_expr = self.alloc_expr(HirExpr::Break {
             label: label.map(|l| l.to_string()),
             span: span.clone(),
@@ -689,13 +662,16 @@ impl LowerCtx<'_> {
             span: span.clone(),
         });
 
-        // Wrap in a block: { let $iter = iterable.iter(); loop { ... } }
+        // Wrap in a block: { [let $seq = ..;] let $iter = iterable.iter(); loop { ... } }
+        // `$iter` stays the LAST let — `mark_sugar_primary` finds it there.
+        stmts.push(iter_let);
         let block_expr = self.alloc_expr(HirExpr::Block {
             body: HirBlock {
-                stmts: vec![iter_let],
+                stmts,
                 tail_expr: Some(loop_expr),
             },
             span: span.clone(),
+            own_scope: false,
         });
 
         // Mark the desugared subtree with a Sugar wrapper so post-typing
@@ -727,16 +703,12 @@ impl LowerCtx<'_> {
     /// ```
     ///
     /// `tryExtract()` is a ProtocolCall on Tryable, returning ControlFlow[Output, Early].
-    /// `.fromResidual($early)` is an ImplicitMember resolved against the function's
-    /// return type (which must conform to FromResidual[Early]).
-    /// Falls back to hardcoded .Ok/.Err if Tryable protocol is not available.
-    pub(crate) fn desugar_try(
-        &mut self,
-        body: &AstBody,
-        operand: ExprId,
-        span: &Span,
-    ) -> HirExprId {
-        let lowered_operand = self.lower_expr(body, operand);
+    /// `.fromResidual($early)` is an ImplicitMember bound to the tagged
+    /// `FromResidual` requirement, called with Self = the function's return
+    /// type (which must conform to `FromResidual[Early]`). Every piece is a
+    /// tagged lang item; a missing one is E128/E159, never a by-name guess.
+    pub(crate) fn desugar_try(&mut self, operand: &ExprSrc, span: &Span) -> HirExprId {
+        let lowered_operand = self.lower_expr_src(operand);
 
         // Try requires the Tryable protocol. Without it (e.g. tests with
         // `stdlib: false`) the desugaring would produce a malformed match
@@ -746,6 +718,7 @@ impl LowerCtx<'_> {
         let Some(try_protocol) = self.resolve_builtin(Builtin::TryableProtocol) else {
             self.ctx.accumulate(
                 Diagnostic::error()
+                    .with_code("E128")
                     .with_message("`try` expression requires the `Tryable` protocol")
                     .with_labels(vec![Label::primary(span.file_id, span.range())])
                     .with_notes(vec!["is the standard library imported?".to_string()]),
@@ -757,60 +730,73 @@ impl LowerCtx<'_> {
                 span: span.clone(),
             });
         };
+        let (Some(try_extract), Some(from_residual)) = (
+            self.require_builtin(Builtin::TryExtractMethod, "`try` expression", span),
+            self.require_builtin(Builtin::FromResidualMethod, "`try` expression", span),
+        ) else {
+            return self.error_sugar(SugarKind::Try, span);
+        };
         let scrutinee = self.alloc_expr(HirExpr::ProtocolCall {
+            requirement: Some(try_extract),
+            from_operator: false,
             receiver: lowered_operand,
             protocol: try_protocol,
-            method: HirName::name("tryExtract"),
+            method: self.member_name(try_extract),
             type_args: None,
             args: vec![],
             span: span.clone(),
         });
 
-        // Tryable is available — arms unwrap ControlFlow.
-        let (success_name, failure_name) = ("Continue", "Break");
-
-        // .Continue($value) => $value  (or .Ok($value) => $value)
+        // .Continue($value) => $value
         let value_local = self.define_local("$try_value", false, span.clone());
         let value_binding = self.alloc_pat(HirPat::Binding {
             local: value_local,
             by_ref: None,
             span: span.clone(),
         });
-        let continue_pat = self.alloc_pat(HirPat::ImplicitVariant {
-            name: HirName::name(success_name),
-            args: vec![HirPatArg {
+        let continue_pat = self.lang_case_pat(
+            Builtin::ControlFlowContinueCase,
+            vec![HirPatArg {
                 label: None,
                 pattern: value_binding,
             }],
-            span: span.clone(),
-        });
+            "`try` expression",
+            span,
+        );
         let continue_body = self.alloc_expr(HirExpr::Local(value_local, span.clone()));
 
         // .Break($early) => return .fromResidual($early)
-        // (or .Err($e) => return .Err($e) for fallback)
         let early_local = self.define_local("$try_early", false, span.clone());
         let early_binding = self.alloc_pat(HirPat::Binding {
             local: early_local,
             by_ref: None,
             span: span.clone(),
         });
-        let break_pat = self.alloc_pat(HirPat::ImplicitVariant {
-            name: HirName::name(failure_name),
-            args: vec![HirPatArg {
+        let break_pat = self.lang_case_pat(
+            Builtin::ControlFlowBreakCase,
+            vec![HirPatArg {
                 label: None,
                 pattern: early_binding,
             }],
-            span: span.clone(),
-        });
+            "`try` expression",
+            span,
+        );
         let early_ref = self.alloc_expr(HirExpr::Local(early_local, span.clone()));
 
-        // .fromResidual($early) — resolved against the function's return type
+        // .fromResidual($early): a call to the `@builtin(.FromResidualMethod)`
+        // requirement with Self = the function's return type, so inference
+        // checks `Return: FromResidual[typeof $early]` and mono picks that
+        // conformance — never a by-name lookup among the return type's statics.
+        // The requirement's single param is positional: no label.
         let return_value = self.alloc_expr(HirExpr::ImplicitMember {
-            name: HirName::name("fromResidual"),
+            owner: None,
+            name: self.member_name(from_residual),
             args: Some(vec![HirCallArg {
-                label: Some("residual".to_string()),
+                trailing_closure: false,
+                label: None,
                 value: early_ref,
             }]),
+            requirement: Some(from_residual),
             span: span.clone(),
         });
         let return_early = self.alloc_expr(HirExpr::Return {
@@ -847,36 +833,30 @@ impl LowerCtx<'_> {
         })
     }
 
-    /// Desugar `throw value` → `return .Err(value)`
+    /// Desugar `throw value` → `Sugar { Throw, return .Err(value) }`
     ///
     /// If `value` already lowered to `HirExpr::Error` (e.g. parser recovered
     /// from `throw\n}`), short-circuit to `HirExpr::Error` so inference
     /// doesn't cascade — without this the `.Err` member resolution fires
     /// and reports a confusing follow-up like "implicit member '.Err' not
     /// found on Error".
-    pub(crate) fn desugar_throw(
-        &mut self,
-        body: &AstBody,
-        value: ExprId,
-        span: &Span,
-    ) -> HirExprId {
-        let lowered_value = self.lower_expr(body, value);
+    pub(crate) fn desugar_throw(&mut self, value: &ExprSrc, span: &Span) -> HirExprId {
+        let lowered_value = self.lower_expr_src(value);
 
         if matches!(&self.exprs[lowered_value], HirExpr::Error { .. }) {
             return self.alloc_expr(HirExpr::Error { span: span.clone() });
         }
 
-        let err_wrap = self.alloc_expr(HirExpr::ImplicitMember {
-            name: HirName::name("Err"),
-            args: Some(vec![HirCallArg {
-                label: None,
-                value: lowered_value,
-            }]),
+        let err_wrap =
+            self.lang_case_value(Builtin::ResultErrCase, Some(lowered_value), "`throw`", span);
+
+        let ret = self.alloc_expr(HirExpr::Return {
+            value: Some(err_wrap),
             span: span.clone(),
         });
-
-        self.alloc_expr(HirExpr::Return {
-            value: Some(err_wrap),
+        self.alloc_expr(HirExpr::Sugar {
+            kind: SugarKind::Throw,
+            inner: ret,
             span: span.clone(),
         })
     }
@@ -887,22 +867,27 @@ impl LowerCtx<'_> {
 
     // ===== Interpolated strings =====
 
-    /// Desugar `"hello \(name)!"` to a DefaultStringInterpolation builder sequence:
+    /// Desugar `"hello \(name)!"` to an accumulator sequence, `R` being the
+    /// literal's type (inferred; defaults to `String`):
     /// ```text
     /// {
-    ///     var $dsi = DefaultStringInterpolation(literalCapacity: 6, interpolationCount: 1)
-    ///     $dsi.appendLiteral(literal: "hello ")
-    ///     $dsi.appendInterpolation(value: name)
-    ///     $dsi.appendLiteral(literal: "!")
-    ///     $dsi.build()
+    ///     var $dsi = .init(literalCapacity: 7, interpolationCount: 1)  // Interpolatable.init, Self = R.Interpolation
+    ///     $dsi.appendLiteral("hello ")                                 // Interpolatable.appendLiteral
+    ///     $dsi.appendInterpolation(name)                               // plain method call
+    ///     $dsi.appendLiteral("!")
+    ///     .init(interpolation: $dsi)                                   // ExpressibleByStringInterpolation.init, Self = R
     /// }
     /// ```
+    /// Every call but `appendInterpolation` names its `@builtin` requirement.
+    /// `appendInterpolation` is not a requirement: each accumulator declares
+    /// its own overloads (which hole types it accepts, format options or not).
     pub(crate) fn desugar_interpolated_string(
         &mut self,
-        body: &AstBody,
-        parts: &[StringPart],
+        node: &SyntaxNode,
         span: &Span,
     ) -> HirExprId {
+        let parts = interpolated_string_parts(node, span, self.file_id);
+        let parts = parts.as_slice();
         // Empty interpolated string → plain empty string literal
         if parts.is_empty() {
             return self.alloc_expr(HirExpr::Literal {
@@ -914,10 +899,21 @@ impl LowerCtx<'_> {
             });
         }
 
-        // Resolve the DefaultStringInterpolation struct builtin
-        let Some(dsi_struct) = self.resolve_builtin(Builtin::DefaultStringInterpolation) else {
+        // The three requirements the sequence calls; `Interpolatable` is the
+        // protocol of the accumulator ones.
+        let append_literal = self.resolve_builtin(Builtin::InterpolatableAppendLiteral);
+        let requirements = (
+            self.resolve_builtin(Builtin::InterpolatableInit),
+            append_literal,
+            append_literal.and_then(|m| self.ctx.parent_of(m)),
+            self.resolve_builtin(Builtin::StringInterpolationInit),
+        );
+        let (Some(acc_init), Some(append_literal), Some(interpolatable), Some(finish)) =
+            requirements
+        else {
             self.ctx.accumulate(
                 Diagnostic::error()
+                    .with_code("E129")
                     .with_message("string interpolation requires the standard library")
                     .with_labels(vec![Label::primary(span.file_id, span.range())]),
             );
@@ -935,15 +931,15 @@ impl LowerCtx<'_> {
         for part in parts {
             match part {
                 StringPart::Literal(text) => literal_capacity += text.len() as i64,
-                StringPart::Interpolation { .. } => interpolation_count += 1,
+                StringPart::Hole { .. } => interpolation_count += 1,
             }
         }
 
         let mut stmts: Vec<HirStmtId> = Vec::new();
 
-        // var $dsi = DefaultStringInterpolation(literalCapacity: N, interpolationCount: M)
+        // var $dsi = .init(literalCapacity: N, interpolationCount: M) — Self is
+        // the accumulator, pinned by the final `init(interpolation:)`.
         let dsi_local = self.define_local("$dsi", true, span.clone());
-        let dsi_type_ref = self.alloc_expr(HirExpr::Def(dsi_struct, Vec::new(), span.clone()));
         let lit_cap = self.alloc_expr(HirExpr::Literal {
             value: HirLiteral::Integer(literal_capacity as i128),
             span: span.clone(),
@@ -952,18 +948,11 @@ impl LowerCtx<'_> {
             value: HirLiteral::Integer(interpolation_count as i128),
             span: span.clone(),
         });
-        let init_call = self.alloc_expr(HirExpr::Call {
-            callee: dsi_type_ref,
-            args: vec![
-                HirCallArg {
-                    label: Some("literalCapacity".to_string()),
-                    value: lit_cap,
-                },
-                HirCallArg {
-                    label: Some("interpolationCount".to_string()),
-                    value: interp_count,
-                },
-            ],
+        let init_call = self.alloc_expr(HirExpr::ImplicitMember {
+            owner: None,
+            name: self.member_name(acc_init),
+            args: Some(self.requirement_args(acc_init, vec![lit_cap, interp_count])),
+            requirement: Some(acc_init),
             span: span.clone(),
         });
         stmts.push(self.alloc_stmt(HirStmt::Let {
@@ -988,14 +977,14 @@ impl LowerCtx<'_> {
                         },
                         span: span.clone(),
                     });
-                    let append = self.alloc_expr(HirExpr::MethodCall {
+                    let append = self.alloc_expr(HirExpr::ProtocolCall {
+                        requirement: Some(append_literal),
+                        from_operator: false,
                         receiver: dsi_ref,
-                        method: HirName::name("appendLiteral"),
+                        protocol: interpolatable,
+                        method: self.member_name(append_literal),
                         type_args: None,
-                        args: vec![HirCallArg {
-                            label: None,
-                            value: str_lit,
-                        }],
+                        args: self.requirement_args(append_literal, vec![str_lit]),
                         span: span.clone(),
                     });
                     stmts.push(self.alloc_stmt(HirStmt::Expr {
@@ -1003,31 +992,15 @@ impl LowerCtx<'_> {
                         span: span.clone(),
                     }));
                 },
-                StringPart::Interpolation { expr, format } => {
-                    // A hole whose sub-expression failed to *parse* was lowered
-                    // from an `AstExpr::Error`: the AST builder re-parses the
-                    // `\(...)` substring separately and has no diagnostic
-                    // channel, so the parse error is swallowed. Without a real
-                    // diagnostic the resulting `Error` type slips past the
-                    // `FromHir`-skip in inference and reaches mono as
-                    // `appendInterpolation(type_args=[Error])` — an ICE (#200).
-                    // Emit a diagnostic here so the build fails cleanly. Holes
-                    // that parsed but fail later (undefined name, no-member,
-                    // ...) have a real AST node and are diagnosed normally.
-                    if let AstExpr::Error { span: err_span } = &body.exprs[*expr] {
-                        let err_span = err_span.clone();
-                        self.ctx.accumulate(
-                            Diagnostic::error()
-                                .with_message("invalid expression in string interpolation")
-                                .with_labels(vec![
-                                    Label::primary(err_span.file_id, err_span.range())
-                                        .with_message("could not parse this interpolation"),
-                                ]),
-                        );
-                    }
-                    let lowered = self.lower_expr(body, *expr);
+                StringPart::Hole { expr, format } => {
+                    // A hole that failed to parse lowers to `HirExpr::Error`;
+                    // the parser already reported it ("invalid expression in
+                    // string interpolation: …", #200), so the build stops
+                    // before the `Error` type could reach monomorphization.
+                    let lowered = self.lower_expr_src(expr);
 
                     let mut args = vec![HirCallArg {
+                        trailing_closure: false,
                         label: None,
                         value: lowered,
                     }];
@@ -1037,14 +1010,19 @@ impl LowerCtx<'_> {
                         && let Some(opts_expr) = self.build_format_options_from_spec(spec_str, span)
                     {
                         args.push(HirCallArg {
+                            trailing_closure: false,
                             label: None,
                             value: opts_expr,
                         });
                     }
 
+                    // Not a lang item: `appendInterpolation` is the
+                    // language-defined hook name each accumulator overloads
+                    // itself (see `Interpolatable`), resolved like any
+                    // user-written method call — as `+` is for operators.
                     let append = self.alloc_expr(HirExpr::MethodCall {
                         receiver: dsi_ref,
-                        method: HirName::name("appendInterpolation"),
+                        method: HirName::name(INTERPOLATION_HOOK),
                         type_args: None,
                         args,
                         span: span.clone(),
@@ -1057,13 +1035,15 @@ impl LowerCtx<'_> {
             }
         }
 
-        // Tail expression: $dsi.build()
+        // Tail expression: .init(interpolation: $dsi), Self = the literal's
+        // type. Its parameter is `Self.Interpolation`, which is what ties the
+        // accumulator's type to the result's.
         let dsi_ref = self.alloc_expr(HirExpr::Local(dsi_local, span.clone()));
-        let build_call = self.alloc_expr(HirExpr::MethodCall {
-            receiver: dsi_ref,
-            method: HirName::name("build"),
-            type_args: None,
-            args: Vec::new(),
+        let build_call = self.alloc_expr(HirExpr::ImplicitMember {
+            owner: None,
+            name: self.member_name(finish),
+            args: Some(self.requirement_args(finish, vec![dsi_ref])),
+            requirement: Some(finish),
             span: span.clone(),
         });
 
@@ -1073,6 +1053,7 @@ impl LowerCtx<'_> {
                 tail_expr: Some(build_call),
             },
             span: span.clone(),
+            own_scope: false,
         });
 
         self.alloc_expr(HirExpr::Sugar {
@@ -1082,10 +1063,33 @@ impl LowerCtx<'_> {
         })
     }
 
-    /// Build a FormatOptions expression from a format spec string.
-    /// Returns None if the spec can't be parsed or the builtin isn't available.
-    ///
-    /// Emits a block: `{ var $opts = FormatOptions(); $opts.radix = 16; ... ; $opts }`
+    /// A spec's width or precision: an integer literal, or the value a
+    /// nested hole names, lowered as that path would be in an expression.
+    fn format_count(&mut self, count: &crate::format_spec::Count, span: &Span) -> HirExprId {
+        use crate::format_spec::Count;
+        match count {
+            Count::Literal(n) => self.alloc_expr(HirExpr::Literal {
+                value: HirLiteral::Integer(*n as i128),
+                span: span.clone(),
+            }),
+            Count::Name(path) => {
+                let segments: Vec<crate::syntax::PathSeg> = path
+                    .split('.')
+                    .map(|name| crate::syntax::PathSeg {
+                        name: name.to_string(),
+                        type_args: None,
+                        span: span.clone(),
+                    })
+                    .collect();
+                self.lower_path(&segments, span)
+            },
+        }
+    }
+
+    /// Build a FormatOptions expression from a format spec string: a call to
+    /// the tagged `_formatSpecOptions` with every setting the spec spells (the
+    /// enum settings as their codes), so no field or case is named here.
+    /// Returns None if the spec can't be parsed or the lang item is missing.
     fn build_format_options_from_spec(&mut self, spec: &str, span: &Span) -> Option<HirExprId> {
         use crate::format_spec::{self, Alignment, FormatType, SignMode};
 
@@ -1094,6 +1098,7 @@ impl LowerCtx<'_> {
             Err(e) => {
                 self.ctx.accumulate(
                     Diagnostic::error()
+                        .with_code("E708")
                         .with_message(format!("invalid format specifier: {e}"))
                         .with_labels(vec![Label::primary(span.file_id, span.range())]),
                 );
@@ -1101,191 +1106,105 @@ impl LowerCtx<'_> {
             },
         };
 
-        let fo_entity = self.resolve_builtin(Builtin::FormatOptions)?;
-
-        let mut stmts: Vec<HirStmtId> = Vec::new();
-
-        // var $opts = FormatOptions()
-        let opts_local = self.define_local("$opts", true, span.clone());
-        let fo_ref = self.alloc_expr(HirExpr::Def(fo_entity, Vec::new(), span.clone()));
-        let init_call = self.alloc_expr(HirExpr::Call {
-            callee: fo_ref,
-            args: Vec::new(),
+        let builder =
+            self.require_builtin(Builtin::FormatSpecOptions, "a format specifier", span)?;
+        let int = |this: &mut Self, n: i64| {
+            this.alloc_expr(HirExpr::Literal {
+                value: HirLiteral::Integer(n as i128),
+                span: span.clone(),
+            })
+        };
+        let bool = |this: &mut Self, b: bool| {
+            this.alloc_expr(HirExpr::Literal {
+                value: HirLiteral::Bool(b),
+                span: span.clone(),
+            })
+        };
+        // `width` / `precision`: a flag and the count (an unused count is 0).
+        // A nested hole (`{w}`) reads the named value at runtime.
+        let count = |this: &mut Self, count: &Option<crate::format_spec::Count>| {
+            let has = bool(this, count.is_some());
+            let value = match count {
+                Some(count) => this.format_count(count, span),
+                None => int(this, 0),
+            };
+            (has, value)
+        };
+        let (has_width, width) = count(self, &parsed.width);
+        let (has_precision, precision) = count(self, &parsed.precision);
+        let alignment = int(
+            self,
+            match parsed.alignment {
+                Alignment::Left => 0,
+                Alignment::Right => 1,
+                Alignment::Center => 2,
+            },
+        );
+        // Synthesized from a parsed format spec, not source text — there is
+        // no escape to fail.
+        let fill = self.alloc_expr(HirExpr::Literal {
+            value: HirLiteral::Char {
+                value: parsed.fill as u32,
+                escape_errors: Vec::new(),
+            },
             span: span.clone(),
         });
-        stmts.push(self.alloc_stmt(HirStmt::Let {
-            local: opts_local,
-            ty: None,
-            value: Some(init_call),
-            span: span.clone(),
-        }));
-
-        // Helper: emit `$opts.field = value`
-        let assign_field =
-            |this: &mut Self, stmts: &mut Vec<HirStmtId>, name: &str, value: HirExprId| {
-                let target_base = this.alloc_expr(HirExpr::Local(opts_local, span.clone()));
-                let target = this.alloc_expr(HirExpr::Field {
-                    base: target_base,
-                    name: HirName::name(name),
-                    span: span.clone(),
-                });
-                let assign = this.alloc_expr(HirExpr::Assign {
-                    target,
-                    value,
-                    span: span.clone(),
-                });
-                stmts.push(this.alloc_stmt(HirStmt::Expr {
-                    expr: assign,
-                    span: span.clone(),
-                }));
-            };
-
-        // width: Int64? — only if specified
-        if let Some(w) = parsed.width {
-            let int_lit = self.alloc_expr(HirExpr::Literal {
-                value: HirLiteral::Integer(w as i128),
-                span: span.clone(),
-            });
-            let some_val = self.alloc_expr(HirExpr::ImplicitMember {
-                name: HirName::name("Some"),
-                args: Some(vec![HirCallArg {
-                    label: None,
-                    value: int_lit,
-                }]),
-                span: span.clone(),
-            });
-            assign_field(self, &mut stmts, "width", some_val);
-        }
-
-        // precision: Int64? — only if specified
-        if let Some(p) = parsed.precision {
-            let int_lit = self.alloc_expr(HirExpr::Literal {
-                value: HirLiteral::Integer(p as i128),
-                span: span.clone(),
-            });
-            let some_val = self.alloc_expr(HirExpr::ImplicitMember {
-                name: HirName::name("Some"),
-                args: Some(vec![HirCallArg {
-                    label: None,
-                    value: int_lit,
-                }]),
-                span: span.clone(),
-            });
-            assign_field(self, &mut stmts, "precision", some_val);
-        }
-
-        // alignment — only if non-default (Left)
-        if parsed.alignment != Alignment::Left {
-            let variant = match parsed.alignment {
-                Alignment::Right => "Right",
-                Alignment::Center => "Center",
-                Alignment::Left => unreachable!(),
-            };
-            let val = self.alloc_expr(HirExpr::ImplicitMember {
-                name: HirName::name(variant),
-                args: None,
-                span: span.clone(),
-            });
-            assign_field(self, &mut stmts, "alignment", val);
-        }
-
-        // fill — only if non-default (' ')
-        if parsed.fill != ' ' {
-            let val = self.alloc_expr(HirExpr::Literal {
-                value: HirLiteral::Char(parsed.fill as u32),
-                span: span.clone(),
-            });
-            assign_field(self, &mut stmts, "fill", val);
-        }
-
-        // radix — determined by format type
-        let radix: i64 = match parsed.format_type {
-            FormatType::Binary => 2,
-            FormatType::Octal => 8,
-            FormatType::Hex | FormatType::HexUpper => 16,
-            _ => 10,
-        };
-        if radix != 10 {
-            let val = self.alloc_expr(HirExpr::Literal {
-                value: HirLiteral::Integer(radix as i128),
-                span: span.clone(),
-            });
-            assign_field(self, &mut stmts, "radix", val);
-        }
-
-        // uppercase
-        if matches!(parsed.format_type, FormatType::HexUpper) {
-            let val = self.alloc_expr(HirExpr::Literal {
-                value: HirLiteral::Bool(true),
-                span: span.clone(),
-            });
-            assign_field(self, &mut stmts, "uppercase", val);
-        }
-
-        // sign — only if non-default (Negative)
-        if parsed.sign != SignMode::Negative {
-            let variant = match parsed.sign {
-                SignMode::Always => "Always",
-                SignMode::Space => "Space",
-                SignMode::Negative => unreachable!(),
-            };
-            let val = self.alloc_expr(HirExpr::ImplicitMember {
-                name: HirName::name(variant),
-                args: None,
-                span: span.clone(),
-            });
-            assign_field(self, &mut stmts, "sign", val);
-        }
-
-        // alternate
-        if parsed.alternate {
-            let val = self.alloc_expr(HirExpr::Literal {
-                value: HirLiteral::Bool(true),
-                span: span.clone(),
-            });
-            assign_field(self, &mut stmts, "alternate", val);
-        }
-
-        // floatStyle — only if non-default (Auto)
-        let float_variant = match parsed.format_type {
-            FormatType::Fixed => Some("Fixed"),
-            FormatType::Scientific => Some("Scientific"),
-            FormatType::ScientificUpper => Some("ScientificUpper"),
-            FormatType::Percent => Some("Percent"),
-            _ => None,
-        };
-        if let Some(variant) = float_variant {
-            let val = self.alloc_expr(HirExpr::ImplicitMember {
-                name: HirName::name(variant),
-                args: None,
-                span: span.clone(),
-            });
-            assign_field(self, &mut stmts, "floatStyle", val);
-        }
-
-        // debug
-        if matches!(parsed.format_type, FormatType::Debug) {
-            let val = self.alloc_expr(HirExpr::Literal {
-                value: HirLiteral::Bool(true),
-                span: span.clone(),
-            });
-            assign_field(self, &mut stmts, "debug", val);
-        }
-
-        // If no non-default fields were set, skip the block entirely
-        if stmts.len() == 1 {
-            // Only the Let stmt — return the init directly
-            return Some(init_call);
-        }
-
-        // Tail: $opts
-        let opts_ref = self.alloc_expr(HirExpr::Local(opts_local, span.clone()));
-
-        Some(self.alloc_expr(HirExpr::Block {
-            body: HirBlock {
-                stmts,
-                tail_expr: Some(opts_ref),
+        let radix = int(
+            self,
+            match parsed.format_type {
+                FormatType::Binary => 2,
+                FormatType::Octal => 8,
+                FormatType::Hex | FormatType::HexUpper => 16,
+                _ => 10,
             },
+        );
+        let uppercase = bool(self, matches!(parsed.format_type, FormatType::HexUpper));
+        let sign = int(
+            self,
+            match parsed.sign {
+                SignMode::Negative => 0,
+                SignMode::Always => 1,
+                SignMode::Space => 2,
+            },
+        );
+        let alternate = bool(self, parsed.alternate);
+        let float_style = int(
+            self,
+            match parsed.format_type {
+                FormatType::Fixed => 1,
+                FormatType::Scientific => 2,
+                FormatType::ScientificUpper => 3,
+                FormatType::Percent => 4,
+                _ => 0,
+            },
+        );
+        let debug = bool(self, matches!(parsed.format_type, FormatType::Debug));
+
+        let args = [
+            has_width,
+            width,
+            has_precision,
+            precision,
+            alignment,
+            fill,
+            radix,
+            uppercase,
+            sign,
+            alternate,
+            float_style,
+            debug,
+        ]
+        .into_iter()
+        .map(|value| HirCallArg {
+            trailing_closure: false,
+            label: None,
+            value,
+        })
+        .collect();
+        let callee = self.alloc_expr(HirExpr::Def(builder, Vec::new(), span.clone()));
+        Some(self.alloc_expr(HirExpr::Call {
+            callee,
+            args,
             span: span.clone(),
         }))
     }
@@ -1294,7 +1213,48 @@ impl LowerCtx<'_> {
 
     /// Resolve a builtin type/protocol to its entity ID.
     /// Uses ResolveBuiltin query (cached, resolves from root context).
-    fn resolve_builtin(&self, builtin: Builtin) -> Option<kestrel_hecs::Entity> {
+    /// `receiver.<op>(args)` as a call to the operator's tagged requirement,
+    /// spelled and labelled as that requirement declares itself. A protocol
+    /// without the method tag is E159 — never a by-name lookup.
+    fn operator_call(
+        &mut self,
+        op_req: OperatorRequirement,
+        protocol: kestrel_hecs::Entity,
+        receiver: HirExprId,
+        args: Vec<HirExprId>,
+        span: &Span,
+    ) -> HirExprId {
+        let Some(requirement) = self.protocol_requirement(protocol, op_req.method) else {
+            self.require_builtin(op_req.method, "this operator", span);
+            return self.alloc_expr(HirExpr::Error { span: span.clone() });
+        };
+        let args = self.requirement_args(requirement, args);
+        self.alloc_expr(HirExpr::ProtocolCall {
+            requirement: Some(requirement),
+            from_operator: true,
+            receiver,
+            protocol,
+            method: self.member_name(requirement),
+            type_args: None,
+            args,
+            span: span.clone(),
+        })
+    }
+
+    /// The `@builtin`-tagged requirement `method` of `protocol` — what a
+    /// desugaring's `ProtocolCall` names as its `requirement`, so inference
+    /// and MIR dispatch through THAT requirement, never a by-name member
+    /// lookup. `None` when the tag is missing or sits on another protocol.
+    pub(crate) fn protocol_requirement(
+        &self,
+        protocol: kestrel_hecs::Entity,
+        method: Builtin,
+    ) -> Option<kestrel_hecs::Entity> {
+        self.resolve_builtin(method)
+            .filter(|&m| self.ctx.parent_of(m) == Some(protocol))
+    }
+
+    pub(crate) fn resolve_builtin(&self, builtin: Builtin) -> Option<kestrel_hecs::Entity> {
         let result = self.ctx.query(ResolveBuiltin {
             builtin,
             root: self.root,
@@ -1305,10 +1265,126 @@ impl LowerCtx<'_> {
         result
     }
 
+    /// The `@builtin`-tagged lang item a desugaring of `what` needs, or E159
+    /// at `span` when no declaration carries the tag. Never a by-name guess.
+    pub(crate) fn require_builtin(
+        &self,
+        builtin: Builtin,
+        what: &str,
+        span: &Span,
+    ) -> Option<kestrel_hecs::Entity> {
+        let entity = self.resolve_builtin(builtin);
+        if entity.is_none() {
+            self.ctx.accumulate(
+                Diagnostic::error()
+                    .with_code("E159")
+                    .with_message(format!(
+                        "{what} requires the `{}` lang item",
+                        builtin.name()
+                    ))
+                    .with_labels(vec![Label::primary(span.file_id, span.range())])
+                    .with_notes(vec!["is the standard library imported?".to_string()]),
+            );
+        }
+        entity
+    }
+
+    /// A desugaring that could not be built (its diagnostic already
+    /// emitted): `kind`-tagged sugar around an error, so inference absorbs it.
+    pub(crate) fn error_sugar(&mut self, kind: SugarKind, span: &Span) -> HirExprId {
+        let inner = self.alloc_expr(HirExpr::Error { span: span.clone() });
+        self.alloc_expr(HirExpr::Sugar {
+            kind,
+            inner,
+            span: span.clone(),
+        })
+    }
+
+    /// The name a desugaring's call to `member` carries: the member's own
+    /// declared name (`init` for an initializer), read off the tagged entity
+    /// so no desugaring spells a stdlib name.
+    /// Positional call args labelled from `requirement`'s own parameter
+    /// labels, so compiler-built calls never spell a lang item's labels.
+    fn requirement_args(
+        &self,
+        requirement: kestrel_hecs::Entity,
+        values: Vec<HirExprId>,
+    ) -> Vec<HirCallArg> {
+        let labels: Vec<Option<String>> = self
+            .ctx
+            .get::<kestrel_ast_builder::Callable>(requirement)
+            .map(|c| c.params.iter().map(|p| p.label.clone()).collect())
+            .unwrap_or_default();
+        values
+            .into_iter()
+            .enumerate()
+            .map(|(i, value)| HirCallArg {
+                trailing_closure: false,
+                label: labels.get(i).cloned().flatten(),
+                value,
+            })
+            .collect()
+    }
+
+    pub(crate) fn member_name(&self, member: kestrel_hecs::Entity) -> HirName {
+        kestrel_name_res::helpers::member_lookup_name(self.ctx, member)
+            .map_or(HirName::Missing, HirName::name)
+    }
+
+    /// The lang-item enum case `case` as a pattern, matched by the case
+    /// entity itself (`HirPat::Variant`). A wildcard after E159 when the tag
+    /// is missing.
+    pub(crate) fn lang_case_pat(
+        &mut self,
+        case: Builtin,
+        args: Vec<HirPatArg>,
+        what: &str,
+        span: &Span,
+    ) -> HirPatId {
+        match self.require_builtin(case, what, span) {
+            Some(entity) => self.alloc_pat(HirPat::Variant {
+                entity,
+                args,
+                span: span.clone(),
+            }),
+            None => self.alloc_pat(HirPat::Wildcard { span: span.clone() }),
+        }
+    }
+
+    /// `.case(arg)` / `.case` for the lang-item enum case `case`: an implicit
+    /// member pinned to the case entity (`requirement`), so inference takes
+    /// that case — never whatever a lookup of its spelling would find. An
+    /// error expression after E159 when the tag is missing.
+    pub(crate) fn lang_case_value(
+        &mut self,
+        case: Builtin,
+        arg: Option<HirExprId>,
+        what: &str,
+        span: &Span,
+    ) -> HirExprId {
+        let Some(entity) = self.require_builtin(case, what, span) else {
+            return self.alloc_expr(HirExpr::Error { span: span.clone() });
+        };
+        self.alloc_expr(HirExpr::ImplicitMember {
+            owner: None,
+            name: self.member_name(entity),
+            args: arg.map(|value| {
+                vec![HirCallArg {
+                    trailing_closure: false,
+                    label: None,
+                    value,
+                }]
+            }),
+            requirement: Some(entity),
+            span: span.clone(),
+        })
+    }
+
     /// Emit a diagnostic for a binary operator whose protocol couldn't be resolved.
     fn emit_missing_operator_diagnostic(&self, op: &BinaryOp, span: &Span) {
         self.ctx.accumulate(
             Diagnostic::error()
+                .with_code("E125")
                 .with_message(format!(
                     "unsupported binary operator '{}'",
                     binary_op_symbol(op)
@@ -1321,74 +1397,23 @@ impl LowerCtx<'_> {
 
 // ===== Operator table lookups =====
 
-/// Look up protocol for a binary operator.
-fn lookup_binary_op(op: &BinaryOp) -> Option<(Builtin, &'static str, Option<&'static str>)> {
-    kestrel_hir::body::lookup_binary_op(op)
-}
-
-/// Look up protocol for a short-circuit operator.
-fn lookup_short_circuit_op(op: &BinaryOp) -> Option<(Builtin, &'static str, Option<&'static str>)> {
-    kestrel_hir::body::lookup_short_circuit_op(op)
-}
-
-/// Look up protocol for a unary operator.
-fn lookup_unary_op(op: &UnaryOp) -> Option<(Builtin, &'static str)> {
-    kestrel_hir::body::lookup_unary_op(op)
-}
-
-/// Look up protocol for a compound assignment operator.
-fn lookup_compound_assign_op(
-    op: &CompoundAssignOp,
-) -> Option<(Builtin, &'static str, Option<&'static str>)> {
-    kestrel_hir::body::lookup_compound_assign_op(op)
-}
+use kestrel_hir::body::{
+    OperatorRequirement, lookup_binary_op, lookup_compound_assign_op, lookup_postfix_op,
+    lookup_short_circuit_op, lookup_unary_op,
+};
 
 /// Human-readable symbol for a binary operator.
 fn binary_op_symbol(op: &BinaryOp) -> &'static str {
-    match op {
-        BinaryOp::Add => "+",
-        BinaryOp::Sub => "-",
-        BinaryOp::Mul => "*",
-        BinaryOp::Div => "/",
-        BinaryOp::Rem => "%",
-        BinaryOp::BitAnd => "&",
-        BinaryOp::BitOr => "|",
-        BinaryOp::BitXor => "^",
-        BinaryOp::Shl => "<<",
-        BinaryOp::Shr => ">>",
-        BinaryOp::Eq => "==",
-        BinaryOp::Ne => "!=",
-        BinaryOp::Lt => "<",
-        BinaryOp::Gt => ">",
-        BinaryOp::Le => "<=",
-        BinaryOp::Ge => ">=",
-        BinaryOp::And => "&&",
-        BinaryOp::Or => "||",
-        BinaryOp::Coalesce => "??",
-        BinaryOp::RangeInclusive => "...",
-        BinaryOp::RangeExclusive => "..<",
-    }
+    op.symbol()
 }
 
 /// Human-readable symbol for a unary operator.
 fn unary_op_symbol(op: &UnaryOp) -> &'static str {
-    match op {
-        UnaryOp::Neg => "-",
-        UnaryOp::BitNot => "!",
-        UnaryOp::LogicalNot => "not",
-        UnaryOp::Pos => "+",
-        UnaryOp::RangeUpTo => "..<",
-        UnaryOp::RangeThrough => "..=",
-        UnaryOp::Borrow => "&",
-        UnaryOp::BorrowMutating => "&mutating",
-    }
+    op.symbol()
 }
 
 fn postfix_op_symbol(op: &PostfixOp) -> &'static str {
-    match op {
-        PostfixOp::Unwrap => "!",
-        PostfixOp::RangeFrom => "..",
-    }
+    op.symbol()
 }
 
 /// Human-readable symbol for a compound assignment operator.
@@ -1405,4 +1430,113 @@ fn compound_assign_op_symbol(op: &CompoundAssignOp) -> &'static str {
         CompoundAssignOp::ShlAssign => "<<=",
         CompoundAssignOp::ShrAssign => ">>=",
     }
+}
+
+/// The pieces of an `ExprInterpolatedString`. The lexer split the literal
+/// into `StringFragment` tokens and `StringInterpolation` nodes, and the
+/// parser parsed every hole in place, so nothing is re-lexed here: fragments
+/// are decoded with the shared escape table and each hole is a node of its
+/// own, with real file spans (#166 by construction).
+///
+/// Multi-line literals need indentation stripped across lines that may
+/// contain holes, so the body is assembled with one placeholder character per
+/// hole, processed as text, and split back at the placeholders.
+fn interpolated_string_parts(node: &SyntaxNode, span: &Span, file_id: usize) -> Vec<StringPart> {
+    use kestrel_ast::escape::{Escaped, decode_escape};
+
+    let multiline = token(node, SyntaxKind::StringStart).is_some_and(|t| t.text() == "\"\"\"");
+    let holes: Vec<SyntaxNode> = node
+        .children()
+        .filter(|c| c.kind() == SyntaxKind::StringInterpolation)
+        .collect();
+
+    // The body with each hole replaced by a placeholder no fragment uses.
+    let fragments: String = node
+        .children_with_tokens()
+        .filter_map(SyntaxElement::into_token)
+        .filter(|t| t.kind() == SyntaxKind::StringFragment)
+        .map(|t| t.text().to_string())
+        .collect();
+    let placeholder = (0xE000u32..)
+        .filter_map(char::from_u32)
+        .find(|c| !fragments.contains(*c))
+        .expect("a free private-use character");
+    let mut body = String::new();
+    for element in node.children_with_tokens() {
+        match element {
+            SyntaxElement::Token(t) if t.kind() == SyntaxKind::StringFragment => {
+                body.push_str(t.text())
+            },
+            SyntaxElement::Node(n) if n.kind() == SyntaxKind::StringInterpolation => {
+                body.push(placeholder)
+            },
+            _ => {},
+        }
+    }
+    // Indent errors are reported for plain multi-line literals (see
+    // `literal::decode_string_literal_token`); an interpolated one strips
+    // best-effort.
+    if multiline {
+        body = crate::string_token::process_multiline_body(&body, 0, 0).value;
+    }
+
+    let mut parts = Vec::new();
+    let mut holes = holes.into_iter();
+    let mut literal = String::new();
+    let mut chars = body.char_indices().peekable();
+    while let Some((_, c)) = chars.next() {
+        if c == placeholder {
+            if !literal.is_empty() {
+                parts.push(StringPart::Literal(std::mem::take(&mut literal)));
+            }
+            if let Some(hole) = holes.next() {
+                parts.push(interpolation_hole(&hole, span, file_id));
+            }
+            continue;
+        }
+        if c != '\\' {
+            literal.push(c);
+            continue;
+        }
+        // The literal segments go through the SAME escape table as a plain
+        // string (`kestrel_ast::escape`, F26).
+        let decoded = decode_escape(&mut chars);
+        match decoded.result {
+            Ok(Escaped::Scalar(cp)) => match char::from_u32(cp) {
+                Some(ch) => literal.push(ch),
+                None => literal.push_str(&decoded.raw),
+            },
+            Ok(Escaped::LineContinuation) => {},
+            // `\(` never reaches here — the lexer turned every hole into a
+            // node. Malformed escapes keep their source text; reporting them
+            // is the plain-literal path's job.
+            Ok(Escaped::Interpolation) | Err(_) => literal.push_str(&decoded.raw),
+        }
+    }
+    if !literal.is_empty() {
+        parts.push(StringPart::Literal(literal));
+    }
+    parts
+}
+
+/// One `\( expr (: spec)? )` hole. A hole the parser could not parse holds
+/// an `Error` node (its error is already reported) and lowers to an error
+/// expression spanning the hole.
+fn interpolation_hole(hole: &SyntaxNode, string_span: &Span, file_id: usize) -> StringPart {
+    let expr = match expr_children(hole).next() {
+        Some(e) => ExprSrc::Node(e),
+        None if hole.text_range().is_empty() => ExprSrc::Error(string_span.clone()),
+        None => ExprSrc::Error(kestrel_syntax_tree::utils::get_node_span(hole, file_id)),
+    };
+    let format = hole
+        .children()
+        .find(|c| c.kind() == SyntaxKind::FormatSpecifier)
+        .map(|f| {
+            f.children_with_tokens()
+                .filter_map(SyntaxElement::into_token)
+                .filter(|t| t.kind() == SyntaxKind::FormatSpec)
+                .map(|t| t.text().to_string())
+                .collect::<String>()
+        });
+    StringPart::Hole { expr, format }
 }

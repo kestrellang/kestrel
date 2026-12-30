@@ -82,21 +82,61 @@ enum Result[T, E] {
 
 ### Recursive Enums
 
-Recursive enums require the `indirect` keyword before `enum`. This is a contextual keyword (only special in this position).
+An enum that contains itself by value would have infinite size, so a plain enum
+may not be recursive (E429). Mark it `indirect` and the compiler stores each
+**recursive case** behind a heap box:
 
 ```kestrel
-indirect enum Tree[T] {
-    case Leaf(value: T)
-    case Node(left: Tree[T], right: Tree[T])
+indirect enum List[T] {
+    case Nil
+    case Cons(head: T, tail: List[T])
 }
 
-indirect enum List[T] {
-    case Cons(head: T, tail: List[T])
-    case Empty
+indirect enum Tree {
+    case Leaf
+    case Node(Tree, Int64, Tree)
 }
 ```
 
-The `indirect` keyword tells the compiler to use indirection (heap allocation) for recursive references, preventing infinite-size types.
+`indirect` is a contextual keyword, special only in this position.
+
+**Which cases are boxed.** Exactly the cases whose payload reaches the enum by
+value — directly (`Tree`), inside a tuple, through a struct field, through
+`Optional[Self]`, or through another indirect enum. The whole payload of such a
+case lives in one `std.memory.OwnedBox`, so a case costs one allocation however
+many fields it has. Cases that don't recurse (`Nil`, `Leaf`) stay inline and
+allocate nothing. An `indirect enum` with no recursive case boxes nothing and
+gets a warning (E409).
+
+**Using one.** Construction and pattern matching look exactly like any other
+enum: `.Cons(head: 1, tail: .Nil)`, `match list { .Cons(h, t) => … }`. Matching
+a borrowed value reads the payload in place; a consuming match moves it out
+and frees the box; `&mutating` bindings write into the box in place:
+
+```kestrel
+extend Tree {
+    mutating func insert(v: Int64) {
+        match self {
+            .Leaf => { self = .Node(.Leaf, v, .Leaf); },
+            .Node(&mutating l, x, &mutating r) => if v < x { l.insert(v) } else { r.insert(v) }
+        }
+    }
+}
+```
+
+**Copying.** Copy semantics come from the fields as usual — the box is never
+bit-copied. An indirect enum whose payloads are all copyable is `Copyable`,
+and **a copy clones every box**: `let b = a` duplicates the whole list or
+tree, which is O(n). Mark the enum `not Copyable` when values should only
+move (then `list = .Cons(x, list)` moves the old list in instead of copying
+it). A move-only payload makes the enum move-only.
+
+**Limits (0.19).**
+- The recursive reference must use the enum's own type parameters:
+  `case Nest(Nested[Array[T]])` inside `Nested[T]` is rejected (E407).
+- Indirect enums need the standard library's `OwnedBox` (E406 under `--no-std`).
+- Dropping a very long chain recurses once per node, so dropping a list of
+  about 100,000 nodes can overflow the stack.
 
 ## Instantiation
 
@@ -146,29 +186,51 @@ Note: For valueless cases, both `Color.Red` and `Color.Red()` are valid - empty 
 
 ### Declaration Errors
 
-#### E0404: Recursive enum requires `indirect`
+#### E429: Recursive enum requires `indirect`
 
 ```kestrel
 enum Tree {
-    case Leaf(value: Int)
+    case Leaf(value: Int64)
     case Node(left: Tree, right: Tree)  // error!
 }
 ```
 
 ```
-error[E0404]: recursive enum requires `indirect`
-  --> main.ks:1:1
-   |
- 1 | enum Tree {
-   | ^^^^^^^^^ recursive enum
- 2 |     case Leaf(value: Int)
- 3 |     case Node(left: Tree, right: Tree)
-   |                     ----         ---- recursive references
-   |
-   = help: add `indirect` before `enum`
+error: recursive enum requires `indirect` [E429]
+ = add 'indirect' before the enum declaration to allow recursive cases
 ```
 
-#### E0405: Duplicate case name
+#### E409: `indirect` has no effect (warning)
+
+```kestrel
+indirect enum Shape {    // warning: no case contains `Shape`
+    case Circle(Int64)
+    case Square(Int64)
+}
+```
+
+```
+warning: `indirect` has no effect: enum 'Shape' has no recursive case [E409]
+```
+
+#### E406: Indirect enums require the standard library
+
+Boxing a recursive case uses `std.memory.OwnedBox`, so `indirect enum` is an
+error under `--no-std`.
+
+#### E407: Indirect enum contains itself with different type arguments
+
+```kestrel
+indirect enum Nested[T] {
+    case Flat(T)
+    case Nest(Nested[Array[T]])  // error!
+}
+```
+
+Every level would be a new instantiation of `Nested`; a recursive case must
+use the enum's own type parameters unchanged.
+
+#### E427: Duplicate case name
 
 ```kestrel
 enum Color {
@@ -178,125 +240,52 @@ enum Color {
 ```
 
 ```
-error[E0405]: duplicate enum case `Red`
-  --> main.ks:3:5
-   |
+error: duplicate enum case 'Red' [E427]
  2 |     case Red
-   |          --- first definition
+   |     -------- first defined here
  3 |     case Red
-   |          ^^^ duplicate case
+   |     ^^^^^^^^ duplicate case defined here
 ```
 
-#### E0406: Duplicate label in case
+#### E428: Duplicate label in case
 
 ```kestrel
 enum Bad {
-    case Foo(x: Int, x: String)  // error!
+    case Foo(x: Int64, x: String)  // error!
 }
 ```
 
 ```
-error[E0406]: duplicate label `x` in enum case
-  --> main.ks:2:22
-   |
- 2 |     case Foo(x: Int, x: String)
-   |              -       ^ duplicate label
-   |              |
-   |              first use of `x`
+error: duplicate label 'x' in case 'Foo' [E428]
 ```
 
 ### Instantiation Errors
 
-#### E0401: Unknown enum case
+Instantiation mistakes are reported by name resolution and the type checker rather than by enum-specific diagnostic codes:
 
 ```kestrel
-let c = Color.Purple  // error!
-```
+enum Shape {
+    case Circle(radius: Float64)
+    case Point
+}
 
-```
-error[E0401]: unknown enum case `Purple`
-  --> main.ks:1:15
-   |
- 1 | let c = Color.Purple
-   |               ^^^^^^ `Color` has no case `Purple`
-   |
-   = help: available cases: Red, Green, Blue
-```
+// Unknown case
+let c = Color.Purple;
+// error: undefined name 'Color.Purple'
 
-#### E0402: Missing associated value label
+// Missing or wrong associated value label — labels are part of
+// the case's signature, so this reads as a different overload
+let s = Shape.Circle(5.0);
+// error: no matching overload for 'Circle'
 
-```kestrel
-let s = Shape.Circle(5.0)  // error!
-```
+// Shorthand without type context
+let x = .Red;
+// error: implicit member '.Red' not found
+// fix: `let x: Color = .Red` or `Color.Red`
 
-```
-error[E0402]: missing associated value label
-  --> main.ks:1:22
-   |
- 1 | let s = Shape.Circle(5.0)
-   |                      ^^^ expected label `radius:`
-   |
-   = help: use `Shape.Circle(radius: 5.0)`
-```
-
-#### E0402: Wrong associated value label
-
-```kestrel
-let s = Shape.Circle(r: 5.0)  // error!
-```
-
-```
-error[E0402]: wrong associated value label
-  --> main.ks:1:22
-   |
- 1 | let s = Shape.Circle(r: 5.0)
-   |                      ^^ expected `radius:`, found `r:`
-```
-
-#### E0403: Cannot infer enum type for shorthand
-
-```kestrel
-let x = .Red  // error!
-```
-
-```
-error[E0403]: cannot infer enum type for shorthand
-  --> main.ks:1:9
-   |
- 1 | let x = .Red
-   |         ^^^^ type annotation needed
-   |
-   = help: use `let x: Color = .Red` or `Color.Red`
-```
-
-#### E0407: Associated value type mismatch
-
-```kestrel
-let s = Shape.Circle(radius: "big")  // error!
-```
-
-```
-error[E0407]: mismatched types in associated value
-  --> main.ks:1:30
-   |
- 1 | let s = Shape.Circle(radius: "big")
-   |                              ^^^^^ expected `Float`, found `String`
-```
-
-#### E0408: Wrong arity for case
-
-```kestrel
-let s = Shape.Rectangle(width: 5.0)  // error! missing height
-```
-
-```
-error[E0408]: wrong number of associated values
-  --> main.ks:1:9
-   |
- 1 | let s = Shape.Rectangle(width: 5.0)
-   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected 2 values, found 1
-   |
-   = help: missing `height: Float`
+// Associated value type mismatch or wrong arity
+let t = Shape.Circle(radius: "big");
+// error: no matching overload for 'Circle'
 ```
 
 ## Type of Enum Values
@@ -344,7 +333,7 @@ enum Color {
 
 - `EnumSymbol` with `CaseSymbol` children
 - Cases have `CallableBehavior` for associated values
-- Detect recursion and require `indirect`
+- Detect recursion and require `indirect` (shared `kestrel_semantics::RecursiveCases` query; MIR boxes the cases `IndirectCases` names)
 - Validate associated value types
 
 ### Type Inference

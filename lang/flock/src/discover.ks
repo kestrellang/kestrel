@@ -4,6 +4,8 @@
 
 module flock.discover
 
+import ignore.(Finder)
+
 import flock.source.(joinPath)
 import flock.error.(FlockError)
 import flock.manifest.(BinDecl)
@@ -35,43 +37,37 @@ public struct BinTarget: Cloneable {
 ///                                 or adds a new target (path relative to root)
 ///
 /// Two targets resolving to the same name is a hard error (`DuplicateBinary`).
-public func discoverBins(rootDir rootDir: String, sourceDir sourceDir: String, packageName packageName: String, bins bins: Array[BinDecl]) -> Result[Array[BinTarget], FlockError] {
-    var result = Array[BinTarget]();
+public func discoverBins(rootDir rootDir: String, sourceDir sourceDir: String, packageName packageName: String, bins bins: Array[BinDecl]) -> Array[BinTarget] throws FlockError {
+    var result = [];
     let srcDir = joinPath(base: rootDir, rel: sourceDir);
 
     // src/main.ks -> default bin named after the package.
     let mainPath = joinPath(base: srcDir, rel: "main.ks");
-    if fileExists(mainPath) {
+    if Path(mainPath).exists() {
         result.append(BinTarget(name: packageName, entry: mainPath))
     }
 
     // src/bin/*.ks -> one bin each (direct children only).
     let binDir = joinPath(base: srcDir, rel: "bin");
-    if isDirectory(binDir) {
-        let entries = listDir(binDir);
-        var i: Int64 = 0;
-        while i < entries.count {
-            let entry = entries(unchecked: i);
-            i = i + 1;
-            if entry.starts(with: ".") or not entry.ends(with: ".ks") {
-                // skip hidden entries and non-.ks files
-            } else {
-                let full = joinPath(base: binDir, rel: entry);
-                if not isDirectory(full) {
-                    let stem = entry.asSlice().subslice(from: 0, to: entry.byteCount - 3).toOwned();
-                    result.append(BinTarget(name: stem, entry: full))
-                }
-            }
+    if Path(binDir).isDirectory() {
+        let finder = Finder(in: Path(binDir)).matching("*.ks").maximumDepth(1);
+        let files = match finder.files() {
+            .Ok(files) => files,
+            .Err(e) => throw FlockError.IoError("\(e)")
+        };
+        for file in files {
+            let stem = file.stem ?? "";
+            result.append(BinTarget(name: stem, entry: file.string))
         }
     }
 
     // Apply [[bin]] (Cargo merge): a decl whose name matches a convention bin
     // overrides it; a new name adds a target. Rebuild to avoid subscript-set.
     if bins.count > 0 {
-        var merged = Array[BinTarget]();
+        var merged = [];
         var i: Int64 = 0;
         while i < result.count {
-            let target = result(unchecked: i);
+            let target = unsafe result(unchecked: i);
             i = i + 1;
             if not declsContainName(bins: bins, name: target.name) {
                 merged.append(target)
@@ -79,7 +75,7 @@ public func discoverBins(rootDir rootDir: String, sourceDir sourceDir: String, p
         }
         i = 0;
         while i < bins.count {
-            let decl = bins(unchecked: i);
+            let decl = unsafe bins(unchecked: i);
             i = i + 1;
             merged.append(BinTarget(name: decl.name, entry: joinPath(base: rootDir, rel: decl.path)))
         }
@@ -92,8 +88,8 @@ public func discoverBins(rootDir rootDir: String, sourceDir sourceDir: String, p
     while i < result.count {
         var j = i + 1;
         while j < result.count {
-            if result(unchecked: i).name == result(unchecked: j).name {
-                return .Err(FlockError.DuplicateBinary(result(unchecked: i).name))
+            if unsafe result(unchecked: i).name == unsafe result(unchecked: j).name {
+                throw FlockError.DuplicateBinary(unsafe result(unchecked: i).name)
             }
             j = j + 1
         }
@@ -105,12 +101,10 @@ public func discoverBins(rootDir rootDir: String, sourceDir sourceDir: String, p
 
 /// True if any `[[bin]]` declaration carries the given name.
 func declsContainName(bins bins: Array[BinDecl], name name: String) -> Bool {
-    var i: Int64 = 0;
-    while i < bins.count {
-        if bins(unchecked: i).name == name {
+    for element in bins {
+        if element.name == name {
             return true
         }
-        i = i + 1
     }
     false
 }
@@ -119,34 +113,67 @@ func declsContainName(bins bins: Array[BinDecl], name name: String) -> Bool {
 // SOURCE DISCOVERY
 // ============================================================================
 
-/// Recursively discovers all .ks files in a package directory.
-/// Skips hidden directories (starting with ".") and "target" directories.
-public func discoverSources(rootDir rootDir: String) -> Array[String] {
-    var result = Array[String]();
-    let entries = listDir(rootDir);
-    var i: Int64 = 0;
-    while i < entries.count {
-        let entry = entries(unchecked: i);
-        i = i + 1;
+/// Every .ks file under a package's source directory, in name order.
+/// Hidden entries (starting with ".") and anything named "target" are
+/// skipped without being walked into.
+public func discoverSources(rootDir rootDir: String) -> Array[String] throws FlockError {
+    let finder = Finder(in: Path(rootDir)).matching("**/*.ks").ignoring(rules: "target");
+    let files = match finder.files() {
+        .Ok(files) => files,
+        .Err(e) => throw FlockError.IoError("\(e)")
+    };
+    var result = [];
+    for file in files {
+        result.append(file.string)
+    }
+    .Ok(result)
+}
 
-        // Skip hidden entries and target directory
-        if entry.starts(with: ".") or entry == "target" {
-            // skip
+// ============================================================================
+// TEST DISCOVERY
+// ============================================================================
+
+/// A package's tests: `tests/*.ks` files with an `@main` are test programs;
+/// the other `.ks` files there are helpers compiled into every one of them.
+public struct TestFiles: Cloneable {
+    public var entries: Array[BinTarget]
+    public var helpers: Array[String]
+
+    public init(entries entries: Array[BinTarget], helpers helpers: Array[String]) {
+        self.entries = entries;
+        self.helpers = helpers;
+    }
+
+    public func clone() -> TestFiles {
+        TestFiles(entries: self.entries.clone(), helpers: self.helpers.clone())
+    }
+}
+
+/// Finds the test programs and helpers directly under `<rootDir>/tests`.
+public func discoverTests(rootDir rootDir: String) -> TestFiles throws FlockError {
+    var entries = Array[BinTarget]();
+    var helpers = Array[String]();
+    let testsDir = joinPath(base: rootDir, rel: "tests");
+    if not Path(testsDir).isDirectory() { return .Ok(TestFiles(entries: entries, helpers: helpers)) }
+    let files = match Finder(in: Path(testsDir)).matching("*.ks").maximumDepth(1).files() {
+        .Ok(f) => f,
+        .Err(e) => throw FlockError.IoError("\(e)")
+    };
+    for file in files {
+        let text = File.readText(file) ?? "";
+        if hasMainAttribute(text) {
+            entries.append(BinTarget(name: file.stem ?? "test", entry: file.string));
         } else {
-            let fullPath = joinPath(base: rootDir, rel: entry);
-
-            if isDirectory(fullPath) {
-                // Recurse into subdirectories
-                let subFiles = discoverSources(rootDir: fullPath);
-                var j: Int64 = 0;
-                while j < subFiles.count {
-                    result.append(subFiles(unchecked: j));
-                    j = j + 1
-                }
-            } else if entry.ends(with: ".ks") {
-                result.append(fullPath)
-            }
+            helpers.append(file.string);
         }
     }
-    result
+    .Ok(TestFiles(entries: entries, helpers: helpers))
+}
+
+/// True if a line of `text` starts with `@main` (ignoring indentation).
+func hasMainAttribute(text: String) -> Bool {
+    for line in text.lines {
+        if line.trimmed().starts(with: "@main") { return true }
+    }
+    false
 }

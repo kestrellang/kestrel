@@ -7,23 +7,28 @@
 //!
 //! This is a uniform check across all entity kinds (fields, type aliases,
 //! function return types, parameters, etc.) — anywhere a `TypeAnnotation`
-//! component exists.
+//! component exists — and over every declaration's conformance list, where
+//! an unresolved protocol or protocol arg (`extend Slot: Holds[T]` with no
+//! `extend[T]`) was otherwise silently dropped.
 //!
 //! ## Diagnostics
 //!
-//! ### E436 -- `unresolved_type_in_annotation` (Error, Correctness)
+//! ### E476 -- `unresolved_type_in_annotation` (Error, Correctness)
 //! **Message:** "cannot find type '{name}' in this scope"
 
 use crate::context::CompilationContext;
 use crate::diagnostic::*;
 use crate::traits::{AnalyzerId, CompilationCheck, Describe};
 use kestrel_ast::AstType;
-use kestrel_ast_builder::{NodeKind, TypeAnnotation};
+use kestrel_ast_builder::{ConformanceItem, Conformances, NodeKind, TypeAnnotation};
 use kestrel_hecs::Entity;
 use kestrel_name_res::{ResolveTypePath, TypeResolution};
 
-static DESCRIPTORS: &[DiagnosticDescriptor] = &[DiagnosticDescriptor {
-    id: "E436",
+/// E476 is also emitted by `decl/generics.rs` for an unresolved where-clause
+/// bound — same fact, different position. It borrows this descriptor rather
+/// than declaring a second one (see `Describe::borrowed_descriptors`).
+pub(crate) static DESCRIPTORS: &[DiagnosticDescriptor] = &[DiagnosticDescriptor {
+    id: "E476",
     name: "unresolved_type_in_annotation",
     default_severity: Severity::Error,
     category: Category::Correctness,
@@ -79,8 +84,9 @@ fn walk_entity(
         // nothing forces lowering for unused decls (e.g. a field of a
         // struct no body touches). Force the (memoized) lowering query —
         // only when a ref is actually present, so no other annotation
-        // gains a new lowering trigger.
-        if crate::util::ast_contains_ref(&ann.0) {
+        // gains a new lowering trigger. A bare protocol in a value position
+        // (E144, also reported by HIR lowering) is gated the same way.
+        if crate::util::ast_contains_ref(&ann.0) || names_bare_protocol(cx, &ann.0, entity) {
             let _ = cx.query.query(kestrel_hir_lower::LowerTypeAnnotation {
                 entity,
                 root: cx.root,
@@ -88,8 +94,55 @@ fn walk_entity(
         }
     }
 
+    // The entity is the context, so an extension's declared params resolve.
+    if let Some(conformances) = cx.query.get::<Conformances>(entity) {
+        for item in &conformances.0 {
+            let (ConformanceItem::Positive(ty, ..) | ConformanceItem::Negative(ty, _)) = item;
+            check_ast_type(cx, ty, entity, diags);
+        }
+    }
     for &child in cx.query.children_of(entity) {
         walk_entity(cx, child, in_protocol || is_protocol, diags);
+    }
+}
+
+/// Does `ty` name a protocol in a value position — anywhere except a
+/// `some` / `any` bound or an `any` box? Such an annotation is E144, which
+/// HIR lowering reports; this only decides whether to force that lowering.
+fn names_bare_protocol(cx: &CompilationContext<'_>, ty: &AstType, context: Entity) -> bool {
+    let recurse = |t: &AstType| names_bare_protocol(cx, t, context);
+    match ty {
+        AstType::Named { segments, .. } => {
+            let resolution = cx.query.query(ResolveTypePath {
+                segments: segments.iter().map(|s| s.name.clone()).collect(),
+                context,
+                root: cx.root,
+            });
+            let is_protocol = matches!(resolution, TypeResolution::Found(e)
+                if cx.query.get::<NodeKind>(e) == Some(&NodeKind::Protocol));
+            is_protocol || segments.iter().flat_map(|s| &s.type_args).any(recurse)
+        },
+        AstType::Tuple(types, _) => types.iter().any(recurse),
+        AstType::Function {
+            params,
+            return_type,
+            ..
+        } => params.iter().any(recurse) || recurse(return_type),
+        AstType::Array(inner, _) | AstType::Optional(inner, _) | AstType::Ref { inner, .. } => {
+            recurse(inner)
+        },
+        AstType::Dictionary(key, value, _) => recurse(key) || recurse(value),
+        AstType::Result { ok, err, .. } => recurse(ok) || recurse(err),
+        // Pinned associated types are value positions; bounds and the box are not.
+        AstType::Any { bounds, .. } => bounds
+            .iter()
+            .flat_map(|b| &b.bindings)
+            .any(|b| recurse(&b.ty)),
+        AstType::Some { .. }
+        | AstType::Unit(_)
+        | AstType::Never(_)
+        | AstType::Inferred(_)
+        | AstType::Builtin(..) => false,
     }
 }
 
@@ -169,12 +222,17 @@ fn check_ast_type(
                 check_ast_type(cx, b, context, diags);
             }
         },
+        // Existentials — the box, bounds and pinned associated types
+        AstType::Any { .. } => {
+            for t in ast_ty.any_children() {
+                check_ast_type(cx, t, context, diags);
+            }
+        },
         // Reference types — recurse into the pointee
         AstType::Ref { inner, .. } => {
             check_ast_type(cx, inner, context, diags);
         },
         // Unit, Never, Inferred — no type references to check
-        AstType::Unit(_) | AstType::Never(_) | AstType::Inferred(_) => {},
+        AstType::Unit(_) | AstType::Never(_) | AstType::Inferred(_) | AstType::Builtin(..) => {},
     }
 }
-

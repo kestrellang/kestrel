@@ -4,7 +4,7 @@
 //! during constraint generation and consumed by the fixpoint solver.
 
 use kestrel_ast_builder::AstParam;
-use kestrel_ast_builder::arg_binding::{BindParam, binds};
+use kestrel_ast_builder::arg_binding::{BindArg, BindParam, binds};
 use kestrel_hecs::Entity;
 use kestrel_hir::body::HirExprId;
 use kestrel_hir::ty::HirTy;
@@ -25,6 +25,62 @@ use crate::ty::TyVar;
 pub enum ConformsOrigin {
     Expr,
     TypeArg,
+    /// An `Expr` obligation on a compound assignment's member place
+    /// (`d(k) += 1`), carrying that place. When it resolves to a failable
+    /// or throwing member, the analyzer reports E214, so it poisons silently
+    /// instead of adding E107.
+    CompoundPlace(kestrel_hir::body::HirExprId),
+}
+
+/// Which associated type an `Associated` constraint projects (G29).
+///
+/// `Entity` is the associated-type declaration the producer already holds (a
+/// where-clause subject, an `AssocProjection`, a protocol's own child); the
+/// solver looks up **that** requirement, so two protocols that both declare
+/// `Out` cannot be confused. `Name` is only for producers that genuinely start
+/// from a spelling with no declaration in hand (array/dictionary literals,
+/// `Indirection.Target`, `ArrayMatchable.Element`).
+///
+/// `Conformance` is `Entity` with the protocol's args known: `Self.Output`
+/// lowered from a requirement of `Subtractable[Other]` while `Other` is
+/// bound. A type that conforms to the protocol more than once
+/// (`Subtractable[Meters]` + `Subtractable[Stamp]`) reads the binding from the
+/// conformance those args select, not whichever extension comes first.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AssocKey {
+    Entity(Entity),
+    Name(String),
+    Conformance {
+        assoc: Entity,
+        protocol_args: Vec<TyVar>,
+    },
+}
+
+/// Why a type was expected at a check — shown on a type mismatch as
+/// "expected because of …", pointing at the thing that set the expectation
+/// (bidi design §10, P0d). Carried by `Equal` / `Coerce` / `EqualDecayed` and
+/// attached to the `TypeMismatch` their solving produces.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
+pub enum Reason {
+    /// No user-facing cause (internal plumbing constraints).
+    #[default]
+    Unspecified,
+    /// A type annotation, e.g. `let x: T = …`.
+    Annotation(Span),
+    /// The enclosing function's declared return type.
+    Return(Span),
+    /// Parameter `index` (0-based) of the callee; `decl` is the parameter's
+    /// declared type, when the declaration is known.
+    Param { index: usize, decl: Option<Span> },
+    /// The first branch of an `if` / `match`, which fixed the result type.
+    FirstArm(Span),
+    /// The first element of an array literal.
+    Element(Span),
+    /// The target of an assignment.
+    Assign(Span),
+    /// A later or-pattern alternative binds `name`, which the first
+    /// alternative (declared at `first`) already bound at another type.
+    OrPatternBinding { name: String, first: Span },
 }
 
 /// A type constraint emitted during constraint generation.
@@ -32,7 +88,12 @@ pub enum ConformsOrigin {
 pub enum Constraint {
     /// `a = b` — structural type equality.
     /// Used where types must be identical: if/match branches, array elements.
-    Equal { a: TyVar, b: TyVar, span: Span },
+    Equal {
+        a: TyVar,
+        b: TyVar,
+        span: Span,
+        reason: Reason,
+    },
 
     /// `from → to` — value flows from source to target.
     /// Tries Equal first; on failure, falls back to promotion (FromValue).
@@ -42,6 +103,7 @@ pub enum Constraint {
         to: TyVar,
         expr: HirExprId,
         span: Span,
+        reason: Reason,
     },
 
     /// `&inner → Ref { pointee }` — a borrow expression's pointee
@@ -72,6 +134,7 @@ pub enum Constraint {
         value: TyVar,
         target: TyVar,
         span: Span,
+        reason: Reason,
     },
 
     /// `value → local target` — an assignment whose target is a LOCAL read.
@@ -81,16 +144,28 @@ pub enum Constraint {
     /// (`if let .Some(w) = call()`) resolves only when the deferred
     /// ImplicitPat fires, and an eager Coerce would pin `w` from the RHS
     /// literal first — the late payload equate then collided ("expected
-    /// Int64 got &mutating Int64"). Targets nothing ever resolves fall back
-    /// to the plain Coerce after the literal-relaxation loop exhausts
-    /// (`break_stalled_assign_targets`), so plain `x = 5` shapes cannot
-    /// deadlock. Mutability legality is analyze's job (E200/E208), not
+    /// Int64 got &mutating Int64"). Mutability legality is analyze's job (E200/E208), not
     /// typing's.
     AssignTarget {
         value: TyVar,
         target: TyVar,
         expr: HirExprId,
         span: Span,
+    },
+
+    /// `arg → elem` — one argument of `f(x)` called through a calling
+    /// protocol, into its slot of `f.Args`. A `&T` / `&mutating T` slot (a
+    /// `mutating` or borrowed parameter) takes a VALUE argument as the
+    /// place it borrows: the argument coerces to the pointee and is recorded
+    /// in `callable_ref_args` for MIR. A ref argument, or a non-ref slot, is a
+    /// plain Coerce. DEFERS while the slot is unresolved (it is known only
+    /// once `Args` projects).
+    CallableArg {
+        arg: TyVar,
+        elem: TyVar,
+        expr: HirExprId,
+        span: Span,
+        reason: Reason,
     },
 
     /// `ty : Protocol` — protocol conformance.
@@ -107,13 +182,19 @@ pub enum Constraint {
         /// What the conformance judges when `ty` is a ref — see
         /// `ConformsOrigin`.
         origin: ConformsOrigin,
+        /// The protocol's type arguments this obligation requires
+        /// (`Int8: Convertible[?From]` from a call through `init(from:)`).
+        /// Empty = only the protocol entity is checked, with args (if any)
+        /// taken from `witness_protocol_args`. Carried on the constraint so
+        /// two calls on one receiver with different args stay distinct.
+        protocol_args: Vec<TyVar>,
     },
 
     /// `Container.Name → result` — associated type projection.
     /// Deferred until container is concrete.
     Associated {
         container: TyVar,
-        name: String,
+        key: AssocKey,
         result: TyVar,
         span: Span,
     },
@@ -180,8 +261,13 @@ pub enum Constraint {
     ImplicitPat {
         scrutinee: TyVar,
         name: String,
+        /// The case itself, for a qualified / desugared `HirPat::Variant`:
+        /// matched by identity on the scrutinee's enum, never by `name`.
+        case: Option<Entity>,
         /// TyVars for each sub-pattern binding (one per payload field).
         arg_tys: Vec<TyVar>,
+        /// Each sub-pattern's label (`.A(x: a)`), checked against the case.
+        labels: Vec<Option<String>>,
         span: Span,
     },
 
@@ -219,14 +305,40 @@ pub enum Constraint {
         span: Span,
     },
 
-    /// Links a string interpolation's result type to its accumulator type.
-    /// Deferred until result_tv is concrete, then resolves the accumulator
-    /// via `ExpressibleByStringInterpolation::Interpolation`.
-    InterpolationLink {
-        result_tv: TyVar,
-        acc_tv: TyVar,
+    /// A `for` loop's iterator source. Deferred until `iterable` resolves:
+    /// an `Iterator` is the loop's iterator itself (`result = iterable`,
+    /// recorded in `direct_iterators`); anything else must be `Iterable` and
+    /// the loop calls its `iter()` (`protocol`, the Iterable builtin).
+    ForLoopIterator {
+        iterable: TyVar,
+        result: TyVar,
+        protocol: Entity,
+        expr: HirExprId,
         span: Span,
     },
+
+    /// A member was committed while its applicability was still `Unknown`
+    /// (bidi design §5.1 step 6): the receiver had an open var, so the
+    /// extension's where clauses (or the protocol conformance it was reached
+    /// through) could not be decided yet. Re-evaluated through the entailment
+    /// kernel as the receiver resolves; `Fails` is reported as the lookup
+    /// failure it stands for ("no member"), never permitted (N1).
+    Applicable {
+        receiver: TyVar,
+        source: ApplicableSource,
+        name: String,
+        is_call: bool,
+        span: Span,
+    },
+}
+
+/// What a tagged member commitment still has to prove.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ApplicableSource {
+    /// The extension that declared the member.
+    Extension(Entity),
+    /// The protocol the member was resolved through.
+    Protocol(Entity),
 }
 
 /// Argument in a call: optional label + type variable + source expression.
@@ -240,15 +352,23 @@ pub struct CallArg {
     pub label: Option<String>,
     pub ty: TyVar,
     pub value: HirExprId,
+    /// An unlabeled trailing closure (from `HirCallArg::trailing_closure`).
+    pub trailing_closure: bool,
+}
+
+impl<'a> From<&'a CallArg> for BindArg<'a> {
+    fn from(a: &'a CallArg) -> Self {
+        BindArg {
+            label: a.label.as_deref(),
+            trailing_closure: a.trailing_closure,
+        }
+    }
 }
 
 /// Check if call arg labels can bind to a callable's params. Arguments bind in
 /// declaration order with defaulted params skippable anywhere (not just
 /// trailing). Single source of truth: `kestrel_ast_builder::arg_binding`.
-pub fn labels_match(params: &[AstParam], arg_labels: &[Option<&str>]) -> bool {
-    let bind_params: Vec<BindParam> = params
-        .iter()
-        .map(|p| BindParam::new(p.label.as_deref(), p.default_entity.is_some()))
-        .collect();
+pub fn labels_match(params: &[AstParam], arg_labels: &[BindArg<'_>]) -> bool {
+    let bind_params: Vec<BindParam> = params.iter().map(BindParam::of).collect();
     binds(&bind_params, arg_labels)
 }

@@ -5,12 +5,13 @@ use kestrel_hecs::Entity;
 use kestrel_span::Span;
 
 use crate::TyId;
-use crate::item::function::{FunctionDef, WhereConstraint};
+use crate::item::function::FunctionDef;
 use crate::item::protocol::ProtocolDef;
 use crate::item::witness::WitnessDef;
 use crate::item::witness::WitnessMethodKey;
 use crate::substitute::{SubstMap, substitute};
 use crate::ty::{MirTy, TyArena};
+use crate::ty_query::TypeEnv;
 
 // -- Error type --
 
@@ -33,6 +34,14 @@ pub enum MonoError {
         function: String,
         expected: usize,
         got: usize,
+        source_entity: Entity,
+        span: Option<Span>,
+    },
+    /// An instantiation whose type arguments nest deeper than
+    /// `MAX_INSTANTIATION_DEPTH`: polymorphic recursion (`recur([x])` from
+    /// `recur[T]`) asks for ever-larger types and would never finish.
+    InstantiationTooDeep {
+        function: String,
         source_entity: Entity,
         span: Option<Span>,
     },
@@ -64,6 +73,11 @@ impl fmt::Display for MonoError {
                 f,
                 "type arg arity mismatch for {function}: expected {expected}, got {got}"
             ),
+            MonoError::InstantiationTooDeep { function, .. } => write!(
+                f,
+                "{function} instantiates itself with ever-larger types (polymorphic \
+                 recursion); generic recursion must call itself at the same type"
+            ),
         }
     }
 }
@@ -73,7 +87,8 @@ impl MonoError {
         match self {
             MonoError::WitnessNotFound { source_entity, .. }
             | MonoError::MethodNotFound { source_entity, .. }
-            | MonoError::TypeArgArityMismatch { source_entity, .. } => *source_entity,
+            | MonoError::TypeArgArityMismatch { source_entity, .. }
+            | MonoError::InstantiationTooDeep { source_entity, .. } => *source_entity,
         }
     }
 
@@ -81,7 +96,8 @@ impl MonoError {
         match self {
             MonoError::WitnessNotFound { span, .. }
             | MonoError::MethodNotFound { span, .. }
-            | MonoError::TypeArgArityMismatch { span, .. } => span.as_ref(),
+            | MonoError::TypeArgArityMismatch { span, .. }
+            | MonoError::InstantiationTooDeep { span, .. } => span.as_ref(),
         }
     }
 }
@@ -144,6 +160,34 @@ pub fn match_pattern(
         // Structural recursion on wrapper types
         (MirTy::Pointer(a), MirTy::Pointer(b)) => match_pattern(arena, a, b, bindings),
 
+        // A raw existential: the same bounds in canonical order, args and
+        // pinned associated types matched structurally (an `any P: P`
+        // witness's pattern may carry the enclosing generic's params).
+        (
+            MirTy::RawExistential {
+                bounds: b1,
+                bindings: p1,
+            },
+            MirTy::RawExistential {
+                bounds: b2,
+                bindings: p2,
+            },
+        ) => {
+            b1.len() == b2.len()
+                && p1.len() == p2.len()
+                && b1.iter().zip(&b2).all(|((e1, a1), (e2, a2))| {
+                    e1 == e2
+                        && a1.len() == a2.len()
+                        && a1
+                            .iter()
+                            .zip(a2)
+                            .all(|(&p, &c)| match_pattern(arena, p, c, bindings))
+                })
+                && p1.iter().zip(&p2).all(|((a1, t1), (a2, t2))| {
+                    a1 == a2 && match_pattern(arena, *t1, *t2, bindings)
+                })
+        },
+
         // Refs match exactly by mutability — `extend &T: P` witnesses carry
         // `Ref{TypeParam}` implementing types; a `&mutating` self never
         // matches a `&` pattern (no subsumption — each mutability conforms
@@ -175,22 +219,37 @@ pub fn match_pattern(
                 params: p2,
                 ret: r2,
             },
-        )
-        | (
-            MirTy::FuncThick {
-                params: p1,
-                ret: r1,
-            },
-            MirTy::FuncThick {
-                params: p2,
-                ret: r2,
-            },
         ) => {
             p1.len() == p2.len()
                 && p1
                     .iter()
                     .zip(p2.iter())
                     .all(|((pt, _), (ct, _))| match_pattern(arena, *pt, *ct, bindings))
+                && match_pattern(arena, r1, r2, bindings)
+        },
+
+        // Closure kinds match EXACTLY (plan lockstep 4): a `mutating (T) -> U`
+        // witness must not satisfy a normal `(T) -> U` requirement — the two
+        // have different environment ownership and copy classes.
+        (
+            MirTy::FuncThick {
+                kind: k1,
+                params: p1,
+                ret: r1,
+            },
+            MirTy::FuncThick {
+                kind: k2,
+                params: p2,
+                ret: r2,
+            },
+        ) => {
+            // Conventions match exactly too: `(&P0) -> R`'s witness takes a
+            // `(&P0,)` Args tuple, `(P0) -> R`'s a `(P0,)` one.
+            k1 == k2
+                && p1.len() == p2.len()
+                && p1.iter().zip(p2.iter()).all(|((pt, pc), (ct, cc))| {
+                    pc == cc && match_pattern(arena, *pt, *ct, bindings)
+                })
                 && match_pattern(arena, r1, r2, bindings)
         },
 
@@ -210,7 +269,7 @@ pub fn match_pattern(
 pub fn find_witness_with_method(
     arena: &TyArena,
     witnesses: &[WitnessDef],
-    protocols: &indexmap::IndexMap<Entity, ProtocolDef>,
+    env: &TypeEnv<'_>,
     protocol: Entity,
     method: &WitnessMethodKey,
     self_type: TyId,
@@ -218,6 +277,7 @@ pub fn find_witness_with_method(
 ) -> Result<(usize, HashMap<Entity, TyId>), MonoError> {
     // Extract the protocol's type args from the call-site method_type_args.
     // For `Convertible[Int64].init(from:)`, method_type_args[0] = Int64.
+    let protocols = env.protocols;
     let proto_param_count = protocols
         .get(&protocol)
         .map(|p| p.type_params.len())
@@ -234,15 +294,16 @@ pub fn find_witness_with_method(
         if witness.protocol != protocol {
             continue;
         }
-        if !witness_proto_args_match(arena, witness, expected_proto_args) {
-            continue;
-        }
         if !witness.methods.iter().any(|m| m.key == *method) {
             continue;
         }
+        // Pattern-match BEFORE the proto-args filter: the bindings it produces
+        // are what let the filter substitute pattern-bound params instead of
+        // treating them as wildcards.
         let mut bindings = HashMap::new();
         if match_pattern(arena, witness.implementing_type, self_type, &mut bindings)
-            && witness_constraints_hold(arena, witnesses, witness, &bindings, 0)
+            && witness_proto_args_match(arena, witness, expected_proto_args, &mut bindings)
+            && super::entail::witness_constraints_hold(arena, env, witnesses, witness, &bindings)
         {
             candidates.push((i, bindings));
         }
@@ -283,9 +344,21 @@ pub fn find_witness_with_method(
 /// the position (into `candidates`) of the most specific one. Greedy over the
 /// specificity partial order ([`witness_more_specific`]): a unique global
 /// minimum (e.g. the chain `X[i64,i64]` ⊏ `X[T,i64]` ⊏ `X[T,U]`) is found
-/// regardless of candidate order. Genuinely incomparable overlaps (no global
-/// minimum) are not yet diagnosed as ambiguous — a deterministic candidate is
-/// chosen; declaration-time overlap-coherence checking is the follow-up.
+/// regardless of candidate order.
+///
+/// **Genuinely incomparable overlaps are resolved by position, not by rule.**
+/// The scan keeps `best` unless a later candidate is *strictly* more specific,
+/// so a tied pair resolves to whichever appears FIRST in `candidates` — i.e.
+/// first in `witnesses`. This function therefore cannot make itself
+/// deterministic and does not try to: it is deterministic only because every
+/// producer of `module.witnesses` is deterministically ordered. Concretely,
+/// `passes::clone_shim` appends its shim witnesses from an `IndexMap` for
+/// exactly this reason; swapping it back to a `HashMap` would silently change
+/// which witness an incomparable overlap picks (F43d).
+///
+/// Overlaps with no global minimum are not yet diagnosed as ambiguous;
+/// declaration-time overlap-coherence checking is the follow-up, and is the
+/// only thing that can turn "first wins" into a real answer.
 fn select_most_specific(
     arena: &TyArena,
     witnesses: &[WitnessDef],
@@ -317,79 +390,46 @@ fn witness_more_specific(arena: &TyArena, a: &WitnessDef, b: &WitnessDef) -> boo
     let mut ba = HashMap::new();
     let b_is_instance_of_a =
         match_pattern(arena, a.implementing_type, b.implementing_type, &mut ba);
-    // A strictly narrower implementing type wins.
-    if a_is_instance_of_b != b_is_instance_of_a {
-        return a_is_instance_of_b;
-    }
-    // Equal implementing-type specificity (same pattern, or genuinely
-    // incomparable): the witness carrying MORE `where` constraints is more
-    // specific. Candidates only reach selection after `witness_constraints_hold`
-    // confirmed their bounds are satisfied, so `extend Box[T] where T: Show`
-    // (1 constraint) beats `extend Box[T]` (0) for a `Box[Int64]` self when
-    // `Int64: Show` — order-independently (#182).
-    a.constraints.len() > b.constraints.len()
+    // The kernel's rule (shared with the front end): a strictly narrower
+    // implementing type wins; at equal pattern specificity, more `where`
+    // constraints win. Candidates only reach selection after
+    // `witness_constraints_hold` confirmed their bounds, so
+    // `extend Box[T] where T: Show` beats `extend Box[T]` for `Box[Int64]`
+    // when `Int64: Show` — order-independently (#182).
+    kestrel_entail::more_specific_rule(
+        a_is_instance_of_b,
+        b_is_instance_of_a,
+        requirement_count(a),
+        requirement_count(b),
+    )
 }
 
-/// Do all of `witness`'s `where` constraints hold for the concrete self, given
-/// the `bindings` produced by matching its implementing type against that self?
-/// A constraint on a param the pattern didn't bind can't be disproven, so it's
-/// permitted (the conservative rule shared with the front end).
-fn witness_constraints_hold(
-    arena: &TyArena,
-    witnesses: &[WitnessDef],
-    witness: &WitnessDef,
-    bindings: &HashMap<Entity, TyId>,
-    depth: u32,
-) -> bool {
-    // Guard against pathological conformance cycles; deep nests permit (the
-    // conservative rule — never reject on incompleteness).
-    if depth > 16 {
-        return true;
-    }
-    witness.constraints.iter().all(|c| match c {
-        WhereConstraint::Implements {
-            type_param,
-            protocol,
-            ..
-        } => match bindings.get(type_param) {
-            Some(&concrete) => type_conforms_at_mono(arena, witnesses, *protocol, concrete, depth),
-            None => true,
-        },
-        WhereConstraint::NotImplements {
-            type_param,
-            protocol,
-        } => match bindings.get(type_param) {
-            Some(&concrete) => !type_conforms_at_mono(arena, witnesses, *protocol, concrete, depth),
-            None => true,
-        },
-    })
-}
-
-/// Does concrete type `ty` conform to `protocol` at mono — i.e. is there a
-/// witness for `protocol` whose implementing type structurally matches `ty`
-/// (with its own bounds satisfied)? Used to evaluate a witness's `where` bounds.
-fn type_conforms_at_mono(
-    arena: &TyArena,
-    witnesses: &[WitnessDef],
-    protocol: Entity,
-    ty: TyId,
-    depth: u32,
-) -> bool {
-    witnesses.iter().any(|w| {
-        if w.protocol != protocol {
-            return false;
-        }
-        let mut b = HashMap::new();
-        match_pattern(arena, w.implementing_type, ty, &mut b)
-            && witness_constraints_hold(arena, witnesses, w, &b, depth + 1)
-    })
+/// The where clauses that restrict a witness: relaxations (`T: not P`)
+/// apply to every type, so they don't make a witness more specific.
+fn requirement_count(w: &WitnessDef) -> usize {
+    w.constraints.iter().filter(|c| c.is_requirement()).count()
 }
 
 /// Check whether a witness's protocol type args match the expected concrete
 /// types from the call site. Empty expected matches any witness (back-compat
-/// for non-generic protocols). Witness args that are TypeParam wildcards
-/// (from `extend T: Proto[FreeParam]`) match anything.
-fn witness_proto_args_match(arena: &TyArena, witness: &WitnessDef, expected: &[TyId]) -> bool {
+/// for non-generic protocols).
+///
+/// A witness arg that is a TypeParam BOUND by the implementing-type pattern
+/// match (`extend ClosedRange[T]: RandomBounds[T]` at self `ClosedRange[Int64]`
+/// binds `T → Int64`) is substituted before comparing — treating it as a
+/// match-anything wildcard let a `ClosedRange[Int64]` witness satisfy a
+/// `RandomBounds[Int16]` call site and sample at the wrong layout (silent
+/// miscompile). A genuinely free param (`extend T: Proto[FreeParam]`, never
+/// mentioned in the implementing type) matches anything — and is BOUND to the
+/// call site's arg here, so the witness's `where` clauses are judged on it:
+/// left unbound, `extend Result[T, H]: FromResidual[E] where E: Reportable`
+/// read as "undecidable, permitted" and absorbed a non-Reportable residual.
+pub(crate) fn witness_proto_args_match(
+    arena: &TyArena,
+    witness: &WitnessDef,
+    expected: &[TyId],
+    bindings: &mut HashMap<Entity, TyId>,
+) -> bool {
     if expected.is_empty() {
         return true;
     }
@@ -403,14 +443,16 @@ fn witness_proto_args_match(arena: &TyArena, witness: &WitnessDef, expected: &[T
         .proto_type_args
         .iter()
         .zip(expected.iter())
-        .all(|(&w, &e)| matches!(arena.get(w), MirTy::TypeParam(_)) || w == e)
+        // A structured arg (`Addable[W[A]]`) matches structurally, binding
+        // or checking the params inside it like a bare one.
+        .all(|(&w, &e)| match_pattern(arena, w, e, bindings))
 }
 
 /// Resolve a `Callee::Witness` to a concrete function entity + type_args + self_type.
 pub fn resolve_witness_call(
     arena: &mut TyArena,
     witnesses: &[WitnessDef],
-    protocols: &indexmap::IndexMap<Entity, ProtocolDef>,
+    env: &TypeEnv<'_>,
     functions: &indexmap::IndexMap<Entity, FunctionDef>,
     entity_names: &indexmap::IndexMap<Entity, String>,
     protocol: Entity,
@@ -421,7 +463,7 @@ pub fn resolve_witness_call(
     let (witness_idx, bindings) = find_witness_with_method(
         arena,
         witnesses,
-        protocols,
+        env,
         protocol,
         method,
         self_type,
@@ -442,7 +484,8 @@ pub fn resolve_witness_call(
     // Map protocol type params to their concrete values from the call site.
     // For `extend Int64: SeqIndex[T]`, proto_type_args = [TypeParam(T_ext)]
     // and method_type_args = [String]. This creates T_ext → String.
-    let proto_tp_entities = protocols
+    let proto_tp_entities = env
+        .protocols
         .get(&protocol)
         .map(|p| &p.type_params[..])
         .unwrap_or(&[]);
@@ -560,33 +603,28 @@ pub fn resolve_associated_type(
     self_type: TyId,
     assoc_entity: Entity,
 ) -> Option<TyId> {
-    let verbose = std::env::var("VERBOSE_DEBUG_OUTPUT").is_ok();
-    if verbose {
-        eprintln!(
-            "  resolve_assoc_type: proto={:?} self={:?} ({:?}) assoc={:?}",
-            protocol,
-            self_type,
-            arena.get(self_type).clone(),
-            assoc_entity
-        );
-    }
+    kestrel_debug::ktrace!(
+        "vtable",
+        "resolve_assoc_type: proto={:?} self={:?} ({:?}) assoc={:?}",
+        protocol,
+        self_type,
+        arena.get(self_type),
+        assoc_entity
+    );
     for witness in witnesses {
         if witness.protocol != protocol {
             continue;
         }
-        if verbose {
-            eprintln!(
-                "    witness: impl={:?} ({:?}) bindings={:?}",
-                witness.implementing_type,
-                arena.get(witness.implementing_type).clone(),
-                witness.type_bindings
-            );
-        }
+        kestrel_debug::ktrace!(
+            "vtable",
+            "  witness: impl={:?} ({:?}) bindings={:?}",
+            witness.implementing_type,
+            arena.get(witness.implementing_type),
+            witness.type_bindings
+        );
         let mut bindings = HashMap::new();
         if !match_pattern(arena, witness.implementing_type, self_type, &mut bindings) {
-            if verbose {
-                eprintln!("    -> no match");
-            }
+            kestrel_debug::ktrace!("vtable", "    -> no match");
             continue;
         }
         for &(entity, bound_ty) in &witness.type_bindings {
@@ -650,6 +688,23 @@ mod tests {
 
     fn entity(id: u32) -> Entity {
         Entity::from_raw(id)
+    }
+
+    /// A `TypeEnv` over just these protocols (no nominals, no builtins).
+    fn test_env(protocols: &indexmap::IndexMap<Entity, ProtocolDef>) -> TypeEnv<'_> {
+        static EMPTY_S: std::sync::LazyLock<indexmap::IndexMap<Entity, crate::StructDef>> =
+            std::sync::LazyLock::new(indexmap::IndexMap::new);
+        static EMPTY_E: std::sync::LazyLock<indexmap::IndexMap<Entity, crate::EnumDef>> =
+            std::sync::LazyLock::new(indexmap::IndexMap::new);
+        TypeEnv {
+            structs: &EMPTY_S,
+            enums: &EMPTY_E,
+            protocols,
+            cloneable_protocol: None,
+            copyable_protocol: None,
+            static_protocol: None,
+            sized_protocol: None,
+        }
     }
 
     fn proto_map(protos: Vec<ProtocolDef>) -> indexmap::IndexMap<Entity, ProtocolDef> {
@@ -821,7 +876,7 @@ mod tests {
         let (idx, bindings) = find_witness_with_method(
             &a,
             &witnesses,
-            &protocols,
+            &test_env(&protocols),
             proto,
             &WitnessMethodKey::new("isEqual", vec![Some("to".into())]),
             i64,
@@ -857,7 +912,7 @@ mod tests {
         let (idx, bindings) = find_witness_with_method(
             &a,
             &witnesses,
-            &protocols,
+            &test_env(&protocols),
             proto,
             &WitnessMethodKey::new("isEqual", vec![Some("to".into())]),
             concrete,
@@ -895,7 +950,7 @@ mod tests {
         let result = find_witness_with_method(
             &a,
             &witnesses,
-            &protocols,
+            &test_env(&protocols),
             equatable,
             &WitnessMethodKey::new("isEqual", vec![Some("to".into())]),
             i64,
@@ -915,7 +970,7 @@ mod tests {
         let result = find_witness_with_method(
             &a,
             &witnesses,
-            &protocols,
+            &test_env(&protocols),
             proto,
             &WitnessMethodKey::new("isEqual", vec![Some("to".into())]),
             i64,
@@ -959,7 +1014,7 @@ mod tests {
         let resolved = resolve_witness_call(
             &mut a,
             &[witness],
-            &proto_map(vec![ProtocolDef::new(iterator, "Iterator")]),
+            &test_env(&proto_map(vec![ProtocolDef::new(iterator, "Iterator")])),
             &func_map(vec![func]),
             &indexmap::IndexMap::new(),
             iterator,
@@ -1020,5 +1075,75 @@ mod tests {
         let witnesses: Vec<WitnessDef> = vec![];
         let result = resolve_associated_type(&mut a, &witnesses, entity(1), i64, entity(2));
         assert!(result.is_none());
+    }
+
+    // -- select_most_specific --
+
+    /// Build `candidates` covering every witness in `witnesses`, in order.
+    fn all_candidates(witnesses: &[WitnessDef]) -> Vec<(usize, HashMap<Entity, TyId>)> {
+        (0..witnesses.len()).map(|i| (i, HashMap::new())).collect()
+    }
+
+    /// A unique global minimum is found regardless of where it sits in the
+    /// candidate list — the greedy scan is order-independent when the
+    /// specificity order actually has an answer.
+    #[test]
+    fn select_most_specific_finds_the_global_minimum_from_any_position() {
+        let mut a = TyArena::new();
+        let proto = entity(1);
+        let wrap = entity(2);
+        let t = a.intern(MirTy::TypeParam(entity(3)));
+        let i64 = a.i64();
+
+        let generic = WitnessDef::new(proto, a.named(wrap, vec![t]));
+        let concrete = WitnessDef::new(proto, a.named(wrap, vec![i64]));
+
+        // Concrete last…
+        let ws = vec![generic.clone(), concrete.clone()];
+        assert_eq!(select_most_specific(&a, &ws, &all_candidates(&ws)), 1);
+
+        // …and concrete first.
+        let ws = vec![concrete, generic];
+        assert_eq!(select_most_specific(&a, &ws, &all_candidates(&ws)), 0);
+    }
+
+    /// A genuinely incomparable overlap resolves to whichever candidate comes
+    /// FIRST — there is no rule, only position.
+    ///
+    /// `Pair[i64, T]` and `Pair[U, str]` both match `Pair[i64, str]` and
+    /// neither is an instance of the other, so `witness_more_specific` is false
+    /// in both directions and the greedy scan never leaves `best = 0`. This
+    /// pins the doc comment on `select_most_specific`: the function is
+    /// deterministic only because `module.witnesses` is deterministically
+    /// ordered by its producers (see `passes::clone_shim`'s `IndexMap`, F43d).
+    #[test]
+    fn select_most_specific_incomparable_overlap_takes_the_first_candidate() {
+        let mut a = TyArena::new();
+        let proto = entity(1);
+        let pair = entity(2);
+        let t = a.intern(MirTy::TypeParam(entity(3)));
+        let u = a.intern(MirTy::TypeParam(entity(4)));
+        let i64 = a.i64();
+        let str_ty = a.str_ty();
+
+        let left = WitnessDef::new(proto, a.named(pair, vec![i64, t]));
+        let right = WitnessDef::new(proto, a.named(pair, vec![u, str_ty]));
+
+        // Precondition: the pair really is incomparable, not merely tied on a
+        // technicality — neither direction is strictly more specific.
+        assert!(!witness_more_specific(&a, &left, &right));
+        assert!(!witness_more_specific(&a, &right, &left));
+
+        let ws = vec![left.clone(), right.clone()];
+        assert_eq!(
+            select_most_specific(&a, &ws, &all_candidates(&ws)),
+            0,
+            "incomparable overlap must resolve to the first candidate"
+        );
+
+        // Swapping the witnesses swaps the answer — the selection is
+        // positional, so witness order is load-bearing.
+        let ws = vec![right, left];
+        assert_eq!(select_most_specific(&a, &ws, &all_candidates(&ws)), 0);
     }
 }

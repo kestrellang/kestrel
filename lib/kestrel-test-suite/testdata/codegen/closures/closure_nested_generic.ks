@@ -8,7 +8,7 @@ struct Box[T] {
 }
 
 struct Container[T] {
-    let make: () -> Box[T]
+    let make: any () -> Box[T]
 }
 
 @main

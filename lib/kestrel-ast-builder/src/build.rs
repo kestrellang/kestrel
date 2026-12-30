@@ -1,13 +1,16 @@
 //! Entry point for building declaration entities from a CST.
 //!
-//! Walks the CST using an iterative stack, dispatching to per-declaration
-//! builder functions. Container types (struct/enum/protocol/extension) push
-//! their body children onto the stack for processing.
+//! Walks the typed items with an explicit stack, dispatching to
+//! per-declaration builder functions. Container types
+//! (struct/enum/protocol/extension) push their member items onto the stack.
 
 use kestrel_hecs::{Entity, World};
-use kestrel_syntax_tree::{SyntaxKind, SyntaxNode};
+use kestrel_syntax_tree::SyntaxNode;
+use kestrel_syntax_tree::ast::{self, AstNode, HasAttributes};
 
-use crate::components::{Os, TargetConfig};
+use crate::attrs::{self, ParsedAttr};
+use crate::builders::helpers::extract_attribute;
+use crate::components::{FileSyntax, StdRootModule, StdlibSource, TargetConfig};
 
 use crate::builders::{
     enum_decl, extension, field, function, import, module, protocol, struct_decl, subscript,
@@ -34,198 +37,199 @@ pub fn build_declarations(
     root: Entity,
     target: Option<&TargetConfig>,
 ) {
-    let file_id = file_entity.index();
+    let Some(file) = ast::SourceFile::cast(tree.clone()) else {
+        return;
+    };
+    // The one place the tree lives: declarations keep pointers into it.
+    world.set(file_entity, FileSyntax(tree.green().into_owned()));
 
-    // Find the module for this file (from ModuleDeclaration if present)
-    let module_parent = tree
-        .children()
-        .find(|c| c.kind() == SyntaxKind::ModuleDeclaration)
-        .map(|mod_node| module::resolve_module_path(world, root, &mod_node))
+    // The file's module (from its `module` declaration, if any)
+    let module_parent = file
+        .items()
+        .find_map(|item| match item {
+            ast::Item::ModuleDeclaration(m) => Some(m),
+            _ => None,
+        })
+        .map(|m| module::resolve_module_path(world, root, &m))
         .unwrap_or(root);
+    mark_std_root(world, file_entity, module_parent, root);
 
-    // Stack-based iteration: (node, parent_entity)
-    let mut stack: Vec<(SyntaxNode, Entity)> = Vec::new();
+    let built = build_items(
+        world,
+        file_entity,
+        file.items().collect(),
+        module_parent,
+        target,
+    );
+    crate::derive::expand(world, file_entity, module_parent, target, &built);
+}
 
-    // Push top-level children (excluding the module declaration) in reverse
-    // order so they're processed left-to-right
-    let top_level: Vec<_> = tree
-        .children()
-        .filter(|c| c.kind() != SyntaxKind::ModuleDeclaration)
-        .collect();
-
-    for child in top_level.into_iter().rev() {
-        stack.push((child, module_parent));
+/// Tag the top-level module a stdlib file declares as [`StdRootModule`].
+fn mark_std_root(world: &mut World, file_entity: Entity, module: Entity, root: Entity) {
+    if world.get::<StdlibSource>(file_entity).is_none() {
+        return;
     }
+    let mut top = module;
+    while let Some(parent) = world.parent_of(top)
+        && parent != root
+    {
+        top = parent;
+    }
+    if top != root {
+        world.set(top, StdRootModule);
+    }
+}
 
-    // Process the stack
-    while let Some((node, parent)) = stack.pop() {
+/// What [`build_items`] built, for passes that run after it.
+#[derive(Default)]
+pub(crate) struct Built {
+    /// Container entities built directly under `outer`.
+    pub top_level: Vec<Entity>,
+    /// Every struct, enum and extension, with its syntax.
+    pub containers: Vec<(Entity, ast::Item)>,
+}
+
+/// Build `items` (and, recursively, their members) under `outer`.
+pub(crate) fn build_items(
+    world: &mut World,
+    file_entity: Entity,
+    items: Vec<ast::Item>,
+    outer: Entity,
+    target: Option<&TargetConfig>,
+) -> Built {
+    let file_id = file_entity.index();
+    let mut built = Built::default();
+    // (item, parent). Pushed in reverse so items are built in source order.
+    let mut stack: Vec<(ast::Item, Entity)> = Vec::new();
+    push_items(&mut stack, items, outer);
+
+    while let Some((item, item_parent)) = stack.pop() {
         // Skip declarations excluded by target-conditional attributes (@platform, etc.)
-        if is_excluded_by_target(&node, target) {
+        if is_excluded_by_target(&item, target) {
             continue;
         }
-
-        match node.kind() {
-            SyntaxKind::StructDeclaration => {
-                let (entity, body) =
-                    struct_decl::build_struct(world, &node, parent, file_entity, file_id);
-                push_body_children(&mut stack, body, entity);
+        let parent = item_parent;
+        use ast::Item as I;
+        let entity = match &item {
+            I::StructDeclaration(n) => {
+                let (entity, members) =
+                    struct_decl::build_struct(world, n, parent, file_entity, file_id);
+                push_items(&mut stack, members, entity);
+                built.containers.push((entity, item.clone()));
+                Some(entity)
             },
-
-            SyntaxKind::EnumDeclaration => {
-                let (entity, body) =
-                    enum_decl::build_enum(world, &node, parent, file_entity, file_id);
-                push_body_children(&mut stack, body, entity);
+            I::EnumDeclaration(n) => {
+                let (entity, members) =
+                    enum_decl::build_enum(world, n, parent, file_entity, file_id);
+                push_items(&mut stack, members, entity);
+                built.containers.push((entity, item.clone()));
+                Some(entity)
             },
-
-            SyntaxKind::EnumCaseDeclaration => {
-                enum_decl::build_enum_case(world, &node, parent, file_entity, file_id);
+            I::ProtocolDeclaration(n) => {
+                let (entity, members) =
+                    protocol::build_protocol(world, n, parent, file_entity, file_id);
+                push_items(&mut stack, members, entity);
+                Some(entity)
             },
-
-            SyntaxKind::ProtocolDeclaration => {
-                let (entity, body) =
-                    protocol::build_protocol(world, &node, parent, file_entity, file_id);
-                push_body_children(&mut stack, body, entity);
+            I::ExtensionDeclaration(n) => {
+                let (entity, members) =
+                    extension::build_extension(world, n, parent, file_entity, file_id);
+                push_items(&mut stack, members, entity);
+                built.containers.push((entity, item.clone()));
+                Some(entity)
             },
-
-            SyntaxKind::ExtensionDeclaration => {
-                let (entity, body) =
-                    extension::build_extension(world, &node, parent, file_entity, file_id);
-                push_body_children(&mut stack, body, entity);
+            I::EnumCaseDeclaration(n) => {
+                enum_decl::build_enum_case(world, n, parent, file_entity, file_id);
+                None
             },
-
-            SyntaxKind::FunctionDeclaration => {
-                function::build_function(world, &node, parent, file_entity, file_id);
+            I::FunctionDeclaration(n) => {
+                function::build_function(world, n, parent, file_entity, file_id);
+                None
             },
-
-            SyntaxKind::InitializerDeclaration => {
-                function::build_initializer(world, &node, parent, file_entity, file_id);
+            I::InitializerDeclaration(n) => {
+                function::build_initializer(world, n, parent, file_entity, file_id);
+                None
             },
-
-            SyntaxKind::DeinitDeclaration => {
-                function::build_deinit(world, &node, parent, file_entity, file_id);
+            I::DeinitDeclaration(n) => {
+                function::build_deinit(world, n, parent, file_entity, file_id);
+                None
             },
-
-            SyntaxKind::FieldDeclaration => {
-                field::build_field(world, &node, parent, file_entity, file_id);
+            I::FieldDeclaration(n) => {
+                field::build_field(world, n, parent, file_entity, file_id);
+                None
             },
-
-            SyntaxKind::SubscriptDeclaration => {
-                subscript::build_subscript(world, &node, parent, file_entity, file_id);
+            I::SubscriptDeclaration(n) => {
+                subscript::build_subscript(world, n, parent, file_entity, file_id);
+                None
             },
-
-            SyntaxKind::TypeAliasDeclaration => {
-                type_alias::build_type_alias(world, &node, parent, file_entity, file_id);
+            I::TypeAliasDeclaration(n) => {
+                type_alias::build_type_alias(world, n, parent, file_entity, file_id);
+                None
             },
-
-            SyntaxKind::ImportDeclaration => {
-                import::build_import(world, &node, parent, file_entity, file_id);
+            I::ImportDeclaration(n) => {
+                import::build_import(world, n, parent, file_entity, file_id);
+                None
             },
-
-            // Transparent wrapper nodes — push children through
-            SyntaxKind::DeclarationItem | SyntaxKind::SourceFile => {
-                let children: Vec<_> = node.children().collect();
-                for child in children.into_iter().rev() {
-                    stack.push((child, parent));
-                }
-            },
-
-            // Unknown nodes — skip silently
-            _ => {},
+            // Handled by `build_declarations`, before any item is built.
+            I::ModuleDeclaration(_) => None,
+        };
+        if let Some(entity) = entity
+            && item_parent == outer
+        {
+            built.top_level.push(entity);
         }
+    }
+    built
+}
+
+/// Push `items` so they pop in source order.
+fn push_items(stack: &mut Vec<(ast::Item, Entity)>, items: Vec<ast::Item>, parent: Entity) {
+    stack.extend(items.into_iter().rev().map(|item| (item, parent)));
+}
+
+/// The item's attributes, for the declarations that take any.
+fn item_attributes(item: &ast::Item) -> Vec<ast::Attribute> {
+    use ast::Item as I;
+    match item {
+        I::StructDeclaration(n) => n.attributes().collect(),
+        I::EnumDeclaration(n) => n.attributes().collect(),
+        I::ProtocolDeclaration(n) => n.attributes().collect(),
+        I::FunctionDeclaration(n) => n.attributes().collect(),
+        I::FieldDeclaration(n) => n.attributes().collect(),
+        I::TypeAliasDeclaration(n) => n.attributes().collect(),
+        I::InitializerDeclaration(n) => n.attributes().collect(),
+        I::SubscriptDeclaration(n) => n.attributes().collect(),
+        I::EnumCaseDeclaration(n) => n.attributes().collect(),
+        I::ExtensionDeclaration(n) => n.attributes().collect(),
+        I::DeinitDeclaration(n) => n.attributes().collect(),
+        I::ModuleDeclaration(_) | I::ImportDeclaration(_) => Vec::new(),
     }
 }
 
-/// Push children of a body node onto the stack in reverse order.
-fn push_body_children(
-    stack: &mut Vec<(SyntaxNode, Entity)>,
-    body: Option<SyntaxNode>,
-    parent: Entity,
-) {
-    if let Some(body) = body {
-        let children: Vec<_> = body.children().collect();
-        for child in children.into_iter().rev() {
-            stack.push((child, parent));
-        }
-    }
-}
-
-/// Check if a CST node should be excluded based on target-conditional attributes.
-/// Scans the node's AttributeList for conditional attributes (@platform, etc.)
-/// and compares each against the corresponding TargetConfig field.
-/// Excluded if ANY conditional attribute doesn't match the target.
-fn is_excluded_by_target(node: &SyntaxNode, target: Option<&TargetConfig>) -> bool {
-    let Some(target) = target else {
-        return false;
-    };
-
-    let Some(attr_list) = node
-        .children()
-        .find(|c| c.kind() == SyntaxKind::AttributeList)
-    else {
-        return false;
-    };
-
-    for attr_node in attr_list
-        .children()
-        .filter(|c| c.kind() == SyntaxKind::Attribute)
-    {
-        let attr_name = attr_node
-            .children_with_tokens()
-            .filter_map(|c| c.into_token())
-            .find(|tok| tok.kind() == SyntaxKind::Identifier)
-            .map(|tok| tok.text().to_string());
-
-        let Some(name) = attr_name else { continue };
-
-        // Check each conditional attribute type against its target dimension.
-        // Future: "arch" => { if is_excluded_by_arch(...) { return true; } }
-        if name == "platform" && is_excluded_by_platform(&attr_node, target) {
-            return true;
-        }
-    }
-
-    false
-}
-
-/// Check if a @platform attribute excludes this declaration for the given target.
-fn is_excluded_by_platform(attr_node: &SyntaxNode, target: &TargetConfig) -> bool {
-    let Some(target_os) = target.os else {
+/// Whether a target-conditional attribute (`@platform`, …) excludes the
+/// item: excluded if ANY conditional attribute doesn't match the target.
+///
+/// Runs before entities exist, so it parses the syntax node with the same
+/// registry schema and parser `AttrsOf` uses. A malformed `@platform` (bad
+/// arguments, or written twice) never excludes: the declaration is kept so
+/// `AttrsOf` can report it.
+pub(crate) fn is_excluded_by_target(item: &ast::Item, target: Option<&TargetConfig>) -> bool {
+    let Some(target_os) = target.and_then(|t| t.os()) else {
         return false; // no OS target set — don't filter
     };
-
-    let Some(args_node) = attr_node
-        .children()
-        .find(|c| c.kind() == SyntaxKind::AttributeArgs)
-    else {
-        return false; // @platform with no args — let validation report
-    };
-
-    // Extract the implicit member value from the first arg
-    let Some(arg_node) = args_node
-        .children()
-        .find(|c| c.kind() == SyntaxKind::AttributeArg)
-    else {
+    let attrs: Vec<_> = item_attributes(item)
+        .iter()
+        .filter_map(|a| extract_attribute(a, 0))
+        .collect();
+    // Future: an `@arch` attribute gets the same treatment.
+    let platforms: Vec<_> = attrs.iter().filter(|a| a.name == "platform").collect();
+    let [only] = platforms[..] else {
         return false;
     };
-
-    let tokens: Vec<_> = arg_node
-        .children_with_tokens()
-        .filter_map(|c| c.into_token())
-        .collect();
-
-    let mut found_dot = false;
-    for tok in &tokens {
-        if tok.kind() == SyntaxKind::Dot {
-            found_dot = true;
-        } else if found_dot && tok.kind() == SyntaxKind::Identifier {
-            return match Os::from_name(tok.text()) {
-                Some(declared) => declared != target_os,
-                None => false, // unknown platform — let validation report
-            };
-        }
+    match attrs::parse::parse_standalone(only) {
+        Some(ParsedAttr::Platform(oses)) => !oses.contains(&target_os),
+        _ => false,
     }
-
-    false // no implicit member — don't exclude
 }
 
 #[cfg(test)]
@@ -242,7 +246,7 @@ mod tests {
 
         let root = world.spawn();
         world.set(root, NodeKind::Module);
-        world.set(root, Name("<root>".to_string()));
+        world.set(root, Name(Name::ROOT.to_string()));
 
         let file_entity = world.spawn();
 
@@ -253,8 +257,41 @@ mod tests {
         let token_iter = tokens.iter().map(|t| (t.value.clone(), t.span.clone()));
         let result = kestrel_parser::parse_source_file_from_source(source, token_iter);
 
-        build_declarations(&mut world, file_entity, &result.tree, root, None);
+        build_declarations(&mut world, file_entity, &result.tree(), root, None);
         (world, root, file_entity)
+    }
+
+    /// `NodeKind::Subscript` and the `Subscript` marker component must be set
+    /// together, always.
+    ///
+    /// Member-name lookup keys subscripts on the *marker*; the conformance
+    /// analyzers used to key them on the *NodeKind*. Those three copies were
+    /// collapsed into one, but the pair is still read separately elsewhere, and
+    /// they agree only because this builder sets both. Nothing but this test
+    /// says so.
+    #[test]
+    fn subscripts_carry_both_the_node_kind_and_the_marker() {
+        let (world, _root, _file) =
+            build_from_source("struct Grid {\n    subscript(i: Int) -> Int { get { 0 } }\n}\n");
+
+        let by_kind: Vec<_> = world
+            .iter_component::<NodeKind>()
+            .filter_map(|(e, k)| (*k == NodeKind::Subscript).then_some(e))
+            .collect();
+        let by_marker: Vec<_> = world
+            .iter_component::<Subscript>()
+            .map(|(e, _)| e)
+            .collect();
+
+        assert!(
+            !by_kind.is_empty(),
+            "test precondition: the source declares a subscript"
+        );
+        assert_eq!(
+            by_kind, by_marker,
+            "NodeKind::Subscript and the Subscript marker disagree — member \
+             lookup keys on the marker, other code keys on the NodeKind"
+        );
     }
 
     /// Find a child entity with matching NodeKind and Name.
@@ -310,7 +347,7 @@ mod tests {
 
         let root = world.spawn();
         world.set(root, NodeKind::Module);
-        world.set(root, Name("<root>".to_string()));
+        world.set(root, Name(Name::ROOT.to_string()));
 
         // File 1
         let f1 = world.spawn();
@@ -322,7 +359,7 @@ mod tests {
             src1,
             tokens1.iter().map(|t| (t.value.clone(), t.span.clone())),
         );
-        build_declarations(&mut world, f1, &result1.tree, root, None);
+        build_declarations(&mut world, f1, &result1.tree(), root, None);
 
         // File 2
         let f2 = world.spawn();
@@ -334,7 +371,7 @@ mod tests {
             src2,
             tokens2.iter().map(|t| (t.value.clone(), t.span.clone())),
         );
-        build_declarations(&mut world, f2, &result2.tree, root, None);
+        build_declarations(&mut world, f2, &result2.tree(), root, None);
 
         // Both files should share the same module entity
         let shared = find_child_by_name(&world, root, &NodeKind::Module, "Shared").unwrap();
@@ -811,7 +848,7 @@ mod tests {
         let path = world.get::<ModulePath>(import).unwrap();
         assert_eq!(path.0, vec!["std", "text"]);
         let items = world.get::<ImportItems>(import).unwrap();
-        assert_eq!(items.0.len(), 4); // String, StringBuilder, FormatOptions, Formattable
+        assert_eq!(items.0.len(), 4); // String, Formatter, FormatOptions, Formattable
 
         // Verify enum Ordering
         let ordering = find_child_by_name(&world, core, &NodeKind::Enum, "Ordering").unwrap();
@@ -852,9 +889,9 @@ mod tests {
             other => panic!("expected Named(Bool), got {:?}", other),
         }
 
-        let reverse_fn =
-            find_child_by_name(&world, ordering, &NodeKind::Function, "reverse").unwrap();
-        let callable = world.get::<Callable>(reverse_fn).unwrap();
+        let reversed_fn =
+            find_child_by_name(&world, ordering, &NodeKind::Function, "reversed").unwrap();
+        let callable = world.get::<Callable>(reversed_fn).unwrap();
         assert_eq!(callable.params.len(), 0);
 
         let then_fn = find_child_by_name(&world, ordering, &NodeKind::Function, "then").unwrap();
@@ -877,7 +914,7 @@ mod tests {
             find_child_by_name(&world, ordering, &NodeKind::Function, "format").unwrap();
         let callable = world.get::<Callable>(format_fn).unwrap();
         assert_eq!(callable.params.len(), 2);
-        // params[0] is `into writer: StringBuilder` (no default); params[1] is
+        // params[0] is `into writer: some Formatter` (no default); params[1] is
         // `options: FormatOptions = ...`, which carries the default.
         assert!(
             callable.params[1].default_entity.is_some(),
@@ -947,7 +984,7 @@ mod tests {
                 .0
                 .iter()
                 .map(|c| match c {
-                    ConformanceItem::Positive(ty, _) => format!("+{}", type_name(ty)),
+                    ConformanceItem::Positive(ty, ..) => format!("+{}", type_name(ty)),
                     ConformanceItem::Negative(ty, _) => format!("-{}", type_name(ty)),
                 })
                 .collect();
@@ -1025,6 +1062,7 @@ mod tests {
     /// Short display name for an AstType.
     fn type_name(ty: &AstType) -> String {
         match ty {
+            AstType::Builtin(builtin, _) => builtin.name().to_string(),
             AstType::Named { segments, .. } => {
                 let parts: Vec<_> = segments
                     .iter()
@@ -1044,12 +1082,18 @@ mod tests {
                 format!("({})", inner.join(", "))
             },
             AstType::Function {
+                kind,
                 params,
                 return_type,
                 ..
             } => {
                 let p: Vec<_> = params.iter().map(type_name).collect();
-                format!("({}) -> {}", p.join(", "), type_name(return_type))
+                format!(
+                    "{}({}) -> {}",
+                    kind.prefix(),
+                    p.join(", "),
+                    type_name(return_type)
+                )
             },
             AstType::Array(inner, _) => format!("[{}]", type_name(inner)),
             AstType::Dictionary(k, v, _) => format!("[{}: {}]", type_name(k), type_name(v)),
@@ -1062,6 +1106,7 @@ mod tests {
                 let b: Vec<_> = bounds.iter().map(type_name).collect();
                 format!("some {}", b.join(" + "))
             },
+            AstType::Any { .. } => kestrel_ast::pretty::format_type(ty),
             AstType::Ref {
                 inner, mutating, ..
             } => {

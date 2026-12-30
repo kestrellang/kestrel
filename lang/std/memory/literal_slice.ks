@@ -33,7 +33,7 @@ public struct LiteralSliceIterator[T]: Iterator {
     /// Yields the next element, or `.None` once the buffer is exhausted.
     public mutating func next() -> T? {
         if self.remaining > 0 {
-            let value = self.ptr.read();
+            let value = unsafe self.ptr.read();
             self.ptr = self.ptr.offset(by: 1);
             self.remaining = self.remaining - 1;
             .Some(value)
@@ -50,7 +50,8 @@ public struct LiteralSliceIterator[T]: Iterator {
 /// `ExpressibleByArrayLiteral.init(arrayLiteral:)` and friends so that
 /// types accepting `[a, b, c]` literals can iterate the elements without
 /// touching raw pointers. The slice does **not** own the storage — the
-/// compiler keeps the literal alive for the duration of the call.
+/// compiler keeps the literal alive for the duration of the call, and the
+/// literal bridge releases the elements once the init returns.
 ///
 /// # Examples
 ///
@@ -71,6 +72,14 @@ public struct LiteralSliceIterator[T]: Iterator {
 /// Non-owning. The backing storage is compiler-managed and lives for the
 /// scope of the literal expression. Capturing a `LiteralSlice` past that
 /// scope is a use-after-free.
+///
+/// Reads clone: iterating or subscripting yields an owned copy of each
+/// element. The originals belong to the literal bridge (the default
+/// `ExpressibleByArrayLiteral` / `ExpressibleByDictionaryLiteral` init),
+/// which destroys them with `dropElements()` after `init(arrayLiteral:)`
+/// returns. A type that writes its own `_ExpressibleByArrayLiteral` bridge
+/// must either move the elements out bitwise (as `Array` does) or call
+/// `dropElements()` itself.
 public struct LiteralSlice[T]: Iterable {
     type Item = T
     type TargetIterator = LiteralSliceIterator[T]
@@ -96,6 +105,26 @@ public struct LiteralSlice[T]: Iterable {
         LiteralSliceIterator(ptr: self.ptr, remaining: self.len)
     }
 
+    /// Runs every element's destructor in the backing buffer.
+    ///
+    /// The compiler moves each literal element into the buffer and hands
+    /// ownership to the literal bridge; reading through the slice clones,
+    /// so the bridge calls this once `init(arrayLiteral:)` (or
+    /// `init(dictionaryLiteral:)`) returns to release the originals.
+    /// Without it every non-trivial element leaks.
+    ///
+    /// # Safety
+    ///
+    /// Call at most once per literal buffer, and do not read the slice
+    /// afterwards: the elements are destroyed in place.
+    public unsafe func dropElements() {
+        var i: Int64 = 0;
+        while i < self.len {
+            unsafe self.ptr.offset(by: i).dropInPlace();
+            i = i + 1
+        }
+    }
+
     /// @name Indexed
     /// Reads element `index`, panicking on out-of-bounds.
     ///
@@ -113,7 +142,7 @@ public struct LiteralSlice[T]: Iterable {
             if index < 0 or index >= self.len {
                 fatalError("LiteralSlice index out of bounds")
             }
-            self.ptr.offset(by: index).read()
+            unsafe self.ptr.offset(by: index).read()
         }
     }
 
@@ -124,7 +153,7 @@ public struct LiteralSlice[T]: Iterable {
             if index < 0 or index >= self.len {
                 .None
             } else {
-                .Some(self.ptr.offset(by: index).read())
+                .Some(unsafe self.ptr.offset(by: index).read())
             }
         }
     }
@@ -138,9 +167,9 @@ public struct LiteralSlice[T]: Iterable {
     /// emitted init paths that use this guarantee the index is in range;
     /// do not expose this subscript to user input without checking
     /// `count` first.
-    public subscript(unchecked index: Int64) -> T {
+    public unsafe subscript(unchecked index: Int64) -> T {
         get {
-            self.ptr.offset(by: index).read()
+            unsafe self.ptr.offset(by: index).read()
         }
     }
 }

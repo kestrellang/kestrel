@@ -112,15 +112,24 @@ public struct Cookie: Cloneable {
         if self.secure {
             result.append("; Secure")
         }
-        if self.sameSite.byteCount > 0 {
+        if self.sameSite.bytes.count > 0 {
             result.append("; SameSite=");
             result.append(self.sameSite)
         }
         result
     }
 
+    // Every field: the attributes (path, max-age, flags, same-site) are
+    // part of the cookie, and a clone that dropped them reset each to its
+    // default.
     public func clone() -> Cookie {
-        Cookie(self.name.clone(), self.value.clone())
+        var c = Cookie(self.name.clone(), self.value.clone());
+        c.path = self.path.clone();
+        c.maxAge = self.maxAge;
+        c.httpOnly = self.httpOnly;
+        c.secure = self.secure;
+        c.sameSite = self.sameSite.clone();
+        c
     }
 }
 
@@ -140,12 +149,12 @@ public struct Cookie: Cloneable {
 /// ```
 public func parseCookieHeader(headerValue: String) -> Array[(String, String)] {
     var result = Array[(String, String)]();
-    for part in headerValue.split("; ") {
+    for part in headerValue.split(by: "; ") {
         let trimmedPart = part.trimmed();
         match trimmedPart.firstIndex(of: "=") {
             .Some(eqIdx) => {
-                let name = trimmedPart.subslice(from: trimmedPart.start, to: eqIdx.value).trimmed().toOwned();
-                let value = trimmedPart.subslice(from: eqIdx.value + 1, to: trimmedPart.end).trimmed().toOwned();
+                let name = trimmedPart.subslice(from: 0, to: eqIdx.value).trimmed().toOwned();
+                let value = trimmedPart.subslice(from: eqIdx.value + 1, to: trimmedPart.bytes.count).trimmed().toOwned();
                 result.append((name, value))
             },
             .None => {}

@@ -29,7 +29,7 @@ public func pageHtml(seed: Int64, guesses: Array[String], answer: String, errorM
     h.append("</style></head><body>");
 
     // Toast for errors
-    if errorMsg.byteCount > 0 {
+    if errorMsg.bytes.count > 0 {
         var t = Template();
         t.put("msg", errorMsg);
         h.append(t.render(##"<div class="toast">{msg}</div>"##))
@@ -82,12 +82,12 @@ func boardHtml(guesses: Array[String], answer: String) -> String {
     while row < MAX_GUESSES {
         h.append(##"<div class="row">"##);
         if row < guesses.count {
-            let g = guesses(unchecked: row);
+            let g = unsafe guesses(unchecked: row);
             let scored = scoreGuess(g, answer);
             var i: Int64 = 0;
             while i < WORD_LEN {
                 let ch = g.asSlice().subslice(from: i, to: i + 1).toOwned();
-                let cls = stateClass(scored(unchecked: i));
+                let cls = stateClass(unsafe scored(unchecked: i));
                 var t = Template();
                 t.setRaw("cls", cls);
                 t.put("ch", ch);
@@ -138,10 +138,10 @@ func kbRowHtml(letters: String, states: Array[LetterState]) -> String {
     var h = String();
     h.append(##"<div class="kb-row">"##);
     var i: Int64 = 0;
-    while i < letters.byteCount {
-        let b = letters.bytes(unchecked: i);
+    while i < letters.bytes.count {
+        let b = unsafe letters.bytes(unchecked: i);
         let idx = Int64(from: b) - 65;
-        let cls = stateClass(states(unchecked: idx));
+        let cls = stateClass(unsafe states(unchecked: idx));
         let ch = letters.asSlice().subslice(from: i, to: i + 1).toOwned();
         var t = Template();
         t.setRaw("cls", cls);

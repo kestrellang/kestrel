@@ -41,14 +41,29 @@
 //!
 //! ### E603 — `assign_to_captured_variable` (Error, Correctness)
 //!
-//! **Message:** "cannot assign to captured variable '{name}'"
+//! Fires only for **normal**-kind closures (`closure_kind_of`): a normal
+//! closure captures read-only views. `mutating` captures `&mutating` views and
+//! `consuming`/`escaping` own their captures, so all three lift the check
+//! (docs/design/closures.md, Diagnostics table).
+//!
+//! Every write the capture plan records (`CapturedPlace::writes`, from
+//! `kestrel_type_infer::mutating_use`) is reported: `=`, `+=`, a `mutating`
+//! method or argument, a `modifying` read, and writes in a nested `mutating`
+//! closure. A nested owning closure writes its own copy and is not one.
+//!
+//! **Message:** "cannot assign to captured variable '{name}'" (an assignment
+//! target) or "cannot mutate captured variable '{name}'" (any other write)
 //!
 //! **Labels:**
-//! - Primary: the assignment target
-//!   - Span source: `util::expr_span` on the assignment target `HirExprId`
+//! - Primary: the written place
+//!   - Span source: `util::expr_span` on the write's `HirExprId` (assignment
+//!     target, `mutating` receiver or argument)
 //!   - Message: "captured variables are immutable in closures"
 //!
-//! **Notes:** (none)
+//! **Notes:**
+//! - "a normal closure captures read-only views; give it a `mutating` expected
+//!   type (e.g. `mutating () -> ()`) to write back to the original, or fold the
+//!   value and return it instead"
 //!
 //! ### E604 — `assign_to_closure_parameter` (Error, Correctness)
 //!
@@ -67,6 +82,7 @@ use crate::context::BodyContext;
 use crate::diagnostic::*;
 use crate::traits::{AnalyzerId, BodyCheck, Describe};
 use crate::util;
+use kestrel_ast::FnTypeKind;
 use kestrel_hir::body::*;
 use kestrel_hir::res::LocalId;
 use kestrel_type_infer::result::ResolvedTy;
@@ -102,24 +118,31 @@ static DESCRIPTORS: &[DiagnosticDescriptor] = &[
         default_severity: Severity::Error,
         category: Category::Correctness,
     },
-    DiagnosticDescriptor {
-        id: "E605",
-        name: "capturing_closure_escape",
-        default_severity: Severity::Error,
-        category: Category::Correctness,
-    },
+    // NOTE: E605 (`capturing_closure_escape`) used to live here; the check
+    // moved to the MIR escape checker (E494, see #174) and the descriptor was
+    // deleted. E605 now belongs solely to extern_ffi_safe.rs.
     DiagnosticDescriptor {
         id: "E606",
         name: "cannot_infer_closure_type",
         default_severity: Severity::Error,
         category: Category::Correctness,
     },
-    // Stage-1.5 named ref bindings: a closure cannot capture a ref
-    // binding — the env would store the reference (E483 territory) and
-    // the closure can outlive the borrow.
+    // NOTE: E212 (`non_static_capture`) used to live here — "a closure cannot
+    // capture a ref binding / a `not Static` value". It is RETIRED
+    // (docs/design/closures.md, Diagnostics table: "E212 — retired — view
+    // capture is now the default"; plan lockstep 6). A view environment holds
+    // ADDRESSES into the frame it was created in and can never outlive it
+    // (E494 enforces that), so capturing a reference through one is sound.
+    // Only the OWNING tier still rejects frame provenance — that is E624 below.
+    //
+    // Owning-tier capture rejection (plan D4). An `escaping`/`consuming`
+    // environment SNAPSHOTS its captures and may outlive the frame, so a
+    // capture that carries frame provenance (a ref binding, a `not Static`
+    // value) has no owning representation. Shares E624 with the passing table:
+    // both say "this closure kind cannot be formed from this".
     DiagnosticDescriptor {
-        id: "E212",
-        name: "non_static_capture",
+        id: "E624",
+        name: "owning_capture_rejected",
         default_severity: Severity::Error,
         category: Category::Correctness,
     },
@@ -141,17 +164,45 @@ impl BodyCheck for ClosureAnalyzer {
         let mut diags = Vec::new();
 
         // Captures come from the single source of truth — the post-inference
-        // ClosureCaptures query (place-based). E603/E605 only need the set of
+        // ClosureCaptures query (place-based). E603 only needs the set of
         // captured *root* locals.
         let capture_plan = cx.query.query(kestrel_type_infer::ClosureCaptures {
             entity: cx.entity,
             root: cx.root,
         });
 
+        // E603 reads the capture plan's writes (`CapturedPlace::writes`),
+        // which come from `kestrel_type_infer::mutating_use` — so `=`, `+=`,
+        // a `mutating` method and a `mutating` argument are one rule.
+        let assign_targets: HashSet<HirExprId> = cx
+            .hir
+            .exprs
+            .iter()
+            .filter_map(|(_, e)| match e {
+                HirExpr::Assign { target, .. } => Some(*target),
+                _ => None,
+            })
+            .collect();
+        let mut reported: HashSet<HirExprId> = HashSet::new();
+
         // Walk all expressions looking for closures
         for (expr_id, expr) in cx.hir.exprs.iter() {
-            let HirExpr::Closure { params, body, .. } = expr else {
+            let HirExpr::Closure { params, .. } = expr else {
                 continue;
+            };
+
+            // Only an OWNING env rejects frame provenance (E624). A view env
+            // is frame-bound, so it captures ref bindings and `not Static`
+            // values like any other place — the retirement of E212.
+            // A literal with its own type owns its captures when it is
+            // boxed into an erased closure (or held by a `some` that owns).
+            let owning_kind = match cx.typed.expr_types.get(&expr_id) {
+                Some(ResolvedTy::Function { kind, .. }) => !matches!(
+                    kind,
+                    kestrel_ast::FnTypeKind::Normal | kestrel_ast::FnTypeKind::Mutating
+                ),
+                Some(ResolvedTy::Closure { owned, .. }) => *owned,
+                _ => false,
             };
 
             let mut capture_roots: Vec<LocalId> = capture_plan
@@ -163,46 +214,44 @@ impl BodyCheck for ClosureAnalyzer {
             capture_roots.dedup();
             let captures = &capture_roots;
 
-            // E212: a non-Static value cannot be captured — the env would
-            // store its reference(s) and the closure can outlive the borrow.
-            // Ref bindings keep their original wording; other non-Static
-            // roots (2a: `not Static`-typed values) get the general one.
-            // TODO(static-2c): relax to "capture makes the closure
-            // non-Static" once function types carry the Static bit.
-            for &root in captures {
-                let Some(ty) = cx.typed.local_types.get(&root) else {
-                    continue;
-                };
-                let is_ref = matches!(ty, ResolvedTy::Ref { .. });
-                if !is_ref && crate::staticness::resolved_ty_is_static(cx.query, ty, cx.entity, cx.root)
-                {
-                    continue;
+            // E624 (owning tier only): an owned environment SNAPSHOTS its
+            // captures and may outlive this frame, so a capture that carries
+            // frame provenance — a ref binding, a `not Static` value — has no
+            // owning representation. View kinds skip the whole loop: their env
+            // is frame-bound, which is exactly why E212 retired.
+            if owning_kind {
+                for &root in captures {
+                    let Some(ty) = cx.typed.local_types.get(&root) else {
+                        continue;
+                    };
+                    let is_ref = matches!(ty, ResolvedTy::Ref { .. });
+                    if !is_ref
+                        && crate::staticness::resolved_ty_is_static(
+                            cx.query, ty, cx.entity, cx.root,
+                        )
+                    {
+                        continue;
+                    }
+                    let name = cx.hir.locals[root].name.clone();
+                    diags.push(AnalyzeDiagnostic {
+                        descriptor_id: DESCRIPTORS[6].id,
+                        severity: DESCRIPTORS[6].default_severity,
+                        message: format!(
+                            "an owning closure cannot capture '{name}': it carries a reference"
+                        ),
+                        labels: vec![DiagLabel {
+                            span: util::expr_span(cx.hir, expr_id),
+                            message: "captured into an owned environment here".into(),
+                            is_primary: true,
+                        }],
+                        notes: vec![
+                            "an owning environment outlives this frame, so it may only own \
+                             reference-free (Static) snapshots"
+                                .into(),
+                            "copy the referenced value into a `let` first, and capture that".into(),
+                        ],
+                    });
                 }
-                let name = cx.hir.locals[root].name.clone();
-                let (message, note) = if is_ref {
-                    (
-                        format!("closure cannot capture ref binding '{name}'"),
-                        "bind the value first (`let x = ...;`) and capture that".to_string(),
-                    )
-                } else {
-                    (
-                        format!("closure cannot capture non-Static binding '{name}'"),
-                        "the closure environment may outlive this scope; only Static \
-                         (reference-free) values can be captured"
-                            .to_string(),
-                    )
-                };
-                diags.push(AnalyzeDiagnostic {
-                    descriptor_id: DESCRIPTORS[7].id,
-                    severity: DESCRIPTORS[7].default_severity,
-                    message,
-                    labels: vec![DiagLabel {
-                        span: util::expr_span(cx.hir, expr_id),
-                        message: "captured here".into(),
-                        is_primary: true,
-                    }],
-                    notes: vec![note],
-                });
             }
 
             // Check closure arity and types against expected function type.
@@ -224,8 +273,8 @@ impl BodyCheck for ClosureAnalyzer {
                 });
                 if has_unresolved {
                     diags.push(AnalyzeDiagnostic {
-                        descriptor_id: DESCRIPTORS[6].id,
-                        severity: DESCRIPTORS[6].default_severity,
+                        descriptor_id: DESCRIPTORS[5].id,
+                        severity: DESCRIPTORS[5].default_severity,
                         message: "could not infer type for closure parameter".into(),
                         labels: vec![DiagLabel {
                             span: util::expr_span(cx.hir, expr_id),
@@ -238,10 +287,24 @@ impl BodyCheck for ClosureAnalyzer {
                 }
             }
 
-            // E603: check for assignments to captured variables
-            if !captures.is_empty() {
-                let capture_set: HashSet<LocalId> = captures.iter().copied().collect();
-                check_capture_assignments(cx, body, &capture_set, &mut diags);
+            // E603: check for assignments to captured variables.
+            //
+            // KIND-GATED (docs/design/closures.md, Diagnostics table): only a
+            // NORMAL closure's captures are read-only views. `mutating` makes
+            // the views `&mutating` (assignment is the whole point) and
+            // `escaping` owns its captures, so both lift the error; `consuming`
+            // owns them too. An expected normal type is never silently
+            // upgraded — the fix-it note points at the `mutating` spelling.
+            if closure_kind_of(cx, expr_id) == FnTypeKind::Normal {
+                for cp in capture_plan.get(expr_id) {
+                    for &site in &cp.writes {
+                        // A write inside a nested normal closure is in both
+                        // plans; report it once.
+                        if reported.insert(site) {
+                            diags.push(captured_write_diag(cx, cp.key.root, site, &assign_targets));
+                        }
+                    }
+                }
             }
 
             // NOTE: the capturing-closure escape check (formerly E605, a
@@ -255,6 +318,22 @@ impl BodyCheck for ClosureAnalyzer {
         }
 
         diags
+    }
+}
+
+/// The closure tier inference settled on for this literal. A literal is built
+/// at `Normal` and retrofitted in place from the expected type, so this is the
+/// kind the closure is actually being *built for*. Absent/non-function type →
+/// `Normal` (the default kind).
+fn closure_kind_of(cx: &BodyContext<'_>, closure: HirExprId) -> FnTypeKind {
+    match cx.typed.expr_types.get(&closure) {
+        Some(ResolvedTy::Function { kind, .. }) => *kind,
+        // A closure with its own type is called at its tier.
+        Some(ResolvedTy::Closure { sig, .. }) => match sig.as_ref() {
+            ResolvedTy::Function { kind, .. } => *kind,
+            _ => FnTypeKind::Normal,
+        },
+        _ => FnTypeKind::Normal,
     }
 }
 
@@ -424,6 +503,10 @@ fn check_expr_for_param_assign(
         } => {
             check_expr_for_param_assign(cx, *val, param_locals, diags);
         },
+        // Sugar is transparent (`throw`, `+=`, `try`, …).
+        HirExpr::Sugar { inner, .. } => {
+            check_expr_for_param_assign(cx, *inner, param_locals, diags)
+        },
         HirExpr::Field { base, .. } | HirExpr::TupleIndex { base, .. } => {
             check_expr_for_param_assign(cx, *base, param_locals, diags);
         },
@@ -461,98 +544,35 @@ fn check_block_for_param_assign(
     }
 }
 
-/// Walk a closure body looking for assignments to captured variables (E603).
-fn check_capture_assignments(
+/// E603 at one write of a captured place in a normal closure.
+fn captured_write_diag(
     cx: &BodyContext<'_>,
-    block: &HirBlock,
-    capture_set: &HashSet<LocalId>,
-    diags: &mut Vec<AnalyzeDiagnostic>,
-) {
-    for &stmt_id in &block.stmts {
-        match &cx.hir.stmts[stmt_id] {
-            HirStmt::Expr { expr, .. } => {
-                walk_for_capture_assign(cx, *expr, capture_set, diags);
-            },
-            HirStmt::Let { value: Some(v), .. } => {
-                walk_for_capture_assign(cx, *v, capture_set, diags);
-            },
-            _ => {},
-        }
-    }
-    if let Some(tail) = block.tail_expr {
-        walk_for_capture_assign(cx, tail, capture_set, diags);
-    }
-}
-
-fn walk_for_capture_assign(
-    cx: &BodyContext<'_>,
-    id: HirExprId,
-    capture_set: &HashSet<LocalId>,
-    diags: &mut Vec<AnalyzeDiagnostic>,
-) {
-    match &cx.hir.exprs[id] {
-        HirExpr::Assign { target, value, .. } => {
-            if let HirExpr::Local(local_id, _) = &cx.hir.exprs[*target]
-                && capture_set.contains(local_id)
-            {
-                let name = cx.hir.locals[*local_id].name.clone();
-                diags.push(AnalyzeDiagnostic {
-                    descriptor_id: DESCRIPTORS[3].id,
-                    severity: DESCRIPTORS[3].default_severity,
-                    message: format!("cannot assign to captured variable '{}'", name),
-                    labels: vec![DiagLabel {
-                        span: util::expr_span(cx.hir, *target),
-                        message: "captured variables are immutable in closures".into(),
-                        is_primary: true,
-                    }],
-                    notes: vec![],
-                });
-            }
-            walk_for_capture_assign(cx, *value, capture_set, diags);
-        },
-        HirExpr::If {
-            condition,
-            then_body,
-            else_body,
-            ..
-        } => {
-            walk_for_capture_assign(cx, *condition, capture_set, diags);
-            check_capture_assignments(cx, then_body, capture_set, diags);
-            if let Some(eb) = else_body {
-                check_capture_assignments(cx, eb, capture_set, diags);
-            }
-        },
-        HirExpr::Loop { body, .. } | HirExpr::Block { body, .. } => {
-            check_capture_assignments(cx, body, capture_set, diags);
-        },
-        HirExpr::Match {
-            scrutinee, arms, ..
-        } => {
-            walk_for_capture_assign(cx, *scrutinee, capture_set, diags);
-            for arm in arms {
-                if let Some(g) = arm.guard {
-                    walk_for_capture_assign(cx, g, capture_set, diags);
-                }
-                walk_for_capture_assign(cx, arm.body, capture_set, diags);
-            }
-        },
-        HirExpr::Call { callee, args, .. } => {
-            walk_for_capture_assign(cx, *callee, capture_set, diags);
-            for arg in args {
-                walk_for_capture_assign(cx, arg.value, capture_set, diags);
-            }
-        },
-        HirExpr::MethodCall { receiver, args, .. }
-        | HirExpr::ProtocolCall { receiver, args, .. } => {
-            walk_for_capture_assign(cx, *receiver, capture_set, diags);
-            for arg in args {
-                walk_for_capture_assign(cx, arg.value, capture_set, diags);
-            }
-        },
-        HirExpr::Return { value: Some(v), .. } => {
-            walk_for_capture_assign(cx, *v, capture_set, diags);
-        },
-        HirExpr::Closure { .. } => {}, // nested closure has own scope
-        _ => {},
+    root: LocalId,
+    site: HirExprId,
+    assign_targets: &HashSet<HirExprId>,
+) -> AnalyzeDiagnostic {
+    let name = &cx.hir.locals[root].name;
+    let message = if assign_targets.contains(&site) {
+        format!("cannot assign to captured variable '{name}'")
+    } else {
+        format!("cannot mutate captured variable '{name}'")
+    };
+    AnalyzeDiagnostic {
+        descriptor_id: DESCRIPTORS[3].id,
+        severity: DESCRIPTORS[3].default_severity,
+        message,
+        labels: vec![DiagLabel {
+            span: util::expr_span(cx.hir, site),
+            message: "captured variables are immutable in closures".into(),
+            is_primary: true,
+        }],
+        // A normal closure captures read-only views; the expected TYPE is
+        // what selects a writable tier — there is no kind-on-literal spelling.
+        notes: vec![
+            "a normal closure captures read-only views; give it a `mutating` \
+             expected type (e.g. `mutating () -> ()`) to write back to the \
+             original, or fold the value and return it instead"
+                .to_string(),
+        ],
     }
 }

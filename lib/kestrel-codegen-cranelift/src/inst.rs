@@ -3,20 +3,22 @@ use cranelift_codegen::ir::immediates::Offset32;
 use cranelift_codegen::ir::{self, AbiParam, InstBuilder, MemFlags, TrapCode, Value};
 use cranelift_frontend::FunctionBuilder;
 use cranelift_module::Module;
-use kestrel_hecs::Entity;
 use kestrel_mir::callee::Callee;
 use kestrel_mir::inst::{CallArg, InstKind};
-use kestrel_mir::mono::{MonoEnum, MonoModule, MonoStruct};
 use kestrel_mir::{
     DivGuard, FieldIdx, FloatBits, FloatMathKind, FloatPredicateKind, IntBits, Layout, MirTy,
-    MonoFuncId, Op, ParamConvention, Signedness, StructLayout, TyArena, TyId, ValueId, VariantIdx,
+    MonoFuncId, Op, ParamConvention, Signedness, StructLayout, TyId, ValueId, VariantIdx,
 };
 
 use crate::abi::{self, PassMode, ReturnMode};
 use crate::error::CodegenError;
 use crate::func::FuncCompiler;
-use crate::ty::{TypeCache, TypeRepr, float_bits_to_cl, int_bits_to_cl};
+use crate::ty::{Cranelift, TypeRepr, float_bits_to_cl, int_bits_to_cl};
 use crate::{imm, mem};
+use kestrel_codegen::layout::{
+    discriminant_width, find_mono_enum, ret_ty_is_never, struct_field_offset, struct_field_type,
+    tuple_elem_offset,
+};
 
 /// Returns true if the instruction diverges (call to a !-returning function).
 // Operand contract legend (enforced by verify_value_repr):
@@ -61,6 +63,18 @@ pub fn compile_inst(
             }
         },
 
+        // Both view tiers share the 2-word layout.
+        InstKind::CoerceFnKind {
+            result, operand, ..
+        } => {
+            let src = fc.get_value(builder, *operand);
+            let ty = fc.body.values[result.index()].ty;
+            let repr = fc.ctx.tc.repr(ty, &fc.ctx.module.ty_arena, fc.ctx.module);
+            let slot = mem::alloc_stack_slot(builder, repr.size(), repr.align(), fc.ctx.ptr_ty);
+            mem::copy_aggregate(builder, repr.size(), slot, src);
+            fc.map_value(builder, *result, slot);
+        },
+
         InstKind::DestroyValue { .. } => {},
 
         // operand: RAW (custom spill for @owned scalars) → result: ADDR
@@ -85,10 +99,17 @@ pub fn compile_inst(
                 kestrel_mir::MirTy::Ref { .. }
             );
             let result_is_ref = matches!(
-                fc.ctx.module.ty_arena.get(fc.body.values[result.index()].ty),
+                fc.ctx
+                    .module
+                    .ty_arena
+                    .get(fc.body.values[result.index()].ty),
                 kestrel_mir::MirTy::Ref { .. }
             );
-            if operand_is_ref && !result_is_ref {
+            // A FAT ref (`&Slice[T]`, `&rawany P`) is already the address of
+            // its two words, which is how the unsized pointee is passed:
+            // nothing to load (as `ref_slot_loads_pointee`).
+            let fat_ref = fc.ctx.module.is_fat(operand_ty);
+            if operand_is_ref && !result_is_ref && !fat_ref {
                 let ptr_ty = fc.ctx.ptr_ty;
                 let v = if is_guaranteed {
                     builder
@@ -223,13 +244,15 @@ pub fn compile_inst(
                 .repr(operand_ty, &fc.ctx.module.ty_arena, fc.ctx.module);
             let is_guaranteed = fc.body.values[operand.index()].ownership
                 == kestrel_mir::value::Ownership::Guaranteed;
-            let disc_width = discriminant_width(
+            let disc_width = discriminant_width::<Cranelift>(
                 operand_ty,
+                fc.body.values[result.index()].ty,
                 &fc.ctx.module.ty_arena,
                 fc.ctx.module,
-                &fc.ctx.tc,
             );
             let val = match repr {
+                // Twin of the LLVM `Discriminant` handling in
+                // `kestrel-codegen-llvm/src/inst.rs` — keep both in sync.
                 TypeRepr::Scalar(scalar_ty) if is_guaranteed => {
                     // Load the scalar through the borrow at its OWN width, then
                     // normalize to `disc_width`. `disc_width` is the enum tag
@@ -279,8 +302,10 @@ pub fn compile_inst(
                 // struct_extract computes field offsets, CopyValue loads from it.
                 let a = fc.resolve_scalar(builder, *arg);
                 fc.map_value(builder, *result, a);
-            } else if matches!(op, Op::PtrTo(_)) {
-                // PtrTo needs the ADDRESS of the arg, not the loaded value.
+            // `PtrTo`/`RefToPtr` need the ADDRESS of the arg, never its loaded
+            // value: a `&T` IS an address, and `resolve_scalar` would load the
+            // pointee (silently reading a scalar pointee's BITS as a pointer).
+            } else if matches!(op, Op::PtrTo(_) | Op::RefToPtr) {
                 // The arg is @guaranteed (Borrow convention) — its codegen
                 // value is already the address we want.
                 let a = fc.get_value(builder, *arg);
@@ -459,13 +484,7 @@ pub fn compile_inst(
                 )
                 .0
             } else {
-                struct_field_offset(
-                    *ty,
-                    *field,
-                    &fc.ctx.module.ty_arena,
-                    fc.ctx.module,
-                    &fc.ctx.tc,
-                )
+                struct_field_offset(*ty, *field, &fc.ctx.module.ty_arena, fc.ctx.module)
             };
             let addr = if offset != 0 {
                 builder.ins().iadd_imm(base_val, offset as i64)
@@ -561,8 +580,33 @@ fn compile_op1(
         Op::IntWiden(_, to) => builder.ins().sextend(int_bits_to_cl(to), arg),
         Op::IntUnsignedWiden(_, to) => builder.ins().uextend(int_bits_to_cl(to), arg),
         Op::IntTruncate(_, to) => builder.ins().ireduce(int_bits_to_cl(to), arg),
-        Op::IntToFloat(_, fb) => builder.ins().fcvt_from_sint(float_bits_to_cl(fb), arg),
-        Op::FloatToInt(_, ib) => builder.ins().fcvt_to_sint_sat(int_bits_to_cl(ib), arg),
+        // Cranelift converts only 32/64-bit integers: widen an 8/16-bit
+        // source first (sign-extend; the cast is signed).
+        Op::IntToFloat(ib, fb) => {
+            let arg = match ib {
+                IntBits::I8 | IntBits::I16 => builder.ins().sextend(ir::types::I32, arg),
+                IntBits::I32 | IntBits::I64 => arg,
+            };
+            builder.ins().fcvt_from_sint(float_bits_to_cl(fb), arg)
+        },
+        // Saturating, like LLVM's `llvm.fptosi.sat` at the TARGET width: an
+        // 8/16-bit target converts at 32 bits, clamps to its own range, then
+        // narrows.
+        Op::FloatToInt(_, ib) => match ib {
+            IntBits::I8 | IntBits::I16 => {
+                let (lo, hi) = match ib {
+                    IntBits::I8 => (i8::MIN as i64, i8::MAX as i64),
+                    _ => (i16::MIN as i64, i16::MAX as i64),
+                };
+                let wide = builder.ins().fcvt_to_sint_sat(ir::types::I32, arg);
+                let lo = builder.ins().iconst(ir::types::I32, lo);
+                let hi = builder.ins().iconst(ir::types::I32, hi);
+                let clamped = builder.ins().smax(wide, lo);
+                let clamped = builder.ins().smin(clamped, hi);
+                builder.ins().ireduce(int_bits_to_cl(ib), clamped)
+            },
+            IntBits::I32 | IntBits::I64 => builder.ins().fcvt_to_sint_sat(int_bits_to_cl(ib), arg),
+        },
         // Pure bitcast (no value conversion): float ↔ same-width integer.
         Op::FloatToBits(fb) => {
             let int_ty = match fb {
@@ -571,7 +615,9 @@ fn compile_op1(
             };
             builder.ins().bitcast(int_ty, MemFlags::new(), arg)
         },
-        Op::BitsToFloat(fb) => builder.ins().bitcast(float_bits_to_cl(fb), MemFlags::new(), arg),
+        Op::BitsToFloat(fb) => builder
+            .ins()
+            .bitcast(float_bits_to_cl(fb), MemFlags::new(), arg),
         Op::FloatWiden(_, to) => builder.ins().fpromote(float_bits_to_cl(to), arg),
         Op::FloatTruncate(_, to) => builder.ins().fdemote(float_bits_to_cl(to), arg),
         Op::RefToImmut => arg,
@@ -579,6 +625,11 @@ fn compile_op1(
         Op::PtrToAddress => arg,
         Op::PtrIsNull => builder.ins().icmp_imm(IntCC::Equal, arg, 0),
         Op::PtrNull(_) => builder.ins().iconst(ptr_ty, 0),
+        Op::OverflowChecks => builder
+            .ins()
+            .iconst(ir::types::I8, i64::from(fc.ctx.options.overflow_checks())),
+        // Cranelift can't emit them.
+        Op::AesInstructions | Op::Sha256Instructions => builder.ins().iconst(ir::types::I8, 0),
         Op::PtrTo(ty) => {
             let repr = fc.ctx.tc.repr(ty, &fc.ctx.module.ty_arena, fc.ctx.module);
             let slot = mem::alloc_stack_slot(builder, repr.size(), repr.align(), ptr_ty);
@@ -586,7 +637,30 @@ fn compile_op1(
             slot
         },
         Op::PtrCast(_) | Op::PtrBitcast(_) => arg,
+        // Same layout as the (data, table) tuple it views.
+        Op::FatPtr(_) => arg,
+        // Legalized at mono (`mono::fat`) when the pointee is unsized, so
+        // only the static case reaches codegen.
+        Op::SizeOfVal(ty) => {
+            let repr = fc.ctx.tc.repr(ty, &fc.ctx.module.ty_arena, fc.ctx.module);
+            builder.ins().iconst(ptr_ty, repr.size() as i64)
+        },
+        Op::AlignOfVal(ty) => {
+            let repr = fc.ctx.tc.repr(ty, &fc.ctx.module.ty_arena, fc.ctx.module);
+            builder.ins().iconst(ptr_ty, repr.align() as i64)
+        },
         Op::RefToPtr => arg,
+        // Project word `i` out of a closure value. A `FuncThick` is always
+        // addressed (TypeRepr::Aggregate), so `arg` is the base address and the
+        // word is a plain pointer-sized load at `i * ptr_size`.
+        // A fat (data, table) value is addressed like a closure value; a
+        // table word is the same load. Cranelift pointers are integers.
+        Op::FatWord(i) | Op::WordInt(i) => {
+            let off = (i as u64 * fc.ctx.ptr_size) as i32;
+            builder
+                .ins()
+                .load(ptr_ty, MemFlags::new(), arg, Offset32::new(off))
+        },
         Op::PtrRead(ty) => {
             let repr = fc.ctx.tc.repr(ty, &fc.ctx.module.ty_arena, fc.ctx.module);
             mem::load_from_repr(builder, repr, arg, ptr_ty)
@@ -630,7 +704,26 @@ fn compile_op1(
         },
         Op::FloatMath(_, FloatMathKind::Floor) => builder.ins().floor(arg),
         Op::FloatMath(_, FloatMathKind::Ceil) => builder.ins().ceil(arg),
-        Op::FloatMath(_, FloatMathKind::Round) => builder.ins().nearest(arg),
+        // Ties away from zero (the documented `round()`; Cranelift's `nearest`
+        // rounds ties to even): truncate, then step one away from zero when
+        // the dropped fraction is at least one half.
+        Op::FloatMath(fb, FloatMathKind::Round) => {
+            let (half, one) = match fb {
+                FloatBits::F16 | FloatBits::F32 => {
+                    (builder.ins().f32const(0.5), builder.ins().f32const(1.0))
+                },
+                FloatBits::F64 => (builder.ins().f64const(0.5), builder.ins().f64const(1.0)),
+            };
+            let truncated = builder.ins().trunc(arg);
+            let fraction = builder.ins().fsub(arg, truncated);
+            let magnitude = builder.ins().fabs(fraction);
+            let step = builder.ins().fcopysign(one, arg);
+            let away = builder.ins().fadd(truncated, step);
+            let round_up = builder
+                .ins()
+                .fcmp(FloatCC::GreaterThanOrEqual, magnitude, half);
+            builder.ins().select(round_up, away, truncated)
+        },
         Op::FloatMath(_, FloatMathKind::Trunc) => builder.ins().trunc(arg),
         Op::FloatMath(_, FloatMathKind::Sqrt) => builder.ins().sqrt(arg),
         _ => {
@@ -642,7 +735,7 @@ fn compile_op1(
 /// Return a divisor safe to feed to native `sdiv`/`srem`: `1` when the operation
 /// would be the overflowing `minValue / -1` (so the native op yields `min/1=min`
 /// and `min%1=0`, matching the spec's wrap), otherwise the original divisor. A
-/// zero divisor is left untouched so the native op still traps on div-by-zero.
+/// zero divisor is left untouched; `trap_on_zero_divisor` handles it.
 fn signed_div_overflow_guard(
     builder: &mut FunctionBuilder,
     bits: IntBits,
@@ -658,6 +751,16 @@ fn signed_div_overflow_guard(
     let is_min = builder.ins().icmp(IntCC::Equal, lhs, min_v);
     let is_overflow = builder.ins().band(is_neg_one, is_min);
     builder.ins().select(is_overflow, one, rhs)
+}
+
+/// Trap explicitly on a zero divisor, like every other runtime check. Native
+/// x86 `idiv`/`div` raise SIGFPE on zero (only `sdiv` got a clean trap, as a
+/// side effect of Cranelift's own lowering), so `%` and unsigned `/` died with
+/// a different signal than the rest. Twin of LLVM's `emit_div_by_zero_trap`.
+fn trap_on_zero_divisor(builder: &mut FunctionBuilder, guard: DivGuard, rhs: Value) {
+    if guard == DivGuard::Checked {
+        builder.ins().trapz(rhs, TrapCode::unwrap_user(1));
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -728,12 +831,12 @@ fn compile_op2(
         // Signed div/rem: `minValue / -1` overflows. Cranelift `sdiv`/`srem` TRAP
         // on it, but the spec (int64.ks docs) says it WRAPS (div→minValue, rem→0).
         // Swap the divisor -1→1 exactly in that case so the native op produces
-        // min/1=min and min%1=0 — no trap, correct wrap. Division-by-zero still
-        // traps natively (the swap leaves a 0 divisor untouched). Mirrored in the
-        // LLVM backend (which additionally needs an explicit div-by-zero trap).
+        // min/1=min and min%1=0 — no trap, correct wrap. A zero divisor traps
+        // explicitly first. Mirrored in the LLVM backend.
         Op::Div(bits, Signedness::Signed, guard) => {
-            // Unchecked drops the min/-1 swap (native sdiv then traps on that edge
-            // and on div-by-zero — UB-equivalent). The user guarantees validity.
+            // Unchecked drops both guards (native sdiv then traps on those edges
+            // — UB-equivalent). The user guarantees validity.
+            trap_on_zero_divisor(builder, guard, rhs);
             let safe = if guard == DivGuard::Checked {
                 signed_div_overflow_guard(builder, bits, lhs, rhs)
             } else {
@@ -741,8 +844,12 @@ fn compile_op2(
             };
             builder.ins().sdiv(lhs, safe)
         },
-        Op::Div(_, Signedness::Unsigned, _) => builder.ins().udiv(lhs, rhs),
+        Op::Div(_, Signedness::Unsigned, guard) => {
+            trap_on_zero_divisor(builder, guard, rhs);
+            builder.ins().udiv(lhs, rhs)
+        },
         Op::Rem(bits, Signedness::Signed, guard) => {
+            trap_on_zero_divisor(builder, guard, rhs);
             let safe = if guard == DivGuard::Checked {
                 signed_div_overflow_guard(builder, bits, lhs, rhs)
             } else {
@@ -750,7 +857,10 @@ fn compile_op2(
             };
             builder.ins().srem(lhs, safe)
         },
-        Op::Rem(_, Signedness::Unsigned, _) => builder.ins().urem(lhs, rhs),
+        Op::Rem(_, Signedness::Unsigned, guard) => {
+            trap_on_zero_divisor(builder, guard, rhs);
+            builder.ins().urem(lhs, rhs)
+        },
         Op::AddOverflows(bits, sign) => {
             emit_overflow_check(builder, bits, sign, OverflowKind::Add, lhs, rhs)
         },
@@ -760,6 +870,8 @@ fn compile_op2(
         Op::MulOverflows(bits, sign) => {
             emit_overflow_check(builder, bits, sign, OverflowKind::Mul, lhs, rhs)
         },
+        Op::MulHigh(_, Signedness::Signed) => builder.ins().smulhi(lhs, rhs),
+        Op::MulHigh(_, Signedness::Unsigned) => builder.ins().umulhi(lhs, rhs),
         Op::FAdd(_) => builder.ins().fadd(lhs, rhs),
         Op::FSub(_) => builder.ins().fsub(lhs, rhs),
         Op::FMul(_) => builder.ins().fmul(lhs, rhs),
@@ -850,21 +962,30 @@ fn compile_op2(
             mem::store_to_repr(builder, repr, lhs, rhs);
             builder.ins().iconst(ptr_ty, 0)
         },
-        Op::AtomicAdd => builder.ins().atomic_rmw(
-            ir::types::I64,
-            MemFlags::new(),
-            ir::AtomicRmwOp::Add,
-            lhs,
-            rhs,
-        ),
-        Op::AtomicSub => builder.ins().atomic_rmw(
-            ir::types::I64,
-            MemFlags::new(),
-            ir::AtomicRmwOp::Sub,
-            lhs,
-            rhs,
-        ),
+        // `lang.atomic_add`/`atomic_sub` are seeded generic over `T`
+        // (ast-builder/lang_module.rs), so the access width must come from the
+        // value operand — hardcoding I64 reads/writes 8 bytes at a narrower
+        // location. Matches the LLVM backend, which infers it from the operand.
+        Op::AtomicAdd => {
+            let ty = builder.func.dfg.value_type(rhs);
+            builder
+                .ins()
+                .atomic_rmw(ty, MemFlags::new(), ir::AtomicRmwOp::Add, lhs, rhs)
+        },
+        Op::AtomicSub => {
+            let ty = builder.func.dfg.value_type(rhs);
+            builder
+                .ins()
+                .atomic_rmw(ty, MemFlags::new(), ir::AtomicRmwOp::Sub, lhs, rhs)
+        },
         Op::FloatCopysign(_) => builder.ins().fcopysign(lhs, rhs),
+        // Behind an `AesInstructions` or `Sha256Instructions` check, which is
+        // false here.
+        Op::AesRound { .. } | Op::CarrylessMul { .. } | Op::Sha256Block => {
+            let always = builder.ins().iconst(ir::types::I8, 1);
+            builder.ins().trapnz(always, ir::TrapCode::unwrap_user(1));
+            builder.ins().iconst(ir::types::I64, 0)
+        },
         _ => {
             return Err(CodegenError::Unsupported(format!("op2 variant: {op:?}")));
         },
@@ -892,16 +1013,24 @@ fn compile_op3(
 
 /// Resolve an aggregate-slot operand's store value. A REF slot (stage 2b)
 /// stores the ADDRESS: a @guaranteed pointee-typed operand's codegen value
-/// IS that address, and an @owned `MirTy::Ref` operand already carries the
-/// pointer scalar — neither may go through `resolve_scalar` (it would load
-/// a scalar POINTEE through the address).
+/// IS that address, so it must not go through `resolve_scalar` (that would
+/// load a scalar POINTEE through it). A REF-typed operand is the `&&U = &U`
+/// collapse (a generic `&T` slot at `T=&U`): the slot stores the operand's
+/// pointer, which `resolve_scalar` yields for both ownerships — the same
+/// rule as ref-typed call args.
 fn resolve_slot_value(
     fc: &mut FuncCompiler<'_, '_>,
     builder: &mut FunctionBuilder,
     slot_ty: TyId,
     value_id: ValueId,
 ) -> Value {
-    if matches!(fc.ctx.module.ty_arena.get(slot_ty), MirTy::Ref { .. }) {
+    let arena = &fc.ctx.module.ty_arena;
+    let slot_is_ref = matches!(arena.get(slot_ty), MirTy::Ref { .. });
+    let operand_is_ref = matches!(
+        arena.get(fc.body.values[value_id.index()].ty),
+        MirTy::Ref { .. }
+    );
+    if slot_is_ref && !operand_is_ref {
         fc.get_value(builder, value_id)
     } else {
         fc.resolve_scalar(builder, value_id)
@@ -921,32 +1050,33 @@ fn compile_struct(
         TypeRepr::Zst => Ok(builder.ins().iconst(ptr_ty, 0)),
         TypeRepr::Scalar(t) => {
             if fields.len() == 1 {
-                let field_ty = struct_field_type(
-                    ty,
-                    fields[0].0,
-                    &fc.ctx.module.ty_arena,
-                    fc.ctx.module,
-                    &fc.ctx.tc,
+                let field_ty =
+                    struct_field_type(ty, fields[0].0, &fc.ctx.module.ty_arena, fc.ctx.module);
+                // This is where F40's wrong value was minted, so this is where the
+                // layout authorities are cross-checked. `resolve_slot_value` on an
+                // AGGREGATE field yields that field's stack-slot ADDRESS — fine as
+                // a value only if the struct is itself carried by address. A
+                // `Scalar` struct repr over an aggregate field therefore returns a
+                // pointer typed as an integer, and every by-repr copy downstream
+                // moves 8 bytes of address instead of contents. `classify_named`
+                // must answer `Aggregate` for a newtype over an aggregate field.
+                debug_assert!(
+                    !fc.ctx
+                        .tc
+                        .repr(field_ty, &fc.ctx.module.ty_arena, fc.ctx.module)
+                        .is_aggregate(),
+                    "scalar-repr struct over an aggregate field: the constructed \
+                     value would be a stack-slot address (F40)"
                 );
                 return Ok(resolve_slot_value(fc, builder, field_ty, fields[0].1));
             }
             let slot = mem::alloc_stack_slot(builder, repr.size(), repr.align(), ptr_ty);
             mem::zero_memory(builder, slot, repr.size());
             for &(field_idx, value_id) in fields {
-                let offset = struct_field_offset(
-                    ty,
-                    field_idx,
-                    &fc.ctx.module.ty_arena,
-                    fc.ctx.module,
-                    &fc.ctx.tc,
-                );
-                let field_ty = struct_field_type(
-                    ty,
-                    field_idx,
-                    &fc.ctx.module.ty_arena,
-                    fc.ctx.module,
-                    &fc.ctx.tc,
-                );
+                let offset =
+                    struct_field_offset(ty, field_idx, &fc.ctx.module.ty_arena, fc.ctx.module);
+                let field_ty =
+                    struct_field_type(ty, field_idx, &fc.ctx.module.ty_arena, fc.ctx.module);
                 let val = resolve_slot_value(fc, builder, field_ty, value_id);
                 let field_repr = fc
                     .ctx
@@ -963,20 +1093,10 @@ fn compile_struct(
             let slot = mem::alloc_stack_slot(builder, size, align, ptr_ty);
             mem::zero_memory(builder, slot, size);
             for &(field_idx, value_id) in fields {
-                let offset = struct_field_offset(
-                    ty,
-                    field_idx,
-                    &fc.ctx.module.ty_arena,
-                    fc.ctx.module,
-                    &fc.ctx.tc,
-                );
-                let field_ty = struct_field_type(
-                    ty,
-                    field_idx,
-                    &fc.ctx.module.ty_arena,
-                    fc.ctx.module,
-                    &fc.ctx.tc,
-                );
+                let offset =
+                    struct_field_offset(ty, field_idx, &fc.ctx.module.ty_arena, fc.ctx.module);
+                let field_ty =
+                    struct_field_type(ty, field_idx, &fc.ctx.module.ty_arena, fc.ctx.module);
                 let val = resolve_slot_value(fc, builder, field_ty, value_id);
                 let field_repr = fc
                     .ctx
@@ -1066,7 +1186,7 @@ fn compile_enum(
         if let MirTy::Named { entity, type_args } = arena.get(enum_ty) {
             let entity = *entity;
             let type_args = type_args.clone();
-            if let Some(e) = find_mono_enum(&entity, &type_args, fc.ctx.module, &fc.ctx.tc) {
+            if let Some(e) = find_mono_enum(&entity, &type_args, fc.ctx.module) {
                 let disc = e.cases[variant.index()].discriminant;
                 (
                     int_bits_to_cl(e.discriminant_width),
@@ -1120,7 +1240,7 @@ fn store_variant_payload(
     if let MirTy::Named { entity, type_args } = arena.get(enum_ty) {
         let entity = *entity;
         let type_args = type_args.clone();
-        if let Some(e) = find_mono_enum(&entity, &type_args, fc.ctx.module, &fc.ctx.tc)
+        if let Some(e) = find_mono_enum(&entity, &type_args, fc.ctx.module)
             && let Some(Layout::Enum(el)) = &e.type_info.layout
             && let Some(vl) = el.variant_layouts.get(variant.index())
         {
@@ -1191,17 +1311,7 @@ fn compile_apply_partial(
     // instance, exactly like a Call. Resolving by `MonoFuncId` (not by scanning
     // for the first function whose `source` matches the generic entity) is what
     // keeps each instantiation bound to *its own* thunk.
-    let func_addr = {
-        let Callee::Resolved(mono_id) = callee else {
-            return Err(CodegenError::Unsupported(format!(
-                "ApplyPartial callee not resolved to a mono instance: {callee:?}"
-            )));
-        };
-        let func_id = fc.ctx.func_ids[mono_id.index()]
-            .ok_or_else(|| CodegenError::Unsupported("closure target not declared".into()))?;
-        let func_ref = fc.ctx.cl_module.declare_func_in_func(func_id, builder.func);
-        builder.ins().func_addr(ptr_ty, func_ref)
-    };
+    let func_addr = resolve_func_addr(fc, builder, callee)?;
 
     let mut env_size = 0u64;
     let mut env_align = 1u64;
@@ -1251,6 +1361,23 @@ fn compile_apply_partial(
     Ok(thick)
 }
 
+/// Address of a mono-resolved callee, for packing into a closure value.
+fn resolve_func_addr(
+    fc: &mut FuncCompiler<'_, '_>,
+    builder: &mut FunctionBuilder,
+    callee: &Callee,
+) -> Result<Value, CodegenError> {
+    let Callee::Resolved(mono_id) = callee else {
+        return Err(CodegenError::Unsupported(format!(
+            "ApplyPartial callee not resolved to a mono instance: {callee:?}"
+        )));
+    };
+    let func_id = fc.ctx.func_ids[mono_id.index()]
+        .ok_or_else(|| CodegenError::Unsupported("closure target not declared".into()))?;
+    let func_ref = fc.ctx.cl_module.declare_func_in_func(func_id, builder.func);
+    Ok(builder.ins().func_addr(fc.ctx.ptr_ty, func_ref))
+}
+
 // ======================================================================
 // Aggregate destructuring
 // ======================================================================
@@ -1271,28 +1398,37 @@ fn compile_struct_extract(
     let is_borrowed =
         fc.body.values[operand.index()].ownership == kestrel_mir::value::Ownership::Guaranteed;
 
-    let field_ty = struct_field_type(
-        operand_ty,
-        field,
-        &fc.ctx.module.ty_arena,
-        fc.ctx.module,
-        &fc.ctx.tc,
-    );
+    let field_ty = struct_field_type(operand_ty, field, &fc.ctx.module.ty_arena, fc.ctx.module);
     let field_repr = fc
         .ctx
         .tc
         .repr(field_ty, &fc.ctx.module.ty_arena, fc.ctx.module);
 
+    // Layout-authority cross-check, deliberately ABOVE the @guaranteed early
+    // return so it is reached on BOTH ownership paths. A scalar-repr struct
+    // whose field is carried by address cannot be consistent: the "value" of
+    // such a struct can only be a smuggled pointer, and every by-repr copy
+    // downstream then moves the address instead of the contents. This is F40 —
+    // `classify_named` must classify a newtype over an aggregate field as
+    // `Aggregate`.
+    //
+    // The previous guard lived below as an `if let (Scalar, Scalar)`, which
+    // does not MATCH a mixed pair and so silently fell through on the one input
+    // it named. An assertion must not be spelled as a pattern that the failure
+    // case fails to match.
+    debug_assert!(
+        !matches!(
+            (operand_repr, field_repr),
+            (TypeRepr::Scalar(_), TypeRepr::Aggregate { .. })
+        ),
+        "scalar-repr struct with an aggregate field {field:?} — classify_named must \
+         carry a newtype over an aggregate by address (F40)"
+    );
+
     // @guaranteed operands are always pointers (Option B invariant).
     // Return the field address — CopyValue handles the load.
     if is_borrowed {
-        let offset = struct_field_offset(
-            operand_ty,
-            field,
-            &fc.ctx.module.ty_arena,
-            fc.ctx.module,
-            &fc.ctx.tc,
-        );
+        let offset = struct_field_offset(operand_ty, field, &fc.ctx.module.ty_arena, fc.ctx.module);
         let addr = if offset != 0 {
             builder.ins().iadd_imm(base, offset as i64)
         } else {
@@ -1303,18 +1439,14 @@ fn compile_struct_extract(
         // address. A REF-typed result (clone/drop shim projections) keeps
         // the slot's address per the representation contract; loading here
         // would make its consumers deref one level too many.
-        if matches!(fc.ctx.module.ty_arena.get(field_ty), MirTy::Ref { .. })
-            && !matches!(
-                fc.ctx.module.ty_arena.get(fc.body.values[result.index()].ty),
-                MirTy::Ref { .. }
-            )
-        {
-            return Ok(builder.ins().load(
-                fc.ctx.ptr_ty,
-                MemFlags::new(),
-                addr,
-                Offset32::new(0),
-            ));
+        if kestrel_codegen::ref_slot_loads_pointee(
+            fc.ctx.module,
+            field_ty,
+            fc.body.values[result.index()].ty,
+        ) {
+            return Ok(builder
+                .ins()
+                .load(fc.ctx.ptr_ty, MemFlags::new(), addr, Offset32::new(0)));
         }
         return Ok(addr);
     }
@@ -1322,8 +1454,8 @@ fn compile_struct_extract(
     // @owned: single-field scalar newtype — value IS the field. A newtype's
     // representation IS its field's (classify_named delegates to it), so the @owned
     // value already carries the field's scalar; no load or bitcast coercion is needed.
-    // The assert pins that single-source-of-truth invariant — if it ever fires, a
-    // layout authority has diverged from classify_named again.
+    // The mixed (Scalar, Aggregate) case is asserted against above; any other
+    // combination falls through to the offset+load below, which is correct for it.
     if let (TypeRepr::Scalar(base_cl), TypeRepr::Scalar(field_cl)) = (operand_repr, field_repr) {
         debug_assert_eq!(
             base_cl, field_cl,
@@ -1333,13 +1465,7 @@ fn compile_struct_extract(
     }
 
     // @owned aggregate: compute field offset and load.
-    let offset = struct_field_offset(
-        operand_ty,
-        field,
-        &fc.ctx.module.ty_arena,
-        fc.ctx.module,
-        &fc.ctx.tc,
-    );
+    let offset = struct_field_offset(operand_ty, field, &fc.ctx.module.ty_arena, fc.ctx.module);
     let addr = if offset != 0 {
         builder.ins().iadd_imm(base, offset as i64)
     } else {
@@ -1379,12 +1505,11 @@ fn compile_tuple_extract(
             // Stage 2b ref slot with a POINTEE-typed result: load the
             // stored address (see compile_struct_extract; Ref-typed
             // results keep the slot address).
-            if matches!(arena.get(elem_ty), MirTy::Ref { .. })
-                && !matches!(
-                    fc.ctx.module.ty_arena.get(fc.body.values[result.index()].ty),
-                    MirTy::Ref { .. }
-                )
-            {
+            if kestrel_codegen::ref_slot_loads_pointee(
+                fc.ctx.module,
+                elem_ty,
+                fc.body.values[result.index()].ty,
+            ) {
                 return Ok(builder.ins().load(
                     fc.ctx.ptr_ty,
                     MemFlags::new(),
@@ -1420,7 +1545,7 @@ fn compile_enum_payload(
     if let MirTy::Named { entity, type_args } = arena.get(operand_ty) {
         let entity = *entity;
         let type_args = type_args.clone();
-        if let Some(e) = find_mono_enum(&entity, &type_args, fc.ctx.module, &fc.ctx.tc) {
+        if let Some(e) = find_mono_enum(&entity, &type_args, fc.ctx.module) {
             let payload_offset = e.payload_offset();
             if let Some(Layout::Enum(el)) = &e.type_info.layout
                 && let Some(vl) = el.variant_layouts.get(variant.index())
@@ -1433,12 +1558,11 @@ fn compile_enum_payload(
                     // Stage 2b ref slot with a POINTEE-typed result: load
                     // the stored address (see compile_struct_extract;
                     // Ref-typed results keep the slot address).
-                    if matches!(fc.ctx.module.ty_arena.get(field_ty), MirTy::Ref { .. })
-                        && !matches!(
-                            fc.ctx.module.ty_arena.get(fc.body.values[result.index()].ty),
-                            MirTy::Ref { .. }
-                        )
-                    {
+                    if kestrel_codegen::ref_slot_loads_pointee(
+                        fc.ctx.module,
+                        field_ty,
+                        fc.body.values[result.index()].ty,
+                    ) {
                         return Ok(builder.ins().load(
                             fc.ctx.ptr_ty,
                             MemFlags::new(),
@@ -1521,6 +1645,7 @@ fn compile_call(
     match callee {
         Callee::Resolved(mono_id) => compile_resolved_call(fc, builder, *mono_id, args, result),
         Callee::Thin(func_val_id) => compile_thin_call(fc, builder, *func_val_id, args, result),
+        Callee::C(func_val_id) => compile_c_call(fc, builder, *func_val_id, args, result),
         Callee::Thick(closure_val_id) => {
             compile_thick_call(fc, builder, *closure_val_id, args, result)
         },
@@ -1544,10 +1669,6 @@ fn compile_call(
             )))
         },
     }
-}
-
-fn ret_ty_is_never(module: &MonoModule, ret: TyId) -> bool {
-    matches!(module.ty_arena.get(ret), MirTy::Never)
 }
 
 fn compile_resolved_call(
@@ -1593,7 +1714,7 @@ fn compile_resolved_call(
             .ctx
             .tc
             .repr(param.ty, &fc.ctx.module.ty_arena, fc.ctx.module);
-        let pass = abi::param_pass_mode(param.convention, repr, ptr_ty);
+        let pass = abi::param_pass_mode(param.convention, repr);
         let val = fc.get_value(builder, call_arg.value);
         let arg_is_guaranteed = fc.body.values[call_arg.value.index()].ownership
             == kestrel_mir::value::Ownership::Guaranteed;
@@ -1625,10 +1746,10 @@ fn compile_resolved_call(
                         val
                     } else {
                         let arg_ty = fc.body.values[call_arg.value.index()].ty;
-                        let arg_repr = fc
-                            .ctx
-                            .tc
-                            .repr(arg_ty, &fc.ctx.module.ty_arena, fc.ctx.module);
+                        let arg_repr =
+                            fc.ctx
+                                .tc
+                                .repr(arg_ty, &fc.ctx.module.ty_arena, fc.ctx.module);
                         if let TypeRepr::Scalar(t) = arg_repr {
                             builder
                                 .ins()
@@ -1719,7 +1840,6 @@ fn compile_thin_call(
     args: &[CallArg],
     result: Option<ValueId>,
 ) -> Result<bool, CodegenError> {
-    let ptr_ty = fc.ctx.ptr_ty;
     let func_ptr = fc.get_value(builder, func_val_id);
 
     // Infer types from the ValueId's type (FuncThin or Pointer(FuncThin))
@@ -1737,6 +1857,49 @@ fn compile_thin_call(
             "thin call on non-FuncThin".into(),
         ));
     };
+    emit_kestrel_indirect_call(fc, builder, func_ptr, &param_tys, ret_ty, args, result)
+}
+
+/// A call through a C function value: call its type's bridge (Kestrel ABI)
+/// with the address first; the bridge makes the C call.
+fn compile_c_call(
+    fc: &mut FuncCompiler<'_, '_>,
+    builder: &mut FunctionBuilder,
+    func_val_id: ValueId,
+    args: &[CallArg],
+    result: Option<ValueId>,
+) -> Result<bool, CodegenError> {
+    let func_ty = fc.body.values[func_val_id.index()].ty;
+    let Some(decl) = kestrel_codegen::c_abi::CDecl::of_func_c(&fc.ctx.module.ty_arena, func_ty)
+    else {
+        return Err(CodegenError::Unsupported("C call on non-FuncC".into()));
+    };
+    let param_tys = crate::c_bridge::call_bridge_params(func_ty, &decl);
+    let addr_arg = CallArg {
+        value: func_val_id,
+        convention: ParamConvention::Consuming,
+    };
+    let args: Vec<CallArg> = std::iter::once(addr_arg)
+        .chain(args.iter().cloned())
+        .collect();
+    let bridge = crate::c_bridge::call_bridge(fc.ctx, func_ty)?;
+    let fref = fc.ctx.cl_module.declare_func_in_func(bridge, builder.func);
+    let bridge_ptr = builder.ins().func_addr(fc.ctx.ptr_ty, fref);
+    emit_kestrel_indirect_call(fc, builder, bridge_ptr, &param_tys, decl.ret, &args, result)
+}
+
+/// Call `func_ptr`, a Kestrel-ABI function of `param_tys` and `ret_ty`.
+fn emit_kestrel_indirect_call(
+    fc: &mut FuncCompiler<'_, '_>,
+    builder: &mut FunctionBuilder,
+    func_ptr: Value,
+    param_tys: &[(TyId, ParamConvention)],
+    ret_ty: TyId,
+    args: &[CallArg],
+    result: Option<ValueId>,
+) -> Result<bool, CodegenError> {
+    let ptr_ty = fc.ctx.ptr_ty;
+    let arena = &fc.ctx.module.ty_arena;
 
     let ret_repr = fc.ctx.tc.repr(ret_ty, arena, fc.ctx.module);
     let ret_mode = abi::return_mode(ret_repr);
@@ -1747,9 +1910,9 @@ fn compile_thin_call(
     if matches!(ret_mode, ReturnMode::Sret) {
         sig.params.push(AbiParam::new(ptr_ty));
     }
-    for (ty, convention) in &param_tys {
+    for (ty, convention) in param_tys {
         let repr = fc.ctx.tc.repr(*ty, arena, fc.ctx.module);
-        match abi::param_pass_mode(*convention, repr, ptr_ty) {
+        match abi::param_pass_mode(*convention, repr) {
             PassMode::ByVal(t) => sig.params.push(AbiParam::new(t)),
             PassMode::ByRef => sig.params.push(AbiParam::new(ptr_ty)),
             PassMode::Zst => {},
@@ -1776,7 +1939,7 @@ fn compile_thin_call(
         }
         let (ty, convention) = &param_tys[i];
         let repr = fc.ctx.tc.repr(*ty, arena, fc.ctx.module);
-        let pass = abi::param_pass_mode(*convention, repr, ptr_ty);
+        let pass = abi::param_pass_mode(*convention, repr);
         let val = fc.get_value(builder, call_arg.value);
         let arg_is_guaranteed = fc.body.values[call_arg.value.index()].ownership
             == kestrel_mir::value::Ownership::Guaranteed;
@@ -1857,7 +2020,7 @@ fn compile_thick_call(
         _ => func_ty,
     };
 
-    let (param_tys, ret_ty) = if let MirTy::FuncThick { params, ret } = arena.get(inner_ty) {
+    let (param_tys, ret_ty) = if let MirTy::FuncThick { params, ret, .. } = arena.get(inner_ty) {
         (params.clone(), *ret)
     } else {
         return Err(CodegenError::Unsupported(format!(
@@ -1878,7 +2041,7 @@ fn compile_thick_call(
     sig.params.push(AbiParam::new(ptr_ty)); // env_ptr
     for (ty, convention) in &param_tys {
         let repr = fc.ctx.tc.repr(*ty, arena, fc.ctx.module);
-        match abi::param_pass_mode(*convention, repr, ptr_ty) {
+        match abi::thick_param_pass_mode(*convention, repr) {
             PassMode::ByVal(t) => sig.params.push(AbiParam::new(t)),
             PassMode::ByRef => sig.params.push(AbiParam::new(ptr_ty)),
             PassMode::Zst => {},
@@ -1906,7 +2069,7 @@ fn compile_thick_call(
         }
         let (ty, convention) = &param_tys[i];
         let repr = fc.ctx.tc.repr(*ty, arena, fc.ctx.module);
-        let pass = abi::param_pass_mode(*convention, repr, ptr_ty);
+        let pass = abi::thick_param_pass_mode(*convention, repr);
         let val = fc.get_value(builder, call_arg.value);
         let arg_is_guaranteed = fc.body.values[call_arg.value.index()].ownership
             == kestrel_mir::value::Ownership::Guaranteed;
@@ -1970,86 +2133,3 @@ fn compile_thick_call(
 // ======================================================================
 // Layout helpers
 // ======================================================================
-
-fn discriminant_width(ty: TyId, arena: &TyArena, module: &MonoModule, tc: &TypeCache) -> ir::Type {
-    if let MirTy::Named { entity, type_args } = arena.get(ty) {
-        let entity = *entity;
-        let type_args = type_args.clone();
-        if let Some(e) = find_mono_enum(&entity, &type_args, module, tc) {
-            return int_bits_to_cl(e.discriminant_width);
-        }
-    }
-    ir::types::I32
-}
-
-fn struct_field_offset(
-    container_ty: TyId,
-    field_idx: FieldIdx,
-    arena: &TyArena,
-    module: &MonoModule,
-    tc: &TypeCache,
-) -> u64 {
-    if let MirTy::Named { entity, type_args } = arena.get(container_ty) {
-        let entity = *entity;
-        let type_args = type_args.clone();
-        if let Some(s) = find_mono_struct(&entity, &type_args, module, tc)
-            && let Some(Layout::Struct(sl)) = &s.type_info.layout
-        {
-            return sl.field_offsets[field_idx.index()];
-        }
-    }
-    0
-}
-
-fn struct_field_type(
-    container_ty: TyId,
-    field_idx: FieldIdx,
-    arena: &TyArena,
-    module: &MonoModule,
-    tc: &TypeCache,
-) -> TyId {
-    if let MirTy::Named { entity, type_args } = arena.get(container_ty) {
-        let entity = *entity;
-        let type_args = type_args.clone();
-        if let Some(s) = find_mono_struct(&entity, &type_args, module, tc) {
-            return s.fields[field_idx.index()].ty;
-        }
-    }
-    container_ty
-}
-
-fn tuple_elem_offset(
-    tc: &mut TypeCache,
-    arena: &TyArena,
-    module: &MonoModule,
-    elems: &[TyId],
-    index: u32,
-) -> (u64, TyId) {
-    let mut layout = StructLayout::new();
-    for (i, &elem) in elems.iter().enumerate() {
-        let repr = tc.repr(elem, arena, module);
-        layout.append_field(StructLayout::scalar(repr.size(), repr.align()));
-        if i == index as usize {
-            return (layout.field_offsets[i], elem);
-        }
-    }
-    (0, elems[index as usize])
-}
-
-pub fn find_mono_struct<'m>(
-    entity: &Entity,
-    type_args: &[TyId],
-    module: &'m MonoModule,
-    _tc: &TypeCache,
-) -> Option<&'m MonoStruct> {
-    module.structs.get(&(*entity, type_args.to_vec()))
-}
-
-pub fn find_mono_enum<'m>(
-    entity: &Entity,
-    type_args: &[TyId],
-    module: &'m MonoModule,
-    _tc: &TypeCache,
-) -> Option<&'m MonoEnum> {
-    module.enums.get(&(*entity, type_args.to_vec()))
-}

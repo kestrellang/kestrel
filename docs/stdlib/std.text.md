@@ -24,9 +24,9 @@ formatters honour the same convention.
 var opts = FormatOptions();
 opts.width = .Some(8);
 opts.alignment = .Right;
-"ab".format(options: opts);  // "      ab"
+"ab".formatted(opts);  // "      ab"
 opts.alignment = .Center;
-"ab".format(options: opts);  // "   ab   "
+"ab".formatted(opts);  // "   ab   "
 ```
 
 _Defined in `lang/std/text/format.ks`._
@@ -65,24 +65,6 @@ _Defined in `lang/std/text/format.ks`._
 
 ### Implements `Equatable`
 
-#### typealias `Output`
-
-```kestrel
-type Output = Bool
-```
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `equal`
-
-```kestrel
-public func equal(to: Self) -> Bool
-```
-
-Bridges `Equal.equal(to:)` to `Equatable.isEqual(to:)`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
 #### function `isEqual`
 
 ```kestrel
@@ -104,35 +86,300 @@ Alignment.Left.isEqual(to: .Center);  // false
 
 _Defined in `lang/std/text/format.ks`._
 
-#### function `notEqual`
-
-```kestrel
-public func notEqual(to: Self) -> Bool
-```
-
-Default `!=`: delegates to `==` so there's a single source of truth.
-
-_Defined in `lang/std/core/protocols.ks`._
-
 ### Implements `Matchable`
 
-#### function `matches`
+## struct `AsciiIterator`
 
 ```kestrel
-public func matches(Alignment) -> Bool
+public struct AsciiIterator { /* private fields */ }
 ```
 
-Pattern-match form of equality — delegates to `isEqual`.
+Single-pass forward iterator over an ASCII string's characters.
 
-Lets `Alignment` appear in `match` patterns against another value.
+Yielded by `AsciiView.iter()`. Each byte is one `Char`, so the walk is
+byte by byte with no decoding.
 
-##### Examples
+### Examples
 
 ```
-Alignment.Right.matches(.Right);  // true
+var it = "hi".ascii!.iter();
+it.next();  // Some('h')
+it.next();  // Some('i')
+it.next();  // None
 ```
 
-_Defined in `lang/std/text/format.ks`._
+### Memory Model
+
+Borrows the source `String` and reads its current buffer on every
+`next()`, so it can't outlive the string and never reads freed memory.
+
+_Defined in `lang/std/text/views.ks`._
+
+### Members
+
+#### field `source`
+
+```kestrel
+let source: &StringSlice
+```
+
+_Defined in `lang/std/text/views.ks`._
+
+### Implements `Iterator`
+
+#### typealias `Item`
+
+```kestrel
+type Item = Char
+```
+
+The element type yielded by `next()` — always `Char`.
+
+_Defined in `lang/std/text/views.ks`._
+
+#### function `next`
+
+```kestrel
+public mutating func next() -> Char?
+```
+
+Returns the next character, or `None` at the end.
+
+_Defined in `lang/std/text/views.ks`._
+
+## struct `AsciiView`
+
+```kestrel
+public struct AsciiView { /* private fields */ }
+```
+
+A read-only view over an ASCII string, indexed by character in O(1).
+
+Returned by `s.ascii`, which checks the string once and gives `.None`
+when any byte is non-ASCII. Every byte is then one `Char`, so `view(i)`,
+`count` and range slicing cost the same as on `BytesView` while reading
+as characters: `view(i) == ','` rather than `bytes(i) == 0x2C`.
+
+### Examples
+
+```
+guard let .Some(text) = "a,b".ascii else { return }
+text(1);              // ','
+text(2..).toOwned();  // "b"
+text.count;           // 3
+```
+
+### Memory Model
+
+Borrows the source `String` and reads its current buffer on every
+access, so it can't outlive the string. Copy out (`toOwned`,
+`substring`) for an independent value.
+
+_Defined in `lang/std/text/views.ks`._
+
+### Members
+
+#### subscript `Checked Index`
+
+```kestrel
+public subscript[I](checked: I) -> I.Output? where I: ViewIndex[AsciiView] { get }
+```
+
+Reads at `index`, returning `.None` on out-of-bounds.
+
+_Defined in `lang/std/text/views.ks`._
+
+#### subscript `Clamping`
+
+```kestrel
+public subscript(clamped: Int64) -> Char? { get }
+```
+
+The character at `index` saturated into `[0, count)`, or `.None`
+when the view is empty.
+
+_Defined in `lang/std/text/views.ks`._
+
+#### subscript `Indexed Char / Sub-view`
+
+```kestrel
+public subscript[I](I) -> I.Output where I: ViewIndex[AsciiView] { get }
+```
+
+The character at an `Int64` index, or a zero-copy `AsciiView` for a
+range. O(1). Panics on out-of-bounds.
+
+_Defined in `lang/std/text/views.ks`._
+
+#### subscript `Unchecked Index`
+
+```kestrel
+public subscript[I](unchecked: I) -> I.Output where I: ViewIndex[AsciiView] { get }
+```
+
+Reads at `index` with no bounds check.
+
+##### Safety
+
+Caller must guarantee `0 <= index < count`; for ranges, endpoints in
+`0..=count`.
+
+_Defined in `lang/std/text/views.ks`._
+
+#### subscript `Within`
+
+```kestrel
+public subscript[R](within: R) -> AsciiView where R: SeqRange { get }
+```
+
+The sub-view of `range` clamped into `[0, count)` (always valid,
+possibly empty).
+
+_Defined in `lang/std/text/views.ks`._
+
+#### subscript `Wrapping`
+
+```kestrel
+public subscript[I](wrapped: I) -> I.WrappedOutput where I: ViewWrappable[AsciiView] { get }
+```
+
+Reads at `index` with modulo wrap-around: `view(wrapped: -1)` is the
+last character. `None` on an empty view.
+
+_Defined in `lang/std/text/views.ks`._
+
+#### field `isEmpty`
+
+```kestrel
+public var isEmpty: Bool { get }
+```
+
+`true` if the view is empty.
+
+_Defined in `lang/std/text/views.ks`._
+
+#### field `slice`
+
+```kestrel
+let slice: &StringSlice
+```
+
+_Defined in `lang/std/text/views.ks`._
+
+#### function `substring`
+
+```kestrel
+public func substring[R](R) -> String where R: SeqRange
+```
+
+The character range as an owned `String`: `self(range).toOwned()`
+for any range form. Panics when the range doesn't fit.
+
+_Defined in `lang/std/text/views.ks`._
+
+#### function `toOwned`
+
+```kestrel
+public func toOwned() -> String
+```
+
+The view as an owned `String`.
+
+_Defined in `lang/std/text/views.ks`._
+
+### Implements `Iterable`
+
+#### typealias `Item`
+
+```kestrel
+type Item = Char
+```
+
+The element type yielded by iteration — always `Char`.
+
+_Defined in `lang/std/text/views.ks`._
+
+#### typealias `TargetIterator`
+
+```kestrel
+type TargetIterator = AsciiIterator
+```
+
+The iterator type returned by `iter()`.
+
+_Defined in `lang/std/text/views.ks`._
+
+#### function `iter`
+
+```kestrel
+public func iter() -> AsciiIterator
+```
+
+Returns an `AsciiIterator` positioned at the start.
+
+_Defined in `lang/std/text/views.ks`._
+
+### Implements `Cloneable`
+
+#### function `clone`
+
+```kestrel
+public func clone() -> AsciiView
+```
+
+_Defined in `lang/std/text/views.ks`._
+
+### Implements `TextView`
+
+#### typealias `Element`
+
+```kestrel
+type Element = Char
+```
+
+_Defined in `lang/std/text/views.ks`._
+
+#### field `_byteLength`
+
+```kestrel
+var _byteLength: Int64 { get }
+```
+
+_Defined in `lang/std/text/views.ks`._
+
+#### function `_byteOffsets`
+
+```kestrel
+func _byteOffsets(Int64, Int64) -> (Int64?, Int64?)
+```
+
+_Defined in `lang/std/text/views.ks`._
+
+#### function `_unitAt`
+
+```kestrel
+func _unitAt(Int64) -> Char?
+```
+
+_Defined in `lang/std/text/views.ks`._
+
+#### function `_unitUnchecked`
+
+```kestrel
+func _unitUnchecked(Int64) -> Char
+```
+
+_Defined in `lang/std/text/views.ks`._
+
+#### field `count`
+
+```kestrel
+public var count: Int64 { get }
+```
+
+Number of characters, which is the byte count. O(1).
+
+_Defined in `lang/std/text/views.ks`._
 
 ## struct `ByteIndex`
 
@@ -187,24 +434,6 @@ _Defined in `lang/std/text/views.ks`._
 
 ### Implements `Equatable`
 
-#### typealias `Output`
-
-```kestrel
-type Output = Bool
-```
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `equal`
-
-```kestrel
-public func equal(to: Self) -> Bool
-```
-
-Bridges `Equal.equal(to:)` to `Equatable.isEqual(to:)`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
 #### function `isEqual`
 
 ```kestrel
@@ -215,25 +444,7 @@ Returns true if the two indices wrap the same byte offset.
 
 _Defined in `lang/std/text/views.ks`._
 
-#### function `notEqual`
-
-```kestrel
-public func notEqual(to: Self) -> Bool
-```
-
-Default `!=`: delegates to `==` so there's a single source of truth.
-
-_Defined in `lang/std/core/protocols.ks`._
-
 ### Implements `Comparable`
-
-#### typealias `Output`
-
-```kestrel
-type Output = Bool
-```
-
-_Defined in `lang/std/core/protocols.ks`._
 
 #### function `compare`
 
@@ -245,106 +456,22 @@ Compares two byte indices by their wrapped offsets.
 
 _Defined in `lang/std/text/views.ks`._
 
-#### function `greaterThan`
+### Implements `Formattable`
+
+#### function `format`
 
 ```kestrel
-public func greaterThan(Self) -> Bool
-```
-
-`>` derived from `compare`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `greaterThanOrEqual`
-
-```kestrel
-public func greaterThanOrEqual(Self) -> Bool
-```
-
-`>=` derived from `compare`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `isAtLeast`
-
-```kestrel
-public func isAtLeast(Self) -> Bool
-```
-
-`start..` lower-bound check, derived from `compare`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `isAtMost`
-
-```kestrel
-public func isAtMost(Self) -> Bool
-```
-
-`..=end` upper-bound check, derived from `compare`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `isBelow`
-
-```kestrel
-public func isBelow(Self) -> Bool
-```
-
-`..<end` upper-bound check, derived from `compare`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `lessThan`
-
-```kestrel
-public func lessThan(Self) -> Bool
-```
-
-`<` derived from `compare`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `lessThanOrEqual`
-
-```kestrel
-public func lessThanOrEqual(Self) -> Bool
-```
-
-`<=` derived from `compare`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-### Implements `BytesIndex`
-
-#### typealias `BytesYield`
-
-```kestrel
-type BytesYield = UInt8
+public func format(into: mutating some Formatter, FormatOptions)
 ```
 
 _Defined in `lang/std/text/views.ks`._
 
-#### function `readBytes`
+### Implements `ViewIndex`
+
+#### typealias `Output`
 
 ```kestrel
-public func readBytes(from: BytesView) -> UInt8
-```
-
-_Defined in `lang/std/text/views.ks`._
-
-#### function `readBytesChecked`
-
-```kestrel
-public func readBytesChecked(from: BytesView) -> UInt8?
-```
-
-_Defined in `lang/std/text/views.ks`._
-
-#### function `readBytesUnchecked`
-
-```kestrel
-public func readBytesUnchecked(from: BytesView) -> UInt8
+type Output = UInt8
 ```
 
 _Defined in `lang/std/text/views.ks`._
@@ -373,32 +500,23 @@ it.next();  // None
 
 ### Representation
 
-A `(ptr, length, index)` triple: a raw pointer to the buffer plus
+A `(source, length, index)` triple: the borrowed `StringSlice` plus
 the cursor and total-length pair the iterator advances through.
 
 ### Memory Model
 
-Value type. The pointer aliases string storage; do not retain the
-iterator across mutations of the source `String`.
+Borrows the source `String` and reads its current buffer on every
+`next()`, so it can't outlive the string and never reads freed memory.
 
 _Defined in `lang/std/text/views.ks`._
 
 ### Members
 
-#### initializer `From Pointer`
+#### field `source`
 
 ```kestrel
-public init(ptr: lang.ptr[lang.i8], length: Int64, index: Int64)
+let source: &StringSlice
 ```
-
-Constructs a bytes iterator from a raw pointer, total byte count, and starting offset.
-
-Prefer `String.bytes.iter()` over calling this directly.
-
-##### Safety
-
-`ptr` must point to at least `length` valid bytes; `index` must
-be in `0..=length`.
 
 _Defined in `lang/std/text/views.ks`._
 
@@ -414,507 +532,6 @@ The element type yielded by `next()` — always `UInt8`.
 
 _Defined in `lang/std/text/views.ks`._
 
-#### typealias `TargetIterator`
-
-```kestrel
-type TargetIterator = Self
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `all`
-
-```kestrel
-public mutating func all(where: (Item) -> Bool) -> Bool
-```
-
-True if every element satisfies `predicate`. Stops at the first
-failure. True for an empty iterator (vacuous truth).
-
-##### Examples
-
-```
-[2, 4, 6].iter().all { it % 2 == 0 };   // true
-[2, 3, 4].iter().all { it % 2 == 0 };   // false (stops at 3)
-[].iter().all { false };                // true (empty)
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `any`
-
-```kestrel
-public mutating func any(where: (Item) -> Bool) -> Bool
-```
-
-True if any element satisfies `predicate`. Stops at the first
-match. False for an empty iterator.
-
-##### Examples
-
-```
-[1, 2, 3, 4].iter().any { it > 3 };    // true (stops at 4)
-[1, 2, 3].iter().any { it > 10 };      // false
-[].iter().any { true };                // false
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `chain`
-
-```kestrel
-public func chain[Other](Other) -> ChainIterator[Self, Other] where Other: Iterator, Other.Item == Item
-```
-
-Yields all of `self`, then all of `other`. Both must produce the
-same `Item` type.
-
-##### Examples
-
-```
-[1, 2].iter().chain([3, 4].iter()).collect();   // [1, 2, 3, 4]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `collect`
-
-```kestrel
-public consuming func collect() -> Array[Item]
-```
-
-Drains the iterator into an `Array[Item]`. Eager and `O(n)`. Use
-at the end of an adapter chain to materialise the result.
-
-##### Examples
-
-```
-[1, 2, 3].iter().filter { it > 1 }.collect();   // [2, 3]
-(1..5).iter().map { it * it }.collect();        // [1, 4, 9, 16]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `compactMap`
-
-```kestrel
-public func compactMap[T]() -> FilterMapIterator[Self, T] where Item == Optional[T]
-```
-
-Drops `None`s and unwraps `Some`s — the identity-transform special
-case of `filterMap`. Available when the iterator already yields
-optionals.
-
-##### Examples
-
-```
-let xs: [Int64?] = [.Some(1), .None, .Some(2), .None, .Some(3)];
-xs.iter().compactMap().collect();   // [1, 2, 3]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `contains`
-
-```kestrel
-public mutating func contains(Item) -> Bool
-```
-
-True if any element equals `element`. Short-circuits.
-
-##### Examples
-
-```
-[1, 2, 3].iter().contains(2);   // true
-[1, 2, 3].iter().contains(5);   // false
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `count`
-
-```kestrel
-public consuming func count() -> Int64
-```
-
-Counts the elements by walking the whole iterator. `O(n)` — for
-types that already know their length, prefer
-`ExactSizeIterator.remaining`.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().filter { it % 2 == 0 }.count();   // 2
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `cycle`
-
-```kestrel
-public func cycle() -> CycleIterator[Self]
-```
-
-Restarts iteration from the beginning whenever the inner iterator
-is exhausted, producing an infinite sequence. Always combine with
-`take` (or another short-circuiting consumer) — otherwise the
-result is unbounded.
-
-##### Examples
-
-```
-[1, 2, 3].iter().cycle().take(7).collect();
-// [1, 2, 3, 1, 2, 3, 1]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `enumerate`
-
-```kestrel
-public func enumerate() -> EnumerateIterator[Self]
-```
-
-Pairs each element with its zero-based position.
-
-##### Examples
-
-```
-for (i, item) in arr.iter().enumerate() {
-    print("Index \{i}: \{item}")
-};
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `filter`
-
-```kestrel
-public func filter(where: (Item) -> Bool) -> FilterIterator[Self]
-```
-
-Yields only elements where `predicate` returns `true`. Lazy —
-elements are tested as they're pulled.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().filter { it % 2 == 0 }.collect();   // [2, 4]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `filterMap`
-
-```kestrel
-public func filterMap[U](as: (Item) -> U?) -> FilterMapIterator[Self, U]
-```
-
-Combined map + filter — `transform` returns `Optional[U]`; `None`
-values are skipped. Use over `map(...).filter(...)` when the
-transform itself decides whether the element belongs.
-
-##### Examples
-
-```
-["1", "two", "3"].iter()
-    .filterMap { Int64.parse(it) }
-    .collect();   // [1, 3]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `first`
-
-```kestrel
-public mutating func first(where: (Item) -> Bool) -> Item?
-```
-
-First element matching `predicate`, or `None`. Stops at the first
-match.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().first { it > 3 };   // Some(4)
-[1, 2, 3].iter().first { it > 10 };        // None
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `firstIndex`
-
-```kestrel
-public mutating func firstIndex(where: (Item) -> Bool) -> Int64?
-```
-
-Index of the first element matching `predicate`, or `None`.
-
-##### Examples
-
-```
-["a", "b", "c"].iter().firstIndex(where: { it == "b" });   // Some(1)
-[1, 2, 3].iter().firstIndex(where: { it > 10 });           // None
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `flatMap`
-
-```kestrel
-public func flatMap[U](as: (Item) -> U) -> FlatMapIterator[Self, U] where U: Iterator
-```
-
-Maps each element to an iterator and concatenates the results.
-The monadic bind for iterators.
-
-##### Examples
-
-```
-[[1, 2], [3, 4], [5]].iter()
-    .flatMap { it.iter() }
-    .collect();   // [1, 2, 3, 4, 5]
-```
-
-```
-// Conditional expand — drop odd, double even
-[1, 2, 3].iter()
-    .flatMap { if it % 2 == 0 { [it, it].iter() } else { [].iter() } }
-    .collect();   // [2, 2]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `flatten`
-
-```kestrel
-public func flatten() -> FlattenIterator[Self]
-```
-
-Concatenates the inner iterators into one flat stream. Each inner
-iterator is fully drained before moving to the next. The
-already-have-iterators counterpart of `flatMap`.
-
-##### Examples
-
-```
-let nested = [[1, 2], [3, 4], [5]].iter().map { it.iter() };
-nested.flatten().collect();   // [1, 2, 3, 4, 5]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `fold`
-
-```kestrel
-public consuming func fold[Acc](from: Acc, by: (Acc, Item) -> Acc) -> Acc
-```
-
-Left fold — start at `initial` and walk left to right, applying
-`combine(acc, element)`. Returns `initial` for an empty iterator.
-
-##### Examples
-
-```
-[1, 2, 3, 4].iter().fold(from: 0) { (acc, x) in acc + x };   // 10
-[1, 2, 3].iter().fold(from: 1) { (acc, x) in acc * x };      // 6
-[].iter().fold(from: 42) { (acc, x) in acc + x };            // 42
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `forEach`
-
-```kestrel
-public consuming func forEach((Item) -> ())
-```
-
-Calls `action` on every element, discarding return values. Use
-`tryForEach` if you need to short-circuit on failure.
-
-##### Examples
-
-```
-[1, 2, 3].iter().forEach { print(it) };
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `fuse`
-
-```kestrel
-public func fuse() -> FusedIterator[Self]
-```
-
-Locks `None` once seen — protects against iterators that aren't
-fused (i.e. that may produce more elements after returning `None`
-once). After the first `None`, this adapter returns `None`
-forever.
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `inspect`
-
-```kestrel
-public func inspect((Item) -> ()) -> InspectIterator[Self]
-```
-
-Calls `inspector` on each element as it flows through, leaving
-the value otherwise untouched. Useful for logging or
-instrumenting an adapter chain mid-pipeline.
-
-##### Examples
-
-```
-[1, 2, 3].iter()
-    .inspect { print("before filter: \{it}") }
-    .filter { it > 1 }
-    .inspect { print("after filter: \{it}") }
-    .collect();
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `intersperse`
-
-```kestrel
-public func intersperse(with: Item) -> IntersperseIterator[Self]
-```
-
-Inserts `separator` between consecutive elements. Empty inputs
-stay empty; single-element inputs get no separator.
-
-##### Examples
-
-```
-[1, 2, 3].iter().intersperse(with: 0).collect();
-// [1, 0, 2, 0, 3]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `intersperseWith`
-
-```kestrel
-public func intersperseWith(with: () -> Item) -> IntersperseWithIterator[Self]
-```
-
-Like `intersperse`, but builds each separator on demand by calling
-`separator()`. Use when the separator is expensive or needs to
-vary by call.
-
-##### Examples
-
-```
-var counter = 0;
-[1, 2, 3].iter()
-    .intersperseWith { counter += 1; counter * 10 }
-    .collect();   // [1, 10, 2, 20, 3]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `isSorted`
-
-```kestrel
-public consuming func isSorted() -> Bool
-```
-
-True if elements come out in ascending order. True for empty or
-single-element iterators (vacuous). Short-circuits on the first
-out-of-order pair.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().isSorted();   // true
-[1, 3, 2, 4, 5].iter().isSorted();   // false
-[1, 1, 2, 2, 3].iter().isSorted();   // true (equal allowed)
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `isSortedDescending`
-
-```kestrel
-public consuming func isSortedDescending() -> Bool
-```
-
-True if elements come out in descending order. Mirror of
-`isSorted`.
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `iter`
-
-```kestrel
-func iter() -> Self
-```
-
-Returns `self`. The blanket conformance pivot — iterators *are*
-iterables.
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `last`
-
-```kestrel
-public consuming func last() -> Item?
-```
-
-Last element, or `None` if empty. Consumes the entire iterator —
-`O(n)` even for sequences whose last element is cheap to address
-directly.
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `map`
-
-```kestrel
-public func map[U](as: (Item) -> U) -> MapIterator[Self, U]
-```
-
-Applies `transform` to each element. Lazy — the function only
-fires when the downstream pulls a value.
-
-##### Examples
-
-```
-[1, 2, 3].iter().map { it * 2 }.collect();         // [2, 4, 6]
-["hi", "yo"].iter().map { it.count }.collect();    // [2, 2]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `max`
-
-```kestrel
-public consuming func max() -> Item?
-```
-
-Largest element, or `None` for an empty iterator. Ties go to the
-first occurrence.
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `min`
-
-```kestrel
-public consuming func min() -> Item?
-```
-
-Smallest element, or `None` for an empty iterator. Ties go to the
-first occurrence.
-
-##### Examples
-
-```
-[3, 1, 4, 1, 5].iter().min();   // Some(1)
-[].iter().min();                // None
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
 #### function `next`
 
 ```kestrel
@@ -924,347 +541,6 @@ public mutating func next() -> UInt8?
 Returns the next byte, or `None` once `index` reaches `length`.
 
 Each call reads one byte and advances the cursor by 1.
-
-_Defined in `lang/std/text/views.ks`._
-
-#### function `nth`
-
-```kestrel
-public mutating func nth(Int64) -> Item?
-```
-
-Returns the element at index `n` (zero-based), consuming
-everything up to and including it. `None` if `n` is past the end.
-
-##### Examples
-
-```
-[10, 20, 30, 40].iter().nth(2);   // Some(30)
-[10, 20].iter().nth(5);           // None
-[10, 20, 30].iter().nth(0);       // Some(10)
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `peekable`
-
-```kestrel
-public func peekable() -> PeekableIterator[Self]
-```
-
-Wraps `self` so you can look at the next element without
-consuming it.
-
-##### Examples
-
-```
-var it = [1, 2, 3].iter().peekable();
-it.peek();   // Some(1) — no consumption
-it.peek();   // Some(1) — still
-it.next();   // Some(1) — now consumed
-it.peek();   // Some(2)
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `product`
-
-```kestrel
-public consuming func product() -> Item
-```
-
-Product of every element. Returns `Item.one` for an empty
-iterator.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().product();   // 120
-(1..=5).iter().product();           // 120  (5!)
-[].iter().product();                // 1
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `reduce`
-
-```kestrel
-public consuming func reduce(by: (Item, Item) -> Item) -> Item?
-```
-
-Like `fold`, but seeds the accumulator with the first element
-instead of taking an explicit `initial`. Returns `None` for an
-empty iterator.
-
-##### Examples
-
-```
-[1, 2, 3, 4].iter().reduce { (a, b) in a + b };   // Some(10)
-[5].iter().reduce { (a, b) in a + b };            // Some(5)
-[].iter().reduce { (a, b) in a + b };             // None
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `scan`
-
-```kestrel
-public func scan[Acc](from: Acc, by: (Acc, Item) -> Acc) -> ScanIterator[Self, Acc]
-```
-
-Like `fold`, but yields each intermediate accumulator value
-instead of just the final one. Useful for prefix sums, running
-products, and any "carry state along" pattern.
-
-##### Examples
-
-```
-// Running sum
-[1, 2, 3, 4].iter()
-    .scan(from: 0) { (acc, x) in acc + x }
-    .collect();   // [1, 3, 6, 10]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `skip`
-
-```kestrel
-public func skip(Int64) -> SkipIterator[Self]
-```
-
-Drops the first `count` elements, then yields the rest.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().skip(2).collect();   // [3, 4, 5]
-[1, 2].iter().skip(10).collect();           // []
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `skipWhile`
-
-```kestrel
-public func skipWhile(where: (Item) -> Bool) -> SkipWhileIterator[Self]
-```
-
-Drops elements while `predicate` is `true`, then yields *every*
-remaining element (including ones that would also satisfy the
-predicate). Mirror of `takeWhile`.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 1, 2].iter()
-    .skipWhile { it < 3 }
-    .collect();   // [3, 4, 1, 2]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `sorted`
-
-```kestrel
-public consuming func sorted() -> Array[Item]
-```
-
-Collects into an `Array[Item]`, sorted ascending. Eager and
-`O(n log n)` — calls `Array.sort(by:)` after `collect()`.
-
-##### Examples
-
-```
-[3, 1, 4, 1, 5].iter().sorted();                       // [1, 1, 3, 4, 5]
-[3, 1, 2].iter().filter { it > 1 }.sorted();          // [2, 3]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `stepBy`
-
-```kestrel
-public func stepBy(Int64) -> StepByIterator[Self]
-```
-
-Yields every `n`-th element, starting at the first. `n == 0` is
-undefined (the adapter will spin forever).
-
-##### Examples
-
-```
-[0, 1, 2, 3, 4, 5, 6].iter().stepBy(2).collect();   // [0, 2, 4, 6]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `sum`
-
-```kestrel
-public consuming func sum() -> Item
-```
-
-Sum of every element. Returns `Item.zero` for an empty iterator.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().sum();    // 15
-[1.5, 2.5, 3.0].iter().sum();    // 7.0
-[].iter().sum();                 // 0
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `take`
-
-```kestrel
-public func take(Int64) -> TakeIterator[Self]
-```
-
-Yields at most the first `count` elements; stops early even if
-more are available.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().take(3).collect();   // [1, 2, 3]
-[1, 2].iter().take(10).collect();           // [1, 2]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `takeWhile`
-
-```kestrel
-public func takeWhile(where: (Item) -> Bool) -> TakeWhileIterator[Self]
-```
-
-Yields elements until `predicate` first returns `false`, then
-stops. The "first failing" element is *not* yielded.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 1, 2].iter()
-    .takeWhile { it < 4 }
-    .collect();   // [1, 2, 3]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `tryFold`
-
-```kestrel
-public mutating func tryFold[Acc, E](from: Acc, by: (Acc, Item) -> Result[Acc, E]) -> Result[Acc, E]
-```
-
-Fold with early exit on `Err`. The combine returns `Result`; the
-first `Err` halts iteration and is returned. If everything
-succeeds, returns `Ok(final accumulator)`.
-
-##### Examples
-
-```
-// Stop the moment a parse fails
-["1", "2", "3"].iter()
-    .tryFold(from: 0) { (acc, s) in
-        match Int64.parse(s) {
-            .Some(n) => .Ok(acc + n),
-            .None    => .Err("parse error")
-        }
-    };   // Ok(6)
-
-["1", "bad", "3"].iter()
-    .tryFold(from: 0) { (acc, s) in
-        match Int64.parse(s) {
-            .Some(n) => .Ok(acc + n),
-            .None    => .Err("parse error")
-        }
-    };   // Err("parse error")
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `tryForEach`
-
-```kestrel
-public mutating func tryForEach[E]((Item) -> Result[(), E]) -> Result[(), E]
-```
-
-`forEach` with early exit on `Err`. Mirror of `tryFold` for the
-"do something with each element" shape.
-
-##### Examples
-
-```
-files.iter().tryForEach { (path) in
-    File.delete(path)   // Result[(), IoError]
-};   // stops on first failure
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `unzip`
-
-```kestrel
-public consuming func unzip[A, B]() -> (Array[A], Array[B]) where Item == (A, B)
-```
-
-Splits an iterator of pairs into two parallel arrays. Inverse of
-`zip`.
-
-##### Examples
-
-```
-let pairs = [(1, "a"), (2, "b"), (3, "c")];
-let (nums, strs) = pairs.iter().unzip();
-// nums = [1, 2, 3], strs = ["a", "b", "c"]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `zip`
-
-```kestrel
-public func zip[Other](Other) -> ZipIterator[Self, Other] where Other: Iterator
-```
-
-Pairs elements from `self` and `other`. Stops as soon as either
-side runs out.
-
-##### Examples
-
-```
-let names = ["Alice", "Bob", "Charlie"];
-let ages  = [30, 25, 35];
-names.iter().zip(ages.iter()).collect();
-// [("Alice", 30), ("Bob", 25), ("Charlie", 35)]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-## protocol `BytesSubstringIndex`
-
-```kestrel
-public protocol BytesSubstringIndex
-```
-
-Range-only index for `BytesView.substring`. Conformed by every
-range type so a single generic `substring` can dispatch over all of
-them. Single-element indexes (`Int64`) deliberately don't conform —
-`substring` is range-flavored only.
-
-_Defined in `lang/std/text/views.ks`._
-
-### Members
-
-#### function `readBytesSubstring`
-
-```kestrel
-func readBytesSubstring(from: BytesView) -> String
-```
 
 _Defined in `lang/std/text/views.ks`._
 
@@ -1283,6 +559,10 @@ perform byte-level operations (substring searches, hashing) without
 paying the cost of UTF-8 decoding. For code-point or grapheme
 iteration, see `CharsView` / `GraphemesView`.
 
+It also passes wherever a `&Slice[UInt8]` is expected (a hasher, a
+socket, a digest), peeling to the bytes through `Indirection` without a
+copy: `SHA256.hash(s.bytes)`.
+
 ### Examples
 
 ```
@@ -1294,12 +574,12 @@ s.bytes(checked: 5);         // None (out of bounds)
 
 ### Representation
 
-A `(ptr, length)` pair pointing at the source string's UTF-8 buffer.
+A `(slice, length)` pair: the borrowed `StringSlice` and its byte count.
 
 ### Memory Model
 
-Borrows the source string's storage; the view is invalidated by any
-mutation that reallocates that buffer. Copy out to a new `String`
+Borrows the source `String` and reads its current buffer on every
+access, so it can't outlive the string. Copy out to a new `String`
 (e.g. via `substring`) if you need an independent value.
 
 _Defined in `lang/std/text/views.ks`._
@@ -1309,7 +589,7 @@ _Defined in `lang/std/text/views.ks`._
 #### subscript `Checked Index`
 
 ```kestrel
-public subscript[I](checked: I) -> I.BytesYield? { get }
+public subscript[I](checked: I) -> I.Output? where I: ViewIndex[BytesView] { get }
 ```
 
 Reads at `index`, returning `.None` on out-of-bounds.
@@ -1319,36 +599,24 @@ _Defined in `lang/std/text/views.ks`._
 #### subscript `Clamping`
 
 ```kestrel
-public subscript[I](clamped: I) -> I.BytesClampedYield { get }
+public subscript(clamped: Int64) -> UInt8? { get }
 ```
 
-Reads at `index` with bounds saturated to `[0, count)`. Single-
-byte indexes yield `UInt8?` (`None` on empty view); range indexes
-yield `BytesView` (always valid, possibly empty).
-
-_Defined in `lang/std/text/views.ks`._
-
-#### initializer `From Slice`
-
-```kestrel
-public init(slice: StringSlice)
-```
-
-Constructs a bytes view backed by the given string slice.
-The view retains shared ownership of the underlying bytes.
+The byte at `index` saturated into `[0, count)`, or `.None` when
+the view is empty.
 
 _Defined in `lang/std/text/views.ks`._
 
 #### subscript `Indexed Byte / Sub-view`
 
 ```kestrel
-public subscript[I](I) -> I.BytesYield { get }
+public subscript[I](I) -> I.Output where I: ViewIndex[BytesView] { get }
 ```
 
 Reads a single byte (`UInt8`) for `Int64` indexes, or a zero-copy
 sub-view (`BytesView`) for `Range[Int64]` / `ClosedRange[Int64]`.
 Panics on out-of-bounds. Range slicing does not validate UTF-8
-boundaries — call `.toString()` on the sub-view if you need an
+boundaries — call `.toOwned()` on the sub-view if you need an
 owned `String` (which validates).
 
 _Defined in `lang/std/text/views.ks`._
@@ -1356,7 +624,7 @@ _Defined in `lang/std/text/views.ks`._
 #### subscript `Unchecked Index`
 
 ```kestrel
-public subscript[I](unchecked: I) -> I.BytesYield { get }
+public subscript[I](unchecked: I) -> I.Output where I: ViewIndex[BytesView] { get }
 ```
 
 Reads at `index` with no bounds check.
@@ -1369,10 +637,21 @@ sub-view aliases out-of-bounds memory.
 
 _Defined in `lang/std/text/views.ks`._
 
+#### subscript `Within`
+
+```kestrel
+public subscript[R](within: R) -> BytesView where R: SeqRange { get }
+```
+
+The sub-view of `range` clamped into `[0, count)` (always valid,
+possibly empty).
+
+_Defined in `lang/std/text/views.ks`._
+
 #### subscript `Wrapping`
 
 ```kestrel
-public subscript[I](wrapped: I) -> I.BytesWrappedYield { get }
+public subscript[I](wrapped: I) -> I.WrappedOutput where I: ViewWrappable[BytesView] { get }
 ```
 
 Reads at `index` with modulo wrap-around. Negative indices wrap
@@ -1391,19 +670,6 @@ Returns the raw pointer to the underlying byte buffer.
 
 Intended for FFI bridges; the pointer is only valid as long as
 the source string remains live and unmutated.
-
-_Defined in `lang/std/text/views.ks`._
-
-#### field `count`
-
-```kestrel
-public var count: Int64 { get }
-```
-
-Number of bytes in the view.
-
-O(1). This is **byte** count, not character count — see
-`CharsView.count` for the latter (which is O(n)).
 
 _Defined in `lang/std/text/views.ks`._
 
@@ -1447,10 +713,18 @@ Returns the index of the last occurrence of `byte`, or `.None`.
 
 _Defined in `lang/std/text/views.ks`._
 
+#### field `slice`
+
+```kestrel
+let slice: &StringSlice
+```
+
+_Defined in `lang/std/text/views.ks`._
+
 #### function `slice`
 
 ```kestrel
-public func slice(from: ByteIndex, to: ByteIndex) -> StringSlice
+public func slice(from: ByteIndex, to: ByteIndex) -> &StringSlice
 ```
 
 Returns a `StringSlice` covering the byte range `[start, end)`.
@@ -1470,25 +744,25 @@ _Defined in `lang/std/text/views.ks`._
 #### function `substring`
 
 ```kestrel
-public func substring[__opaque_0](__opaque_0) -> String where __opaque_0: BytesSubstringIndex
+public func substring[R](R) -> String where R: SeqRange
 ```
 
-Convenience: dispatches to a `BytesSubstringIndex` to produce
-an owned `String` covering the requested byte range. Equivalent
-to `self(range).toString()` for both `Range[Int64]` and
-`ClosedRange[Int64]`.
+The byte range as an owned `String`: `self(range).toOwned()`
+for any range form. Panics when the range doesn't fit.
 
 _Defined in `lang/std/text/views.ks`._
 
-#### function `toString`
+#### function `toOwned`
 
 ```kestrel
-public func toString() -> String
+public func toOwned() -> String
 ```
 
 Materializes the view as an owned `String`. Copies all bytes
 into a fresh buffer; the result is independent of the source.
-Bytes are copied verbatim — no UTF-8 validation is performed.
+The bytes are validated as UTF-8: any invalid sequence (e.g.
+from a sub-view cut mid-codepoint) is replaced with U+FFFD,
+so the result is always a well-formed `String`.
 
 _Defined in `lang/std/text/views.ks`._
 
@@ -1537,6 +811,79 @@ public func clone() -> BytesView
 
 _Defined in `lang/std/text/views.ks`._
 
+### Implements `TextView`
+
+#### typealias `Element`
+
+```kestrel
+type Element = UInt8
+```
+
+_Defined in `lang/std/text/views.ks`._
+
+#### field `_byteLength`
+
+```kestrel
+var _byteLength: Int64 { get }
+```
+
+_Defined in `lang/std/text/views.ks`._
+
+#### function `_byteOffsets`
+
+```kestrel
+func _byteOffsets(Int64, Int64) -> (Int64?, Int64?)
+```
+
+_Defined in `lang/std/text/views.ks`._
+
+#### function `_unitAt`
+
+```kestrel
+func _unitAt(Int64) -> UInt8?
+```
+
+_Defined in `lang/std/text/views.ks`._
+
+#### function `_unitUnchecked`
+
+```kestrel
+func _unitUnchecked(Int64) -> UInt8
+```
+
+_Defined in `lang/std/text/views.ks`._
+
+#### field `count`
+
+```kestrel
+public var count: Int64 { get }
+```
+
+Number of bytes in the view.
+
+O(1). This is **byte** count, not character count — see
+`CharsView.count` for the latter (which is O(n)).
+
+_Defined in `lang/std/text/views.ks`._
+
+### Implements `Indirection`
+
+#### typealias `Target`
+
+```kestrel
+type Target = Slice[UInt8]
+```
+
+_Defined in `lang/std/text/views.ks`._
+
+#### field `value`
+
+```kestrel
+public var value: Slice[UInt8] { ref }
+```
+
+_Defined in `lang/std/text/views.ks`._
+
 ## struct `Char`
 
 ```kestrel
@@ -1549,8 +896,8 @@ A single Unicode scalar value (code point in `0..=0x10FFFF`, surrogates excluded
 graphemes (`String.graphemes`) instead returns `Grapheme` clusters
 that may comprise multiple `Char`s. The character-literal syntax
 constructs values directly: `'a'`, `'\n'`, `'\u{1F600}'`. For the
-raw byte representation, see `utf8Length()` and the free
-`encodeUtf8` / `decodeUtf8` functions.
+raw byte representation, see `utf8Length()`, `encodeUtf8(into:at:)`, and
+`Char(fromUtf8:at:)`.
 
 ### Examples
 
@@ -1571,29 +918,10 @@ _Defined in `lang/std/text/char.ks`._
 
 ### Members
 
-#### initializer `Char Literal`
-
-```kestrel
-public init(charLiteral: lang.i32)
-```
-
-Compiler-emitted constructor for character literals.
-
-Called when you write `'a'`, `'\n'`, `'\u{1F600}'`. Not intended
-for direct use — `Char(value:)` is the user-facing constructor.
-
-##### Examples
-
-```
-let c: Char = 'a';  // lowers to Char(charLiteral: ...)
-```
-
-_Defined in `lang/std/text/char.ks`._
-
 #### initializer `From Digit`
 
 ```kestrel
-public init(fromDigit: UInt32)
+public init(fromDigit: UInt32)?
 ```
 
 Returns the ASCII digit `Char` for a numeric value `0`–`9`, `null` otherwise.
@@ -1609,10 +937,28 @@ Char(fromDigit: 12);  // None
 
 _Defined in `lang/std/text/char.ks`._
 
+#### initializer `From UTF-8`
+
+```kestrel
+public init(fromUtf8: &Slice[UInt8], at: Int64)?
+```
+
+Decodes one Unicode scalar at a byte offset. Returns `null` for an
+out-of-range offset, a truncated sequence, or malformed UTF-8.
+Advance by the returned character's `utf8Length()` to read the next scalar.
+
+##### Examples
+
+```
+Char(fromUtf8: "hé".bytes, at: 1);  // Some('é')
+```
+
+_Defined in `lang/std/text/char.ks`._
+
 #### initializer `From Value`
 
 ```kestrel
-public init(UInt32)
+public init(UInt32)?
 ```
 
 Returns a `Char` if the value is a valid Unicode scalar, `null` otherwise.
@@ -1642,6 +988,44 @@ The caller must ensure `value` is a valid Unicode scalar
 
 _Defined in `lang/std/text/char.ks`._
 
+#### function `caseFoldExpansion`
+
+```kestrel
+public func caseFoldExpansion() -> String
+```
+
+Returns the full case fold when it spans multiple Unicode scalars.
+Otherwise returns an empty string. Use `caseFolded()` for a single scalar.
+
+##### Examples
+
+```
+'ß'.caseFoldExpansion();  // "ss"
+'ﬃ'.caseFoldExpansion();  // "ffi"
+'a'.caseFoldExpansion();  // ""
+```
+
+_Defined in `lang/std/text/char.ks`._
+
+#### function `caseFolded`
+
+```kestrel
+public func caseFolded() -> Char
+```
+
+Returns the single-character Unicode case fold of this character.
+Characters that require multiple scalars, such as ß, stay unchanged.
+Use `caseFoldExpansion()` for those expansions.
+
+##### Examples
+
+```
+'A'.caseFolded();  // 'a'
+'ς'.caseFolded();  // 'σ'
+```
+
+_Defined in `lang/std/text/char.ks`._
+
 #### function `digitValue`
 
 ```kestrel
@@ -1659,6 +1043,68 @@ Inverse of `fromDigit`. Non-ASCII digit characters return `None`
 '7'.digitValue();  // Some(7)
 'a'.digitValue();  // None
 ```
+
+_Defined in `lang/std/text/char.ks`._
+
+#### field `displayWidth`
+
+```kestrel
+public var displayWidth: Int64 { get }
+```
+
+Number of terminal columns this codepoint occupies on its own:
+0, 1, or 2.
+
+Wide CJK characters and most emoji take 2; combining marks,
+controls, and zero-width format characters take 0. To measure
+text, use `Str.displayWidth`, which works per grapheme.
+
+##### Examples
+
+```
+'a'.displayWidth;           // 1
+'\u{65E5}'.displayWidth;    // 2  (日)
+'\u{0301}'.displayWidth;    // 0  (combining acute accent)
+```
+
+_Defined in `lang/std/text/char.ks`._
+
+#### function `encodeUtf8`
+
+```kestrel
+public func encodeUtf8(into: mutating Slice[UInt8], at: Int64) -> Int64?
+```
+
+Writes this scalar at a byte offset and returns the number of bytes
+written (1–4). Returns `null` without writing if the offset is negative
+or the remaining space is too small.
+
+##### Examples
+
+```
+var bytes = Array[UInt8](repeating: 0, count: 4);
+'é'.encodeUtf8(into: bytes.asMutableSlice(), at: 1);  // Some(2)
+```
+
+_Defined in `lang/std/text/char.ks`._
+
+#### field `graphemeBreakProperty`
+
+```kestrel
+public var graphemeBreakProperty: unicode.GraphemeBreakProperty { get }
+```
+
+The Unicode property used to find grapheme boundaries.
+
+_Defined in `lang/std/text/char.ks`._
+
+#### function `hasCaseFoldExpansion`
+
+```kestrel
+public func hasCaseFoldExpansion() -> Bool
+```
+
+Returns true if case folding produces multiple Unicode scalars.
 
 _Defined in `lang/std/text/char.ks`._
 
@@ -1713,7 +1159,7 @@ public var isAscii: Bool { get }
 Returns true if the scalar is in the ASCII range (`< 0x80`).
 
 Cheap byte-range test; does not consult Unicode tables. For
-"alphabetic by Unicode" use `unicode.toLowercase` round-tripping
+"alphabetic by Unicode" use `lowercased()` round-tripping
 or the property tables directly.
 
 ##### Examples
@@ -1797,7 +1243,7 @@ public var isAsciiLowercase: Bool { get }
 
 Returns true for ASCII lowercase letters `a`–`z`.
 
-**ASCII-only.** Use `unicode.toLowercase` round-tripping for
+**ASCII-only.** Use `lowercased()` round-tripping for
 general Unicode case tests.
 
 ##### Examples
@@ -1817,7 +1263,7 @@ public var isAsciiUppercase: Bool { get }
 
 Returns true for ASCII uppercase letters `A`–`Z`.
 
-**ASCII-only.** Use `unicode.toUppercase` round-tripping for
+**ASCII-only.** Use `uppercased()` round-tripping for
 general Unicode case tests.
 
 ##### Examples
@@ -2035,24 +1481,6 @@ _Defined in `lang/std/text/char.ks`._
 
 ### Implements `Equatable`
 
-#### typealias `Output`
-
-```kestrel
-type Output = Bool
-```
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `equal`
-
-```kestrel
-public func equal(to: Self) -> Bool
-```
-
-Bridges `Equal.equal(to:)` to `Equatable.isEqual(to:)`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
 #### function `isEqual`
 
 ```kestrel
@@ -2072,25 +1500,7 @@ Pure scalar-value equality — no case folding, no normalization.
 
 _Defined in `lang/std/text/char.ks`._
 
-#### function `notEqual`
-
-```kestrel
-public func notEqual(to: Self) -> Bool
-```
-
-Default `!=`: delegates to `==` so there's a single source of truth.
-
-_Defined in `lang/std/core/protocols.ks`._
-
 ### Implements `Comparable`
-
-#### typealias `Output`
-
-```kestrel
-type Output = Bool
-```
-
-_Defined in `lang/std/core/protocols.ks`._
 
 #### function `compare`
 
@@ -2114,99 +1524,9 @@ collation.
 
 _Defined in `lang/std/text/char.ks`._
 
-#### function `greaterThan`
-
-```kestrel
-public func greaterThan(Self) -> Bool
-```
-
-`>` derived from `compare`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `greaterThanOrEqual`
-
-```kestrel
-public func greaterThanOrEqual(Self) -> Bool
-```
-
-`>=` derived from `compare`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `isAtLeast`
-
-```kestrel
-public func isAtLeast(Self) -> Bool
-```
-
-`start..` lower-bound check, derived from `compare`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `isAtMost`
-
-```kestrel
-public func isAtMost(Self) -> Bool
-```
-
-`..=end` upper-bound check, derived from `compare`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `isBelow`
-
-```kestrel
-public func isBelow(Self) -> Bool
-```
-
-`..<end` upper-bound check, derived from `compare`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `lessThan`
-
-```kestrel
-public func lessThan(Self) -> Bool
-```
-
-`<` derived from `compare`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `lessThanOrEqual`
-
-```kestrel
-public func lessThanOrEqual(Self) -> Bool
-```
-
-`<=` derived from `compare`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
 ### Implements `Matchable`
 
-#### function `matches`
-
-```kestrel
-public func matches(Char) -> Bool
-```
-
-Pattern-match form of equality — delegates to `isEqual`.
-
-_Defined in `lang/std/text/char.ks`._
-
 ### Implements `ExpressibleByCharLiteral`
-
-#### initializer `Char Literal`
-
-```kestrel
-init(charLiteral: lang.i32)
-```
-
-Builds an instance from a character literal.
-
-_Defined in `lang/std/core/literals.ks`._
 
 ### Implements `Hashable`
 
@@ -2216,68 +1536,21 @@ _Defined in `lang/std/core/literals.ks`._
 public func hash[H](into: mutating H) where H: Hasher
 ```
 
-Hashes this character by writing its 4-byte scalar value to the hasher.
-
-Uses native byte order — fine for in-process hash maps; do not
-use the result for content-addressed storage.
+Hashes this character by writing its scalar value as one word.
 
 _Defined in `lang/std/text/char.ks`._
 
 ### Implements `RangeMatchable`
-
-#### function `isAtLeast`
-
-```kestrel
-public func isAtLeast(Char) -> Bool
-```
-
-Returns true if `self >= bound`. Used by `RangeMatchable` for `case 'a'...'z'`.
-
-_Defined in `lang/std/text/char.ks`._
-
-#### function `isAtMost`
-
-```kestrel
-public func isAtMost(Char) -> Bool
-```
-
-Returns true if `self <= bound`. Used by `RangeMatchable` for `case 'a'...'z'`.
-
-_Defined in `lang/std/text/char.ks`._
-
-#### function `isBelow`
-
-```kestrel
-public func isBelow(Char) -> Bool
-```
-
-Returns true if `self < bound`. Used by `RangeMatchable` for half-open patterns.
-
-_Defined in `lang/std/text/char.ks`._
 
 ### Implements `Formattable`
 
 #### function `format`
 
 ```kestrel
-public func format(into: mutating StringBuilder, FormatOptions)
+public func format(into: mutating some Formatter, FormatOptions)
 ```
 
 _Defined in `lang/std/text/char.ks`._
-
-#### function `formatted`
-
-```kestrel
-public func formatted(FormatOptions) -> String
-```
-
-Returns this value rendered as a `String`.
-
-Convenience wrapper: creates a `StringBuilder`, calls
-`format(into:)`, and returns the built string. Uses a distinct
-name to avoid overload-resolution ambiguity with `format(into:)`.
-
-_Defined in `lang/std/text/format.ks`._
 
 ## struct `CharIndex`
 
@@ -2313,7 +1586,7 @@ _Defined in `lang/std/text/views.ks`._
 #### function `advance`
 
 ```kestrel
-public func advance(by: Int64, from: StringSlice) -> CharIndex
+public func advance(by: Int64, from: &StringSlice) -> CharIndex
 ```
 
 Advances by `n` code points. Requires the source string to
@@ -2333,24 +1606,6 @@ _Defined in `lang/std/text/views.ks`._
 
 ### Implements `Equatable`
 
-#### typealias `Output`
-
-```kestrel
-type Output = Bool
-```
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `equal`
-
-```kestrel
-public func equal(to: Self) -> Bool
-```
-
-Bridges `Equal.equal(to:)` to `Equatable.isEqual(to:)`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
 #### function `isEqual`
 
 ```kestrel
@@ -2361,25 +1616,7 @@ Returns true if the two indices point at the same byte offset.
 
 _Defined in `lang/std/text/views.ks`._
 
-#### function `notEqual`
-
-```kestrel
-public func notEqual(to: Self) -> Bool
-```
-
-Default `!=`: delegates to `==` so there's a single source of truth.
-
-_Defined in `lang/std/core/protocols.ks`._
-
 ### Implements `Comparable`
-
-#### typealias `Output`
-
-```kestrel
-type Output = Bool
-```
-
-_Defined in `lang/std/core/protocols.ks`._
 
 #### function `compare`
 
@@ -2389,98 +1626,22 @@ public func compare(CharIndex) -> Ordering
 
 _Defined in `lang/std/text/slice.ks`._
 
-#### function `greaterThan`
+### Implements `Formattable`
+
+#### function `format`
 
 ```kestrel
-public func greaterThan(Self) -> Bool
-```
-
-`>` derived from `compare`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `greaterThanOrEqual`
-
-```kestrel
-public func greaterThanOrEqual(Self) -> Bool
-```
-
-`>=` derived from `compare`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `isAtLeast`
-
-```kestrel
-public func isAtLeast(Self) -> Bool
-```
-
-`start..` lower-bound check, derived from `compare`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `isAtMost`
-
-```kestrel
-public func isAtMost(Self) -> Bool
-```
-
-`..=end` upper-bound check, derived from `compare`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `isBelow`
-
-```kestrel
-public func isBelow(Self) -> Bool
-```
-
-`..<end` upper-bound check, derived from `compare`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `lessThan`
-
-```kestrel
-public func lessThan(Self) -> Bool
-```
-
-`<` derived from `compare`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `lessThanOrEqual`
-
-```kestrel
-public func lessThanOrEqual(Self) -> Bool
-```
-
-`<=` derived from `compare`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-### Implements `CharsIndex`
-
-#### typealias `CharsYield`
-
-```kestrel
-type CharsYield = Char
+public func format(into: mutating some Formatter, FormatOptions)
 ```
 
 _Defined in `lang/std/text/views.ks`._
 
-#### function `readChars`
+### Implements `ViewIndex`
+
+#### typealias `Output`
 
 ```kestrel
-public func readChars(from: CharsView) -> Char
-```
-
-_Defined in `lang/std/text/views.ks`._
-
-#### function `readCharsChecked`
-
-```kestrel
-public func readCharsChecked(from: CharsView) -> Char?
+type Output = Char
 ```
 
 _Defined in `lang/std/text/views.ks`._
@@ -2510,32 +1671,39 @@ it.next();  // None
 
 ### Representation
 
-A `(ptr, length, byteIndex)` triple. `byteIndex` walks the buffer
+A `(source, length, byteIndex)` triple. `byteIndex` walks the buffer
 in variable-width steps according to the UTF-8 encoding.
 
 ### Memory Model
 
-Value type that aliases the source string's buffer. Do not retain
-across mutations of the source `String`.
+Borrows the source `String` and reads its current buffer on every
+`next()`, so it can't outlive the string and never reads freed memory.
 
 _Defined in `lang/std/text/views.ks`._
 
 ### Members
 
-#### initializer `From Pointer`
+#### field `byteIndex`
 
 ```kestrel
-public init(ptr: lang.ptr[lang.i8], length: Int64, byteIndex: Int64)
+var byteIndex: Int64
 ```
 
-Constructs a chars iterator from a raw pointer, byte length, and starting byte offset.
+_Defined in `lang/std/text/views.ks`._
 
-Prefer `String.chars.iter()` over calling this directly.
+#### field `length`
 
-##### Safety
+```kestrel
+var length: Int64
+```
 
-`ptr` must point to `length` valid UTF-8 bytes; `byteIndex` must
-be `0` or land on a UTF-8 boundary.
+_Defined in `lang/std/text/views.ks`._
+
+#### field `source`
+
+```kestrel
+let source: &StringSlice
+```
 
 _Defined in `lang/std/text/views.ks`._
 
@@ -2551,507 +1719,6 @@ The element type yielded by `next()` — always `Char`.
 
 _Defined in `lang/std/text/views.ks`._
 
-#### typealias `TargetIterator`
-
-```kestrel
-type TargetIterator = Self
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `all`
-
-```kestrel
-public mutating func all(where: (Item) -> Bool) -> Bool
-```
-
-True if every element satisfies `predicate`. Stops at the first
-failure. True for an empty iterator (vacuous truth).
-
-##### Examples
-
-```
-[2, 4, 6].iter().all { it % 2 == 0 };   // true
-[2, 3, 4].iter().all { it % 2 == 0 };   // false (stops at 3)
-[].iter().all { false };                // true (empty)
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `any`
-
-```kestrel
-public mutating func any(where: (Item) -> Bool) -> Bool
-```
-
-True if any element satisfies `predicate`. Stops at the first
-match. False for an empty iterator.
-
-##### Examples
-
-```
-[1, 2, 3, 4].iter().any { it > 3 };    // true (stops at 4)
-[1, 2, 3].iter().any { it > 10 };      // false
-[].iter().any { true };                // false
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `chain`
-
-```kestrel
-public func chain[Other](Other) -> ChainIterator[Self, Other] where Other: Iterator, Other.Item == Item
-```
-
-Yields all of `self`, then all of `other`. Both must produce the
-same `Item` type.
-
-##### Examples
-
-```
-[1, 2].iter().chain([3, 4].iter()).collect();   // [1, 2, 3, 4]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `collect`
-
-```kestrel
-public consuming func collect() -> Array[Item]
-```
-
-Drains the iterator into an `Array[Item]`. Eager and `O(n)`. Use
-at the end of an adapter chain to materialise the result.
-
-##### Examples
-
-```
-[1, 2, 3].iter().filter { it > 1 }.collect();   // [2, 3]
-(1..5).iter().map { it * it }.collect();        // [1, 4, 9, 16]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `compactMap`
-
-```kestrel
-public func compactMap[T]() -> FilterMapIterator[Self, T] where Item == Optional[T]
-```
-
-Drops `None`s and unwraps `Some`s — the identity-transform special
-case of `filterMap`. Available when the iterator already yields
-optionals.
-
-##### Examples
-
-```
-let xs: [Int64?] = [.Some(1), .None, .Some(2), .None, .Some(3)];
-xs.iter().compactMap().collect();   // [1, 2, 3]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `contains`
-
-```kestrel
-public mutating func contains(Item) -> Bool
-```
-
-True if any element equals `element`. Short-circuits.
-
-##### Examples
-
-```
-[1, 2, 3].iter().contains(2);   // true
-[1, 2, 3].iter().contains(5);   // false
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `count`
-
-```kestrel
-public consuming func count() -> Int64
-```
-
-Counts the elements by walking the whole iterator. `O(n)` — for
-types that already know their length, prefer
-`ExactSizeIterator.remaining`.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().filter { it % 2 == 0 }.count();   // 2
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `cycle`
-
-```kestrel
-public func cycle() -> CycleIterator[Self]
-```
-
-Restarts iteration from the beginning whenever the inner iterator
-is exhausted, producing an infinite sequence. Always combine with
-`take` (or another short-circuiting consumer) — otherwise the
-result is unbounded.
-
-##### Examples
-
-```
-[1, 2, 3].iter().cycle().take(7).collect();
-// [1, 2, 3, 1, 2, 3, 1]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `enumerate`
-
-```kestrel
-public func enumerate() -> EnumerateIterator[Self]
-```
-
-Pairs each element with its zero-based position.
-
-##### Examples
-
-```
-for (i, item) in arr.iter().enumerate() {
-    print("Index \{i}: \{item}")
-};
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `filter`
-
-```kestrel
-public func filter(where: (Item) -> Bool) -> FilterIterator[Self]
-```
-
-Yields only elements where `predicate` returns `true`. Lazy —
-elements are tested as they're pulled.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().filter { it % 2 == 0 }.collect();   // [2, 4]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `filterMap`
-
-```kestrel
-public func filterMap[U](as: (Item) -> U?) -> FilterMapIterator[Self, U]
-```
-
-Combined map + filter — `transform` returns `Optional[U]`; `None`
-values are skipped. Use over `map(...).filter(...)` when the
-transform itself decides whether the element belongs.
-
-##### Examples
-
-```
-["1", "two", "3"].iter()
-    .filterMap { Int64.parse(it) }
-    .collect();   // [1, 3]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `first`
-
-```kestrel
-public mutating func first(where: (Item) -> Bool) -> Item?
-```
-
-First element matching `predicate`, or `None`. Stops at the first
-match.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().first { it > 3 };   // Some(4)
-[1, 2, 3].iter().first { it > 10 };        // None
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `firstIndex`
-
-```kestrel
-public mutating func firstIndex(where: (Item) -> Bool) -> Int64?
-```
-
-Index of the first element matching `predicate`, or `None`.
-
-##### Examples
-
-```
-["a", "b", "c"].iter().firstIndex(where: { it == "b" });   // Some(1)
-[1, 2, 3].iter().firstIndex(where: { it > 10 });           // None
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `flatMap`
-
-```kestrel
-public func flatMap[U](as: (Item) -> U) -> FlatMapIterator[Self, U] where U: Iterator
-```
-
-Maps each element to an iterator and concatenates the results.
-The monadic bind for iterators.
-
-##### Examples
-
-```
-[[1, 2], [3, 4], [5]].iter()
-    .flatMap { it.iter() }
-    .collect();   // [1, 2, 3, 4, 5]
-```
-
-```
-// Conditional expand — drop odd, double even
-[1, 2, 3].iter()
-    .flatMap { if it % 2 == 0 { [it, it].iter() } else { [].iter() } }
-    .collect();   // [2, 2]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `flatten`
-
-```kestrel
-public func flatten() -> FlattenIterator[Self]
-```
-
-Concatenates the inner iterators into one flat stream. Each inner
-iterator is fully drained before moving to the next. The
-already-have-iterators counterpart of `flatMap`.
-
-##### Examples
-
-```
-let nested = [[1, 2], [3, 4], [5]].iter().map { it.iter() };
-nested.flatten().collect();   // [1, 2, 3, 4, 5]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `fold`
-
-```kestrel
-public consuming func fold[Acc](from: Acc, by: (Acc, Item) -> Acc) -> Acc
-```
-
-Left fold — start at `initial` and walk left to right, applying
-`combine(acc, element)`. Returns `initial` for an empty iterator.
-
-##### Examples
-
-```
-[1, 2, 3, 4].iter().fold(from: 0) { (acc, x) in acc + x };   // 10
-[1, 2, 3].iter().fold(from: 1) { (acc, x) in acc * x };      // 6
-[].iter().fold(from: 42) { (acc, x) in acc + x };            // 42
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `forEach`
-
-```kestrel
-public consuming func forEach((Item) -> ())
-```
-
-Calls `action` on every element, discarding return values. Use
-`tryForEach` if you need to short-circuit on failure.
-
-##### Examples
-
-```
-[1, 2, 3].iter().forEach { print(it) };
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `fuse`
-
-```kestrel
-public func fuse() -> FusedIterator[Self]
-```
-
-Locks `None` once seen — protects against iterators that aren't
-fused (i.e. that may produce more elements after returning `None`
-once). After the first `None`, this adapter returns `None`
-forever.
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `inspect`
-
-```kestrel
-public func inspect((Item) -> ()) -> InspectIterator[Self]
-```
-
-Calls `inspector` on each element as it flows through, leaving
-the value otherwise untouched. Useful for logging or
-instrumenting an adapter chain mid-pipeline.
-
-##### Examples
-
-```
-[1, 2, 3].iter()
-    .inspect { print("before filter: \{it}") }
-    .filter { it > 1 }
-    .inspect { print("after filter: \{it}") }
-    .collect();
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `intersperse`
-
-```kestrel
-public func intersperse(with: Item) -> IntersperseIterator[Self]
-```
-
-Inserts `separator` between consecutive elements. Empty inputs
-stay empty; single-element inputs get no separator.
-
-##### Examples
-
-```
-[1, 2, 3].iter().intersperse(with: 0).collect();
-// [1, 0, 2, 0, 3]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `intersperseWith`
-
-```kestrel
-public func intersperseWith(with: () -> Item) -> IntersperseWithIterator[Self]
-```
-
-Like `intersperse`, but builds each separator on demand by calling
-`separator()`. Use when the separator is expensive or needs to
-vary by call.
-
-##### Examples
-
-```
-var counter = 0;
-[1, 2, 3].iter()
-    .intersperseWith { counter += 1; counter * 10 }
-    .collect();   // [1, 10, 2, 20, 3]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `isSorted`
-
-```kestrel
-public consuming func isSorted() -> Bool
-```
-
-True if elements come out in ascending order. True for empty or
-single-element iterators (vacuous). Short-circuits on the first
-out-of-order pair.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().isSorted();   // true
-[1, 3, 2, 4, 5].iter().isSorted();   // false
-[1, 1, 2, 2, 3].iter().isSorted();   // true (equal allowed)
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `isSortedDescending`
-
-```kestrel
-public consuming func isSortedDescending() -> Bool
-```
-
-True if elements come out in descending order. Mirror of
-`isSorted`.
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `iter`
-
-```kestrel
-func iter() -> Self
-```
-
-Returns `self`. The blanket conformance pivot — iterators *are*
-iterables.
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `last`
-
-```kestrel
-public consuming func last() -> Item?
-```
-
-Last element, or `None` if empty. Consumes the entire iterator —
-`O(n)` even for sequences whose last element is cheap to address
-directly.
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `map`
-
-```kestrel
-public func map[U](as: (Item) -> U) -> MapIterator[Self, U]
-```
-
-Applies `transform` to each element. Lazy — the function only
-fires when the downstream pulls a value.
-
-##### Examples
-
-```
-[1, 2, 3].iter().map { it * 2 }.collect();         // [2, 4, 6]
-["hi", "yo"].iter().map { it.count }.collect();    // [2, 2]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `max`
-
-```kestrel
-public consuming func max() -> Item?
-```
-
-Largest element, or `None` for an empty iterator. Ties go to the
-first occurrence.
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `min`
-
-```kestrel
-public consuming func min() -> Item?
-```
-
-Smallest element, or `None` for an empty iterator. Ties go to the
-first occurrence.
-
-##### Examples
-
-```
-[3, 1, 4, 1, 5].iter().min();   // Some(1)
-[].iter().min();                // None
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
 #### function `next`
 
 ```kestrel
@@ -3066,344 +1733,6 @@ progress without aborting.
 
 _Defined in `lang/std/text/views.ks`._
 
-#### function `nth`
-
-```kestrel
-public mutating func nth(Int64) -> Item?
-```
-
-Returns the element at index `n` (zero-based), consuming
-everything up to and including it. `None` if `n` is past the end.
-
-##### Examples
-
-```
-[10, 20, 30, 40].iter().nth(2);   // Some(30)
-[10, 20].iter().nth(5);           // None
-[10, 20, 30].iter().nth(0);       // Some(10)
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `peekable`
-
-```kestrel
-public func peekable() -> PeekableIterator[Self]
-```
-
-Wraps `self` so you can look at the next element without
-consuming it.
-
-##### Examples
-
-```
-var it = [1, 2, 3].iter().peekable();
-it.peek();   // Some(1) — no consumption
-it.peek();   // Some(1) — still
-it.next();   // Some(1) — now consumed
-it.peek();   // Some(2)
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `product`
-
-```kestrel
-public consuming func product() -> Item
-```
-
-Product of every element. Returns `Item.one` for an empty
-iterator.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().product();   // 120
-(1..=5).iter().product();           // 120  (5!)
-[].iter().product();                // 1
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `reduce`
-
-```kestrel
-public consuming func reduce(by: (Item, Item) -> Item) -> Item?
-```
-
-Like `fold`, but seeds the accumulator with the first element
-instead of taking an explicit `initial`. Returns `None` for an
-empty iterator.
-
-##### Examples
-
-```
-[1, 2, 3, 4].iter().reduce { (a, b) in a + b };   // Some(10)
-[5].iter().reduce { (a, b) in a + b };            // Some(5)
-[].iter().reduce { (a, b) in a + b };             // None
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `scan`
-
-```kestrel
-public func scan[Acc](from: Acc, by: (Acc, Item) -> Acc) -> ScanIterator[Self, Acc]
-```
-
-Like `fold`, but yields each intermediate accumulator value
-instead of just the final one. Useful for prefix sums, running
-products, and any "carry state along" pattern.
-
-##### Examples
-
-```
-// Running sum
-[1, 2, 3, 4].iter()
-    .scan(from: 0) { (acc, x) in acc + x }
-    .collect();   // [1, 3, 6, 10]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `skip`
-
-```kestrel
-public func skip(Int64) -> SkipIterator[Self]
-```
-
-Drops the first `count` elements, then yields the rest.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().skip(2).collect();   // [3, 4, 5]
-[1, 2].iter().skip(10).collect();           // []
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `skipWhile`
-
-```kestrel
-public func skipWhile(where: (Item) -> Bool) -> SkipWhileIterator[Self]
-```
-
-Drops elements while `predicate` is `true`, then yields *every*
-remaining element (including ones that would also satisfy the
-predicate). Mirror of `takeWhile`.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 1, 2].iter()
-    .skipWhile { it < 3 }
-    .collect();   // [3, 4, 1, 2]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `sorted`
-
-```kestrel
-public consuming func sorted() -> Array[Item]
-```
-
-Collects into an `Array[Item]`, sorted ascending. Eager and
-`O(n log n)` — calls `Array.sort(by:)` after `collect()`.
-
-##### Examples
-
-```
-[3, 1, 4, 1, 5].iter().sorted();                       // [1, 1, 3, 4, 5]
-[3, 1, 2].iter().filter { it > 1 }.sorted();          // [2, 3]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `stepBy`
-
-```kestrel
-public func stepBy(Int64) -> StepByIterator[Self]
-```
-
-Yields every `n`-th element, starting at the first. `n == 0` is
-undefined (the adapter will spin forever).
-
-##### Examples
-
-```
-[0, 1, 2, 3, 4, 5, 6].iter().stepBy(2).collect();   // [0, 2, 4, 6]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `sum`
-
-```kestrel
-public consuming func sum() -> Item
-```
-
-Sum of every element. Returns `Item.zero` for an empty iterator.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().sum();    // 15
-[1.5, 2.5, 3.0].iter().sum();    // 7.0
-[].iter().sum();                 // 0
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `take`
-
-```kestrel
-public func take(Int64) -> TakeIterator[Self]
-```
-
-Yields at most the first `count` elements; stops early even if
-more are available.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().take(3).collect();   // [1, 2, 3]
-[1, 2].iter().take(10).collect();           // [1, 2]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `takeWhile`
-
-```kestrel
-public func takeWhile(where: (Item) -> Bool) -> TakeWhileIterator[Self]
-```
-
-Yields elements until `predicate` first returns `false`, then
-stops. The "first failing" element is *not* yielded.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 1, 2].iter()
-    .takeWhile { it < 4 }
-    .collect();   // [1, 2, 3]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `tryFold`
-
-```kestrel
-public mutating func tryFold[Acc, E](from: Acc, by: (Acc, Item) -> Result[Acc, E]) -> Result[Acc, E]
-```
-
-Fold with early exit on `Err`. The combine returns `Result`; the
-first `Err` halts iteration and is returned. If everything
-succeeds, returns `Ok(final accumulator)`.
-
-##### Examples
-
-```
-// Stop the moment a parse fails
-["1", "2", "3"].iter()
-    .tryFold(from: 0) { (acc, s) in
-        match Int64.parse(s) {
-            .Some(n) => .Ok(acc + n),
-            .None    => .Err("parse error")
-        }
-    };   // Ok(6)
-
-["1", "bad", "3"].iter()
-    .tryFold(from: 0) { (acc, s) in
-        match Int64.parse(s) {
-            .Some(n) => .Ok(acc + n),
-            .None    => .Err("parse error")
-        }
-    };   // Err("parse error")
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `tryForEach`
-
-```kestrel
-public mutating func tryForEach[E]((Item) -> Result[(), E]) -> Result[(), E]
-```
-
-`forEach` with early exit on `Err`. Mirror of `tryFold` for the
-"do something with each element" shape.
-
-##### Examples
-
-```
-files.iter().tryForEach { (path) in
-    File.delete(path)   // Result[(), IoError]
-};   // stops on first failure
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `unzip`
-
-```kestrel
-public consuming func unzip[A, B]() -> (Array[A], Array[B]) where Item == (A, B)
-```
-
-Splits an iterator of pairs into two parallel arrays. Inverse of
-`zip`.
-
-##### Examples
-
-```
-let pairs = [(1, "a"), (2, "b"), (3, "c")];
-let (nums, strs) = pairs.iter().unzip();
-// nums = [1, 2, 3], strs = ["a", "b", "c"]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `zip`
-
-```kestrel
-public func zip[Other](Other) -> ZipIterator[Self, Other] where Other: Iterator
-```
-
-Pairs elements from `self` and `other`. Stops as soon as either
-side runs out.
-
-##### Examples
-
-```
-let names = ["Alice", "Bob", "Charlie"];
-let ages  = [30, 25, 35];
-names.iter().zip(ages.iter()).collect();
-// [("Alice", 30), ("Bob", 25), ("Charlie", 35)]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-## protocol `CharsSubstringIndex`
-
-```kestrel
-public protocol CharsSubstringIndex
-```
-
-Range-only index for `CharsView.substring`. See `BytesSubstringIndex`.
-
-_Defined in `lang/std/text/views.ks`._
-
-### Members
-
-#### function `readCharsSubstring`
-
-```kestrel
-func readCharsSubstring(from: CharsView) -> String
-```
-
-_Defined in `lang/std/text/views.ks`._
-
 ## struct `CharsView`
 
 ```kestrel
@@ -3415,7 +1744,7 @@ A view over the Unicode code points in a `String`.
 Returned by `String.chars`. Iteration is O(1) per code point but
 `count()` is O(n) because UTF-8 is variable-width. Range subscripts
 are O(n) (the segment-walk dominates) but yield a zero-copy
-`CharsView` sub-view — call `.toString()` to materialize an owned
+`CharsView` sub-view — call `.toOwned()` to materialize an owned
 `String`. To index in O(1), use `BytesView` and convert byte offsets
 back yourself.
 
@@ -3425,7 +1754,7 @@ back yourself.
 let s = "héllo";
 s.chars.count;                       // 5 (code points)
 s.bytes.count;                       // 6 (bytes — 'é' is 2 bytes)
-s.chars(0..<4).toString();           // "héll"
+s.chars(0..<4).toOwned();           // "héll"
 s.chars.substring(0..<4);            // "héll"
 ```
 
@@ -3445,7 +1774,7 @@ _Defined in `lang/std/text/views.ks`._
 #### subscript `Checked Index`
 
 ```kestrel
-public subscript[I](checked: I) -> I.CharsYield? { get }
+public subscript[I](checked: I) -> I.Output? where I: ViewIndex[CharsView] { get }
 ```
 
 Reads at `index`, returning `.None` on out-of-bounds.
@@ -3455,30 +1784,18 @@ _Defined in `lang/std/text/views.ks`._
 #### subscript `Clamping`
 
 ```kestrel
-public subscript[I](clamped: I) -> I.CharsClampedYield { get }
+public subscript(clamped: Int64) -> Char? { get }
 ```
 
-Reads at `index` with bounds saturated to `[0, count)`. Single-
-char indexes yield `Char?` (`None` on empty view); range indexes
-yield `CharsView` (always valid, possibly empty).
-
-_Defined in `lang/std/text/views.ks`._
-
-#### initializer `From Slice`
-
-```kestrel
-public init(slice: StringSlice)
-```
-
-Constructs a chars view backed by the given string slice.
-The view retains shared ownership of the underlying bytes.
+The char at `index` saturated into `[0, count)`, or `.None` when
+the view is empty.
 
 _Defined in `lang/std/text/views.ks`._
 
 #### subscript `Indexed Char / Sub-view`
 
 ```kestrel
-public subscript[I](I) -> I.CharsYield { get }
+public subscript[I](I) -> I.Output where I: ViewIndex[CharsView] { get }
 ```
 
 Reads a single code point (`Char`) for `Int64` indexes, or a
@@ -3488,23 +1805,26 @@ variable-width. Panics on out-of-bounds.
 
 _Defined in `lang/std/text/views.ks`._
 
+#### subscript `Within`
+
+```kestrel
+public subscript[R](within: R) -> CharsView where R: SeqRange { get }
+```
+
+The sub-view of `range` clamped into `[0, count)` (always valid,
+possibly empty).
+
+_Defined in `lang/std/text/views.ks`._
+
 #### subscript `Wrapping`
 
 ```kestrel
-public subscript[I](wrapped: I) -> I.CharsWrappedYield { get }
+public subscript[I](wrapped: I) -> I.WrappedOutput where I: ViewWrappable[CharsView] { get }
 ```
 
 Reads at `index` with modulo wrap-around. Negative indices wrap
 from the end: `view.chars(wrapped: -1)` reads the last char.
 Returns `None` on an empty view.
-
-_Defined in `lang/std/text/views.ks`._
-
-#### field `count`
-
-```kestrel
-public var count: Int64 { get }
-```
 
 _Defined in `lang/std/text/views.ks`._
 
@@ -3576,7 +1896,7 @@ public var isEmpty: Bool { get }
 
 `true` when the view spans zero bytes (no code points).
 
-O(1) — checks `byteCount`, not `count`.
+O(1) — checks the byte length, not `count`.
 
 _Defined in `lang/std/text/views.ks`._
 
@@ -3620,10 +1940,18 @@ A reversed view that iterates code points back-to-front.
 
 _Defined in `lang/std/text/views.ks`._
 
+#### field `slice`
+
+```kestrel
+let slice: &StringSlice
+```
+
+_Defined in `lang/std/text/views.ks`._
+
 #### function `slice`
 
 ```kestrel
-public func slice(from: CharIndex, to: CharIndex) -> StringSlice
+public func slice(from: CharIndex, to: CharIndex) -> &StringSlice
 ```
 
 Returns a `StringSlice` covering `[start, end)` by byte offset.
@@ -3643,20 +1971,18 @@ _Defined in `lang/std/text/views.ks`._
 #### function `substring`
 
 ```kestrel
-public func substring[__opaque_0](__opaque_0) -> String where __opaque_0: CharsSubstringIndex
+public func substring[R](R) -> String where R: SeqRange
 ```
 
-Convenience: dispatches to a `CharsSubstringIndex` to produce
-an owned `String` covering the requested code-point range.
-Equivalent to `self(range).toString()` for both `Range[Int64]`
-and `ClosedRange[Int64]`.
+The code-point range as an owned `String`: `self(range).toOwned()`
+for any range form. Panics when the range doesn't fit.
 
 _Defined in `lang/std/text/views.ks`._
 
-#### function `toString`
+#### function `toOwned`
 
 ```kestrel
-public func toString() -> String
+public func toOwned() -> String
 ```
 
 Materializes the view as an owned `String`. O(n) — copies bytes.
@@ -3707,6 +2033,376 @@ public func clone() -> CharsView
 
 _Defined in `lang/std/text/views.ks`._
 
+### Implements `TextView`
+
+#### typealias `Element`
+
+```kestrel
+type Element = Char
+```
+
+_Defined in `lang/std/text/views.ks`._
+
+#### field `_byteLength`
+
+```kestrel
+var _byteLength: Int64 { get }
+```
+
+_Defined in `lang/std/text/views.ks`._
+
+#### function `_byteOffsets`
+
+```kestrel
+func _byteOffsets(Int64, Int64) -> (Int64?, Int64?)
+```
+
+_Defined in `lang/std/text/views.ks`._
+
+#### function `_unitAt`
+
+```kestrel
+func _unitAt(Int64) -> Char?
+```
+
+_Defined in `lang/std/text/views.ks`._
+
+#### function `_unitUnchecked`
+
+```kestrel
+func _unitUnchecked(Int64) -> Char
+```
+
+_Defined in `lang/std/text/views.ks`._
+
+#### field `count`
+
+```kestrel
+public var count: Int64 { get }
+```
+
+_Defined in `lang/std/text/views.ks`._
+
+## struct `DebugList`
+
+```kestrel
+public struct DebugList { /* private fields */ }
+```
+
+Writes a list-shaped debug form: `[1, 2, 3]`.
+
+### Examples
+
+```
+var l = DebugList(options);
+for item in self.items { l.entry(item, into: writer) }
+l.finish(into: writer);   // "[1, 2, 3]"
+```
+
+_Defined in `lang/std/text/debug.ks`._
+
+### Members
+
+#### field `entries`
+
+```kestrel
+var entries: DebugEntries
+```
+
+_Defined in `lang/std/text/debug.ks`._
+
+#### function `entry`
+
+```kestrel
+public mutating func entry(&some Formattable and not Static and not Sized, into: mutating some Formatter)
+```
+
+Writes the next element.
+
+_Defined in `lang/std/text/debug.ks`._
+
+#### function `finish`
+
+```kestrel
+public consuming func finish(into: mutating some Formatter)
+```
+
+Closes the list; `[]` when empty.
+
+_Defined in `lang/std/text/debug.ks`._
+
+#### initializer `init`
+
+```kestrel
+public init(FormatOptions)
+```
+
+Starts a list.
+
+_Defined in `lang/std/text/debug.ks`._
+
+## struct `DebugMap`
+
+```kestrel
+public struct DebugMap { /* private fields */ }
+```
+
+Writes a map-shaped debug form: `{a: 1, b: 2}`, as `Dictionary` prints.
+
+### Examples
+
+```
+var m = DebugMap(options);
+m.entry("a", 1, into: writer);
+m.finish(into: writer);   // "{a: 1}"
+```
+
+_Defined in `lang/std/text/debug.ks`._
+
+### Members
+
+#### field `entries`
+
+```kestrel
+var entries: DebugEntries
+```
+
+_Defined in `lang/std/text/debug.ks`._
+
+#### function `entry`
+
+```kestrel
+public mutating func entry(&some Formattable and not Static and not Sized, &some Formattable and not Static and not Sized, into: mutating some Formatter)
+```
+
+Writes the entry `key: value`.
+
+_Defined in `lang/std/text/debug.ks`._
+
+#### function `finish`
+
+```kestrel
+public consuming func finish(into: mutating some Formatter)
+```
+
+Closes the map; `{}` when empty.
+
+_Defined in `lang/std/text/debug.ks`._
+
+#### initializer `init`
+
+```kestrel
+public init(FormatOptions)
+```
+
+Starts a map.
+
+_Defined in `lang/std/text/debug.ks`._
+
+## struct `DebugSet`
+
+```kestrel
+public struct DebugSet { /* private fields */ }
+```
+
+Writes a set-shaped debug form: `{1, 2, 3}`.
+
+### Examples
+
+```
+var s = DebugSet(options);
+for item in self.items { s.entry(item, into: writer) }
+s.finish(into: writer);   // "{1, 2, 3}"
+```
+
+_Defined in `lang/std/text/debug.ks`._
+
+### Members
+
+#### field `entries`
+
+```kestrel
+var entries: DebugEntries
+```
+
+_Defined in `lang/std/text/debug.ks`._
+
+#### function `entry`
+
+```kestrel
+public mutating func entry(&some Formattable and not Static and not Sized, into: mutating some Formatter)
+```
+
+Writes the next element.
+
+_Defined in `lang/std/text/debug.ks`._
+
+#### function `finish`
+
+```kestrel
+public consuming func finish(into: mutating some Formatter)
+```
+
+Closes the set; `{}` when empty.
+
+_Defined in `lang/std/text/debug.ks`._
+
+#### initializer `init`
+
+```kestrel
+public init(FormatOptions)
+```
+
+Starts a set.
+
+_Defined in `lang/std/text/debug.ks`._
+
+## struct `DebugStruct`
+
+```kestrel
+public struct DebugStruct { /* private fields */ }
+```
+
+Writes a struct-shaped debug form: `Pt(x: 1, y: 2)`, or `Pt` with no
+fields.
+
+Pass the options your `format(into:)` received, so `"\(pt:#?)"`
+pretty-prints and nested values see the same flags.
+
+### Examples
+
+```
+struct Pt: Formattable {
+    var x: Int64
+    var y: Int64
+    func format(mutating into writer: some Formatter, options: FormatOptions = FormatOptions.default()) {
+        var s = DebugStruct("Pt", options);
+        s.field("x", self.x, into: writer);
+        s.field("y", self.y, into: writer);
+        s.finish(into: writer)
+    }
+}
+"\(Pt(x: 1, y: 2))";     // "Pt(x: 1, y: 2)"
+"\(Pt(x: 1, y: 2):#?)";  // "Pt(\n    x: 1,\n    y: 2,\n)"
+```
+
+_Defined in `lang/std/text/debug.ks`._
+
+### Members
+
+#### field `entries`
+
+```kestrel
+var entries: DebugEntries
+```
+
+_Defined in `lang/std/text/debug.ks`._
+
+#### function `field`
+
+```kestrel
+public mutating func field(&StringSlice, &some Formattable and not Static and not Sized, into: mutating some Formatter)
+```
+
+Writes the field `name: value`.
+
+_Defined in `lang/std/text/debug.ks`._
+
+#### function `finish`
+
+```kestrel
+public consuming func finish(into: mutating some Formatter)
+```
+
+Closes the form; with no fields, writes just the name.
+
+_Defined in `lang/std/text/debug.ks`._
+
+#### initializer `init`
+
+```kestrel
+public init(&StringSlice, FormatOptions)
+```
+
+Starts the debug form of a struct called `name`.
+
+_Defined in `lang/std/text/debug.ks`._
+
+#### field `name`
+
+```kestrel
+let name: String
+```
+
+_Defined in `lang/std/text/debug.ks`._
+
+## struct `DebugTuple`
+
+```kestrel
+public struct DebugTuple { /* private fields */ }
+```
+
+Writes a tuple-shaped debug form: `Wrapper(1, "a")`, or `(1, "a")` with
+an empty name.
+
+### Examples
+
+```
+var t = DebugTuple("Meters", options);
+t.field(self.value, into: writer);
+t.finish(into: writer);   // "Meters(5)"
+```
+
+_Defined in `lang/std/text/debug.ks`._
+
+### Members
+
+#### field `entries`
+
+```kestrel
+var entries: DebugEntries
+```
+
+_Defined in `lang/std/text/debug.ks`._
+
+#### function `field`
+
+```kestrel
+public mutating func field(&some Formattable and not Static and not Sized, into: mutating some Formatter)
+```
+
+Writes the next positional field.
+
+_Defined in `lang/std/text/debug.ks`._
+
+#### function `finish`
+
+```kestrel
+public consuming func finish(into: mutating some Formatter)
+```
+
+Closes the form; with no fields, writes just the name.
+
+_Defined in `lang/std/text/debug.ks`._
+
+#### initializer `init`
+
+```kestrel
+public init(&StringSlice, FormatOptions)
+```
+
+Starts the debug form of a tuple-like value called `name`.
+
+_Defined in `lang/std/text/debug.ks`._
+
+#### field `name`
+
+```kestrel
+let name: String
+```
+
+_Defined in `lang/std/text/debug.ks`._
+
 ## struct `DefaultStringInterpolation`
 
 ```kestrel
@@ -3738,30 +2434,10 @@ _Defined in `lang/std/text/format.ks`._
 
 ### Members
 
-#### initializer `With Capacity`
-
-```kestrel
-public init(literalCapacity: Int64, interpolationCount: Int64)
-```
-
-Constructs an empty accumulator pre-sized from compile-time hints.
-
-`literalCapacity` is the exact byte count of static segments;
-`interpolationCount` estimates ~16 bytes per hole.
-
-##### Examples
-
-```
-var acc = DefaultStringInterpolation(literalCapacity: 0, interpolationCount: 0);
-acc.build();  // ""
-```
-
-_Defined in `lang/std/text/format.ks`._
-
 #### function `appendInterpolation`
 
 ```kestrel
-public mutating func appendInterpolation[__opaque_0](__opaque_0, FormatOptions) where __opaque_0: Formattable
+public mutating func appendInterpolation(&some Formattable and not Static and not Sized, FormatOptions)
 ```
 
 Formats one interpolation hole directly into the buffer.
@@ -3788,20 +2464,6 @@ acc.build();  // "ab"
 _Defined in `lang/std/text/format.ks`._
 
 ### Implements `Interpolatable`
-
-#### initializer `With Capacity`
-
-```kestrel
-init(literalCapacity: Int64, interpolationCount: Int64)
-```
-
-Constructs an empty accumulator with capacity hints derived from the literal at compile time.
-
-`literalCapacity` is the total byte count of the static segments;
-`interpolationCount` is the number of `\{...}` holes. Implementors
-can use these to preallocate.
-
-_Defined in `lang/std/text/format.ks`._
 
 #### function `appendLiteral`
 
@@ -3834,7 +2496,7 @@ public protocol ExpressibleByStringInterpolation
 Marker protocol for types constructible from a completed string interpolation.
 
 Refines `ExpressibleByStringLiteral` so a single conformance covers
-both pure-literal `"abc"` and interpolated `"a\{x}b"` forms. The
+both pure-literal `"abc"` and interpolated `"a\(x)b"` forms. The
 compiler picks `Interpolation` as the accumulator type, drives it via
 `Interpolatable`, then hands it to `init(interpolation:)`.
 
@@ -3845,10 +2507,13 @@ _Defined in `lang/std/text/format.ks`._
 #### initializer `From Interpolation`
 
 ```kestrel
-init(Interpolation)
+init(consuming Interpolation)
 ```
 
 Constructs `Self` from a fully built interpolation accumulator.
+
+Takes the accumulator by value, so an implementation can move its
+buffer out without copying (accumulators need not be `Cloneable`).
 
 _Defined in `lang/std/text/format.ks`._
 
@@ -3863,16 +2528,6 @@ The accumulator type used to build interpolated values of `Self`.
 _Defined in `lang/std/text/format.ks`._
 
 ### Implements `ExpressibleByStringLiteral`
-
-#### initializer `String Literal`
-
-```kestrel
-init(stringLiteral: lang.ptr[lang.i8], lang.i64)
-```
-
-Builds an instance from a string literal.
-
-_Defined in `lang/std/core/literals.ks`._
 
 ## enum `FloatStyle`
 
@@ -3894,11 +2549,11 @@ of style is independent of `precision` — `Auto` honours precision as
 var opts = FormatOptions();
 opts.precision = .Some(2);
 opts.floatStyle = .Fixed;
-(3.14159).format(options: opts);       // "3.14"
+(3.14159).formatted(opts);       // "3.14"
 opts.floatStyle = .Scientific;
-(3.14159).format(options: opts);       // "3.14e0"
+(3.14159).formatted(opts);       // "3.14e0"
 opts.floatStyle = .Percent;
-(0.5).format(options: opts);           // "50.00%"
+(0.5).formatted(opts);           // "50.00%"
 ```
 
 _Defined in `lang/std/text/format.ks`._
@@ -3957,24 +2612,6 @@ _Defined in `lang/std/text/format.ks`._
 
 ### Implements `Equatable`
 
-#### typealias `Output`
-
-```kestrel
-type Output = Bool
-```
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `equal`
-
-```kestrel
-public func equal(to: Self) -> Bool
-```
-
-Bridges `Equal.equal(to:)` to `Equatable.isEqual(to:)`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
 #### function `isEqual`
 
 ```kestrel
@@ -3994,33 +2631,7 @@ FloatStyle.Fixed.isEqual(to: .Scientific);  // false
 
 _Defined in `lang/std/text/format.ks`._
 
-#### function `notEqual`
-
-```kestrel
-public func notEqual(to: Self) -> Bool
-```
-
-Default `!=`: delegates to `==` so there's a single source of truth.
-
-_Defined in `lang/std/core/protocols.ks`._
-
 ### Implements `Matchable`
-
-#### function `matches`
-
-```kestrel
-public func matches(FloatStyle) -> Bool
-```
-
-Pattern-match form of equality — delegates to `isEqual`.
-
-##### Examples
-
-```
-FloatStyle.Auto.matches(.Auto);  // true
-```
-
-_Defined in `lang/std/text/format.ks`._
 
 ## struct `FormatOptions`
 
@@ -4031,7 +2642,7 @@ public struct FormatOptions { /* private fields */ }
 Mutable bag of formatting knobs threaded through every `Formattable.format` call.
 
 `FormatOptions` is the parsed form of the format-spec mini-language.
-String interpolation `"\{expr:spec}"` constructs one of these from the
+String interpolation `"\(expr:spec)"` constructs one of these from the
 trailing spec, then hands it to the formatter for `expr`'s type. Each
 formatter reads only the fields that apply to it: integers ignore
 `floatStyle`, strings ignore `radix`, and so on.
@@ -4048,14 +2659,14 @@ Where `type` is one of:
 ### Examples
 
 ```
-"\{n:>8}";      // right-align, width 8
-"\{n:08x}";     // zero-pad, width 8, hex
-"\{n:#X}";      // hex upper with 0x prefix
-"\{pi:.2}";     // precision 2 decimal places
-"\{pi:.2e}";    // scientific with 2 decimal places
-"\{ratio:%}";   // as percentage (0.5 -> "50%")
-"\{name:^10}";  // center, width 10
-"\{value:?}";   // debug format
+"\(n:>8)";      // right-align, width 8
+"\(n:08x)";     // zero-pad, width 8, hex
+"\(n:#X)";      // hex upper with 0x prefix
+"\(pi:.2)";     // precision 2 decimal places
+"\(pi:.2e)";    // scientific with 2 decimal places
+"\(ratio:%)";   // as percentage (0.5 -> "50%")
+"\(name:^10)";  // center, width 10
+"\(value:?)";   // debug format
 ```
 
 ### Representation
@@ -4086,7 +2697,7 @@ decimal radix, lowercase hex, negative-only sign, no alternate form,
 var opts = FormatOptions();
 opts.width = .Some(6);
 opts.alignment = .Right;
-"hi".format(options: opts);  // "    hi"
+"hi".formatted(opts);  // "    hi"
 ```
 
 _Defined in `lang/std/text/format.ks`._
@@ -4137,7 +2748,7 @@ callers that want defaults without spelling out the constructor
 
 ```
 let opts = FormatOptions.default();
-(42).format(options: opts);  // "42"
+(42).formatted(opts);  // "42"
 ```
 
 _Defined in `lang/std/text/format.ks`._
@@ -4168,7 +2779,7 @@ _Defined in `lang/std/text/format.ks`._
 public var precision: Int64?
 ```
 
-For floats: number of decimal places (or significant digits in `Auto` mode). For strings: maximum character count.
+For floats: number of decimal places (an explicit precision prints `Auto` in fixed notation). For strings: maximum character count.
 
 _Defined in `lang/std/text/format.ks`._
 
@@ -4179,6 +2790,7 @@ public var radix: Int64
 ```
 
 Numeric base for integer formatting: 2 (binary), 8 (octal), 10 (decimal), 16 (hex).
+Floats honor only 16, printing hexadecimal floating point (`0x1.8p+1` for 3.0).
 
 _Defined in `lang/std/text/format.ks`._
 
@@ -4214,24 +2826,6 @@ _Defined in `lang/std/text/format.ks`._
 
 ### Implements `Equatable`
 
-#### typealias `Output`
-
-```kestrel
-type Output = Bool
-```
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `equal`
-
-```kestrel
-public func equal(to: Self) -> Bool
-```
-
-Bridges `Equal.equal(to:)` to `Equatable.isEqual(to:)`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
 #### function `isEqual`
 
 ```kestrel
@@ -4257,38 +2851,10 @@ a.isEqual(to: c);  // false
 
 _Defined in `lang/std/text/format.ks`._
 
-#### function `notEqual`
-
-```kestrel
-public func notEqual(to: Self) -> Bool
-```
-
-Default `!=`: delegates to `==` so there's a single source of truth.
-
-_Defined in `lang/std/core/protocols.ks`._
-
 ## protocol `Formattable`
 
 ```kestrel
 public protocol Formattable
-```
-
-Protocol for types that can render themselves as a `String` under a `FormatOptions`.
-
-Print routines and string interpolation `"\{expr}"` and `"\{expr:spec}"`
-both ultimately bottom out in `format`. Implementors should honour
-every `FormatOptions` field that is meaningful for their domain
-(alignment and width are universal; `radix` only applies to integers,
-`floatStyle` only to floats) and silently ignore fields that aren't.
-
-### Examples
-
-```
-"\{name}";         // "Alice"          (default formatting)
-"\{name:>10}";     // "     Alice"     (right-align, width 10)
-"\{n:08x}";        // "0000002a"       (zero-pad, hex, width 8)
-"\{pi:.2}";        // "3.14"           (precision 2)
-"\{value:?}";      // debug representation
 ```
 
 _Defined in `lang/std/text/format.ks`._
@@ -4298,14 +2864,43 @@ _Defined in `lang/std/text/format.ks`._
 #### function `format`
 
 ```kestrel
-func format(into: mutating StringBuilder, FormatOptions)
+func format(into: mutating some Formatter, FormatOptions)
 ```
 
 Writes this value's formatted representation directly into `writer`.
 
 This is the kernel method — all formatting ultimately bottoms out
-here. The convenience `format(options:) -> String` in the protocol
+here. The convenience `formatted(options:) -> String` in the protocol
 extension calls this under the hood.
+
+_Defined in `lang/std/text/format.ks`._
+
+#### function `format`
+
+```kestrel
+public func format(into: mutating some Formatter, FormatOptions)
+```
+
+`any Formattable`'s `format(into:)`: renders the payload with its
+`formatted(options:)` and appends the result, so the options (width,
+padding, precision) still reach the payload. Concrete conformers
+implement `format(into:)` themselves.
+
+_Defined in `lang/std/text/format.ks`._
+
+#### function `formatted`
+
+```kestrel
+func formatted(FormatOptions) -> String
+```
+
+Returns this value rendered as a `String`.
+
+The default builds the string with `format(into:)`, so conformers
+rarely implement it. It is a requirement, not just an extension
+method, because `any Formattable` formats through it: unlike the
+generic `format(into:)`, it can sit in the existential's function
+table.
 
 _Defined in `lang/std/text/format.ks`._
 
@@ -4315,11 +2910,109 @@ _Defined in `lang/std/text/format.ks`._
 public func formatted(FormatOptions) -> String
 ```
 
-Returns this value rendered as a `String`.
+_Defined in `lang/std/text/format.ks`._
 
-Convenience wrapper: creates a `StringBuilder`, calls
-`format(into:)`, and returns the built string. Uses a distinct
-name to avoid overload-resolution ambiguity with `format(into:)`.
+## protocol `Formatter`
+
+```kestrel
+public protocol Formatter
+```
+
+Protocol for types that can render themselves as a `String` under a `FormatOptions`.
+
+Print routines and string interpolation `"\(expr)"` and `"\(expr:spec)"`
+both ultimately bottom out in `format`. Implementors should honour
+every `FormatOptions` field that is meaningful for their domain
+(alignment and width are universal; `radix` applies to integers, and to
+floats only as `16`, hexadecimal floating point; `floatStyle` only to
+floats) and silently ignore fields that aren't.
+
+### Examples
+
+```
+"\(name)";         // "Alice"          (default formatting)
+"\(name:>10)";     // "     Alice"     (right-align, width 10)
+"\(n:08x)";        // "0000002a"       (zero-pad, hex, width 8)
+"\(pi:.2)";        // "3.14"           (precision 2)
+"\(value:?)";      // debug representation
+```
+Mutable destination for formatted text.
+
+Formatters only need to accept string-like values and individual code
+points. `StringBuilder` is the default implementation; streaming sinks can
+implement this protocol without forcing an intermediate `String`.
+
+_Defined in `lang/std/text/format.ks`._
+
+### Members
+
+#### function `append`
+
+```kestrel
+mutating func append(&StringSlice)
+```
+
+_Defined in `lang/std/text/format.ks`._
+
+#### function `append`
+
+```kestrel
+mutating func append(char: Char)
+```
+
+_Defined in `lang/std/text/format.ks`._
+
+#### function `pad`
+
+```kestrel
+public mutating func pad(&StringSlice, FormatOptions)
+```
+
+Writes `content` padded to `options.width` with `options.fill`,
+placed by `options.alignment`. A `precision` truncates `content` to
+that many characters first, as for strings (`"\(s:.3)"`).
+
+Width and precision count code points, not bytes.
+
+##### Examples
+
+```
+struct Pt: Formattable {
+    var x: Int64
+    func format(mutating into writer: some Formatter, options: FormatOptions = FormatOptions.default()) {
+        writer.pad("Pt(\(self.x))", options)
+    }
+}
+"[\(Pt(x: 7):>8)]";   // "[   Pt(7)]"
+```
+
+_Defined in `lang/std/text/format.ks`._
+
+#### function `padIntegral`
+
+```kestrel
+public mutating func padIntegral(nonNegative: Bool, prefix: &StringSlice, digits: &StringSlice, FormatOptions)
+```
+
+Writes a number as its sign, then `prefix`, then `digits`, padded to
+`options.width`. The sign follows `options.sign` (`-` only when
+`nonNegative` is false, by default). A `'0'` fill puts every padding
+zero between the prefix and the digits, whatever the alignment:
+`-0x002a`, not `000-0x2a` or `-0x2a000`.
+
+The caller decides the prefix (`"0x"` only under `alternate`, say)
+and passes `""` for none.
+
+##### Examples
+
+```
+var options = FormatOptions();
+options.width = .Some(4);
+options.fill = '0';
+var b = StringBuilder();
+b.padIntegral(nonNegative: false, prefix: "", digits: "5", options);
+b.build();   // "-005"
+```
 
 _Defined in `lang/std/text/format.ks`._
 
@@ -4423,6 +3116,30 @@ Materializes a fresh `Array[Char]` on every access.
 
 _Defined in `lang/std/text/char.ks`._
 
+#### field `displayWidth`
+
+```kestrel
+public var displayWidth: Int64 { get }
+```
+
+Number of terminal columns this cluster occupies: 0, 1, or 2.
+
+Takes the width of the first `Char`; the rest of the cluster
+(combining marks, ZWJ-joined emoji) renders in the same cell.
+A narrow base followed by U+FE0F (emoji presentation selector)
+widens to 2, as terminals render it as an emoji.
+
+##### Examples
+
+```
+var chars = Array[Char]();
+chars.append('e');
+chars.append('\u{0301}');
+Grapheme(chars: chars).displayWidth;  // 1  (é)
+```
+
+_Defined in `lang/std/text/char.ks`._
+
 #### field `firstChar`
 
 ```kestrel
@@ -4464,24 +3181,6 @@ _Defined in `lang/std/text/char.ks`._
 
 ### Implements `Equatable`
 
-#### typealias `Output`
-
-```kestrel
-type Output = Bool
-```
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `equal`
-
-```kestrel
-public func equal(to: Self) -> Bool
-```
-
-Bridges `Equal.equal(to:)` to `Equatable.isEqual(to:)`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
 #### function `isEqual`
 
 ```kestrel
@@ -4505,16 +3204,6 @@ a.isEqual(to: b);  // true
 
 _Defined in `lang/std/text/char.ks`._
 
-#### function `notEqual`
-
-```kestrel
-public func notEqual(to: Self) -> Bool
-```
-
-Default `!=`: delegates to `==` so there's a single source of truth.
-
-_Defined in `lang/std/core/protocols.ks`._
-
 ### Implements `Cloneable`
 
 #### function `clone`
@@ -4529,14 +3218,6 @@ _Defined in `lang/std/text/char.ks`._
 
 ### Implements `Comparable`
 
-#### typealias `Output`
-
-```kestrel
-type Output = Bool
-```
-
-_Defined in `lang/std/core/protocols.ks`._
-
 #### function `compare`
 
 ```kestrel
@@ -4544,76 +3225,6 @@ public func compare(Grapheme) -> Ordering
 ```
 
 _Defined in `lang/std/text/char.ks`._
-
-#### function `greaterThan`
-
-```kestrel
-public func greaterThan(Self) -> Bool
-```
-
-`>` derived from `compare`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `greaterThanOrEqual`
-
-```kestrel
-public func greaterThanOrEqual(Self) -> Bool
-```
-
-`>=` derived from `compare`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `isAtLeast`
-
-```kestrel
-public func isAtLeast(Self) -> Bool
-```
-
-`start..` lower-bound check, derived from `compare`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `isAtMost`
-
-```kestrel
-public func isAtMost(Self) -> Bool
-```
-
-`..=end` upper-bound check, derived from `compare`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `isBelow`
-
-```kestrel
-public func isBelow(Self) -> Bool
-```
-
-`..<end` upper-bound check, derived from `compare`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `lessThan`
-
-```kestrel
-public func lessThan(Self) -> Bool
-```
-
-`<` derived from `compare`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `lessThanOrEqual`
-
-```kestrel
-public func lessThanOrEqual(Self) -> Bool
-```
-
-`<=` derived from `compare`.
-
-_Defined in `lang/std/core/protocols.ks`._
 
 ### Implements `Hashable`
 
@@ -4630,24 +3241,10 @@ _Defined in `lang/std/text/char.ks`._
 #### function `format`
 
 ```kestrel
-public func format(into: mutating StringBuilder, FormatOptions)
+public func format(into: mutating some Formatter, FormatOptions)
 ```
 
 _Defined in `lang/std/text/char.ks`._
-
-#### function `formatted`
-
-```kestrel
-public func formatted(FormatOptions) -> String
-```
-
-Returns this value rendered as a `String`.
-
-Convenience wrapper: creates a `StringBuilder`, calls
-`format(into:)`, and returns the built string. Uses a distinct
-name to avoid overload-resolution ambiguity with `format(into:)`.
-
-_Defined in `lang/std/text/format.ks`._
 
 ## struct `GraphemeIndex`
 
@@ -4682,7 +3279,7 @@ _Defined in `lang/std/text/views.ks`._
 #### function `advance`
 
 ```kestrel
-public func advance(by: Int64, from: StringSlice) -> GraphemeIndex
+public func advance(by: Int64, from: &StringSlice) -> GraphemeIndex
 ```
 
 Advances by `n` grapheme clusters. Requires the source slice to
@@ -4711,24 +3308,6 @@ _Defined in `lang/std/text/views.ks`._
 
 ### Implements `Equatable`
 
-#### typealias `Output`
-
-```kestrel
-type Output = Bool
-```
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `equal`
-
-```kestrel
-public func equal(to: Self) -> Bool
-```
-
-Bridges `Equal.equal(to:)` to `Equatable.isEqual(to:)`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
 #### function `isEqual`
 
 ```kestrel
@@ -4739,25 +3318,7 @@ Returns true if the two indices point at the same byte offset.
 
 _Defined in `lang/std/text/views.ks`._
 
-#### function `notEqual`
-
-```kestrel
-public func notEqual(to: Self) -> Bool
-```
-
-Default `!=`: delegates to `==` so there's a single source of truth.
-
-_Defined in `lang/std/core/protocols.ks`._
-
 ### Implements `Comparable`
-
-#### typealias `Output`
-
-```kestrel
-type Output = Bool
-```
-
-_Defined in `lang/std/core/protocols.ks`._
 
 #### function `compare`
 
@@ -4767,75 +3328,15 @@ public func compare(GraphemeIndex) -> Ordering
 
 _Defined in `lang/std/text/slice.ks`._
 
-#### function `greaterThan`
+### Implements `Formattable`
+
+#### function `format`
 
 ```kestrel
-public func greaterThan(Self) -> Bool
+public func format(into: mutating some Formatter, FormatOptions)
 ```
 
-`>` derived from `compare`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `greaterThanOrEqual`
-
-```kestrel
-public func greaterThanOrEqual(Self) -> Bool
-```
-
-`>=` derived from `compare`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `isAtLeast`
-
-```kestrel
-public func isAtLeast(Self) -> Bool
-```
-
-`start..` lower-bound check, derived from `compare`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `isAtMost`
-
-```kestrel
-public func isAtMost(Self) -> Bool
-```
-
-`..=end` upper-bound check, derived from `compare`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `isBelow`
-
-```kestrel
-public func isBelow(Self) -> Bool
-```
-
-`..<end` upper-bound check, derived from `compare`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `lessThan`
-
-```kestrel
-public func lessThan(Self) -> Bool
-```
-
-`<` derived from `compare`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `lessThanOrEqual`
-
-```kestrel
-public func lessThanOrEqual(Self) -> Bool
-```
-
-`<=` derived from `compare`.
-
-_Defined in `lang/std/core/protocols.ks`._
+_Defined in `lang/std/text/views.ks`._
 
 ## struct `GraphemesIterator`
 
@@ -4896,507 +3397,6 @@ The element type yielded by `next()` — always `Grapheme`.
 
 _Defined in `lang/std/text/views.ks`._
 
-#### typealias `TargetIterator`
-
-```kestrel
-type TargetIterator = Self
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `all`
-
-```kestrel
-public mutating func all(where: (Item) -> Bool) -> Bool
-```
-
-True if every element satisfies `predicate`. Stops at the first
-failure. True for an empty iterator (vacuous truth).
-
-##### Examples
-
-```
-[2, 4, 6].iter().all { it % 2 == 0 };   // true
-[2, 3, 4].iter().all { it % 2 == 0 };   // false (stops at 3)
-[].iter().all { false };                // true (empty)
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `any`
-
-```kestrel
-public mutating func any(where: (Item) -> Bool) -> Bool
-```
-
-True if any element satisfies `predicate`. Stops at the first
-match. False for an empty iterator.
-
-##### Examples
-
-```
-[1, 2, 3, 4].iter().any { it > 3 };    // true (stops at 4)
-[1, 2, 3].iter().any { it > 10 };      // false
-[].iter().any { true };                // false
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `chain`
-
-```kestrel
-public func chain[Other](Other) -> ChainIterator[Self, Other] where Other: Iterator, Other.Item == Item
-```
-
-Yields all of `self`, then all of `other`. Both must produce the
-same `Item` type.
-
-##### Examples
-
-```
-[1, 2].iter().chain([3, 4].iter()).collect();   // [1, 2, 3, 4]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `collect`
-
-```kestrel
-public consuming func collect() -> Array[Item]
-```
-
-Drains the iterator into an `Array[Item]`. Eager and `O(n)`. Use
-at the end of an adapter chain to materialise the result.
-
-##### Examples
-
-```
-[1, 2, 3].iter().filter { it > 1 }.collect();   // [2, 3]
-(1..5).iter().map { it * it }.collect();        // [1, 4, 9, 16]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `compactMap`
-
-```kestrel
-public func compactMap[T]() -> FilterMapIterator[Self, T] where Item == Optional[T]
-```
-
-Drops `None`s and unwraps `Some`s — the identity-transform special
-case of `filterMap`. Available when the iterator already yields
-optionals.
-
-##### Examples
-
-```
-let xs: [Int64?] = [.Some(1), .None, .Some(2), .None, .Some(3)];
-xs.iter().compactMap().collect();   // [1, 2, 3]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `contains`
-
-```kestrel
-public mutating func contains(Item) -> Bool
-```
-
-True if any element equals `element`. Short-circuits.
-
-##### Examples
-
-```
-[1, 2, 3].iter().contains(2);   // true
-[1, 2, 3].iter().contains(5);   // false
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `count`
-
-```kestrel
-public consuming func count() -> Int64
-```
-
-Counts the elements by walking the whole iterator. `O(n)` — for
-types that already know their length, prefer
-`ExactSizeIterator.remaining`.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().filter { it % 2 == 0 }.count();   // 2
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `cycle`
-
-```kestrel
-public func cycle() -> CycleIterator[Self]
-```
-
-Restarts iteration from the beginning whenever the inner iterator
-is exhausted, producing an infinite sequence. Always combine with
-`take` (or another short-circuiting consumer) — otherwise the
-result is unbounded.
-
-##### Examples
-
-```
-[1, 2, 3].iter().cycle().take(7).collect();
-// [1, 2, 3, 1, 2, 3, 1]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `enumerate`
-
-```kestrel
-public func enumerate() -> EnumerateIterator[Self]
-```
-
-Pairs each element with its zero-based position.
-
-##### Examples
-
-```
-for (i, item) in arr.iter().enumerate() {
-    print("Index \{i}: \{item}")
-};
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `filter`
-
-```kestrel
-public func filter(where: (Item) -> Bool) -> FilterIterator[Self]
-```
-
-Yields only elements where `predicate` returns `true`. Lazy —
-elements are tested as they're pulled.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().filter { it % 2 == 0 }.collect();   // [2, 4]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `filterMap`
-
-```kestrel
-public func filterMap[U](as: (Item) -> U?) -> FilterMapIterator[Self, U]
-```
-
-Combined map + filter — `transform` returns `Optional[U]`; `None`
-values are skipped. Use over `map(...).filter(...)` when the
-transform itself decides whether the element belongs.
-
-##### Examples
-
-```
-["1", "two", "3"].iter()
-    .filterMap { Int64.parse(it) }
-    .collect();   // [1, 3]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `first`
-
-```kestrel
-public mutating func first(where: (Item) -> Bool) -> Item?
-```
-
-First element matching `predicate`, or `None`. Stops at the first
-match.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().first { it > 3 };   // Some(4)
-[1, 2, 3].iter().first { it > 10 };        // None
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `firstIndex`
-
-```kestrel
-public mutating func firstIndex(where: (Item) -> Bool) -> Int64?
-```
-
-Index of the first element matching `predicate`, or `None`.
-
-##### Examples
-
-```
-["a", "b", "c"].iter().firstIndex(where: { it == "b" });   // Some(1)
-[1, 2, 3].iter().firstIndex(where: { it > 10 });           // None
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `flatMap`
-
-```kestrel
-public func flatMap[U](as: (Item) -> U) -> FlatMapIterator[Self, U] where U: Iterator
-```
-
-Maps each element to an iterator and concatenates the results.
-The monadic bind for iterators.
-
-##### Examples
-
-```
-[[1, 2], [3, 4], [5]].iter()
-    .flatMap { it.iter() }
-    .collect();   // [1, 2, 3, 4, 5]
-```
-
-```
-// Conditional expand — drop odd, double even
-[1, 2, 3].iter()
-    .flatMap { if it % 2 == 0 { [it, it].iter() } else { [].iter() } }
-    .collect();   // [2, 2]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `flatten`
-
-```kestrel
-public func flatten() -> FlattenIterator[Self]
-```
-
-Concatenates the inner iterators into one flat stream. Each inner
-iterator is fully drained before moving to the next. The
-already-have-iterators counterpart of `flatMap`.
-
-##### Examples
-
-```
-let nested = [[1, 2], [3, 4], [5]].iter().map { it.iter() };
-nested.flatten().collect();   // [1, 2, 3, 4, 5]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `fold`
-
-```kestrel
-public consuming func fold[Acc](from: Acc, by: (Acc, Item) -> Acc) -> Acc
-```
-
-Left fold — start at `initial` and walk left to right, applying
-`combine(acc, element)`. Returns `initial` for an empty iterator.
-
-##### Examples
-
-```
-[1, 2, 3, 4].iter().fold(from: 0) { (acc, x) in acc + x };   // 10
-[1, 2, 3].iter().fold(from: 1) { (acc, x) in acc * x };      // 6
-[].iter().fold(from: 42) { (acc, x) in acc + x };            // 42
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `forEach`
-
-```kestrel
-public consuming func forEach((Item) -> ())
-```
-
-Calls `action` on every element, discarding return values. Use
-`tryForEach` if you need to short-circuit on failure.
-
-##### Examples
-
-```
-[1, 2, 3].iter().forEach { print(it) };
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `fuse`
-
-```kestrel
-public func fuse() -> FusedIterator[Self]
-```
-
-Locks `None` once seen — protects against iterators that aren't
-fused (i.e. that may produce more elements after returning `None`
-once). After the first `None`, this adapter returns `None`
-forever.
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `inspect`
-
-```kestrel
-public func inspect((Item) -> ()) -> InspectIterator[Self]
-```
-
-Calls `inspector` on each element as it flows through, leaving
-the value otherwise untouched. Useful for logging or
-instrumenting an adapter chain mid-pipeline.
-
-##### Examples
-
-```
-[1, 2, 3].iter()
-    .inspect { print("before filter: \{it}") }
-    .filter { it > 1 }
-    .inspect { print("after filter: \{it}") }
-    .collect();
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `intersperse`
-
-```kestrel
-public func intersperse(with: Item) -> IntersperseIterator[Self]
-```
-
-Inserts `separator` between consecutive elements. Empty inputs
-stay empty; single-element inputs get no separator.
-
-##### Examples
-
-```
-[1, 2, 3].iter().intersperse(with: 0).collect();
-// [1, 0, 2, 0, 3]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `intersperseWith`
-
-```kestrel
-public func intersperseWith(with: () -> Item) -> IntersperseWithIterator[Self]
-```
-
-Like `intersperse`, but builds each separator on demand by calling
-`separator()`. Use when the separator is expensive or needs to
-vary by call.
-
-##### Examples
-
-```
-var counter = 0;
-[1, 2, 3].iter()
-    .intersperseWith { counter += 1; counter * 10 }
-    .collect();   // [1, 10, 2, 20, 3]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `isSorted`
-
-```kestrel
-public consuming func isSorted() -> Bool
-```
-
-True if elements come out in ascending order. True for empty or
-single-element iterators (vacuous). Short-circuits on the first
-out-of-order pair.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().isSorted();   // true
-[1, 3, 2, 4, 5].iter().isSorted();   // false
-[1, 1, 2, 2, 3].iter().isSorted();   // true (equal allowed)
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `isSortedDescending`
-
-```kestrel
-public consuming func isSortedDescending() -> Bool
-```
-
-True if elements come out in descending order. Mirror of
-`isSorted`.
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `iter`
-
-```kestrel
-func iter() -> Self
-```
-
-Returns `self`. The blanket conformance pivot — iterators *are*
-iterables.
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `last`
-
-```kestrel
-public consuming func last() -> Item?
-```
-
-Last element, or `None` if empty. Consumes the entire iterator —
-`O(n)` even for sequences whose last element is cheap to address
-directly.
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `map`
-
-```kestrel
-public func map[U](as: (Item) -> U) -> MapIterator[Self, U]
-```
-
-Applies `transform` to each element. Lazy — the function only
-fires when the downstream pulls a value.
-
-##### Examples
-
-```
-[1, 2, 3].iter().map { it * 2 }.collect();         // [2, 4, 6]
-["hi", "yo"].iter().map { it.count }.collect();    // [2, 2]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `max`
-
-```kestrel
-public consuming func max() -> Item?
-```
-
-Largest element, or `None` for an empty iterator. Ties go to the
-first occurrence.
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `min`
-
-```kestrel
-public consuming func min() -> Item?
-```
-
-Smallest element, or `None` for an empty iterator. Ties go to the
-first occurrence.
-
-##### Examples
-
-```
-[3, 1, 4, 1, 5].iter().min();   // Some(1)
-[].iter().min();                // None
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
 #### function `next`
 
 ```kestrel
@@ -5405,347 +3405,9 @@ public mutating func next() -> Grapheme?
 
 Returns the next grapheme cluster, or `None` when the source is exhausted.
 
-Accumulates code points until `shouldBreakBetween` reports a
-boundary, then returns them as a `Grapheme`. The look-ahead
+Accumulates code points up to the next grapheme boundary
+and returns them as a `Grapheme`. The look-ahead
 char that triggered the break is held back for the next call.
-
-_Defined in `lang/std/text/views.ks`._
-
-#### function `nth`
-
-```kestrel
-public mutating func nth(Int64) -> Item?
-```
-
-Returns the element at index `n` (zero-based), consuming
-everything up to and including it. `None` if `n` is past the end.
-
-##### Examples
-
-```
-[10, 20, 30, 40].iter().nth(2);   // Some(30)
-[10, 20].iter().nth(5);           // None
-[10, 20, 30].iter().nth(0);       // Some(10)
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `peekable`
-
-```kestrel
-public func peekable() -> PeekableIterator[Self]
-```
-
-Wraps `self` so you can look at the next element without
-consuming it.
-
-##### Examples
-
-```
-var it = [1, 2, 3].iter().peekable();
-it.peek();   // Some(1) — no consumption
-it.peek();   // Some(1) — still
-it.next();   // Some(1) — now consumed
-it.peek();   // Some(2)
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `product`
-
-```kestrel
-public consuming func product() -> Item
-```
-
-Product of every element. Returns `Item.one` for an empty
-iterator.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().product();   // 120
-(1..=5).iter().product();           // 120  (5!)
-[].iter().product();                // 1
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `reduce`
-
-```kestrel
-public consuming func reduce(by: (Item, Item) -> Item) -> Item?
-```
-
-Like `fold`, but seeds the accumulator with the first element
-instead of taking an explicit `initial`. Returns `None` for an
-empty iterator.
-
-##### Examples
-
-```
-[1, 2, 3, 4].iter().reduce { (a, b) in a + b };   // Some(10)
-[5].iter().reduce { (a, b) in a + b };            // Some(5)
-[].iter().reduce { (a, b) in a + b };             // None
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `scan`
-
-```kestrel
-public func scan[Acc](from: Acc, by: (Acc, Item) -> Acc) -> ScanIterator[Self, Acc]
-```
-
-Like `fold`, but yields each intermediate accumulator value
-instead of just the final one. Useful for prefix sums, running
-products, and any "carry state along" pattern.
-
-##### Examples
-
-```
-// Running sum
-[1, 2, 3, 4].iter()
-    .scan(from: 0) { (acc, x) in acc + x }
-    .collect();   // [1, 3, 6, 10]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `skip`
-
-```kestrel
-public func skip(Int64) -> SkipIterator[Self]
-```
-
-Drops the first `count` elements, then yields the rest.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().skip(2).collect();   // [3, 4, 5]
-[1, 2].iter().skip(10).collect();           // []
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `skipWhile`
-
-```kestrel
-public func skipWhile(where: (Item) -> Bool) -> SkipWhileIterator[Self]
-```
-
-Drops elements while `predicate` is `true`, then yields *every*
-remaining element (including ones that would also satisfy the
-predicate). Mirror of `takeWhile`.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 1, 2].iter()
-    .skipWhile { it < 3 }
-    .collect();   // [3, 4, 1, 2]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `sorted`
-
-```kestrel
-public consuming func sorted() -> Array[Item]
-```
-
-Collects into an `Array[Item]`, sorted ascending. Eager and
-`O(n log n)` — calls `Array.sort(by:)` after `collect()`.
-
-##### Examples
-
-```
-[3, 1, 4, 1, 5].iter().sorted();                       // [1, 1, 3, 4, 5]
-[3, 1, 2].iter().filter { it > 1 }.sorted();          // [2, 3]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `stepBy`
-
-```kestrel
-public func stepBy(Int64) -> StepByIterator[Self]
-```
-
-Yields every `n`-th element, starting at the first. `n == 0` is
-undefined (the adapter will spin forever).
-
-##### Examples
-
-```
-[0, 1, 2, 3, 4, 5, 6].iter().stepBy(2).collect();   // [0, 2, 4, 6]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `sum`
-
-```kestrel
-public consuming func sum() -> Item
-```
-
-Sum of every element. Returns `Item.zero` for an empty iterator.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().sum();    // 15
-[1.5, 2.5, 3.0].iter().sum();    // 7.0
-[].iter().sum();                 // 0
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `take`
-
-```kestrel
-public func take(Int64) -> TakeIterator[Self]
-```
-
-Yields at most the first `count` elements; stops early even if
-more are available.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().take(3).collect();   // [1, 2, 3]
-[1, 2].iter().take(10).collect();           // [1, 2]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `takeWhile`
-
-```kestrel
-public func takeWhile(where: (Item) -> Bool) -> TakeWhileIterator[Self]
-```
-
-Yields elements until `predicate` first returns `false`, then
-stops. The "first failing" element is *not* yielded.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 1, 2].iter()
-    .takeWhile { it < 4 }
-    .collect();   // [1, 2, 3]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `tryFold`
-
-```kestrel
-public mutating func tryFold[Acc, E](from: Acc, by: (Acc, Item) -> Result[Acc, E]) -> Result[Acc, E]
-```
-
-Fold with early exit on `Err`. The combine returns `Result`; the
-first `Err` halts iteration and is returned. If everything
-succeeds, returns `Ok(final accumulator)`.
-
-##### Examples
-
-```
-// Stop the moment a parse fails
-["1", "2", "3"].iter()
-    .tryFold(from: 0) { (acc, s) in
-        match Int64.parse(s) {
-            .Some(n) => .Ok(acc + n),
-            .None    => .Err("parse error")
-        }
-    };   // Ok(6)
-
-["1", "bad", "3"].iter()
-    .tryFold(from: 0) { (acc, s) in
-        match Int64.parse(s) {
-            .Some(n) => .Ok(acc + n),
-            .None    => .Err("parse error")
-        }
-    };   // Err("parse error")
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `tryForEach`
-
-```kestrel
-public mutating func tryForEach[E]((Item) -> Result[(), E]) -> Result[(), E]
-```
-
-`forEach` with early exit on `Err`. Mirror of `tryFold` for the
-"do something with each element" shape.
-
-##### Examples
-
-```
-files.iter().tryForEach { (path) in
-    File.delete(path)   // Result[(), IoError]
-};   // stops on first failure
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `unzip`
-
-```kestrel
-public consuming func unzip[A, B]() -> (Array[A], Array[B]) where Item == (A, B)
-```
-
-Splits an iterator of pairs into two parallel arrays. Inverse of
-`zip`.
-
-##### Examples
-
-```
-let pairs = [(1, "a"), (2, "b"), (3, "c")];
-let (nums, strs) = pairs.iter().unzip();
-// nums = [1, 2, 3], strs = ["a", "b", "c"]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `zip`
-
-```kestrel
-public func zip[Other](Other) -> ZipIterator[Self, Other] where Other: Iterator
-```
-
-Pairs elements from `self` and `other`. Stops as soon as either
-side runs out.
-
-##### Examples
-
-```
-let names = ["Alice", "Bob", "Charlie"];
-let ages  = [30, 25, 35];
-names.iter().zip(ages.iter()).collect();
-// [("Alice", 30), ("Bob", 25), ("Charlie", 35)]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-## protocol `GraphemesSubstringIndex`
-
-```kestrel
-public protocol GraphemesSubstringIndex
-```
-
-Range-only index for `GraphemesView.substring`. See `BytesSubstringIndex`.
-
-_Defined in `lang/std/text/views.ks`._
-
-### Members
-
-#### function `readGraphemesSubstring`
-
-```kestrel
-func readGraphemesSubstring(from: GraphemesView) -> String
-```
 
 _Defined in `lang/std/text/views.ks`._
 
@@ -5783,7 +3445,7 @@ _Defined in `lang/std/text/views.ks`._
 #### subscript `Checked Index`
 
 ```kestrel
-public subscript[I](checked: I) -> I.GraphemesYield? { get }
+public subscript[I](checked: I) -> I.Output? where I: ViewIndex[GraphemesView] { get }
 ```
 
 Reads at `index`, returning `.None` on out-of-bounds.
@@ -5793,30 +3455,18 @@ _Defined in `lang/std/text/views.ks`._
 #### subscript `Clamping`
 
 ```kestrel
-public subscript[I](clamped: I) -> I.GraphemesClampedYield { get }
+public subscript(clamped: Int64) -> Grapheme? { get }
 ```
 
-Reads at `index` saturated to `[0, count)`. Single-grapheme
-indexes yield `Grapheme?` (`.None` only when the view is empty);
-range indexes yield `GraphemesView` (always valid, possibly empty).
-
-_Defined in `lang/std/text/views.ks`._
-
-#### initializer `From Slice`
-
-```kestrel
-public init(slice: StringSlice)
-```
-
-Constructs a graphemes view backed by the given string slice.
-The view retains shared ownership of the underlying bytes.
+The grapheme at `index` saturated into `[0, count)`, or `.None` when
+the view is empty.
 
 _Defined in `lang/std/text/views.ks`._
 
 #### subscript `Indexed Grapheme / Sub-view`
 
 ```kestrel
-public subscript[I](I) -> I.GraphemesYield { get }
+public subscript[I](I) -> I.Output where I: ViewIndex[GraphemesView] { get }
 ```
 
 `Int64` reads a single cluster; `Range[Int64]` /
@@ -5826,27 +3476,26 @@ start. Panics on out-of-bounds.
 
 _Defined in `lang/std/text/views.ks`._
 
+#### subscript `Within`
+
+```kestrel
+public subscript[R](within: R) -> GraphemesView where R: SeqRange { get }
+```
+
+The sub-view of `range` clamped into `[0, count)` (always valid,
+possibly empty).
+
+_Defined in `lang/std/text/views.ks`._
+
 #### subscript `Wrapping`
 
 ```kestrel
-public subscript[I](wrapped: I) -> I.GraphemesWrappedYield { get }
+public subscript[I](wrapped: I) -> I.WrappedOutput where I: ViewWrappable[GraphemesView] { get }
 ```
 
 Reads at `index` with modulo wrap-around. Negative indices wrap
 from the end: `view.graphemes(wrapped: -1)` reads the last
 grapheme cluster. Returns `None` on an empty view.
-
-_Defined in `lang/std/text/views.ks`._
-
-#### field `count`
-
-```kestrel
-public var count: Int64 { get }
-```
-
-Number of grapheme clusters. **O(n)** — walks the entire string
-through the UAX #29 segmenter. Cache the result if you need it
-more than once; each access re-walks the string.
 
 _Defined in `lang/std/text/views.ks`._
 
@@ -5911,7 +3560,7 @@ public var isEmpty: Bool { get }
 
 `true` when the view spans zero bytes (no graphemes).
 
-O(1) — checks `byteCount`, not `count`.
+O(1) — checks the byte length, not `count`.
 
 _Defined in `lang/std/text/views.ks`._
 
@@ -5927,10 +3576,18 @@ O(n) — walks the entire string through the segmenter.
 
 _Defined in `lang/std/text/views.ks`._
 
+#### field `slice`
+
+```kestrel
+let slice: &StringSlice
+```
+
+_Defined in `lang/std/text/views.ks`._
+
 #### function `slice`
 
 ```kestrel
-public func slice(from: GraphemeIndex, to: GraphemeIndex) -> StringSlice
+public func slice(from: GraphemeIndex, to: GraphemeIndex) -> &StringSlice
 ```
 
 Returns a `StringSlice` covering `[start, end)` by byte offset.
@@ -5950,20 +3607,18 @@ _Defined in `lang/std/text/views.ks`._
 #### function `substring`
 
 ```kestrel
-public func substring[__opaque_0](__opaque_0) -> String where __opaque_0: GraphemesSubstringIndex
+public func substring[R](R) -> String where R: SeqRange
 ```
 
-Convenience: dispatches to a `GraphemesSubstringIndex` to
-produce an owned `String` covering the requested cluster range.
-Equivalent to `self(range).toString()` for both `Range[Int64]`
-and `ClosedRange[Int64]`.
+The cluster range as an owned `String`: `self(range).toOwned()`
+for any range form. Panics when the range doesn't fit.
 
 _Defined in `lang/std/text/views.ks`._
 
-#### function `toString`
+#### function `toOwned`
 
 ```kestrel
-public func toString() -> String
+public func toOwned() -> String
 ```
 
 Materializes the view as an owned `String`. O(n) — copies bytes.
@@ -6012,6 +3667,60 @@ public func clone() -> GraphemesView
 
 _Defined in `lang/std/text/views.ks`._
 
+### Implements `TextView`
+
+#### typealias `Element`
+
+```kestrel
+type Element = Grapheme
+```
+
+_Defined in `lang/std/text/views.ks`._
+
+#### field `_byteLength`
+
+```kestrel
+var _byteLength: Int64 { get }
+```
+
+_Defined in `lang/std/text/views.ks`._
+
+#### function `_byteOffsets`
+
+```kestrel
+func _byteOffsets(Int64, Int64) -> (Int64?, Int64?)
+```
+
+_Defined in `lang/std/text/views.ks`._
+
+#### function `_unitAt`
+
+```kestrel
+func _unitAt(Int64) -> Grapheme?
+```
+
+_Defined in `lang/std/text/views.ks`._
+
+#### function `_unitUnchecked`
+
+```kestrel
+func _unitUnchecked(Int64) -> Grapheme
+```
+
+_Defined in `lang/std/text/views.ks`._
+
+#### field `count`
+
+```kestrel
+public var count: Int64 { get }
+```
+
+Number of grapheme clusters. **O(n)** — walks the entire string
+through the UAX #29 segmenter. Cache the result if you need it
+more than once; each access re-walks the string.
+
+_Defined in `lang/std/text/views.ks`._
+
 ## struct `IndexedCharsIterator`
 
 ```kestrel
@@ -6026,10 +3735,10 @@ _Defined in `lang/std/text/views.ks`._
 
 ### Members
 
-#### initializer `init`
+#### field `source`
 
 ```kestrel
-public init(ptr: lang.ptr[lang.i8], length: Int64)
+let source: &StringSlice
 ```
 
 _Defined in `lang/std/text/views.ks`._
@@ -6044,507 +3753,6 @@ type Item = (CharIndex, Char)
 
 _Defined in `lang/std/text/views.ks`._
 
-#### typealias `TargetIterator`
-
-```kestrel
-type TargetIterator = Self
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `all`
-
-```kestrel
-public mutating func all(where: (Item) -> Bool) -> Bool
-```
-
-True if every element satisfies `predicate`. Stops at the first
-failure. True for an empty iterator (vacuous truth).
-
-##### Examples
-
-```
-[2, 4, 6].iter().all { it % 2 == 0 };   // true
-[2, 3, 4].iter().all { it % 2 == 0 };   // false (stops at 3)
-[].iter().all { false };                // true (empty)
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `any`
-
-```kestrel
-public mutating func any(where: (Item) -> Bool) -> Bool
-```
-
-True if any element satisfies `predicate`. Stops at the first
-match. False for an empty iterator.
-
-##### Examples
-
-```
-[1, 2, 3, 4].iter().any { it > 3 };    // true (stops at 4)
-[1, 2, 3].iter().any { it > 10 };      // false
-[].iter().any { true };                // false
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `chain`
-
-```kestrel
-public func chain[Other](Other) -> ChainIterator[Self, Other] where Other: Iterator, Other.Item == Item
-```
-
-Yields all of `self`, then all of `other`. Both must produce the
-same `Item` type.
-
-##### Examples
-
-```
-[1, 2].iter().chain([3, 4].iter()).collect();   // [1, 2, 3, 4]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `collect`
-
-```kestrel
-public consuming func collect() -> Array[Item]
-```
-
-Drains the iterator into an `Array[Item]`. Eager and `O(n)`. Use
-at the end of an adapter chain to materialise the result.
-
-##### Examples
-
-```
-[1, 2, 3].iter().filter { it > 1 }.collect();   // [2, 3]
-(1..5).iter().map { it * it }.collect();        // [1, 4, 9, 16]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `compactMap`
-
-```kestrel
-public func compactMap[T]() -> FilterMapIterator[Self, T] where Item == Optional[T]
-```
-
-Drops `None`s and unwraps `Some`s — the identity-transform special
-case of `filterMap`. Available when the iterator already yields
-optionals.
-
-##### Examples
-
-```
-let xs: [Int64?] = [.Some(1), .None, .Some(2), .None, .Some(3)];
-xs.iter().compactMap().collect();   // [1, 2, 3]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `contains`
-
-```kestrel
-public mutating func contains(Item) -> Bool
-```
-
-True if any element equals `element`. Short-circuits.
-
-##### Examples
-
-```
-[1, 2, 3].iter().contains(2);   // true
-[1, 2, 3].iter().contains(5);   // false
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `count`
-
-```kestrel
-public consuming func count() -> Int64
-```
-
-Counts the elements by walking the whole iterator. `O(n)` — for
-types that already know their length, prefer
-`ExactSizeIterator.remaining`.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().filter { it % 2 == 0 }.count();   // 2
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `cycle`
-
-```kestrel
-public func cycle() -> CycleIterator[Self]
-```
-
-Restarts iteration from the beginning whenever the inner iterator
-is exhausted, producing an infinite sequence. Always combine with
-`take` (or another short-circuiting consumer) — otherwise the
-result is unbounded.
-
-##### Examples
-
-```
-[1, 2, 3].iter().cycle().take(7).collect();
-// [1, 2, 3, 1, 2, 3, 1]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `enumerate`
-
-```kestrel
-public func enumerate() -> EnumerateIterator[Self]
-```
-
-Pairs each element with its zero-based position.
-
-##### Examples
-
-```
-for (i, item) in arr.iter().enumerate() {
-    print("Index \{i}: \{item}")
-};
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `filter`
-
-```kestrel
-public func filter(where: (Item) -> Bool) -> FilterIterator[Self]
-```
-
-Yields only elements where `predicate` returns `true`. Lazy —
-elements are tested as they're pulled.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().filter { it % 2 == 0 }.collect();   // [2, 4]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `filterMap`
-
-```kestrel
-public func filterMap[U](as: (Item) -> U?) -> FilterMapIterator[Self, U]
-```
-
-Combined map + filter — `transform` returns `Optional[U]`; `None`
-values are skipped. Use over `map(...).filter(...)` when the
-transform itself decides whether the element belongs.
-
-##### Examples
-
-```
-["1", "two", "3"].iter()
-    .filterMap { Int64.parse(it) }
-    .collect();   // [1, 3]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `first`
-
-```kestrel
-public mutating func first(where: (Item) -> Bool) -> Item?
-```
-
-First element matching `predicate`, or `None`. Stops at the first
-match.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().first { it > 3 };   // Some(4)
-[1, 2, 3].iter().first { it > 10 };        // None
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `firstIndex`
-
-```kestrel
-public mutating func firstIndex(where: (Item) -> Bool) -> Int64?
-```
-
-Index of the first element matching `predicate`, or `None`.
-
-##### Examples
-
-```
-["a", "b", "c"].iter().firstIndex(where: { it == "b" });   // Some(1)
-[1, 2, 3].iter().firstIndex(where: { it > 10 });           // None
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `flatMap`
-
-```kestrel
-public func flatMap[U](as: (Item) -> U) -> FlatMapIterator[Self, U] where U: Iterator
-```
-
-Maps each element to an iterator and concatenates the results.
-The monadic bind for iterators.
-
-##### Examples
-
-```
-[[1, 2], [3, 4], [5]].iter()
-    .flatMap { it.iter() }
-    .collect();   // [1, 2, 3, 4, 5]
-```
-
-```
-// Conditional expand — drop odd, double even
-[1, 2, 3].iter()
-    .flatMap { if it % 2 == 0 { [it, it].iter() } else { [].iter() } }
-    .collect();   // [2, 2]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `flatten`
-
-```kestrel
-public func flatten() -> FlattenIterator[Self]
-```
-
-Concatenates the inner iterators into one flat stream. Each inner
-iterator is fully drained before moving to the next. The
-already-have-iterators counterpart of `flatMap`.
-
-##### Examples
-
-```
-let nested = [[1, 2], [3, 4], [5]].iter().map { it.iter() };
-nested.flatten().collect();   // [1, 2, 3, 4, 5]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `fold`
-
-```kestrel
-public consuming func fold[Acc](from: Acc, by: (Acc, Item) -> Acc) -> Acc
-```
-
-Left fold — start at `initial` and walk left to right, applying
-`combine(acc, element)`. Returns `initial` for an empty iterator.
-
-##### Examples
-
-```
-[1, 2, 3, 4].iter().fold(from: 0) { (acc, x) in acc + x };   // 10
-[1, 2, 3].iter().fold(from: 1) { (acc, x) in acc * x };      // 6
-[].iter().fold(from: 42) { (acc, x) in acc + x };            // 42
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `forEach`
-
-```kestrel
-public consuming func forEach((Item) -> ())
-```
-
-Calls `action` on every element, discarding return values. Use
-`tryForEach` if you need to short-circuit on failure.
-
-##### Examples
-
-```
-[1, 2, 3].iter().forEach { print(it) };
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `fuse`
-
-```kestrel
-public func fuse() -> FusedIterator[Self]
-```
-
-Locks `None` once seen — protects against iterators that aren't
-fused (i.e. that may produce more elements after returning `None`
-once). After the first `None`, this adapter returns `None`
-forever.
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `inspect`
-
-```kestrel
-public func inspect((Item) -> ()) -> InspectIterator[Self]
-```
-
-Calls `inspector` on each element as it flows through, leaving
-the value otherwise untouched. Useful for logging or
-instrumenting an adapter chain mid-pipeline.
-
-##### Examples
-
-```
-[1, 2, 3].iter()
-    .inspect { print("before filter: \{it}") }
-    .filter { it > 1 }
-    .inspect { print("after filter: \{it}") }
-    .collect();
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `intersperse`
-
-```kestrel
-public func intersperse(with: Item) -> IntersperseIterator[Self]
-```
-
-Inserts `separator` between consecutive elements. Empty inputs
-stay empty; single-element inputs get no separator.
-
-##### Examples
-
-```
-[1, 2, 3].iter().intersperse(with: 0).collect();
-// [1, 0, 2, 0, 3]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `intersperseWith`
-
-```kestrel
-public func intersperseWith(with: () -> Item) -> IntersperseWithIterator[Self]
-```
-
-Like `intersperse`, but builds each separator on demand by calling
-`separator()`. Use when the separator is expensive or needs to
-vary by call.
-
-##### Examples
-
-```
-var counter = 0;
-[1, 2, 3].iter()
-    .intersperseWith { counter += 1; counter * 10 }
-    .collect();   // [1, 10, 2, 20, 3]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `isSorted`
-
-```kestrel
-public consuming func isSorted() -> Bool
-```
-
-True if elements come out in ascending order. True for empty or
-single-element iterators (vacuous). Short-circuits on the first
-out-of-order pair.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().isSorted();   // true
-[1, 3, 2, 4, 5].iter().isSorted();   // false
-[1, 1, 2, 2, 3].iter().isSorted();   // true (equal allowed)
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `isSortedDescending`
-
-```kestrel
-public consuming func isSortedDescending() -> Bool
-```
-
-True if elements come out in descending order. Mirror of
-`isSorted`.
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `iter`
-
-```kestrel
-func iter() -> Self
-```
-
-Returns `self`. The blanket conformance pivot — iterators *are*
-iterables.
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `last`
-
-```kestrel
-public consuming func last() -> Item?
-```
-
-Last element, or `None` if empty. Consumes the entire iterator —
-`O(n)` even for sequences whose last element is cheap to address
-directly.
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `map`
-
-```kestrel
-public func map[U](as: (Item) -> U) -> MapIterator[Self, U]
-```
-
-Applies `transform` to each element. Lazy — the function only
-fires when the downstream pulls a value.
-
-##### Examples
-
-```
-[1, 2, 3].iter().map { it * 2 }.collect();         // [2, 4, 6]
-["hi", "yo"].iter().map { it.count }.collect();    // [2, 2]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `max`
-
-```kestrel
-public consuming func max() -> Item?
-```
-
-Largest element, or `None` for an empty iterator. Ties go to the
-first occurrence.
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `min`
-
-```kestrel
-public consuming func min() -> Item?
-```
-
-Smallest element, or `None` for an empty iterator. Ties go to the
-first occurrence.
-
-##### Examples
-
-```
-[3, 1, 4, 1, 5].iter().min();   // Some(1)
-[].iter().min();                // None
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
 #### function `next`
 
 ```kestrel
@@ -6552,324 +3760,6 @@ public mutating func next() -> (CharIndex, Char)?
 ```
 
 _Defined in `lang/std/text/views.ks`._
-
-#### function `nth`
-
-```kestrel
-public mutating func nth(Int64) -> Item?
-```
-
-Returns the element at index `n` (zero-based), consuming
-everything up to and including it. `None` if `n` is past the end.
-
-##### Examples
-
-```
-[10, 20, 30, 40].iter().nth(2);   // Some(30)
-[10, 20].iter().nth(5);           // None
-[10, 20, 30].iter().nth(0);       // Some(10)
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `peekable`
-
-```kestrel
-public func peekable() -> PeekableIterator[Self]
-```
-
-Wraps `self` so you can look at the next element without
-consuming it.
-
-##### Examples
-
-```
-var it = [1, 2, 3].iter().peekable();
-it.peek();   // Some(1) — no consumption
-it.peek();   // Some(1) — still
-it.next();   // Some(1) — now consumed
-it.peek();   // Some(2)
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `product`
-
-```kestrel
-public consuming func product() -> Item
-```
-
-Product of every element. Returns `Item.one` for an empty
-iterator.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().product();   // 120
-(1..=5).iter().product();           // 120  (5!)
-[].iter().product();                // 1
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `reduce`
-
-```kestrel
-public consuming func reduce(by: (Item, Item) -> Item) -> Item?
-```
-
-Like `fold`, but seeds the accumulator with the first element
-instead of taking an explicit `initial`. Returns `None` for an
-empty iterator.
-
-##### Examples
-
-```
-[1, 2, 3, 4].iter().reduce { (a, b) in a + b };   // Some(10)
-[5].iter().reduce { (a, b) in a + b };            // Some(5)
-[].iter().reduce { (a, b) in a + b };             // None
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `scan`
-
-```kestrel
-public func scan[Acc](from: Acc, by: (Acc, Item) -> Acc) -> ScanIterator[Self, Acc]
-```
-
-Like `fold`, but yields each intermediate accumulator value
-instead of just the final one. Useful for prefix sums, running
-products, and any "carry state along" pattern.
-
-##### Examples
-
-```
-// Running sum
-[1, 2, 3, 4].iter()
-    .scan(from: 0) { (acc, x) in acc + x }
-    .collect();   // [1, 3, 6, 10]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `skip`
-
-```kestrel
-public func skip(Int64) -> SkipIterator[Self]
-```
-
-Drops the first `count` elements, then yields the rest.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().skip(2).collect();   // [3, 4, 5]
-[1, 2].iter().skip(10).collect();           // []
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `skipWhile`
-
-```kestrel
-public func skipWhile(where: (Item) -> Bool) -> SkipWhileIterator[Self]
-```
-
-Drops elements while `predicate` is `true`, then yields *every*
-remaining element (including ones that would also satisfy the
-predicate). Mirror of `takeWhile`.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 1, 2].iter()
-    .skipWhile { it < 3 }
-    .collect();   // [3, 4, 1, 2]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `sorted`
-
-```kestrel
-public consuming func sorted() -> Array[Item]
-```
-
-Collects into an `Array[Item]`, sorted ascending. Eager and
-`O(n log n)` — calls `Array.sort(by:)` after `collect()`.
-
-##### Examples
-
-```
-[3, 1, 4, 1, 5].iter().sorted();                       // [1, 1, 3, 4, 5]
-[3, 1, 2].iter().filter { it > 1 }.sorted();          // [2, 3]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `stepBy`
-
-```kestrel
-public func stepBy(Int64) -> StepByIterator[Self]
-```
-
-Yields every `n`-th element, starting at the first. `n == 0` is
-undefined (the adapter will spin forever).
-
-##### Examples
-
-```
-[0, 1, 2, 3, 4, 5, 6].iter().stepBy(2).collect();   // [0, 2, 4, 6]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `sum`
-
-```kestrel
-public consuming func sum() -> Item
-```
-
-Sum of every element. Returns `Item.zero` for an empty iterator.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().sum();    // 15
-[1.5, 2.5, 3.0].iter().sum();    // 7.0
-[].iter().sum();                 // 0
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `take`
-
-```kestrel
-public func take(Int64) -> TakeIterator[Self]
-```
-
-Yields at most the first `count` elements; stops early even if
-more are available.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().take(3).collect();   // [1, 2, 3]
-[1, 2].iter().take(10).collect();           // [1, 2]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `takeWhile`
-
-```kestrel
-public func takeWhile(where: (Item) -> Bool) -> TakeWhileIterator[Self]
-```
-
-Yields elements until `predicate` first returns `false`, then
-stops. The "first failing" element is *not* yielded.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 1, 2].iter()
-    .takeWhile { it < 4 }
-    .collect();   // [1, 2, 3]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `tryFold`
-
-```kestrel
-public mutating func tryFold[Acc, E](from: Acc, by: (Acc, Item) -> Result[Acc, E]) -> Result[Acc, E]
-```
-
-Fold with early exit on `Err`. The combine returns `Result`; the
-first `Err` halts iteration and is returned. If everything
-succeeds, returns `Ok(final accumulator)`.
-
-##### Examples
-
-```
-// Stop the moment a parse fails
-["1", "2", "3"].iter()
-    .tryFold(from: 0) { (acc, s) in
-        match Int64.parse(s) {
-            .Some(n) => .Ok(acc + n),
-            .None    => .Err("parse error")
-        }
-    };   // Ok(6)
-
-["1", "bad", "3"].iter()
-    .tryFold(from: 0) { (acc, s) in
-        match Int64.parse(s) {
-            .Some(n) => .Ok(acc + n),
-            .None    => .Err("parse error")
-        }
-    };   // Err("parse error")
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `tryForEach`
-
-```kestrel
-public mutating func tryForEach[E]((Item) -> Result[(), E]) -> Result[(), E]
-```
-
-`forEach` with early exit on `Err`. Mirror of `tryFold` for the
-"do something with each element" shape.
-
-##### Examples
-
-```
-files.iter().tryForEach { (path) in
-    File.delete(path)   // Result[(), IoError]
-};   // stops on first failure
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `unzip`
-
-```kestrel
-public consuming func unzip[A, B]() -> (Array[A], Array[B]) where Item == (A, B)
-```
-
-Splits an iterator of pairs into two parallel arrays. Inverse of
-`zip`.
-
-##### Examples
-
-```
-let pairs = [(1, "a"), (2, "b"), (3, "c")];
-let (nums, strs) = pairs.iter().unzip();
-// nums = [1, 2, 3], strs = ["a", "b", "c"]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `zip`
-
-```kestrel
-public func zip[Other](Other) -> ZipIterator[Self, Other] where Other: Iterator
-```
-
-Pairs elements from `self` and `other`. Stops as soon as either
-side runs out.
-
-##### Examples
-
-```
-let names = ["Alice", "Bob", "Charlie"];
-let ages  = [30, 25, 35];
-names.iter().zip(ages.iter()).collect();
-// [("Alice", 30), ("Bob", 25), ("Charlie", 35)]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
 
 ## struct `IndexedGraphemesIterator`
 
@@ -6902,507 +3792,6 @@ type Item = (GraphemeIndex, Grapheme)
 
 _Defined in `lang/std/text/views.ks`._
 
-#### typealias `TargetIterator`
-
-```kestrel
-type TargetIterator = Self
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `all`
-
-```kestrel
-public mutating func all(where: (Item) -> Bool) -> Bool
-```
-
-True if every element satisfies `predicate`. Stops at the first
-failure. True for an empty iterator (vacuous truth).
-
-##### Examples
-
-```
-[2, 4, 6].iter().all { it % 2 == 0 };   // true
-[2, 3, 4].iter().all { it % 2 == 0 };   // false (stops at 3)
-[].iter().all { false };                // true (empty)
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `any`
-
-```kestrel
-public mutating func any(where: (Item) -> Bool) -> Bool
-```
-
-True if any element satisfies `predicate`. Stops at the first
-match. False for an empty iterator.
-
-##### Examples
-
-```
-[1, 2, 3, 4].iter().any { it > 3 };    // true (stops at 4)
-[1, 2, 3].iter().any { it > 10 };      // false
-[].iter().any { true };                // false
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `chain`
-
-```kestrel
-public func chain[Other](Other) -> ChainIterator[Self, Other] where Other: Iterator, Other.Item == Item
-```
-
-Yields all of `self`, then all of `other`. Both must produce the
-same `Item` type.
-
-##### Examples
-
-```
-[1, 2].iter().chain([3, 4].iter()).collect();   // [1, 2, 3, 4]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `collect`
-
-```kestrel
-public consuming func collect() -> Array[Item]
-```
-
-Drains the iterator into an `Array[Item]`. Eager and `O(n)`. Use
-at the end of an adapter chain to materialise the result.
-
-##### Examples
-
-```
-[1, 2, 3].iter().filter { it > 1 }.collect();   // [2, 3]
-(1..5).iter().map { it * it }.collect();        // [1, 4, 9, 16]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `compactMap`
-
-```kestrel
-public func compactMap[T]() -> FilterMapIterator[Self, T] where Item == Optional[T]
-```
-
-Drops `None`s and unwraps `Some`s — the identity-transform special
-case of `filterMap`. Available when the iterator already yields
-optionals.
-
-##### Examples
-
-```
-let xs: [Int64?] = [.Some(1), .None, .Some(2), .None, .Some(3)];
-xs.iter().compactMap().collect();   // [1, 2, 3]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `contains`
-
-```kestrel
-public mutating func contains(Item) -> Bool
-```
-
-True if any element equals `element`. Short-circuits.
-
-##### Examples
-
-```
-[1, 2, 3].iter().contains(2);   // true
-[1, 2, 3].iter().contains(5);   // false
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `count`
-
-```kestrel
-public consuming func count() -> Int64
-```
-
-Counts the elements by walking the whole iterator. `O(n)` — for
-types that already know their length, prefer
-`ExactSizeIterator.remaining`.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().filter { it % 2 == 0 }.count();   // 2
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `cycle`
-
-```kestrel
-public func cycle() -> CycleIterator[Self]
-```
-
-Restarts iteration from the beginning whenever the inner iterator
-is exhausted, producing an infinite sequence. Always combine with
-`take` (or another short-circuiting consumer) — otherwise the
-result is unbounded.
-
-##### Examples
-
-```
-[1, 2, 3].iter().cycle().take(7).collect();
-// [1, 2, 3, 1, 2, 3, 1]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `enumerate`
-
-```kestrel
-public func enumerate() -> EnumerateIterator[Self]
-```
-
-Pairs each element with its zero-based position.
-
-##### Examples
-
-```
-for (i, item) in arr.iter().enumerate() {
-    print("Index \{i}: \{item}")
-};
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `filter`
-
-```kestrel
-public func filter(where: (Item) -> Bool) -> FilterIterator[Self]
-```
-
-Yields only elements where `predicate` returns `true`. Lazy —
-elements are tested as they're pulled.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().filter { it % 2 == 0 }.collect();   // [2, 4]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `filterMap`
-
-```kestrel
-public func filterMap[U](as: (Item) -> U?) -> FilterMapIterator[Self, U]
-```
-
-Combined map + filter — `transform` returns `Optional[U]`; `None`
-values are skipped. Use over `map(...).filter(...)` when the
-transform itself decides whether the element belongs.
-
-##### Examples
-
-```
-["1", "two", "3"].iter()
-    .filterMap { Int64.parse(it) }
-    .collect();   // [1, 3]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `first`
-
-```kestrel
-public mutating func first(where: (Item) -> Bool) -> Item?
-```
-
-First element matching `predicate`, or `None`. Stops at the first
-match.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().first { it > 3 };   // Some(4)
-[1, 2, 3].iter().first { it > 10 };        // None
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `firstIndex`
-
-```kestrel
-public mutating func firstIndex(where: (Item) -> Bool) -> Int64?
-```
-
-Index of the first element matching `predicate`, or `None`.
-
-##### Examples
-
-```
-["a", "b", "c"].iter().firstIndex(where: { it == "b" });   // Some(1)
-[1, 2, 3].iter().firstIndex(where: { it > 10 });           // None
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `flatMap`
-
-```kestrel
-public func flatMap[U](as: (Item) -> U) -> FlatMapIterator[Self, U] where U: Iterator
-```
-
-Maps each element to an iterator and concatenates the results.
-The monadic bind for iterators.
-
-##### Examples
-
-```
-[[1, 2], [3, 4], [5]].iter()
-    .flatMap { it.iter() }
-    .collect();   // [1, 2, 3, 4, 5]
-```
-
-```
-// Conditional expand — drop odd, double even
-[1, 2, 3].iter()
-    .flatMap { if it % 2 == 0 { [it, it].iter() } else { [].iter() } }
-    .collect();   // [2, 2]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `flatten`
-
-```kestrel
-public func flatten() -> FlattenIterator[Self]
-```
-
-Concatenates the inner iterators into one flat stream. Each inner
-iterator is fully drained before moving to the next. The
-already-have-iterators counterpart of `flatMap`.
-
-##### Examples
-
-```
-let nested = [[1, 2], [3, 4], [5]].iter().map { it.iter() };
-nested.flatten().collect();   // [1, 2, 3, 4, 5]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `fold`
-
-```kestrel
-public consuming func fold[Acc](from: Acc, by: (Acc, Item) -> Acc) -> Acc
-```
-
-Left fold — start at `initial` and walk left to right, applying
-`combine(acc, element)`. Returns `initial` for an empty iterator.
-
-##### Examples
-
-```
-[1, 2, 3, 4].iter().fold(from: 0) { (acc, x) in acc + x };   // 10
-[1, 2, 3].iter().fold(from: 1) { (acc, x) in acc * x };      // 6
-[].iter().fold(from: 42) { (acc, x) in acc + x };            // 42
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `forEach`
-
-```kestrel
-public consuming func forEach((Item) -> ())
-```
-
-Calls `action` on every element, discarding return values. Use
-`tryForEach` if you need to short-circuit on failure.
-
-##### Examples
-
-```
-[1, 2, 3].iter().forEach { print(it) };
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `fuse`
-
-```kestrel
-public func fuse() -> FusedIterator[Self]
-```
-
-Locks `None` once seen — protects against iterators that aren't
-fused (i.e. that may produce more elements after returning `None`
-once). After the first `None`, this adapter returns `None`
-forever.
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `inspect`
-
-```kestrel
-public func inspect((Item) -> ()) -> InspectIterator[Self]
-```
-
-Calls `inspector` on each element as it flows through, leaving
-the value otherwise untouched. Useful for logging or
-instrumenting an adapter chain mid-pipeline.
-
-##### Examples
-
-```
-[1, 2, 3].iter()
-    .inspect { print("before filter: \{it}") }
-    .filter { it > 1 }
-    .inspect { print("after filter: \{it}") }
-    .collect();
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `intersperse`
-
-```kestrel
-public func intersperse(with: Item) -> IntersperseIterator[Self]
-```
-
-Inserts `separator` between consecutive elements. Empty inputs
-stay empty; single-element inputs get no separator.
-
-##### Examples
-
-```
-[1, 2, 3].iter().intersperse(with: 0).collect();
-// [1, 0, 2, 0, 3]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `intersperseWith`
-
-```kestrel
-public func intersperseWith(with: () -> Item) -> IntersperseWithIterator[Self]
-```
-
-Like `intersperse`, but builds each separator on demand by calling
-`separator()`. Use when the separator is expensive or needs to
-vary by call.
-
-##### Examples
-
-```
-var counter = 0;
-[1, 2, 3].iter()
-    .intersperseWith { counter += 1; counter * 10 }
-    .collect();   // [1, 10, 2, 20, 3]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `isSorted`
-
-```kestrel
-public consuming func isSorted() -> Bool
-```
-
-True if elements come out in ascending order. True for empty or
-single-element iterators (vacuous). Short-circuits on the first
-out-of-order pair.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().isSorted();   // true
-[1, 3, 2, 4, 5].iter().isSorted();   // false
-[1, 1, 2, 2, 3].iter().isSorted();   // true (equal allowed)
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `isSortedDescending`
-
-```kestrel
-public consuming func isSortedDescending() -> Bool
-```
-
-True if elements come out in descending order. Mirror of
-`isSorted`.
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `iter`
-
-```kestrel
-func iter() -> Self
-```
-
-Returns `self`. The blanket conformance pivot — iterators *are*
-iterables.
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `last`
-
-```kestrel
-public consuming func last() -> Item?
-```
-
-Last element, or `None` if empty. Consumes the entire iterator —
-`O(n)` even for sequences whose last element is cheap to address
-directly.
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `map`
-
-```kestrel
-public func map[U](as: (Item) -> U) -> MapIterator[Self, U]
-```
-
-Applies `transform` to each element. Lazy — the function only
-fires when the downstream pulls a value.
-
-##### Examples
-
-```
-[1, 2, 3].iter().map { it * 2 }.collect();         // [2, 4, 6]
-["hi", "yo"].iter().map { it.count }.collect();    // [2, 2]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `max`
-
-```kestrel
-public consuming func max() -> Item?
-```
-
-Largest element, or `None` for an empty iterator. Ties go to the
-first occurrence.
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `min`
-
-```kestrel
-public consuming func min() -> Item?
-```
-
-Smallest element, or `None` for an empty iterator. Ties go to the
-first occurrence.
-
-##### Examples
-
-```
-[3, 1, 4, 1, 5].iter().min();   // Some(1)
-[].iter().min();                // None
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
 #### function `next`
 
 ```kestrel
@@ -7410,324 +3799,6 @@ public mutating func next() -> (GraphemeIndex, Grapheme)?
 ```
 
 _Defined in `lang/std/text/views.ks`._
-
-#### function `nth`
-
-```kestrel
-public mutating func nth(Int64) -> Item?
-```
-
-Returns the element at index `n` (zero-based), consuming
-everything up to and including it. `None` if `n` is past the end.
-
-##### Examples
-
-```
-[10, 20, 30, 40].iter().nth(2);   // Some(30)
-[10, 20].iter().nth(5);           // None
-[10, 20, 30].iter().nth(0);       // Some(10)
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `peekable`
-
-```kestrel
-public func peekable() -> PeekableIterator[Self]
-```
-
-Wraps `self` so you can look at the next element without
-consuming it.
-
-##### Examples
-
-```
-var it = [1, 2, 3].iter().peekable();
-it.peek();   // Some(1) — no consumption
-it.peek();   // Some(1) — still
-it.next();   // Some(1) — now consumed
-it.peek();   // Some(2)
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `product`
-
-```kestrel
-public consuming func product() -> Item
-```
-
-Product of every element. Returns `Item.one` for an empty
-iterator.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().product();   // 120
-(1..=5).iter().product();           // 120  (5!)
-[].iter().product();                // 1
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `reduce`
-
-```kestrel
-public consuming func reduce(by: (Item, Item) -> Item) -> Item?
-```
-
-Like `fold`, but seeds the accumulator with the first element
-instead of taking an explicit `initial`. Returns `None` for an
-empty iterator.
-
-##### Examples
-
-```
-[1, 2, 3, 4].iter().reduce { (a, b) in a + b };   // Some(10)
-[5].iter().reduce { (a, b) in a + b };            // Some(5)
-[].iter().reduce { (a, b) in a + b };             // None
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `scan`
-
-```kestrel
-public func scan[Acc](from: Acc, by: (Acc, Item) -> Acc) -> ScanIterator[Self, Acc]
-```
-
-Like `fold`, but yields each intermediate accumulator value
-instead of just the final one. Useful for prefix sums, running
-products, and any "carry state along" pattern.
-
-##### Examples
-
-```
-// Running sum
-[1, 2, 3, 4].iter()
-    .scan(from: 0) { (acc, x) in acc + x }
-    .collect();   // [1, 3, 6, 10]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `skip`
-
-```kestrel
-public func skip(Int64) -> SkipIterator[Self]
-```
-
-Drops the first `count` elements, then yields the rest.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().skip(2).collect();   // [3, 4, 5]
-[1, 2].iter().skip(10).collect();           // []
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `skipWhile`
-
-```kestrel
-public func skipWhile(where: (Item) -> Bool) -> SkipWhileIterator[Self]
-```
-
-Drops elements while `predicate` is `true`, then yields *every*
-remaining element (including ones that would also satisfy the
-predicate). Mirror of `takeWhile`.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 1, 2].iter()
-    .skipWhile { it < 3 }
-    .collect();   // [3, 4, 1, 2]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `sorted`
-
-```kestrel
-public consuming func sorted() -> Array[Item]
-```
-
-Collects into an `Array[Item]`, sorted ascending. Eager and
-`O(n log n)` — calls `Array.sort(by:)` after `collect()`.
-
-##### Examples
-
-```
-[3, 1, 4, 1, 5].iter().sorted();                       // [1, 1, 3, 4, 5]
-[3, 1, 2].iter().filter { it > 1 }.sorted();          // [2, 3]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `stepBy`
-
-```kestrel
-public func stepBy(Int64) -> StepByIterator[Self]
-```
-
-Yields every `n`-th element, starting at the first. `n == 0` is
-undefined (the adapter will spin forever).
-
-##### Examples
-
-```
-[0, 1, 2, 3, 4, 5, 6].iter().stepBy(2).collect();   // [0, 2, 4, 6]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `sum`
-
-```kestrel
-public consuming func sum() -> Item
-```
-
-Sum of every element. Returns `Item.zero` for an empty iterator.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().sum();    // 15
-[1.5, 2.5, 3.0].iter().sum();    // 7.0
-[].iter().sum();                 // 0
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `take`
-
-```kestrel
-public func take(Int64) -> TakeIterator[Self]
-```
-
-Yields at most the first `count` elements; stops early even if
-more are available.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().take(3).collect();   // [1, 2, 3]
-[1, 2].iter().take(10).collect();           // [1, 2]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `takeWhile`
-
-```kestrel
-public func takeWhile(where: (Item) -> Bool) -> TakeWhileIterator[Self]
-```
-
-Yields elements until `predicate` first returns `false`, then
-stops. The "first failing" element is *not* yielded.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 1, 2].iter()
-    .takeWhile { it < 4 }
-    .collect();   // [1, 2, 3]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `tryFold`
-
-```kestrel
-public mutating func tryFold[Acc, E](from: Acc, by: (Acc, Item) -> Result[Acc, E]) -> Result[Acc, E]
-```
-
-Fold with early exit on `Err`. The combine returns `Result`; the
-first `Err` halts iteration and is returned. If everything
-succeeds, returns `Ok(final accumulator)`.
-
-##### Examples
-
-```
-// Stop the moment a parse fails
-["1", "2", "3"].iter()
-    .tryFold(from: 0) { (acc, s) in
-        match Int64.parse(s) {
-            .Some(n) => .Ok(acc + n),
-            .None    => .Err("parse error")
-        }
-    };   // Ok(6)
-
-["1", "bad", "3"].iter()
-    .tryFold(from: 0) { (acc, s) in
-        match Int64.parse(s) {
-            .Some(n) => .Ok(acc + n),
-            .None    => .Err("parse error")
-        }
-    };   // Err("parse error")
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `tryForEach`
-
-```kestrel
-public mutating func tryForEach[E]((Item) -> Result[(), E]) -> Result[(), E]
-```
-
-`forEach` with early exit on `Err`. Mirror of `tryFold` for the
-"do something with each element" shape.
-
-##### Examples
-
-```
-files.iter().tryForEach { (path) in
-    File.delete(path)   // Result[(), IoError]
-};   // stops on first failure
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `unzip`
-
-```kestrel
-public consuming func unzip[A, B]() -> (Array[A], Array[B]) where Item == (A, B)
-```
-
-Splits an iterator of pairs into two parallel arrays. Inverse of
-`zip`.
-
-##### Examples
-
-```
-let pairs = [(1, "a"), (2, "b"), (3, "c")];
-let (nums, strs) = pairs.iter().unzip();
-// nums = [1, 2, 3], strs = ["a", "b", "c"]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `zip`
-
-```kestrel
-public func zip[Other](Other) -> ZipIterator[Self, Other] where Other: Iterator
-```
-
-Pairs elements from `self` and `other`. Stops as soon as either
-side runs out.
-
-##### Examples
-
-```
-let names = ["Alice", "Bob", "Charlie"];
-let ages  = [30, 25, 35];
-names.iter().zip(ages.iter()).collect();
-// [("Alice", 30), ("Bob", 25), ("Charlie", 35)]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
 
 ## struct `IndexedLinesIterator`
 
@@ -7742,10 +3813,10 @@ _Defined in `lang/std/text/views.ks`._
 
 ### Members
 
-#### initializer `init`
+#### field `source`
 
 ```kestrel
-public init(ptr: lang.ptr[lang.i8], length: Int64)
+let source: &StringSlice
 ```
 
 _Defined in `lang/std/text/views.ks`._
@@ -7760,507 +3831,6 @@ type Item = (LineIndex, String)
 
 _Defined in `lang/std/text/views.ks`._
 
-#### typealias `TargetIterator`
-
-```kestrel
-type TargetIterator = Self
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `all`
-
-```kestrel
-public mutating func all(where: (Item) -> Bool) -> Bool
-```
-
-True if every element satisfies `predicate`. Stops at the first
-failure. True for an empty iterator (vacuous truth).
-
-##### Examples
-
-```
-[2, 4, 6].iter().all { it % 2 == 0 };   // true
-[2, 3, 4].iter().all { it % 2 == 0 };   // false (stops at 3)
-[].iter().all { false };                // true (empty)
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `any`
-
-```kestrel
-public mutating func any(where: (Item) -> Bool) -> Bool
-```
-
-True if any element satisfies `predicate`. Stops at the first
-match. False for an empty iterator.
-
-##### Examples
-
-```
-[1, 2, 3, 4].iter().any { it > 3 };    // true (stops at 4)
-[1, 2, 3].iter().any { it > 10 };      // false
-[].iter().any { true };                // false
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `chain`
-
-```kestrel
-public func chain[Other](Other) -> ChainIterator[Self, Other] where Other: Iterator, Other.Item == Item
-```
-
-Yields all of `self`, then all of `other`. Both must produce the
-same `Item` type.
-
-##### Examples
-
-```
-[1, 2].iter().chain([3, 4].iter()).collect();   // [1, 2, 3, 4]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `collect`
-
-```kestrel
-public consuming func collect() -> Array[Item]
-```
-
-Drains the iterator into an `Array[Item]`. Eager and `O(n)`. Use
-at the end of an adapter chain to materialise the result.
-
-##### Examples
-
-```
-[1, 2, 3].iter().filter { it > 1 }.collect();   // [2, 3]
-(1..5).iter().map { it * it }.collect();        // [1, 4, 9, 16]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `compactMap`
-
-```kestrel
-public func compactMap[T]() -> FilterMapIterator[Self, T] where Item == Optional[T]
-```
-
-Drops `None`s and unwraps `Some`s — the identity-transform special
-case of `filterMap`. Available when the iterator already yields
-optionals.
-
-##### Examples
-
-```
-let xs: [Int64?] = [.Some(1), .None, .Some(2), .None, .Some(3)];
-xs.iter().compactMap().collect();   // [1, 2, 3]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `contains`
-
-```kestrel
-public mutating func contains(Item) -> Bool
-```
-
-True if any element equals `element`. Short-circuits.
-
-##### Examples
-
-```
-[1, 2, 3].iter().contains(2);   // true
-[1, 2, 3].iter().contains(5);   // false
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `count`
-
-```kestrel
-public consuming func count() -> Int64
-```
-
-Counts the elements by walking the whole iterator. `O(n)` — for
-types that already know their length, prefer
-`ExactSizeIterator.remaining`.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().filter { it % 2 == 0 }.count();   // 2
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `cycle`
-
-```kestrel
-public func cycle() -> CycleIterator[Self]
-```
-
-Restarts iteration from the beginning whenever the inner iterator
-is exhausted, producing an infinite sequence. Always combine with
-`take` (or another short-circuiting consumer) — otherwise the
-result is unbounded.
-
-##### Examples
-
-```
-[1, 2, 3].iter().cycle().take(7).collect();
-// [1, 2, 3, 1, 2, 3, 1]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `enumerate`
-
-```kestrel
-public func enumerate() -> EnumerateIterator[Self]
-```
-
-Pairs each element with its zero-based position.
-
-##### Examples
-
-```
-for (i, item) in arr.iter().enumerate() {
-    print("Index \{i}: \{item}")
-};
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `filter`
-
-```kestrel
-public func filter(where: (Item) -> Bool) -> FilterIterator[Self]
-```
-
-Yields only elements where `predicate` returns `true`. Lazy —
-elements are tested as they're pulled.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().filter { it % 2 == 0 }.collect();   // [2, 4]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `filterMap`
-
-```kestrel
-public func filterMap[U](as: (Item) -> U?) -> FilterMapIterator[Self, U]
-```
-
-Combined map + filter — `transform` returns `Optional[U]`; `None`
-values are skipped. Use over `map(...).filter(...)` when the
-transform itself decides whether the element belongs.
-
-##### Examples
-
-```
-["1", "two", "3"].iter()
-    .filterMap { Int64.parse(it) }
-    .collect();   // [1, 3]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `first`
-
-```kestrel
-public mutating func first(where: (Item) -> Bool) -> Item?
-```
-
-First element matching `predicate`, or `None`. Stops at the first
-match.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().first { it > 3 };   // Some(4)
-[1, 2, 3].iter().first { it > 10 };        // None
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `firstIndex`
-
-```kestrel
-public mutating func firstIndex(where: (Item) -> Bool) -> Int64?
-```
-
-Index of the first element matching `predicate`, or `None`.
-
-##### Examples
-
-```
-["a", "b", "c"].iter().firstIndex(where: { it == "b" });   // Some(1)
-[1, 2, 3].iter().firstIndex(where: { it > 10 });           // None
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `flatMap`
-
-```kestrel
-public func flatMap[U](as: (Item) -> U) -> FlatMapIterator[Self, U] where U: Iterator
-```
-
-Maps each element to an iterator and concatenates the results.
-The monadic bind for iterators.
-
-##### Examples
-
-```
-[[1, 2], [3, 4], [5]].iter()
-    .flatMap { it.iter() }
-    .collect();   // [1, 2, 3, 4, 5]
-```
-
-```
-// Conditional expand — drop odd, double even
-[1, 2, 3].iter()
-    .flatMap { if it % 2 == 0 { [it, it].iter() } else { [].iter() } }
-    .collect();   // [2, 2]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `flatten`
-
-```kestrel
-public func flatten() -> FlattenIterator[Self]
-```
-
-Concatenates the inner iterators into one flat stream. Each inner
-iterator is fully drained before moving to the next. The
-already-have-iterators counterpart of `flatMap`.
-
-##### Examples
-
-```
-let nested = [[1, 2], [3, 4], [5]].iter().map { it.iter() };
-nested.flatten().collect();   // [1, 2, 3, 4, 5]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `fold`
-
-```kestrel
-public consuming func fold[Acc](from: Acc, by: (Acc, Item) -> Acc) -> Acc
-```
-
-Left fold — start at `initial` and walk left to right, applying
-`combine(acc, element)`. Returns `initial` for an empty iterator.
-
-##### Examples
-
-```
-[1, 2, 3, 4].iter().fold(from: 0) { (acc, x) in acc + x };   // 10
-[1, 2, 3].iter().fold(from: 1) { (acc, x) in acc * x };      // 6
-[].iter().fold(from: 42) { (acc, x) in acc + x };            // 42
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `forEach`
-
-```kestrel
-public consuming func forEach((Item) -> ())
-```
-
-Calls `action` on every element, discarding return values. Use
-`tryForEach` if you need to short-circuit on failure.
-
-##### Examples
-
-```
-[1, 2, 3].iter().forEach { print(it) };
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `fuse`
-
-```kestrel
-public func fuse() -> FusedIterator[Self]
-```
-
-Locks `None` once seen — protects against iterators that aren't
-fused (i.e. that may produce more elements after returning `None`
-once). After the first `None`, this adapter returns `None`
-forever.
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `inspect`
-
-```kestrel
-public func inspect((Item) -> ()) -> InspectIterator[Self]
-```
-
-Calls `inspector` on each element as it flows through, leaving
-the value otherwise untouched. Useful for logging or
-instrumenting an adapter chain mid-pipeline.
-
-##### Examples
-
-```
-[1, 2, 3].iter()
-    .inspect { print("before filter: \{it}") }
-    .filter { it > 1 }
-    .inspect { print("after filter: \{it}") }
-    .collect();
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `intersperse`
-
-```kestrel
-public func intersperse(with: Item) -> IntersperseIterator[Self]
-```
-
-Inserts `separator` between consecutive elements. Empty inputs
-stay empty; single-element inputs get no separator.
-
-##### Examples
-
-```
-[1, 2, 3].iter().intersperse(with: 0).collect();
-// [1, 0, 2, 0, 3]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `intersperseWith`
-
-```kestrel
-public func intersperseWith(with: () -> Item) -> IntersperseWithIterator[Self]
-```
-
-Like `intersperse`, but builds each separator on demand by calling
-`separator()`. Use when the separator is expensive or needs to
-vary by call.
-
-##### Examples
-
-```
-var counter = 0;
-[1, 2, 3].iter()
-    .intersperseWith { counter += 1; counter * 10 }
-    .collect();   // [1, 10, 2, 20, 3]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `isSorted`
-
-```kestrel
-public consuming func isSorted() -> Bool
-```
-
-True if elements come out in ascending order. True for empty or
-single-element iterators (vacuous). Short-circuits on the first
-out-of-order pair.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().isSorted();   // true
-[1, 3, 2, 4, 5].iter().isSorted();   // false
-[1, 1, 2, 2, 3].iter().isSorted();   // true (equal allowed)
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `isSortedDescending`
-
-```kestrel
-public consuming func isSortedDescending() -> Bool
-```
-
-True if elements come out in descending order. Mirror of
-`isSorted`.
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `iter`
-
-```kestrel
-func iter() -> Self
-```
-
-Returns `self`. The blanket conformance pivot — iterators *are*
-iterables.
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `last`
-
-```kestrel
-public consuming func last() -> Item?
-```
-
-Last element, or `None` if empty. Consumes the entire iterator —
-`O(n)` even for sequences whose last element is cheap to address
-directly.
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `map`
-
-```kestrel
-public func map[U](as: (Item) -> U) -> MapIterator[Self, U]
-```
-
-Applies `transform` to each element. Lazy — the function only
-fires when the downstream pulls a value.
-
-##### Examples
-
-```
-[1, 2, 3].iter().map { it * 2 }.collect();         // [2, 4, 6]
-["hi", "yo"].iter().map { it.count }.collect();    // [2, 2]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `max`
-
-```kestrel
-public consuming func max() -> Item?
-```
-
-Largest element, or `None` for an empty iterator. Ties go to the
-first occurrence.
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `min`
-
-```kestrel
-public consuming func min() -> Item?
-```
-
-Smallest element, or `None` for an empty iterator. Ties go to the
-first occurrence.
-
-##### Examples
-
-```
-[3, 1, 4, 1, 5].iter().min();   // Some(1)
-[].iter().min();                // None
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
 #### function `next`
 
 ```kestrel
@@ -8268,324 +3838,6 @@ public mutating func next() -> (LineIndex, String)?
 ```
 
 _Defined in `lang/std/text/views.ks`._
-
-#### function `nth`
-
-```kestrel
-public mutating func nth(Int64) -> Item?
-```
-
-Returns the element at index `n` (zero-based), consuming
-everything up to and including it. `None` if `n` is past the end.
-
-##### Examples
-
-```
-[10, 20, 30, 40].iter().nth(2);   // Some(30)
-[10, 20].iter().nth(5);           // None
-[10, 20, 30].iter().nth(0);       // Some(10)
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `peekable`
-
-```kestrel
-public func peekable() -> PeekableIterator[Self]
-```
-
-Wraps `self` so you can look at the next element without
-consuming it.
-
-##### Examples
-
-```
-var it = [1, 2, 3].iter().peekable();
-it.peek();   // Some(1) — no consumption
-it.peek();   // Some(1) — still
-it.next();   // Some(1) — now consumed
-it.peek();   // Some(2)
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `product`
-
-```kestrel
-public consuming func product() -> Item
-```
-
-Product of every element. Returns `Item.one` for an empty
-iterator.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().product();   // 120
-(1..=5).iter().product();           // 120  (5!)
-[].iter().product();                // 1
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `reduce`
-
-```kestrel
-public consuming func reduce(by: (Item, Item) -> Item) -> Item?
-```
-
-Like `fold`, but seeds the accumulator with the first element
-instead of taking an explicit `initial`. Returns `None` for an
-empty iterator.
-
-##### Examples
-
-```
-[1, 2, 3, 4].iter().reduce { (a, b) in a + b };   // Some(10)
-[5].iter().reduce { (a, b) in a + b };            // Some(5)
-[].iter().reduce { (a, b) in a + b };             // None
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `scan`
-
-```kestrel
-public func scan[Acc](from: Acc, by: (Acc, Item) -> Acc) -> ScanIterator[Self, Acc]
-```
-
-Like `fold`, but yields each intermediate accumulator value
-instead of just the final one. Useful for prefix sums, running
-products, and any "carry state along" pattern.
-
-##### Examples
-
-```
-// Running sum
-[1, 2, 3, 4].iter()
-    .scan(from: 0) { (acc, x) in acc + x }
-    .collect();   // [1, 3, 6, 10]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `skip`
-
-```kestrel
-public func skip(Int64) -> SkipIterator[Self]
-```
-
-Drops the first `count` elements, then yields the rest.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().skip(2).collect();   // [3, 4, 5]
-[1, 2].iter().skip(10).collect();           // []
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `skipWhile`
-
-```kestrel
-public func skipWhile(where: (Item) -> Bool) -> SkipWhileIterator[Self]
-```
-
-Drops elements while `predicate` is `true`, then yields *every*
-remaining element (including ones that would also satisfy the
-predicate). Mirror of `takeWhile`.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 1, 2].iter()
-    .skipWhile { it < 3 }
-    .collect();   // [3, 4, 1, 2]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `sorted`
-
-```kestrel
-public consuming func sorted() -> Array[Item]
-```
-
-Collects into an `Array[Item]`, sorted ascending. Eager and
-`O(n log n)` — calls `Array.sort(by:)` after `collect()`.
-
-##### Examples
-
-```
-[3, 1, 4, 1, 5].iter().sorted();                       // [1, 1, 3, 4, 5]
-[3, 1, 2].iter().filter { it > 1 }.sorted();          // [2, 3]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `stepBy`
-
-```kestrel
-public func stepBy(Int64) -> StepByIterator[Self]
-```
-
-Yields every `n`-th element, starting at the first. `n == 0` is
-undefined (the adapter will spin forever).
-
-##### Examples
-
-```
-[0, 1, 2, 3, 4, 5, 6].iter().stepBy(2).collect();   // [0, 2, 4, 6]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `sum`
-
-```kestrel
-public consuming func sum() -> Item
-```
-
-Sum of every element. Returns `Item.zero` for an empty iterator.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().sum();    // 15
-[1.5, 2.5, 3.0].iter().sum();    // 7.0
-[].iter().sum();                 // 0
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `take`
-
-```kestrel
-public func take(Int64) -> TakeIterator[Self]
-```
-
-Yields at most the first `count` elements; stops early even if
-more are available.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().take(3).collect();   // [1, 2, 3]
-[1, 2].iter().take(10).collect();           // [1, 2]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `takeWhile`
-
-```kestrel
-public func takeWhile(where: (Item) -> Bool) -> TakeWhileIterator[Self]
-```
-
-Yields elements until `predicate` first returns `false`, then
-stops. The "first failing" element is *not* yielded.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 1, 2].iter()
-    .takeWhile { it < 4 }
-    .collect();   // [1, 2, 3]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `tryFold`
-
-```kestrel
-public mutating func tryFold[Acc, E](from: Acc, by: (Acc, Item) -> Result[Acc, E]) -> Result[Acc, E]
-```
-
-Fold with early exit on `Err`. The combine returns `Result`; the
-first `Err` halts iteration and is returned. If everything
-succeeds, returns `Ok(final accumulator)`.
-
-##### Examples
-
-```
-// Stop the moment a parse fails
-["1", "2", "3"].iter()
-    .tryFold(from: 0) { (acc, s) in
-        match Int64.parse(s) {
-            .Some(n) => .Ok(acc + n),
-            .None    => .Err("parse error")
-        }
-    };   // Ok(6)
-
-["1", "bad", "3"].iter()
-    .tryFold(from: 0) { (acc, s) in
-        match Int64.parse(s) {
-            .Some(n) => .Ok(acc + n),
-            .None    => .Err("parse error")
-        }
-    };   // Err("parse error")
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `tryForEach`
-
-```kestrel
-public mutating func tryForEach[E]((Item) -> Result[(), E]) -> Result[(), E]
-```
-
-`forEach` with early exit on `Err`. Mirror of `tryFold` for the
-"do something with each element" shape.
-
-##### Examples
-
-```
-files.iter().tryForEach { (path) in
-    File.delete(path)   // Result[(), IoError]
-};   // stops on first failure
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `unzip`
-
-```kestrel
-public consuming func unzip[A, B]() -> (Array[A], Array[B]) where Item == (A, B)
-```
-
-Splits an iterator of pairs into two parallel arrays. Inverse of
-`zip`.
-
-##### Examples
-
-```
-let pairs = [(1, "a"), (2, "b"), (3, "c")];
-let (nums, strs) = pairs.iter().unzip();
-// nums = [1, 2, 3], strs = ["a", "b", "c"]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `zip`
-
-```kestrel
-public func zip[Other](Other) -> ZipIterator[Self, Other] where Other: Iterator
-```
-
-Pairs elements from `self` and `other`. Stops as soon as either
-side runs out.
-
-##### Examples
-
-```
-let names = ["Alice", "Bob", "Charlie"];
-let ages  = [30, 25, 35];
-names.iter().zip(ages.iter()).collect();
-// [("Alice", 30), ("Bob", 25), ("Charlie", 35)]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
 
 ## protocol `Interpolatable`
 
@@ -8595,13 +3847,16 @@ public protocol Interpolatable
 
 Protocol for the accumulator type that string interpolation builds into.
 
-The compiler lowers `"hello, \{name}!"` to a sequence of
-`appendLiteral` and `appendInterpolation` calls on a fresh value of
-the implementor's type, then reads the final string out (typically
-via a `build()` method on the concrete accumulator). `String` ships
-`DefaultStringInterpolation` as its accumulator; custom string-like
-types can supply their own to intercept literal pieces or coerce
-formatted parts.
+The compiler lowers `"hello, \(name)!"` to a fresh accumulator, an
+`appendLiteral` call per static segment and an `appendInterpolation` call
+per hole, then hands the accumulator to the result type's
+`init(interpolation:)`. `String` ships `DefaultStringInterpolation` as its
+accumulator; custom string-like types supply their own.
+
+`appendInterpolation` is deliberately NOT a requirement: each accumulator
+declares its own overloads, choosing which values a hole accepts (`some
+Formattable`, only `Bindable` values for SQL, …) and whether it takes
+format options. Holes are ordinary method calls on the accumulator.
 
 _Defined in `lang/std/text/format.ks`._
 
@@ -8616,7 +3871,7 @@ init(literalCapacity: Int64, interpolationCount: Int64)
 Constructs an empty accumulator with capacity hints derived from the literal at compile time.
 
 `literalCapacity` is the total byte count of the static segments;
-`interpolationCount` is the number of `\{...}` holes. Implementors
+`interpolationCount` is the number of `\(...)` holes. Implementors
 can use these to preallocate.
 
 _Defined in `lang/std/text/format.ks`._
@@ -8629,7 +3884,7 @@ mutating func appendLiteral(String)
 
 Appends a static literal segment.
 
-Called once per run of literal text between `\{...}` holes. May be
+Called once per run of literal text between `\(...)` holes. May be
 called with the empty string; implementors should be cheap in
 that case.
 
@@ -8651,7 +3906,7 @@ _Defined in `lang/std/text/slice.ks`._
 #### function `advance`
 
 ```kestrel
-public func advance(by: Int64, from: StringSlice) -> LineIndex
+public func advance(by: Int64, from: &StringSlice) -> LineIndex
 ```
 
 Advances by `n` lines. Scans for line terminators (`\n`, `\r\n`,
@@ -8686,24 +3941,6 @@ _Defined in `lang/std/text/slice.ks`._
 
 ### Implements `Equatable`
 
-#### typealias `Output`
-
-```kestrel
-type Output = Bool
-```
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `equal`
-
-```kestrel
-public func equal(to: Self) -> Bool
-```
-
-Bridges `Equal.equal(to:)` to `Equatable.isEqual(to:)`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
 #### function `isEqual`
 
 ```kestrel
@@ -8712,25 +3949,7 @@ public func isEqual(to: LineIndex) -> Bool
 
 _Defined in `lang/std/text/slice.ks`._
 
-#### function `notEqual`
-
-```kestrel
-public func notEqual(to: Self) -> Bool
-```
-
-Default `!=`: delegates to `==` so there's a single source of truth.
-
-_Defined in `lang/std/core/protocols.ks`._
-
 ### Implements `Comparable`
-
-#### typealias `Output`
-
-```kestrel
-type Output = Bool
-```
-
-_Defined in `lang/std/core/protocols.ks`._
 
 #### function `compare`
 
@@ -8739,76 +3958,6 @@ public func compare(LineIndex) -> Ordering
 ```
 
 _Defined in `lang/std/text/slice.ks`._
-
-#### function `greaterThan`
-
-```kestrel
-public func greaterThan(Self) -> Bool
-```
-
-`>` derived from `compare`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `greaterThanOrEqual`
-
-```kestrel
-public func greaterThanOrEqual(Self) -> Bool
-```
-
-`>=` derived from `compare`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `isAtLeast`
-
-```kestrel
-public func isAtLeast(Self) -> Bool
-```
-
-`start..` lower-bound check, derived from `compare`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `isAtMost`
-
-```kestrel
-public func isAtMost(Self) -> Bool
-```
-
-`..=end` upper-bound check, derived from `compare`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `isBelow`
-
-```kestrel
-public func isBelow(Self) -> Bool
-```
-
-`..<end` upper-bound check, derived from `compare`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `lessThan`
-
-```kestrel
-public func lessThan(Self) -> Bool
-```
-
-`<` derived from `compare`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `lessThanOrEqual`
-
-```kestrel
-public func lessThanOrEqual(Self) -> Bool
-```
-
-`<=` derived from `compare`.
-
-_Defined in `lang/std/core/protocols.ks`._
 
 ## struct `LinesIterator`
 
@@ -8844,20 +3993,22 @@ _Defined in `lang/std/text/views.ks`._
 
 ### Members
 
-#### initializer `From Pointer`
+#### function `collect`
 
 ```kestrel
-public init(ptr: lang.ptr[lang.i8], length: Int64, byteIndex: Int64, done: Bool)
+public consuming func collect() -> Array[String]
 ```
 
-Constructs a lines iterator from a raw pointer, total byte count, starting byte offset, and `done` flag.
+Collects the remaining lines as owned strings. (A line borrows the
+source string, so an array of slices can't exist.)
 
-Prefer `someString.lines.iter()` over calling this directly.
+_Defined in `lang/std/text/views.ks`._
 
-##### Safety
+#### field `source`
 
-`ptr` must point to `length` valid UTF-8 bytes; `byteIndex`
-must be `0` or sit at a UTF-8 boundary.
+```kestrel
+let source: &StringSlice
+```
 
 _Defined in `lang/std/text/views.ks`._
 
@@ -8866,518 +4017,18 @@ _Defined in `lang/std/text/views.ks`._
 #### typealias `Item`
 
 ```kestrel
-type Item = String
+type Item = &StringSlice
 ```
 
-The element type yielded by `next()` — always `String`.
+The element type yielded by `next()`: a zero-copy slice of the
+source. Call `toOwned()` to keep a line as a `String`.
 
 _Defined in `lang/std/text/views.ks`._
-
-#### typealias `TargetIterator`
-
-```kestrel
-type TargetIterator = Self
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `all`
-
-```kestrel
-public mutating func all(where: (Item) -> Bool) -> Bool
-```
-
-True if every element satisfies `predicate`. Stops at the first
-failure. True for an empty iterator (vacuous truth).
-
-##### Examples
-
-```
-[2, 4, 6].iter().all { it % 2 == 0 };   // true
-[2, 3, 4].iter().all { it % 2 == 0 };   // false (stops at 3)
-[].iter().all { false };                // true (empty)
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `any`
-
-```kestrel
-public mutating func any(where: (Item) -> Bool) -> Bool
-```
-
-True if any element satisfies `predicate`. Stops at the first
-match. False for an empty iterator.
-
-##### Examples
-
-```
-[1, 2, 3, 4].iter().any { it > 3 };    // true (stops at 4)
-[1, 2, 3].iter().any { it > 10 };      // false
-[].iter().any { true };                // false
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `chain`
-
-```kestrel
-public func chain[Other](Other) -> ChainIterator[Self, Other] where Other: Iterator, Other.Item == Item
-```
-
-Yields all of `self`, then all of `other`. Both must produce the
-same `Item` type.
-
-##### Examples
-
-```
-[1, 2].iter().chain([3, 4].iter()).collect();   // [1, 2, 3, 4]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `collect`
-
-```kestrel
-public consuming func collect() -> Array[Item]
-```
-
-Drains the iterator into an `Array[Item]`. Eager and `O(n)`. Use
-at the end of an adapter chain to materialise the result.
-
-##### Examples
-
-```
-[1, 2, 3].iter().filter { it > 1 }.collect();   // [2, 3]
-(1..5).iter().map { it * it }.collect();        // [1, 4, 9, 16]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `compactMap`
-
-```kestrel
-public func compactMap[T]() -> FilterMapIterator[Self, T] where Item == Optional[T]
-```
-
-Drops `None`s and unwraps `Some`s — the identity-transform special
-case of `filterMap`. Available when the iterator already yields
-optionals.
-
-##### Examples
-
-```
-let xs: [Int64?] = [.Some(1), .None, .Some(2), .None, .Some(3)];
-xs.iter().compactMap().collect();   // [1, 2, 3]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `contains`
-
-```kestrel
-public mutating func contains(Item) -> Bool
-```
-
-True if any element equals `element`. Short-circuits.
-
-##### Examples
-
-```
-[1, 2, 3].iter().contains(2);   // true
-[1, 2, 3].iter().contains(5);   // false
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `count`
-
-```kestrel
-public consuming func count() -> Int64
-```
-
-Counts the elements by walking the whole iterator. `O(n)` — for
-types that already know their length, prefer
-`ExactSizeIterator.remaining`.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().filter { it % 2 == 0 }.count();   // 2
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `cycle`
-
-```kestrel
-public func cycle() -> CycleIterator[Self]
-```
-
-Restarts iteration from the beginning whenever the inner iterator
-is exhausted, producing an infinite sequence. Always combine with
-`take` (or another short-circuiting consumer) — otherwise the
-result is unbounded.
-
-##### Examples
-
-```
-[1, 2, 3].iter().cycle().take(7).collect();
-// [1, 2, 3, 1, 2, 3, 1]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `enumerate`
-
-```kestrel
-public func enumerate() -> EnumerateIterator[Self]
-```
-
-Pairs each element with its zero-based position.
-
-##### Examples
-
-```
-for (i, item) in arr.iter().enumerate() {
-    print("Index \{i}: \{item}")
-};
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `filter`
-
-```kestrel
-public func filter(where: (Item) -> Bool) -> FilterIterator[Self]
-```
-
-Yields only elements where `predicate` returns `true`. Lazy —
-elements are tested as they're pulled.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().filter { it % 2 == 0 }.collect();   // [2, 4]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `filterMap`
-
-```kestrel
-public func filterMap[U](as: (Item) -> U?) -> FilterMapIterator[Self, U]
-```
-
-Combined map + filter — `transform` returns `Optional[U]`; `None`
-values are skipped. Use over `map(...).filter(...)` when the
-transform itself decides whether the element belongs.
-
-##### Examples
-
-```
-["1", "two", "3"].iter()
-    .filterMap { Int64.parse(it) }
-    .collect();   // [1, 3]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `first`
-
-```kestrel
-public mutating func first(where: (Item) -> Bool) -> Item?
-```
-
-First element matching `predicate`, or `None`. Stops at the first
-match.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().first { it > 3 };   // Some(4)
-[1, 2, 3].iter().first { it > 10 };        // None
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `firstIndex`
-
-```kestrel
-public mutating func firstIndex(where: (Item) -> Bool) -> Int64?
-```
-
-Index of the first element matching `predicate`, or `None`.
-
-##### Examples
-
-```
-["a", "b", "c"].iter().firstIndex(where: { it == "b" });   // Some(1)
-[1, 2, 3].iter().firstIndex(where: { it > 10 });           // None
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `flatMap`
-
-```kestrel
-public func flatMap[U](as: (Item) -> U) -> FlatMapIterator[Self, U] where U: Iterator
-```
-
-Maps each element to an iterator and concatenates the results.
-The monadic bind for iterators.
-
-##### Examples
-
-```
-[[1, 2], [3, 4], [5]].iter()
-    .flatMap { it.iter() }
-    .collect();   // [1, 2, 3, 4, 5]
-```
-
-```
-// Conditional expand — drop odd, double even
-[1, 2, 3].iter()
-    .flatMap { if it % 2 == 0 { [it, it].iter() } else { [].iter() } }
-    .collect();   // [2, 2]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `flatten`
-
-```kestrel
-public func flatten() -> FlattenIterator[Self]
-```
-
-Concatenates the inner iterators into one flat stream. Each inner
-iterator is fully drained before moving to the next. The
-already-have-iterators counterpart of `flatMap`.
-
-##### Examples
-
-```
-let nested = [[1, 2], [3, 4], [5]].iter().map { it.iter() };
-nested.flatten().collect();   // [1, 2, 3, 4, 5]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `fold`
-
-```kestrel
-public consuming func fold[Acc](from: Acc, by: (Acc, Item) -> Acc) -> Acc
-```
-
-Left fold — start at `initial` and walk left to right, applying
-`combine(acc, element)`. Returns `initial` for an empty iterator.
-
-##### Examples
-
-```
-[1, 2, 3, 4].iter().fold(from: 0) { (acc, x) in acc + x };   // 10
-[1, 2, 3].iter().fold(from: 1) { (acc, x) in acc * x };      // 6
-[].iter().fold(from: 42) { (acc, x) in acc + x };            // 42
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `forEach`
-
-```kestrel
-public consuming func forEach((Item) -> ())
-```
-
-Calls `action` on every element, discarding return values. Use
-`tryForEach` if you need to short-circuit on failure.
-
-##### Examples
-
-```
-[1, 2, 3].iter().forEach { print(it) };
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `fuse`
-
-```kestrel
-public func fuse() -> FusedIterator[Self]
-```
-
-Locks `None` once seen — protects against iterators that aren't
-fused (i.e. that may produce more elements after returning `None`
-once). After the first `None`, this adapter returns `None`
-forever.
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `inspect`
-
-```kestrel
-public func inspect((Item) -> ()) -> InspectIterator[Self]
-```
-
-Calls `inspector` on each element as it flows through, leaving
-the value otherwise untouched. Useful for logging or
-instrumenting an adapter chain mid-pipeline.
-
-##### Examples
-
-```
-[1, 2, 3].iter()
-    .inspect { print("before filter: \{it}") }
-    .filter { it > 1 }
-    .inspect { print("after filter: \{it}") }
-    .collect();
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `intersperse`
-
-```kestrel
-public func intersperse(with: Item) -> IntersperseIterator[Self]
-```
-
-Inserts `separator` between consecutive elements. Empty inputs
-stay empty; single-element inputs get no separator.
-
-##### Examples
-
-```
-[1, 2, 3].iter().intersperse(with: 0).collect();
-// [1, 0, 2, 0, 3]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `intersperseWith`
-
-```kestrel
-public func intersperseWith(with: () -> Item) -> IntersperseWithIterator[Self]
-```
-
-Like `intersperse`, but builds each separator on demand by calling
-`separator()`. Use when the separator is expensive or needs to
-vary by call.
-
-##### Examples
-
-```
-var counter = 0;
-[1, 2, 3].iter()
-    .intersperseWith { counter += 1; counter * 10 }
-    .collect();   // [1, 10, 2, 20, 3]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `isSorted`
-
-```kestrel
-public consuming func isSorted() -> Bool
-```
-
-True if elements come out in ascending order. True for empty or
-single-element iterators (vacuous). Short-circuits on the first
-out-of-order pair.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().isSorted();   // true
-[1, 3, 2, 4, 5].iter().isSorted();   // false
-[1, 1, 2, 2, 3].iter().isSorted();   // true (equal allowed)
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `isSortedDescending`
-
-```kestrel
-public consuming func isSortedDescending() -> Bool
-```
-
-True if elements come out in descending order. Mirror of
-`isSorted`.
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `iter`
-
-```kestrel
-func iter() -> Self
-```
-
-Returns `self`. The blanket conformance pivot — iterators *are*
-iterables.
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `last`
-
-```kestrel
-public consuming func last() -> Item?
-```
-
-Last element, or `None` if empty. Consumes the entire iterator —
-`O(n)` even for sequences whose last element is cheap to address
-directly.
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `map`
-
-```kestrel
-public func map[U](as: (Item) -> U) -> MapIterator[Self, U]
-```
-
-Applies `transform` to each element. Lazy — the function only
-fires when the downstream pulls a value.
-
-##### Examples
-
-```
-[1, 2, 3].iter().map { it * 2 }.collect();         // [2, 4, 6]
-["hi", "yo"].iter().map { it.count }.collect();    // [2, 2]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `max`
-
-```kestrel
-public consuming func max() -> Item?
-```
-
-Largest element, or `None` for an empty iterator. Ties go to the
-first occurrence.
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `min`
-
-```kestrel
-public consuming func min() -> Item?
-```
-
-Smallest element, or `None` for an empty iterator. Ties go to the
-first occurrence.
-
-##### Examples
-
-```
-[3, 1, 4, 1, 5].iter().min();   // Some(1)
-[].iter().min();                // None
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
 
 #### function `next`
 
 ```kestrel
-public mutating func next() -> String?
+public mutating func next() -> &StringSlice?
 ```
 
 Returns the next line, or `None` once exhausted.
@@ -9385,344 +4036,6 @@ Returns the next line, or `None` once exhausted.
 Scans byte-by-byte for `\n` or `\r`, treating `\r\n` as a
 single terminator. The yielded string contains the bytes up
 to but not including the terminator.
-
-_Defined in `lang/std/text/views.ks`._
-
-#### function `nth`
-
-```kestrel
-public mutating func nth(Int64) -> Item?
-```
-
-Returns the element at index `n` (zero-based), consuming
-everything up to and including it. `None` if `n` is past the end.
-
-##### Examples
-
-```
-[10, 20, 30, 40].iter().nth(2);   // Some(30)
-[10, 20].iter().nth(5);           // None
-[10, 20, 30].iter().nth(0);       // Some(10)
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `peekable`
-
-```kestrel
-public func peekable() -> PeekableIterator[Self]
-```
-
-Wraps `self` so you can look at the next element without
-consuming it.
-
-##### Examples
-
-```
-var it = [1, 2, 3].iter().peekable();
-it.peek();   // Some(1) — no consumption
-it.peek();   // Some(1) — still
-it.next();   // Some(1) — now consumed
-it.peek();   // Some(2)
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `product`
-
-```kestrel
-public consuming func product() -> Item
-```
-
-Product of every element. Returns `Item.one` for an empty
-iterator.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().product();   // 120
-(1..=5).iter().product();           // 120  (5!)
-[].iter().product();                // 1
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `reduce`
-
-```kestrel
-public consuming func reduce(by: (Item, Item) -> Item) -> Item?
-```
-
-Like `fold`, but seeds the accumulator with the first element
-instead of taking an explicit `initial`. Returns `None` for an
-empty iterator.
-
-##### Examples
-
-```
-[1, 2, 3, 4].iter().reduce { (a, b) in a + b };   // Some(10)
-[5].iter().reduce { (a, b) in a + b };            // Some(5)
-[].iter().reduce { (a, b) in a + b };             // None
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `scan`
-
-```kestrel
-public func scan[Acc](from: Acc, by: (Acc, Item) -> Acc) -> ScanIterator[Self, Acc]
-```
-
-Like `fold`, but yields each intermediate accumulator value
-instead of just the final one. Useful for prefix sums, running
-products, and any "carry state along" pattern.
-
-##### Examples
-
-```
-// Running sum
-[1, 2, 3, 4].iter()
-    .scan(from: 0) { (acc, x) in acc + x }
-    .collect();   // [1, 3, 6, 10]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `skip`
-
-```kestrel
-public func skip(Int64) -> SkipIterator[Self]
-```
-
-Drops the first `count` elements, then yields the rest.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().skip(2).collect();   // [3, 4, 5]
-[1, 2].iter().skip(10).collect();           // []
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `skipWhile`
-
-```kestrel
-public func skipWhile(where: (Item) -> Bool) -> SkipWhileIterator[Self]
-```
-
-Drops elements while `predicate` is `true`, then yields *every*
-remaining element (including ones that would also satisfy the
-predicate). Mirror of `takeWhile`.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 1, 2].iter()
-    .skipWhile { it < 3 }
-    .collect();   // [3, 4, 1, 2]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `sorted`
-
-```kestrel
-public consuming func sorted() -> Array[Item]
-```
-
-Collects into an `Array[Item]`, sorted ascending. Eager and
-`O(n log n)` — calls `Array.sort(by:)` after `collect()`.
-
-##### Examples
-
-```
-[3, 1, 4, 1, 5].iter().sorted();                       // [1, 1, 3, 4, 5]
-[3, 1, 2].iter().filter { it > 1 }.sorted();          // [2, 3]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `stepBy`
-
-```kestrel
-public func stepBy(Int64) -> StepByIterator[Self]
-```
-
-Yields every `n`-th element, starting at the first. `n == 0` is
-undefined (the adapter will spin forever).
-
-##### Examples
-
-```
-[0, 1, 2, 3, 4, 5, 6].iter().stepBy(2).collect();   // [0, 2, 4, 6]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `sum`
-
-```kestrel
-public consuming func sum() -> Item
-```
-
-Sum of every element. Returns `Item.zero` for an empty iterator.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().sum();    // 15
-[1.5, 2.5, 3.0].iter().sum();    // 7.0
-[].iter().sum();                 // 0
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `take`
-
-```kestrel
-public func take(Int64) -> TakeIterator[Self]
-```
-
-Yields at most the first `count` elements; stops early even if
-more are available.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().take(3).collect();   // [1, 2, 3]
-[1, 2].iter().take(10).collect();           // [1, 2]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `takeWhile`
-
-```kestrel
-public func takeWhile(where: (Item) -> Bool) -> TakeWhileIterator[Self]
-```
-
-Yields elements until `predicate` first returns `false`, then
-stops. The "first failing" element is *not* yielded.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 1, 2].iter()
-    .takeWhile { it < 4 }
-    .collect();   // [1, 2, 3]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `tryFold`
-
-```kestrel
-public mutating func tryFold[Acc, E](from: Acc, by: (Acc, Item) -> Result[Acc, E]) -> Result[Acc, E]
-```
-
-Fold with early exit on `Err`. The combine returns `Result`; the
-first `Err` halts iteration and is returned. If everything
-succeeds, returns `Ok(final accumulator)`.
-
-##### Examples
-
-```
-// Stop the moment a parse fails
-["1", "2", "3"].iter()
-    .tryFold(from: 0) { (acc, s) in
-        match Int64.parse(s) {
-            .Some(n) => .Ok(acc + n),
-            .None    => .Err("parse error")
-        }
-    };   // Ok(6)
-
-["1", "bad", "3"].iter()
-    .tryFold(from: 0) { (acc, s) in
-        match Int64.parse(s) {
-            .Some(n) => .Ok(acc + n),
-            .None    => .Err("parse error")
-        }
-    };   // Err("parse error")
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `tryForEach`
-
-```kestrel
-public mutating func tryForEach[E]((Item) -> Result[(), E]) -> Result[(), E]
-```
-
-`forEach` with early exit on `Err`. Mirror of `tryFold` for the
-"do something with each element" shape.
-
-##### Examples
-
-```
-files.iter().tryForEach { (path) in
-    File.delete(path)   // Result[(), IoError]
-};   // stops on first failure
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `unzip`
-
-```kestrel
-public consuming func unzip[A, B]() -> (Array[A], Array[B]) where Item == (A, B)
-```
-
-Splits an iterator of pairs into two parallel arrays. Inverse of
-`zip`.
-
-##### Examples
-
-```
-let pairs = [(1, "a"), (2, "b"), (3, "c")];
-let (nums, strs) = pairs.iter().unzip();
-// nums = [1, 2, 3], strs = ["a", "b", "c"]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `zip`
-
-```kestrel
-public func zip[Other](Other) -> ZipIterator[Self, Other] where Other: Iterator
-```
-
-Pairs elements from `self` and `other`. Stops as soon as either
-side runs out.
-
-##### Examples
-
-```
-let names = ["Alice", "Bob", "Charlie"];
-let ages  = [30, 25, 35];
-names.iter().zip(ages.iter()).collect();
-// [("Alice", 30), ("Bob", 25), ("Charlie", 35)]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-## protocol `LinesSubstringIndex`
-
-```kestrel
-public protocol LinesSubstringIndex
-```
-
-Range-only index for `LinesView.substring`. See `BytesSubstringIndex`.
-
-_Defined in `lang/std/text/views.ks`._
-
-### Members
-
-#### function `readLinesSubstring`
-
-```kestrel
-func readLinesSubstring(from: LinesView) -> String
-```
 
 _Defined in `lang/std/text/views.ks`._
 
@@ -9734,25 +4047,25 @@ public struct LinesView { /* private fields */ }
 
 A view over the lines of a `String`, split on `\n`, `\r\n`, or `\r`.
 
-Returned by `String.lines`. The yielded strings (from iteration or
-single-line subscripting) do not include the terminator; a trailing
+Returned by `String.lines`. Iteration yields zero-copy `StringSlice`s and
+single-line subscripting yields a `String`; neither includes the terminator; a trailing
 line without a terminator is still emitted. Range subscripts
 (`lines(0..<n)`) yield a zero-copy `LinesView` sub-view whose
 underlying byte range still includes the original terminators —
 iterating the sub-view round-trips the same line strings, and
-`.toString()` reconstructs the original substring exactly.
+`.toOwned()` reconstructs the original substring exactly.
 
 ### Examples
 
 ```
 var lines = Array[String]();
 for line in "a\nb\nc".lines {
-    lines.append(line);
+    lines.append(line.toOwned());
 }
 lines.count;  // 3
 
 // Range subscript preserves terminators in the underlying bytes:
-"a\r\nb\nc".lines(0..<2).toString();  // "a\r\nb\n"
+"a\r\nb\nc".lines(0..<2).toOwned();  // "a\r\nb\n"
 ```
 
 ### Representation
@@ -9766,7 +4079,7 @@ _Defined in `lang/std/text/views.ks`._
 #### subscript `Checked Index`
 
 ```kestrel
-public subscript[I](checked: I) -> I.LinesYield? { get }
+public subscript[I](checked: I) -> I.Output? where I: ViewIndex[LinesView] { get }
 ```
 
 Reads at `index`, returning `.None` on out-of-bounds.
@@ -9776,30 +4089,18 @@ _Defined in `lang/std/text/views.ks`._
 #### subscript `Clamping`
 
 ```kestrel
-public subscript[I](clamped: I) -> I.LinesClampedYield { get }
+public subscript(clamped: Int64) -> String? { get }
 ```
 
-Reads at `index` saturated to `[0, count)`. Single-line indexes
-yield `String?` (`.None` only when the view holds no lines);
-range indexes yield `LinesView` (always valid, possibly empty).
-
-_Defined in `lang/std/text/views.ks`._
-
-#### initializer `From Slice`
-
-```kestrel
-public init(slice: StringSlice)
-```
-
-Constructs a lines view backed by the given string slice.
-The view retains shared ownership of the underlying bytes.
+The line at `index` saturated into `[0, count)`, or `.None` when
+the view is empty.
 
 _Defined in `lang/std/text/views.ks`._
 
 #### subscript `Indexed Line / Sub-view`
 
 ```kestrel
-public subscript[I](I) -> I.LinesYield { get }
+public subscript[I](I) -> I.Output where I: ViewIndex[LinesView] { get }
 ```
 
 `Int64` reads a single line as a `String` (without terminator).
@@ -9810,27 +4111,26 @@ start. Panics on out-of-bounds.
 
 _Defined in `lang/std/text/views.ks`._
 
+#### subscript `Within`
+
+```kestrel
+public subscript[R](within: R) -> LinesView where R: SeqRange { get }
+```
+
+The sub-view of `range` clamped into `[0, count)` (always valid,
+possibly empty).
+
+_Defined in `lang/std/text/views.ks`._
+
 #### subscript `Wrapping`
 
 ```kestrel
-public subscript[I](wrapped: I) -> I.LinesWrappedYield { get }
+public subscript[I](wrapped: I) -> I.WrappedOutput where I: ViewWrappable[LinesView] { get }
 ```
 
 Reads at `index` with modulo wrap-around. Negative indices wrap
 from the end: `view.lines(wrapped: -1)` reads the last line.
 Returns `None` on an empty view.
-
-_Defined in `lang/std/text/views.ks`._
-
-#### field `count`
-
-```kestrel
-public var count: Int64 { get }
-```
-
-Number of lines in the view. **O(n)** — walks the buffer
-scanning for terminators. Cache the result if you need it more
-than once.
 
 _Defined in `lang/std/text/views.ks`._
 
@@ -9847,7 +4147,7 @@ _Defined in `lang/std/text/views.ks`._
 #### field `first`
 
 ```kestrel
-public var first: String? { get }
+public var first: &StringSlice? { get }
 ```
 
 The first line (without terminator), or `None` if the view is empty.
@@ -9885,14 +4185,22 @@ public var isEmpty: Bool { get }
 
 `true` when the view spans zero bytes (no lines).
 
-O(1) — checks `byteCount`, not `count`.
+O(1) — checks the byte length, not `count`.
+
+_Defined in `lang/std/text/views.ks`._
+
+#### field `slice`
+
+```kestrel
+let slice: &StringSlice
+```
 
 _Defined in `lang/std/text/views.ks`._
 
 #### function `slice`
 
 ```kestrel
-public func slice(from: LineIndex, to: LineIndex) -> StringSlice
+public func slice(from: LineIndex, to: LineIndex) -> &StringSlice
 ```
 
 Returns a `StringSlice` covering `[start, end)` by byte offset.
@@ -9912,21 +4220,18 @@ _Defined in `lang/std/text/views.ks`._
 #### function `substring`
 
 ```kestrel
-public func substring[__opaque_0](__opaque_0) -> String where __opaque_0: LinesSubstringIndex
+public func substring[R](R) -> String where R: SeqRange
 ```
 
-Convenience: dispatches to a `LinesSubstringIndex` to produce
-an owned `String` covering the requested line range, with their
-original terminators preserved. Equivalent to
-`self(range).toString()` for both `Range[Int64]` and
-`ClosedRange[Int64]`.
+The line range as an owned `String`, terminators included: `self(range).toOwned()`
+for any range form. Panics when the range doesn't fit.
 
 _Defined in `lang/std/text/views.ks`._
 
-#### function `toString`
+#### function `toOwned`
 
 ```kestrel
-public func toString() -> String
+public func toOwned() -> String
 ```
 
 Materializes the view as an owned `String` covering the entire
@@ -9939,10 +4244,10 @@ _Defined in `lang/std/text/views.ks`._
 #### typealias `Item`
 
 ```kestrel
-type Item = String
+type Item = &StringSlice
 ```
 
-The element type yielded by iteration — always `String`.
+The element type yielded by iteration: a zero-copy `StringSlice`.
 
 _Defined in `lang/std/text/views.ks`._
 
@@ -9976,6 +4281,110 @@ public func clone() -> LinesView
 
 _Defined in `lang/std/text/views.ks`._
 
+### Implements `TextView`
+
+#### typealias `Element`
+
+```kestrel
+type Element = String
+```
+
+_Defined in `lang/std/text/views.ks`._
+
+#### field `_byteLength`
+
+```kestrel
+var _byteLength: Int64 { get }
+```
+
+_Defined in `lang/std/text/views.ks`._
+
+#### function `_byteOffsets`
+
+```kestrel
+func _byteOffsets(Int64, Int64) -> (Int64?, Int64?)
+```
+
+_Defined in `lang/std/text/views.ks`._
+
+#### function `_unitAt`
+
+```kestrel
+func _unitAt(Int64) -> String?
+```
+
+_Defined in `lang/std/text/views.ks`._
+
+#### function `_unitUnchecked`
+
+```kestrel
+func _unitUnchecked(Int64) -> String
+```
+
+_Defined in `lang/std/text/views.ks`._
+
+#### field `count`
+
+```kestrel
+public var count: Int64 { get }
+```
+
+Number of lines in the view. **O(n)** — walks the buffer
+scanning for terminators. Cache the result if you need it more
+than once.
+
+_Defined in `lang/std/text/views.ks`._
+
+## enum `PaddingSide`
+
+```kestrel
+public enum PaddingSide
+```
+
+Where `padded(toWidth:with:side:)` puts the padding.
+
+_Defined in `lang/std/text/str.ks`._
+
+### Members
+
+#### case `Center`
+
+```kestrel
+case Center
+```
+
+On both sides; the extra one goes after when the padding is odd.
+
+_Defined in `lang/std/text/str.ks`._
+
+#### case `Leading`
+
+```kestrel
+case Leading
+```
+
+Before the text, so it lines up on the right: `"   42"`.
+
+_Defined in `lang/std/text/str.ks`._
+
+#### case `Trailing`
+
+```kestrel
+case Trailing
+```
+
+After the text, so it lines up on the left: `"42   "`.
+
+_Defined in `lang/std/text/str.ks`._
+
+### Implements `Equatable`
+
+#### function `isEqual`
+
+```kestrel
+public func isEqual(to: Self) -> Bool
+```
+
 ## struct `ReversedCharsIterator`
 
 ```kestrel
@@ -9990,10 +4399,10 @@ _Defined in `lang/std/text/views.ks`._
 
 ### Members
 
-#### initializer `init`
+#### field `source`
 
 ```kestrel
-public init(ptr: lang.ptr[lang.i8], length: Int64)
+let source: &StringSlice
 ```
 
 _Defined in `lang/std/text/views.ks`._
@@ -10008,507 +4417,6 @@ type Item = Char
 
 _Defined in `lang/std/text/views.ks`._
 
-#### typealias `TargetIterator`
-
-```kestrel
-type TargetIterator = Self
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `all`
-
-```kestrel
-public mutating func all(where: (Item) -> Bool) -> Bool
-```
-
-True if every element satisfies `predicate`. Stops at the first
-failure. True for an empty iterator (vacuous truth).
-
-##### Examples
-
-```
-[2, 4, 6].iter().all { it % 2 == 0 };   // true
-[2, 3, 4].iter().all { it % 2 == 0 };   // false (stops at 3)
-[].iter().all { false };                // true (empty)
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `any`
-
-```kestrel
-public mutating func any(where: (Item) -> Bool) -> Bool
-```
-
-True if any element satisfies `predicate`. Stops at the first
-match. False for an empty iterator.
-
-##### Examples
-
-```
-[1, 2, 3, 4].iter().any { it > 3 };    // true (stops at 4)
-[1, 2, 3].iter().any { it > 10 };      // false
-[].iter().any { true };                // false
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `chain`
-
-```kestrel
-public func chain[Other](Other) -> ChainIterator[Self, Other] where Other: Iterator, Other.Item == Item
-```
-
-Yields all of `self`, then all of `other`. Both must produce the
-same `Item` type.
-
-##### Examples
-
-```
-[1, 2].iter().chain([3, 4].iter()).collect();   // [1, 2, 3, 4]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `collect`
-
-```kestrel
-public consuming func collect() -> Array[Item]
-```
-
-Drains the iterator into an `Array[Item]`. Eager and `O(n)`. Use
-at the end of an adapter chain to materialise the result.
-
-##### Examples
-
-```
-[1, 2, 3].iter().filter { it > 1 }.collect();   // [2, 3]
-(1..5).iter().map { it * it }.collect();        // [1, 4, 9, 16]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `compactMap`
-
-```kestrel
-public func compactMap[T]() -> FilterMapIterator[Self, T] where Item == Optional[T]
-```
-
-Drops `None`s and unwraps `Some`s — the identity-transform special
-case of `filterMap`. Available when the iterator already yields
-optionals.
-
-##### Examples
-
-```
-let xs: [Int64?] = [.Some(1), .None, .Some(2), .None, .Some(3)];
-xs.iter().compactMap().collect();   // [1, 2, 3]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `contains`
-
-```kestrel
-public mutating func contains(Item) -> Bool
-```
-
-True if any element equals `element`. Short-circuits.
-
-##### Examples
-
-```
-[1, 2, 3].iter().contains(2);   // true
-[1, 2, 3].iter().contains(5);   // false
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `count`
-
-```kestrel
-public consuming func count() -> Int64
-```
-
-Counts the elements by walking the whole iterator. `O(n)` — for
-types that already know their length, prefer
-`ExactSizeIterator.remaining`.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().filter { it % 2 == 0 }.count();   // 2
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `cycle`
-
-```kestrel
-public func cycle() -> CycleIterator[Self]
-```
-
-Restarts iteration from the beginning whenever the inner iterator
-is exhausted, producing an infinite sequence. Always combine with
-`take` (or another short-circuiting consumer) — otherwise the
-result is unbounded.
-
-##### Examples
-
-```
-[1, 2, 3].iter().cycle().take(7).collect();
-// [1, 2, 3, 1, 2, 3, 1]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `enumerate`
-
-```kestrel
-public func enumerate() -> EnumerateIterator[Self]
-```
-
-Pairs each element with its zero-based position.
-
-##### Examples
-
-```
-for (i, item) in arr.iter().enumerate() {
-    print("Index \{i}: \{item}")
-};
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `filter`
-
-```kestrel
-public func filter(where: (Item) -> Bool) -> FilterIterator[Self]
-```
-
-Yields only elements where `predicate` returns `true`. Lazy —
-elements are tested as they're pulled.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().filter { it % 2 == 0 }.collect();   // [2, 4]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `filterMap`
-
-```kestrel
-public func filterMap[U](as: (Item) -> U?) -> FilterMapIterator[Self, U]
-```
-
-Combined map + filter — `transform` returns `Optional[U]`; `None`
-values are skipped. Use over `map(...).filter(...)` when the
-transform itself decides whether the element belongs.
-
-##### Examples
-
-```
-["1", "two", "3"].iter()
-    .filterMap { Int64.parse(it) }
-    .collect();   // [1, 3]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `first`
-
-```kestrel
-public mutating func first(where: (Item) -> Bool) -> Item?
-```
-
-First element matching `predicate`, or `None`. Stops at the first
-match.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().first { it > 3 };   // Some(4)
-[1, 2, 3].iter().first { it > 10 };        // None
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `firstIndex`
-
-```kestrel
-public mutating func firstIndex(where: (Item) -> Bool) -> Int64?
-```
-
-Index of the first element matching `predicate`, or `None`.
-
-##### Examples
-
-```
-["a", "b", "c"].iter().firstIndex(where: { it == "b" });   // Some(1)
-[1, 2, 3].iter().firstIndex(where: { it > 10 });           // None
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `flatMap`
-
-```kestrel
-public func flatMap[U](as: (Item) -> U) -> FlatMapIterator[Self, U] where U: Iterator
-```
-
-Maps each element to an iterator and concatenates the results.
-The monadic bind for iterators.
-
-##### Examples
-
-```
-[[1, 2], [3, 4], [5]].iter()
-    .flatMap { it.iter() }
-    .collect();   // [1, 2, 3, 4, 5]
-```
-
-```
-// Conditional expand — drop odd, double even
-[1, 2, 3].iter()
-    .flatMap { if it % 2 == 0 { [it, it].iter() } else { [].iter() } }
-    .collect();   // [2, 2]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `flatten`
-
-```kestrel
-public func flatten() -> FlattenIterator[Self]
-```
-
-Concatenates the inner iterators into one flat stream. Each inner
-iterator is fully drained before moving to the next. The
-already-have-iterators counterpart of `flatMap`.
-
-##### Examples
-
-```
-let nested = [[1, 2], [3, 4], [5]].iter().map { it.iter() };
-nested.flatten().collect();   // [1, 2, 3, 4, 5]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `fold`
-
-```kestrel
-public consuming func fold[Acc](from: Acc, by: (Acc, Item) -> Acc) -> Acc
-```
-
-Left fold — start at `initial` and walk left to right, applying
-`combine(acc, element)`. Returns `initial` for an empty iterator.
-
-##### Examples
-
-```
-[1, 2, 3, 4].iter().fold(from: 0) { (acc, x) in acc + x };   // 10
-[1, 2, 3].iter().fold(from: 1) { (acc, x) in acc * x };      // 6
-[].iter().fold(from: 42) { (acc, x) in acc + x };            // 42
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `forEach`
-
-```kestrel
-public consuming func forEach((Item) -> ())
-```
-
-Calls `action` on every element, discarding return values. Use
-`tryForEach` if you need to short-circuit on failure.
-
-##### Examples
-
-```
-[1, 2, 3].iter().forEach { print(it) };
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `fuse`
-
-```kestrel
-public func fuse() -> FusedIterator[Self]
-```
-
-Locks `None` once seen — protects against iterators that aren't
-fused (i.e. that may produce more elements after returning `None`
-once). After the first `None`, this adapter returns `None`
-forever.
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `inspect`
-
-```kestrel
-public func inspect((Item) -> ()) -> InspectIterator[Self]
-```
-
-Calls `inspector` on each element as it flows through, leaving
-the value otherwise untouched. Useful for logging or
-instrumenting an adapter chain mid-pipeline.
-
-##### Examples
-
-```
-[1, 2, 3].iter()
-    .inspect { print("before filter: \{it}") }
-    .filter { it > 1 }
-    .inspect { print("after filter: \{it}") }
-    .collect();
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `intersperse`
-
-```kestrel
-public func intersperse(with: Item) -> IntersperseIterator[Self]
-```
-
-Inserts `separator` between consecutive elements. Empty inputs
-stay empty; single-element inputs get no separator.
-
-##### Examples
-
-```
-[1, 2, 3].iter().intersperse(with: 0).collect();
-// [1, 0, 2, 0, 3]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `intersperseWith`
-
-```kestrel
-public func intersperseWith(with: () -> Item) -> IntersperseWithIterator[Self]
-```
-
-Like `intersperse`, but builds each separator on demand by calling
-`separator()`. Use when the separator is expensive or needs to
-vary by call.
-
-##### Examples
-
-```
-var counter = 0;
-[1, 2, 3].iter()
-    .intersperseWith { counter += 1; counter * 10 }
-    .collect();   // [1, 10, 2, 20, 3]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `isSorted`
-
-```kestrel
-public consuming func isSorted() -> Bool
-```
-
-True if elements come out in ascending order. True for empty or
-single-element iterators (vacuous). Short-circuits on the first
-out-of-order pair.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().isSorted();   // true
-[1, 3, 2, 4, 5].iter().isSorted();   // false
-[1, 1, 2, 2, 3].iter().isSorted();   // true (equal allowed)
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `isSortedDescending`
-
-```kestrel
-public consuming func isSortedDescending() -> Bool
-```
-
-True if elements come out in descending order. Mirror of
-`isSorted`.
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `iter`
-
-```kestrel
-func iter() -> Self
-```
-
-Returns `self`. The blanket conformance pivot — iterators *are*
-iterables.
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `last`
-
-```kestrel
-public consuming func last() -> Item?
-```
-
-Last element, or `None` if empty. Consumes the entire iterator —
-`O(n)` even for sequences whose last element is cheap to address
-directly.
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `map`
-
-```kestrel
-public func map[U](as: (Item) -> U) -> MapIterator[Self, U]
-```
-
-Applies `transform` to each element. Lazy — the function only
-fires when the downstream pulls a value.
-
-##### Examples
-
-```
-[1, 2, 3].iter().map { it * 2 }.collect();         // [2, 4, 6]
-["hi", "yo"].iter().map { it.count }.collect();    // [2, 2]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `max`
-
-```kestrel
-public consuming func max() -> Item?
-```
-
-Largest element, or `None` for an empty iterator. Ties go to the
-first occurrence.
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `min`
-
-```kestrel
-public consuming func min() -> Item?
-```
-
-Smallest element, or `None` for an empty iterator. Ties go to the
-first occurrence.
-
-##### Examples
-
-```
-[3, 1, 4, 1, 5].iter().min();   // Some(1)
-[].iter().min();                // None
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
 #### function `next`
 
 ```kestrel
@@ -10516,324 +4424,6 @@ public mutating func next() -> Char?
 ```
 
 _Defined in `lang/std/text/views.ks`._
-
-#### function `nth`
-
-```kestrel
-public mutating func nth(Int64) -> Item?
-```
-
-Returns the element at index `n` (zero-based), consuming
-everything up to and including it. `None` if `n` is past the end.
-
-##### Examples
-
-```
-[10, 20, 30, 40].iter().nth(2);   // Some(30)
-[10, 20].iter().nth(5);           // None
-[10, 20, 30].iter().nth(0);       // Some(10)
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `peekable`
-
-```kestrel
-public func peekable() -> PeekableIterator[Self]
-```
-
-Wraps `self` so you can look at the next element without
-consuming it.
-
-##### Examples
-
-```
-var it = [1, 2, 3].iter().peekable();
-it.peek();   // Some(1) — no consumption
-it.peek();   // Some(1) — still
-it.next();   // Some(1) — now consumed
-it.peek();   // Some(2)
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `product`
-
-```kestrel
-public consuming func product() -> Item
-```
-
-Product of every element. Returns `Item.one` for an empty
-iterator.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().product();   // 120
-(1..=5).iter().product();           // 120  (5!)
-[].iter().product();                // 1
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `reduce`
-
-```kestrel
-public consuming func reduce(by: (Item, Item) -> Item) -> Item?
-```
-
-Like `fold`, but seeds the accumulator with the first element
-instead of taking an explicit `initial`. Returns `None` for an
-empty iterator.
-
-##### Examples
-
-```
-[1, 2, 3, 4].iter().reduce { (a, b) in a + b };   // Some(10)
-[5].iter().reduce { (a, b) in a + b };            // Some(5)
-[].iter().reduce { (a, b) in a + b };             // None
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `scan`
-
-```kestrel
-public func scan[Acc](from: Acc, by: (Acc, Item) -> Acc) -> ScanIterator[Self, Acc]
-```
-
-Like `fold`, but yields each intermediate accumulator value
-instead of just the final one. Useful for prefix sums, running
-products, and any "carry state along" pattern.
-
-##### Examples
-
-```
-// Running sum
-[1, 2, 3, 4].iter()
-    .scan(from: 0) { (acc, x) in acc + x }
-    .collect();   // [1, 3, 6, 10]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `skip`
-
-```kestrel
-public func skip(Int64) -> SkipIterator[Self]
-```
-
-Drops the first `count` elements, then yields the rest.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().skip(2).collect();   // [3, 4, 5]
-[1, 2].iter().skip(10).collect();           // []
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `skipWhile`
-
-```kestrel
-public func skipWhile(where: (Item) -> Bool) -> SkipWhileIterator[Self]
-```
-
-Drops elements while `predicate` is `true`, then yields *every*
-remaining element (including ones that would also satisfy the
-predicate). Mirror of `takeWhile`.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 1, 2].iter()
-    .skipWhile { it < 3 }
-    .collect();   // [3, 4, 1, 2]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `sorted`
-
-```kestrel
-public consuming func sorted() -> Array[Item]
-```
-
-Collects into an `Array[Item]`, sorted ascending. Eager and
-`O(n log n)` — calls `Array.sort(by:)` after `collect()`.
-
-##### Examples
-
-```
-[3, 1, 4, 1, 5].iter().sorted();                       // [1, 1, 3, 4, 5]
-[3, 1, 2].iter().filter { it > 1 }.sorted();          // [2, 3]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `stepBy`
-
-```kestrel
-public func stepBy(Int64) -> StepByIterator[Self]
-```
-
-Yields every `n`-th element, starting at the first. `n == 0` is
-undefined (the adapter will spin forever).
-
-##### Examples
-
-```
-[0, 1, 2, 3, 4, 5, 6].iter().stepBy(2).collect();   // [0, 2, 4, 6]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `sum`
-
-```kestrel
-public consuming func sum() -> Item
-```
-
-Sum of every element. Returns `Item.zero` for an empty iterator.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().sum();    // 15
-[1.5, 2.5, 3.0].iter().sum();    // 7.0
-[].iter().sum();                 // 0
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `take`
-
-```kestrel
-public func take(Int64) -> TakeIterator[Self]
-```
-
-Yields at most the first `count` elements; stops early even if
-more are available.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().take(3).collect();   // [1, 2, 3]
-[1, 2].iter().take(10).collect();           // [1, 2]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `takeWhile`
-
-```kestrel
-public func takeWhile(where: (Item) -> Bool) -> TakeWhileIterator[Self]
-```
-
-Yields elements until `predicate` first returns `false`, then
-stops. The "first failing" element is *not* yielded.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 1, 2].iter()
-    .takeWhile { it < 4 }
-    .collect();   // [1, 2, 3]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `tryFold`
-
-```kestrel
-public mutating func tryFold[Acc, E](from: Acc, by: (Acc, Item) -> Result[Acc, E]) -> Result[Acc, E]
-```
-
-Fold with early exit on `Err`. The combine returns `Result`; the
-first `Err` halts iteration and is returned. If everything
-succeeds, returns `Ok(final accumulator)`.
-
-##### Examples
-
-```
-// Stop the moment a parse fails
-["1", "2", "3"].iter()
-    .tryFold(from: 0) { (acc, s) in
-        match Int64.parse(s) {
-            .Some(n) => .Ok(acc + n),
-            .None    => .Err("parse error")
-        }
-    };   // Ok(6)
-
-["1", "bad", "3"].iter()
-    .tryFold(from: 0) { (acc, s) in
-        match Int64.parse(s) {
-            .Some(n) => .Ok(acc + n),
-            .None    => .Err("parse error")
-        }
-    };   // Err("parse error")
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `tryForEach`
-
-```kestrel
-public mutating func tryForEach[E]((Item) -> Result[(), E]) -> Result[(), E]
-```
-
-`forEach` with early exit on `Err`. Mirror of `tryFold` for the
-"do something with each element" shape.
-
-##### Examples
-
-```
-files.iter().tryForEach { (path) in
-    File.delete(path)   // Result[(), IoError]
-};   // stops on first failure
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `unzip`
-
-```kestrel
-public consuming func unzip[A, B]() -> (Array[A], Array[B]) where Item == (A, B)
-```
-
-Splits an iterator of pairs into two parallel arrays. Inverse of
-`zip`.
-
-##### Examples
-
-```
-let pairs = [(1, "a"), (2, "b"), (3, "c")];
-let (nums, strs) = pairs.iter().unzip();
-// nums = [1, 2, 3], strs = ["a", "b", "c"]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `zip`
-
-```kestrel
-public func zip[Other](Other) -> ZipIterator[Self, Other] where Other: Iterator
-```
-
-Pairs elements from `self` and `other`. Stops as soon as either
-side runs out.
-
-##### Examples
-
-```
-let names = ["Alice", "Bob", "Charlie"];
-let ages  = [30, 25, 35];
-names.iter().zip(ages.iter()).collect();
-// [("Alice", 30), ("Bob", 25), ("Charlie", 35)]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
 
 ## struct `ReversedCharsView`
 
@@ -10848,7 +4438,7 @@ back-to-front without allocating.
 
 ```
 let view = "abc".chars.reversed;
-view.first();    // Some('c')
+view.first;    // Some('c')
 view.count;      // 3
 ```
 
@@ -10876,18 +4466,18 @@ The first element of the reversed view (= last char of the source).
 
 _Defined in `lang/std/text/views.ks`._
 
-#### initializer `init`
-
-```kestrel
-public init(slice: StringSlice)
-```
-
-_Defined in `lang/std/text/views.ks`._
-
 #### field `isEmpty`
 
 ```kestrel
 public var isEmpty: Bool { get }
+```
+
+_Defined in `lang/std/text/views.ks`._
+
+#### field `slice`
+
+```kestrel
+let slice: &StringSlice
 ```
 
 _Defined in `lang/std/text/views.ks`._
@@ -10947,10 +4537,10 @@ column so columns of mixed signs line up.
 ```
 var opts = FormatOptions();
 opts.sign = .Always;
-(3).format(options: opts);   // "+3"
-(-3).format(options: opts);  // "-3"
+(3).formatted(opts);   // "+3"
+(-3).formatted(opts);  // "-3"
 opts.sign = .Space;
-(3).format(options: opts);   // " 3"
+(3).formatted(opts);   // " 3"
 ```
 
 _Defined in `lang/std/text/format.ks`._
@@ -10989,24 +4579,6 @@ _Defined in `lang/std/text/format.ks`._
 
 ### Implements `Equatable`
 
-#### typealias `Output`
-
-```kestrel
-type Output = Bool
-```
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `equal`
-
-```kestrel
-public func equal(to: Self) -> Bool
-```
-
-Bridges `Equal.equal(to:)` to `Equatable.isEqual(to:)`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
 #### function `isEqual`
 
 ```kestrel
@@ -11027,33 +4599,7 @@ Sign.Negative.isEqual(to: .Always);   // false
 
 _Defined in `lang/std/text/format.ks`._
 
-#### function `notEqual`
-
-```kestrel
-public func notEqual(to: Self) -> Bool
-```
-
-Default `!=`: delegates to `==` so there's a single source of truth.
-
-_Defined in `lang/std/core/protocols.ks`._
-
 ### Implements `Matchable`
-
-#### function `matches`
-
-```kestrel
-public func matches(Sign) -> Bool
-```
-
-Pattern-match form of equality — delegates to `isEqual`.
-
-##### Examples
-
-```
-Sign.Space.matches(.Space);  // true
-```
-
-_Defined in `lang/std/text/format.ks`._
 
 ## struct `SplitView`
 
@@ -11070,8 +4616,8 @@ for targeted access.
 ### Examples
 
 ```
-let view = "a,b,c".asSlice().split(",");
-view.first();            // Some("a")
+let view = "a,b,c".asSlice().split(by: ",");
+view.first;            // Some("a")
 view.count;              // 3
 view.collect();          // [StringSlice("a"), StringSlice("b"), StringSlice("c")]
 ```
@@ -11083,10 +4629,11 @@ _Defined in `lang/std/text/views.ks`._
 #### function `collect`
 
 ```kestrel
-public func collect() -> Array[StringSlice]
+public func collect() -> Array[String]
 ```
 
-Collects all segments into an array.
+Collects all segments into an array of owned strings. (A segment
+borrows the source string, so an array of slices can't exist.)
 
 _Defined in `lang/std/text/views.ks`._
 
@@ -11103,18 +4650,10 @@ _Defined in `lang/std/text/views.ks`._
 #### field `first`
 
 ```kestrel
-public var first: StringSlice? { get }
+public var first: &StringSlice? { get }
 ```
 
 The first segment, or `.None` if empty.
-
-_Defined in `lang/std/text/views.ks`._
-
-#### initializer `init`
-
-```kestrel
-public init(slice: StringSlice, separator: String)
-```
 
 _Defined in `lang/std/text/views.ks`._
 
@@ -11131,10 +4670,34 @@ _Defined in `lang/std/text/views.ks`._
 #### field `last`
 
 ```kestrel
-public var last: StringSlice? { get }
+public var last: &StringSlice? { get }
 ```
 
 The last segment, or `.None` if empty.
+
+_Defined in `lang/std/text/views.ks`._
+
+#### field `limit`
+
+```kestrel
+var limit: Int64
+```
+
+_Defined in `lang/std/text/views.ks`._
+
+#### field `separator`
+
+```kestrel
+let separator: &StringSlice
+```
+
+_Defined in `lang/std/text/views.ks`._
+
+#### field `slice`
+
+```kestrel
+let slice: &StringSlice
+```
 
 _Defined in `lang/std/text/views.ks`._
 
@@ -11143,7 +4706,7 @@ _Defined in `lang/std/text/views.ks`._
 #### typealias `Item`
 
 ```kestrel
-type Item = StringSlice
+type Item = &StringSlice
 ```
 
 _Defined in `lang/std/text/views.ks`._
@@ -11188,10 +4751,18 @@ _Defined in `lang/std/text/views.ks`._
 
 ### Members
 
-#### initializer `init`
+#### field `separator`
 
 ```kestrel
-public init(slice: StringSlice, separator: String)
+let separator: &StringSlice
+```
+
+_Defined in `lang/std/text/views.ks`._
+
+#### field `slice`
+
+```kestrel
+let slice: &StringSlice
 ```
 
 _Defined in `lang/std/text/views.ks`._
@@ -11201,837 +4772,18 @@ _Defined in `lang/std/text/views.ks`._
 #### typealias `Item`
 
 ```kestrel
-type Item = StringSlice
+type Item = &StringSlice
 ```
 
 _Defined in `lang/std/text/views.ks`._
-
-#### typealias `TargetIterator`
-
-```kestrel
-type TargetIterator = Self
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `all`
-
-```kestrel
-public mutating func all(where: (Item) -> Bool) -> Bool
-```
-
-True if every element satisfies `predicate`. Stops at the first
-failure. True for an empty iterator (vacuous truth).
-
-##### Examples
-
-```
-[2, 4, 6].iter().all { it % 2 == 0 };   // true
-[2, 3, 4].iter().all { it % 2 == 0 };   // false (stops at 3)
-[].iter().all { false };                // true (empty)
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `any`
-
-```kestrel
-public mutating func any(where: (Item) -> Bool) -> Bool
-```
-
-True if any element satisfies `predicate`. Stops at the first
-match. False for an empty iterator.
-
-##### Examples
-
-```
-[1, 2, 3, 4].iter().any { it > 3 };    // true (stops at 4)
-[1, 2, 3].iter().any { it > 10 };      // false
-[].iter().any { true };                // false
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `chain`
-
-```kestrel
-public func chain[Other](Other) -> ChainIterator[Self, Other] where Other: Iterator, Other.Item == Item
-```
-
-Yields all of `self`, then all of `other`. Both must produce the
-same `Item` type.
-
-##### Examples
-
-```
-[1, 2].iter().chain([3, 4].iter()).collect();   // [1, 2, 3, 4]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `collect`
-
-```kestrel
-public consuming func collect() -> Array[Item]
-```
-
-Drains the iterator into an `Array[Item]`. Eager and `O(n)`. Use
-at the end of an adapter chain to materialise the result.
-
-##### Examples
-
-```
-[1, 2, 3].iter().filter { it > 1 }.collect();   // [2, 3]
-(1..5).iter().map { it * it }.collect();        // [1, 4, 9, 16]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `compactMap`
-
-```kestrel
-public func compactMap[T]() -> FilterMapIterator[Self, T] where Item == Optional[T]
-```
-
-Drops `None`s and unwraps `Some`s — the identity-transform special
-case of `filterMap`. Available when the iterator already yields
-optionals.
-
-##### Examples
-
-```
-let xs: [Int64?] = [.Some(1), .None, .Some(2), .None, .Some(3)];
-xs.iter().compactMap().collect();   // [1, 2, 3]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `contains`
-
-```kestrel
-public mutating func contains(Item) -> Bool
-```
-
-True if any element equals `element`. Short-circuits.
-
-##### Examples
-
-```
-[1, 2, 3].iter().contains(2);   // true
-[1, 2, 3].iter().contains(5);   // false
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `count`
-
-```kestrel
-public consuming func count() -> Int64
-```
-
-Counts the elements by walking the whole iterator. `O(n)` — for
-types that already know their length, prefer
-`ExactSizeIterator.remaining`.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().filter { it % 2 == 0 }.count();   // 2
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `cycle`
-
-```kestrel
-public func cycle() -> CycleIterator[Self]
-```
-
-Restarts iteration from the beginning whenever the inner iterator
-is exhausted, producing an infinite sequence. Always combine with
-`take` (or another short-circuiting consumer) — otherwise the
-result is unbounded.
-
-##### Examples
-
-```
-[1, 2, 3].iter().cycle().take(7).collect();
-// [1, 2, 3, 1, 2, 3, 1]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `enumerate`
-
-```kestrel
-public func enumerate() -> EnumerateIterator[Self]
-```
-
-Pairs each element with its zero-based position.
-
-##### Examples
-
-```
-for (i, item) in arr.iter().enumerate() {
-    print("Index \{i}: \{item}")
-};
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `filter`
-
-```kestrel
-public func filter(where: (Item) -> Bool) -> FilterIterator[Self]
-```
-
-Yields only elements where `predicate` returns `true`. Lazy —
-elements are tested as they're pulled.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().filter { it % 2 == 0 }.collect();   // [2, 4]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `filterMap`
-
-```kestrel
-public func filterMap[U](as: (Item) -> U?) -> FilterMapIterator[Self, U]
-```
-
-Combined map + filter — `transform` returns `Optional[U]`; `None`
-values are skipped. Use over `map(...).filter(...)` when the
-transform itself decides whether the element belongs.
-
-##### Examples
-
-```
-["1", "two", "3"].iter()
-    .filterMap { Int64.parse(it) }
-    .collect();   // [1, 3]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `first`
-
-```kestrel
-public mutating func first(where: (Item) -> Bool) -> Item?
-```
-
-First element matching `predicate`, or `None`. Stops at the first
-match.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().first { it > 3 };   // Some(4)
-[1, 2, 3].iter().first { it > 10 };        // None
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `firstIndex`
-
-```kestrel
-public mutating func firstIndex(where: (Item) -> Bool) -> Int64?
-```
-
-Index of the first element matching `predicate`, or `None`.
-
-##### Examples
-
-```
-["a", "b", "c"].iter().firstIndex(where: { it == "b" });   // Some(1)
-[1, 2, 3].iter().firstIndex(where: { it > 10 });           // None
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `flatMap`
-
-```kestrel
-public func flatMap[U](as: (Item) -> U) -> FlatMapIterator[Self, U] where U: Iterator
-```
-
-Maps each element to an iterator and concatenates the results.
-The monadic bind for iterators.
-
-##### Examples
-
-```
-[[1, 2], [3, 4], [5]].iter()
-    .flatMap { it.iter() }
-    .collect();   // [1, 2, 3, 4, 5]
-```
-
-```
-// Conditional expand — drop odd, double even
-[1, 2, 3].iter()
-    .flatMap { if it % 2 == 0 { [it, it].iter() } else { [].iter() } }
-    .collect();   // [2, 2]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `flatten`
-
-```kestrel
-public func flatten() -> FlattenIterator[Self]
-```
-
-Concatenates the inner iterators into one flat stream. Each inner
-iterator is fully drained before moving to the next. The
-already-have-iterators counterpart of `flatMap`.
-
-##### Examples
-
-```
-let nested = [[1, 2], [3, 4], [5]].iter().map { it.iter() };
-nested.flatten().collect();   // [1, 2, 3, 4, 5]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `fold`
-
-```kestrel
-public consuming func fold[Acc](from: Acc, by: (Acc, Item) -> Acc) -> Acc
-```
-
-Left fold — start at `initial` and walk left to right, applying
-`combine(acc, element)`. Returns `initial` for an empty iterator.
-
-##### Examples
-
-```
-[1, 2, 3, 4].iter().fold(from: 0) { (acc, x) in acc + x };   // 10
-[1, 2, 3].iter().fold(from: 1) { (acc, x) in acc * x };      // 6
-[].iter().fold(from: 42) { (acc, x) in acc + x };            // 42
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `forEach`
-
-```kestrel
-public consuming func forEach((Item) -> ())
-```
-
-Calls `action` on every element, discarding return values. Use
-`tryForEach` if you need to short-circuit on failure.
-
-##### Examples
-
-```
-[1, 2, 3].iter().forEach { print(it) };
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `fuse`
-
-```kestrel
-public func fuse() -> FusedIterator[Self]
-```
-
-Locks `None` once seen — protects against iterators that aren't
-fused (i.e. that may produce more elements after returning `None`
-once). After the first `None`, this adapter returns `None`
-forever.
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `inspect`
-
-```kestrel
-public func inspect((Item) -> ()) -> InspectIterator[Self]
-```
-
-Calls `inspector` on each element as it flows through, leaving
-the value otherwise untouched. Useful for logging or
-instrumenting an adapter chain mid-pipeline.
-
-##### Examples
-
-```
-[1, 2, 3].iter()
-    .inspect { print("before filter: \{it}") }
-    .filter { it > 1 }
-    .inspect { print("after filter: \{it}") }
-    .collect();
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `intersperse`
-
-```kestrel
-public func intersperse(with: Item) -> IntersperseIterator[Self]
-```
-
-Inserts `separator` between consecutive elements. Empty inputs
-stay empty; single-element inputs get no separator.
-
-##### Examples
-
-```
-[1, 2, 3].iter().intersperse(with: 0).collect();
-// [1, 0, 2, 0, 3]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `intersperseWith`
-
-```kestrel
-public func intersperseWith(with: () -> Item) -> IntersperseWithIterator[Self]
-```
-
-Like `intersperse`, but builds each separator on demand by calling
-`separator()`. Use when the separator is expensive or needs to
-vary by call.
-
-##### Examples
-
-```
-var counter = 0;
-[1, 2, 3].iter()
-    .intersperseWith { counter += 1; counter * 10 }
-    .collect();   // [1, 10, 2, 20, 3]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `isSorted`
-
-```kestrel
-public consuming func isSorted() -> Bool
-```
-
-True if elements come out in ascending order. True for empty or
-single-element iterators (vacuous). Short-circuits on the first
-out-of-order pair.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().isSorted();   // true
-[1, 3, 2, 4, 5].iter().isSorted();   // false
-[1, 1, 2, 2, 3].iter().isSorted();   // true (equal allowed)
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `isSortedDescending`
-
-```kestrel
-public consuming func isSortedDescending() -> Bool
-```
-
-True if elements come out in descending order. Mirror of
-`isSorted`.
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `iter`
-
-```kestrel
-func iter() -> Self
-```
-
-Returns `self`. The blanket conformance pivot — iterators *are*
-iterables.
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `last`
-
-```kestrel
-public consuming func last() -> Item?
-```
-
-Last element, or `None` if empty. Consumes the entire iterator —
-`O(n)` even for sequences whose last element is cheap to address
-directly.
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `map`
-
-```kestrel
-public func map[U](as: (Item) -> U) -> MapIterator[Self, U]
-```
-
-Applies `transform` to each element. Lazy — the function only
-fires when the downstream pulls a value.
-
-##### Examples
-
-```
-[1, 2, 3].iter().map { it * 2 }.collect();         // [2, 4, 6]
-["hi", "yo"].iter().map { it.count }.collect();    // [2, 2]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `max`
-
-```kestrel
-public consuming func max() -> Item?
-```
-
-Largest element, or `None` for an empty iterator. Ties go to the
-first occurrence.
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `min`
-
-```kestrel
-public consuming func min() -> Item?
-```
-
-Smallest element, or `None` for an empty iterator. Ties go to the
-first occurrence.
-
-##### Examples
-
-```
-[3, 1, 4, 1, 5].iter().min();   // Some(1)
-[].iter().min();                // None
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
 
 #### function `next`
 
 ```kestrel
-public mutating func next() -> StringSlice?
+public mutating func next() -> &StringSlice?
 ```
 
 _Defined in `lang/std/text/views.ks`._
-
-#### function `nth`
-
-```kestrel
-public mutating func nth(Int64) -> Item?
-```
-
-Returns the element at index `n` (zero-based), consuming
-everything up to and including it. `None` if `n` is past the end.
-
-##### Examples
-
-```
-[10, 20, 30, 40].iter().nth(2);   // Some(30)
-[10, 20].iter().nth(5);           // None
-[10, 20, 30].iter().nth(0);       // Some(10)
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `peekable`
-
-```kestrel
-public func peekable() -> PeekableIterator[Self]
-```
-
-Wraps `self` so you can look at the next element without
-consuming it.
-
-##### Examples
-
-```
-var it = [1, 2, 3].iter().peekable();
-it.peek();   // Some(1) — no consumption
-it.peek();   // Some(1) — still
-it.next();   // Some(1) — now consumed
-it.peek();   // Some(2)
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `product`
-
-```kestrel
-public consuming func product() -> Item
-```
-
-Product of every element. Returns `Item.one` for an empty
-iterator.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().product();   // 120
-(1..=5).iter().product();           // 120  (5!)
-[].iter().product();                // 1
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `reduce`
-
-```kestrel
-public consuming func reduce(by: (Item, Item) -> Item) -> Item?
-```
-
-Like `fold`, but seeds the accumulator with the first element
-instead of taking an explicit `initial`. Returns `None` for an
-empty iterator.
-
-##### Examples
-
-```
-[1, 2, 3, 4].iter().reduce { (a, b) in a + b };   // Some(10)
-[5].iter().reduce { (a, b) in a + b };            // Some(5)
-[].iter().reduce { (a, b) in a + b };             // None
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `scan`
-
-```kestrel
-public func scan[Acc](from: Acc, by: (Acc, Item) -> Acc) -> ScanIterator[Self, Acc]
-```
-
-Like `fold`, but yields each intermediate accumulator value
-instead of just the final one. Useful for prefix sums, running
-products, and any "carry state along" pattern.
-
-##### Examples
-
-```
-// Running sum
-[1, 2, 3, 4].iter()
-    .scan(from: 0) { (acc, x) in acc + x }
-    .collect();   // [1, 3, 6, 10]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `skip`
-
-```kestrel
-public func skip(Int64) -> SkipIterator[Self]
-```
-
-Drops the first `count` elements, then yields the rest.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().skip(2).collect();   // [3, 4, 5]
-[1, 2].iter().skip(10).collect();           // []
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `skipWhile`
-
-```kestrel
-public func skipWhile(where: (Item) -> Bool) -> SkipWhileIterator[Self]
-```
-
-Drops elements while `predicate` is `true`, then yields *every*
-remaining element (including ones that would also satisfy the
-predicate). Mirror of `takeWhile`.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 1, 2].iter()
-    .skipWhile { it < 3 }
-    .collect();   // [3, 4, 1, 2]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `sorted`
-
-```kestrel
-public consuming func sorted() -> Array[Item]
-```
-
-Collects into an `Array[Item]`, sorted ascending. Eager and
-`O(n log n)` — calls `Array.sort(by:)` after `collect()`.
-
-##### Examples
-
-```
-[3, 1, 4, 1, 5].iter().sorted();                       // [1, 1, 3, 4, 5]
-[3, 1, 2].iter().filter { it > 1 }.sorted();          // [2, 3]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `stepBy`
-
-```kestrel
-public func stepBy(Int64) -> StepByIterator[Self]
-```
-
-Yields every `n`-th element, starting at the first. `n == 0` is
-undefined (the adapter will spin forever).
-
-##### Examples
-
-```
-[0, 1, 2, 3, 4, 5, 6].iter().stepBy(2).collect();   // [0, 2, 4, 6]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `sum`
-
-```kestrel
-public consuming func sum() -> Item
-```
-
-Sum of every element. Returns `Item.zero` for an empty iterator.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().sum();    // 15
-[1.5, 2.5, 3.0].iter().sum();    // 7.0
-[].iter().sum();                 // 0
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `take`
-
-```kestrel
-public func take(Int64) -> TakeIterator[Self]
-```
-
-Yields at most the first `count` elements; stops early even if
-more are available.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().take(3).collect();   // [1, 2, 3]
-[1, 2].iter().take(10).collect();           // [1, 2]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `takeWhile`
-
-```kestrel
-public func takeWhile(where: (Item) -> Bool) -> TakeWhileIterator[Self]
-```
-
-Yields elements until `predicate` first returns `false`, then
-stops. The "first failing" element is *not* yielded.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 1, 2].iter()
-    .takeWhile { it < 4 }
-    .collect();   // [1, 2, 3]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `tryFold`
-
-```kestrel
-public mutating func tryFold[Acc, E](from: Acc, by: (Acc, Item) -> Result[Acc, E]) -> Result[Acc, E]
-```
-
-Fold with early exit on `Err`. The combine returns `Result`; the
-first `Err` halts iteration and is returned. If everything
-succeeds, returns `Ok(final accumulator)`.
-
-##### Examples
-
-```
-// Stop the moment a parse fails
-["1", "2", "3"].iter()
-    .tryFold(from: 0) { (acc, s) in
-        match Int64.parse(s) {
-            .Some(n) => .Ok(acc + n),
-            .None    => .Err("parse error")
-        }
-    };   // Ok(6)
-
-["1", "bad", "3"].iter()
-    .tryFold(from: 0) { (acc, s) in
-        match Int64.parse(s) {
-            .Some(n) => .Ok(acc + n),
-            .None    => .Err("parse error")
-        }
-    };   // Err("parse error")
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `tryForEach`
-
-```kestrel
-public mutating func tryForEach[E]((Item) -> Result[(), E]) -> Result[(), E]
-```
-
-`forEach` with early exit on `Err`. Mirror of `tryFold` for the
-"do something with each element" shape.
-
-##### Examples
-
-```
-files.iter().tryForEach { (path) in
-    File.delete(path)   // Result[(), IoError]
-};   // stops on first failure
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `unzip`
-
-```kestrel
-public consuming func unzip[A, B]() -> (Array[A], Array[B]) where Item == (A, B)
-```
-
-Splits an iterator of pairs into two parallel arrays. Inverse of
-`zip`.
-
-##### Examples
-
-```
-let pairs = [(1, "a"), (2, "b"), (3, "c")];
-let (nums, strs) = pairs.iter().unzip();
-// nums = [1, 2, 3], strs = ["a", "b", "c"]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `zip`
-
-```kestrel
-public func zip[Other](Other) -> ZipIterator[Self, Other] where Other: Iterator
-```
-
-Pairs elements from `self` and `other`. Stops as soon as either
-side runs out.
-
-##### Examples
-
-```
-let names = ["Alice", "Bob", "Charlie"];
-let ages  = [30, 25, 35];
-names.iter().zip(ages.iter()).collect();
-// [("Alice", 30), ("Bob", 25), ("Charlie", 35)]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
 
 ### Implements `Cloneable`
 
@@ -12056,7 +4808,7 @@ matching a predicate. The matching characters are excluded from segments.
 
 ```
 let view = "hello world".asSlice().split { (c) in c == Char(" ") };
-view.first();    // Some("hello")
+view.first;    // Some("hello")
 view.count;      // 2
 ```
 
@@ -12067,10 +4819,11 @@ _Defined in `lang/std/text/views.ks`._
 #### function `collect`
 
 ```kestrel
-public func collect() -> Array[StringSlice]
+public func collect() -> Array[String]
 ```
 
-Collects all segments into an array.
+Collects all segments into an array of owned strings. (A segment
+borrows the source string, so an array of slices can't exist.)
 
 _Defined in `lang/std/text/views.ks`._
 
@@ -12087,18 +4840,10 @@ _Defined in `lang/std/text/views.ks`._
 #### field `first`
 
 ```kestrel
-public var first: StringSlice? { get }
+public var first: &StringSlice? { get }
 ```
 
 The first segment, or `.None` if empty.
-
-_Defined in `lang/std/text/views.ks`._
-
-#### initializer `init`
-
-```kestrel
-public init(slice: StringSlice, where: (Char) -> Bool)
-```
 
 _Defined in `lang/std/text/views.ks`._
 
@@ -12115,10 +4860,26 @@ _Defined in `lang/std/text/views.ks`._
 #### field `last`
 
 ```kestrel
-public var last: StringSlice? { get }
+public var last: &StringSlice? { get }
 ```
 
 The last segment, or `.None` if empty.
+
+_Defined in `lang/std/text/views.ks`._
+
+#### field `predicate`
+
+```kestrel
+var predicate: (Char) -> Bool
+```
+
+_Defined in `lang/std/text/views.ks`._
+
+#### field `slice`
+
+```kestrel
+let slice: &StringSlice
+```
 
 _Defined in `lang/std/text/views.ks`._
 
@@ -12127,7 +4888,7 @@ _Defined in `lang/std/text/views.ks`._
 #### typealias `Item`
 
 ```kestrel
-type Item = StringSlice
+type Item = &StringSlice
 ```
 
 _Defined in `lang/std/text/views.ks`._
@@ -12172,10 +4933,10 @@ _Defined in `lang/std/text/views.ks`._
 
 ### Members
 
-#### initializer `init`
+#### field `slice`
 
 ```kestrel
-public init(slice: StringSlice, where: (Char) -> Bool)
+let slice: &StringSlice
 ```
 
 _Defined in `lang/std/text/views.ks`._
@@ -12185,837 +4946,18 @@ _Defined in `lang/std/text/views.ks`._
 #### typealias `Item`
 
 ```kestrel
-type Item = StringSlice
+type Item = &StringSlice
 ```
 
 _Defined in `lang/std/text/views.ks`._
-
-#### typealias `TargetIterator`
-
-```kestrel
-type TargetIterator = Self
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `all`
-
-```kestrel
-public mutating func all(where: (Item) -> Bool) -> Bool
-```
-
-True if every element satisfies `predicate`. Stops at the first
-failure. True for an empty iterator (vacuous truth).
-
-##### Examples
-
-```
-[2, 4, 6].iter().all { it % 2 == 0 };   // true
-[2, 3, 4].iter().all { it % 2 == 0 };   // false (stops at 3)
-[].iter().all { false };                // true (empty)
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `any`
-
-```kestrel
-public mutating func any(where: (Item) -> Bool) -> Bool
-```
-
-True if any element satisfies `predicate`. Stops at the first
-match. False for an empty iterator.
-
-##### Examples
-
-```
-[1, 2, 3, 4].iter().any { it > 3 };    // true (stops at 4)
-[1, 2, 3].iter().any { it > 10 };      // false
-[].iter().any { true };                // false
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `chain`
-
-```kestrel
-public func chain[Other](Other) -> ChainIterator[Self, Other] where Other: Iterator, Other.Item == Item
-```
-
-Yields all of `self`, then all of `other`. Both must produce the
-same `Item` type.
-
-##### Examples
-
-```
-[1, 2].iter().chain([3, 4].iter()).collect();   // [1, 2, 3, 4]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `collect`
-
-```kestrel
-public consuming func collect() -> Array[Item]
-```
-
-Drains the iterator into an `Array[Item]`. Eager and `O(n)`. Use
-at the end of an adapter chain to materialise the result.
-
-##### Examples
-
-```
-[1, 2, 3].iter().filter { it > 1 }.collect();   // [2, 3]
-(1..5).iter().map { it * it }.collect();        // [1, 4, 9, 16]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `compactMap`
-
-```kestrel
-public func compactMap[T]() -> FilterMapIterator[Self, T] where Item == Optional[T]
-```
-
-Drops `None`s and unwraps `Some`s — the identity-transform special
-case of `filterMap`. Available when the iterator already yields
-optionals.
-
-##### Examples
-
-```
-let xs: [Int64?] = [.Some(1), .None, .Some(2), .None, .Some(3)];
-xs.iter().compactMap().collect();   // [1, 2, 3]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `contains`
-
-```kestrel
-public mutating func contains(Item) -> Bool
-```
-
-True if any element equals `element`. Short-circuits.
-
-##### Examples
-
-```
-[1, 2, 3].iter().contains(2);   // true
-[1, 2, 3].iter().contains(5);   // false
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `count`
-
-```kestrel
-public consuming func count() -> Int64
-```
-
-Counts the elements by walking the whole iterator. `O(n)` — for
-types that already know their length, prefer
-`ExactSizeIterator.remaining`.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().filter { it % 2 == 0 }.count();   // 2
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `cycle`
-
-```kestrel
-public func cycle() -> CycleIterator[Self]
-```
-
-Restarts iteration from the beginning whenever the inner iterator
-is exhausted, producing an infinite sequence. Always combine with
-`take` (or another short-circuiting consumer) — otherwise the
-result is unbounded.
-
-##### Examples
-
-```
-[1, 2, 3].iter().cycle().take(7).collect();
-// [1, 2, 3, 1, 2, 3, 1]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `enumerate`
-
-```kestrel
-public func enumerate() -> EnumerateIterator[Self]
-```
-
-Pairs each element with its zero-based position.
-
-##### Examples
-
-```
-for (i, item) in arr.iter().enumerate() {
-    print("Index \{i}: \{item}")
-};
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `filter`
-
-```kestrel
-public func filter(where: (Item) -> Bool) -> FilterIterator[Self]
-```
-
-Yields only elements where `predicate` returns `true`. Lazy —
-elements are tested as they're pulled.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().filter { it % 2 == 0 }.collect();   // [2, 4]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `filterMap`
-
-```kestrel
-public func filterMap[U](as: (Item) -> U?) -> FilterMapIterator[Self, U]
-```
-
-Combined map + filter — `transform` returns `Optional[U]`; `None`
-values are skipped. Use over `map(...).filter(...)` when the
-transform itself decides whether the element belongs.
-
-##### Examples
-
-```
-["1", "two", "3"].iter()
-    .filterMap { Int64.parse(it) }
-    .collect();   // [1, 3]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `first`
-
-```kestrel
-public mutating func first(where: (Item) -> Bool) -> Item?
-```
-
-First element matching `predicate`, or `None`. Stops at the first
-match.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().first { it > 3 };   // Some(4)
-[1, 2, 3].iter().first { it > 10 };        // None
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `firstIndex`
-
-```kestrel
-public mutating func firstIndex(where: (Item) -> Bool) -> Int64?
-```
-
-Index of the first element matching `predicate`, or `None`.
-
-##### Examples
-
-```
-["a", "b", "c"].iter().firstIndex(where: { it == "b" });   // Some(1)
-[1, 2, 3].iter().firstIndex(where: { it > 10 });           // None
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `flatMap`
-
-```kestrel
-public func flatMap[U](as: (Item) -> U) -> FlatMapIterator[Self, U] where U: Iterator
-```
-
-Maps each element to an iterator and concatenates the results.
-The monadic bind for iterators.
-
-##### Examples
-
-```
-[[1, 2], [3, 4], [5]].iter()
-    .flatMap { it.iter() }
-    .collect();   // [1, 2, 3, 4, 5]
-```
-
-```
-// Conditional expand — drop odd, double even
-[1, 2, 3].iter()
-    .flatMap { if it % 2 == 0 { [it, it].iter() } else { [].iter() } }
-    .collect();   // [2, 2]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `flatten`
-
-```kestrel
-public func flatten() -> FlattenIterator[Self]
-```
-
-Concatenates the inner iterators into one flat stream. Each inner
-iterator is fully drained before moving to the next. The
-already-have-iterators counterpart of `flatMap`.
-
-##### Examples
-
-```
-let nested = [[1, 2], [3, 4], [5]].iter().map { it.iter() };
-nested.flatten().collect();   // [1, 2, 3, 4, 5]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `fold`
-
-```kestrel
-public consuming func fold[Acc](from: Acc, by: (Acc, Item) -> Acc) -> Acc
-```
-
-Left fold — start at `initial` and walk left to right, applying
-`combine(acc, element)`. Returns `initial` for an empty iterator.
-
-##### Examples
-
-```
-[1, 2, 3, 4].iter().fold(from: 0) { (acc, x) in acc + x };   // 10
-[1, 2, 3].iter().fold(from: 1) { (acc, x) in acc * x };      // 6
-[].iter().fold(from: 42) { (acc, x) in acc + x };            // 42
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `forEach`
-
-```kestrel
-public consuming func forEach((Item) -> ())
-```
-
-Calls `action` on every element, discarding return values. Use
-`tryForEach` if you need to short-circuit on failure.
-
-##### Examples
-
-```
-[1, 2, 3].iter().forEach { print(it) };
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `fuse`
-
-```kestrel
-public func fuse() -> FusedIterator[Self]
-```
-
-Locks `None` once seen — protects against iterators that aren't
-fused (i.e. that may produce more elements after returning `None`
-once). After the first `None`, this adapter returns `None`
-forever.
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `inspect`
-
-```kestrel
-public func inspect((Item) -> ()) -> InspectIterator[Self]
-```
-
-Calls `inspector` on each element as it flows through, leaving
-the value otherwise untouched. Useful for logging or
-instrumenting an adapter chain mid-pipeline.
-
-##### Examples
-
-```
-[1, 2, 3].iter()
-    .inspect { print("before filter: \{it}") }
-    .filter { it > 1 }
-    .inspect { print("after filter: \{it}") }
-    .collect();
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `intersperse`
-
-```kestrel
-public func intersperse(with: Item) -> IntersperseIterator[Self]
-```
-
-Inserts `separator` between consecutive elements. Empty inputs
-stay empty; single-element inputs get no separator.
-
-##### Examples
-
-```
-[1, 2, 3].iter().intersperse(with: 0).collect();
-// [1, 0, 2, 0, 3]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `intersperseWith`
-
-```kestrel
-public func intersperseWith(with: () -> Item) -> IntersperseWithIterator[Self]
-```
-
-Like `intersperse`, but builds each separator on demand by calling
-`separator()`. Use when the separator is expensive or needs to
-vary by call.
-
-##### Examples
-
-```
-var counter = 0;
-[1, 2, 3].iter()
-    .intersperseWith { counter += 1; counter * 10 }
-    .collect();   // [1, 10, 2, 20, 3]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `isSorted`
-
-```kestrel
-public consuming func isSorted() -> Bool
-```
-
-True if elements come out in ascending order. True for empty or
-single-element iterators (vacuous). Short-circuits on the first
-out-of-order pair.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().isSorted();   // true
-[1, 3, 2, 4, 5].iter().isSorted();   // false
-[1, 1, 2, 2, 3].iter().isSorted();   // true (equal allowed)
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `isSortedDescending`
-
-```kestrel
-public consuming func isSortedDescending() -> Bool
-```
-
-True if elements come out in descending order. Mirror of
-`isSorted`.
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `iter`
-
-```kestrel
-func iter() -> Self
-```
-
-Returns `self`. The blanket conformance pivot — iterators *are*
-iterables.
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `last`
-
-```kestrel
-public consuming func last() -> Item?
-```
-
-Last element, or `None` if empty. Consumes the entire iterator —
-`O(n)` even for sequences whose last element is cheap to address
-directly.
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `map`
-
-```kestrel
-public func map[U](as: (Item) -> U) -> MapIterator[Self, U]
-```
-
-Applies `transform` to each element. Lazy — the function only
-fires when the downstream pulls a value.
-
-##### Examples
-
-```
-[1, 2, 3].iter().map { it * 2 }.collect();         // [2, 4, 6]
-["hi", "yo"].iter().map { it.count }.collect();    // [2, 2]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `max`
-
-```kestrel
-public consuming func max() -> Item?
-```
-
-Largest element, or `None` for an empty iterator. Ties go to the
-first occurrence.
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `min`
-
-```kestrel
-public consuming func min() -> Item?
-```
-
-Smallest element, or `None` for an empty iterator. Ties go to the
-first occurrence.
-
-##### Examples
-
-```
-[3, 1, 4, 1, 5].iter().min();   // Some(1)
-[].iter().min();                // None
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
 
 #### function `next`
 
 ```kestrel
-public mutating func next() -> StringSlice?
+public mutating func next() -> &StringSlice?
 ```
 
 _Defined in `lang/std/text/views.ks`._
-
-#### function `nth`
-
-```kestrel
-public mutating func nth(Int64) -> Item?
-```
-
-Returns the element at index `n` (zero-based), consuming
-everything up to and including it. `None` if `n` is past the end.
-
-##### Examples
-
-```
-[10, 20, 30, 40].iter().nth(2);   // Some(30)
-[10, 20].iter().nth(5);           // None
-[10, 20, 30].iter().nth(0);       // Some(10)
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `peekable`
-
-```kestrel
-public func peekable() -> PeekableIterator[Self]
-```
-
-Wraps `self` so you can look at the next element without
-consuming it.
-
-##### Examples
-
-```
-var it = [1, 2, 3].iter().peekable();
-it.peek();   // Some(1) — no consumption
-it.peek();   // Some(1) — still
-it.next();   // Some(1) — now consumed
-it.peek();   // Some(2)
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `product`
-
-```kestrel
-public consuming func product() -> Item
-```
-
-Product of every element. Returns `Item.one` for an empty
-iterator.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().product();   // 120
-(1..=5).iter().product();           // 120  (5!)
-[].iter().product();                // 1
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `reduce`
-
-```kestrel
-public consuming func reduce(by: (Item, Item) -> Item) -> Item?
-```
-
-Like `fold`, but seeds the accumulator with the first element
-instead of taking an explicit `initial`. Returns `None` for an
-empty iterator.
-
-##### Examples
-
-```
-[1, 2, 3, 4].iter().reduce { (a, b) in a + b };   // Some(10)
-[5].iter().reduce { (a, b) in a + b };            // Some(5)
-[].iter().reduce { (a, b) in a + b };             // None
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `scan`
-
-```kestrel
-public func scan[Acc](from: Acc, by: (Acc, Item) -> Acc) -> ScanIterator[Self, Acc]
-```
-
-Like `fold`, but yields each intermediate accumulator value
-instead of just the final one. Useful for prefix sums, running
-products, and any "carry state along" pattern.
-
-##### Examples
-
-```
-// Running sum
-[1, 2, 3, 4].iter()
-    .scan(from: 0) { (acc, x) in acc + x }
-    .collect();   // [1, 3, 6, 10]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `skip`
-
-```kestrel
-public func skip(Int64) -> SkipIterator[Self]
-```
-
-Drops the first `count` elements, then yields the rest.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().skip(2).collect();   // [3, 4, 5]
-[1, 2].iter().skip(10).collect();           // []
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `skipWhile`
-
-```kestrel
-public func skipWhile(where: (Item) -> Bool) -> SkipWhileIterator[Self]
-```
-
-Drops elements while `predicate` is `true`, then yields *every*
-remaining element (including ones that would also satisfy the
-predicate). Mirror of `takeWhile`.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 1, 2].iter()
-    .skipWhile { it < 3 }
-    .collect();   // [3, 4, 1, 2]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `sorted`
-
-```kestrel
-public consuming func sorted() -> Array[Item]
-```
-
-Collects into an `Array[Item]`, sorted ascending. Eager and
-`O(n log n)` — calls `Array.sort(by:)` after `collect()`.
-
-##### Examples
-
-```
-[3, 1, 4, 1, 5].iter().sorted();                       // [1, 1, 3, 4, 5]
-[3, 1, 2].iter().filter { it > 1 }.sorted();          // [2, 3]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `stepBy`
-
-```kestrel
-public func stepBy(Int64) -> StepByIterator[Self]
-```
-
-Yields every `n`-th element, starting at the first. `n == 0` is
-undefined (the adapter will spin forever).
-
-##### Examples
-
-```
-[0, 1, 2, 3, 4, 5, 6].iter().stepBy(2).collect();   // [0, 2, 4, 6]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `sum`
-
-```kestrel
-public consuming func sum() -> Item
-```
-
-Sum of every element. Returns `Item.zero` for an empty iterator.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().sum();    // 15
-[1.5, 2.5, 3.0].iter().sum();    // 7.0
-[].iter().sum();                 // 0
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `take`
-
-```kestrel
-public func take(Int64) -> TakeIterator[Self]
-```
-
-Yields at most the first `count` elements; stops early even if
-more are available.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 5].iter().take(3).collect();   // [1, 2, 3]
-[1, 2].iter().take(10).collect();           // [1, 2]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `takeWhile`
-
-```kestrel
-public func takeWhile(where: (Item) -> Bool) -> TakeWhileIterator[Self]
-```
-
-Yields elements until `predicate` first returns `false`, then
-stops. The "first failing" element is *not* yielded.
-
-##### Examples
-
-```
-[1, 2, 3, 4, 1, 2].iter()
-    .takeWhile { it < 4 }
-    .collect();   // [1, 2, 3]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `tryFold`
-
-```kestrel
-public mutating func tryFold[Acc, E](from: Acc, by: (Acc, Item) -> Result[Acc, E]) -> Result[Acc, E]
-```
-
-Fold with early exit on `Err`. The combine returns `Result`; the
-first `Err` halts iteration and is returned. If everything
-succeeds, returns `Ok(final accumulator)`.
-
-##### Examples
-
-```
-// Stop the moment a parse fails
-["1", "2", "3"].iter()
-    .tryFold(from: 0) { (acc, s) in
-        match Int64.parse(s) {
-            .Some(n) => .Ok(acc + n),
-            .None    => .Err("parse error")
-        }
-    };   // Ok(6)
-
-["1", "bad", "3"].iter()
-    .tryFold(from: 0) { (acc, s) in
-        match Int64.parse(s) {
-            .Some(n) => .Ok(acc + n),
-            .None    => .Err("parse error")
-        }
-    };   // Err("parse error")
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `tryForEach`
-
-```kestrel
-public mutating func tryForEach[E]((Item) -> Result[(), E]) -> Result[(), E]
-```
-
-`forEach` with early exit on `Err`. Mirror of `tryFold` for the
-"do something with each element" shape.
-
-##### Examples
-
-```
-files.iter().tryForEach { (path) in
-    File.delete(path)   // Result[(), IoError]
-};   // stops on first failure
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `unzip`
-
-```kestrel
-public consuming func unzip[A, B]() -> (Array[A], Array[B]) where Item == (A, B)
-```
-
-Splits an iterator of pairs into two parallel arrays. Inverse of
-`zip`.
-
-##### Examples
-
-```
-let pairs = [(1, "a"), (2, "b"), (3, "c")];
-let (nums, strs) = pairs.iter().unzip();
-// nums = [1, 2, 3], strs = ["a", "b", "c"]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `zip`
-
-```kestrel
-public func zip[Other](Other) -> ZipIterator[Self, Other] where Other: Iterator
-```
-
-Pairs elements from `self` and `other`. Stops as soon as either
-side runs out.
-
-##### Examples
-
-```
-let names = ["Alice", "Bob", "Charlie"];
-let ages  = [30, 25, 35];
-names.iter().zip(ages.iter()).collect();
-// [("Alice", 30), ("Bob", 25), ("Charlie", 35)]
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
 
 ### Implements `Cloneable`
 
@@ -13027,887 +4969,10 @@ public func clone() -> SplitWhereViewIterator
 
 _Defined in `lang/std/text/views.ks`._
 
-## protocol `Str`
-
-```kestrel
-public protocol Str
-```
-
-Shared read-only protocol for `String` and `StringSlice`.
-
-Requires exactly one method from conformers: `asSlice()`. All
-read-only methods are defined once in `extend Str` and inherited
-by both types automatically.
-
-_Defined in `lang/std/text/str.ks`._
-
-### Members
-
-#### function `asSlice`
-
-```kestrel
-func asSlice() -> StringSlice
-```
-
-_Defined in `lang/std/text/str.ks`._
-
-#### field `byteCount`
-
-```kestrel
-public var byteCount: Int64 { get }
-```
-
-Number of UTF-8 bytes. O(1).
-
-##### Examples
-
-```
-"hello".byteCount;       // 5
-"\u{00E9}".byteCount;    // 2 (é is two UTF-8 bytes)
-```
-
-_Defined in `lang/std/text/str.ks`._
-
-#### field `bytes`
-
-```kestrel
-public var bytes: BytesView { get }
-```
-
-View over the raw UTF-8 bytes.
-
-##### Examples
-
-```
-"hi".bytes.count;  // 2
-```
-
-_Defined in `lang/std/text/str.ks`._
-
-#### function `caseFolded`
-
-```kestrel
-public func caseFolded() -> String
-```
-
-Returns a new string with Unicode case folding applied to
-each code point.
-
-Case folding maps characters to a canonical form suitable
-for case-insensitive comparison. Currently single-char folds
-only (e.g. `A` → `a`); multi-char expansions like `ß` → `ss`
-are not yet supported.
-
-##### Examples
-
-```
-"Hello".caseFolded();  // "hello"
-```
-
-_Defined in `lang/std/text/str.ks`._
-
-#### field `chars`
-
-```kestrel
-public var chars: CharsView { get }
-```
-
-View over Unicode code points.
-
-##### Examples
-
-```
-"caf\u{00E9}".chars.count;  // 4
-```
-
-_Defined in `lang/std/text/str.ks`._
-
-#### function `contains`
-
-```kestrel
-public func contains(String) -> Bool
-```
-
-Returns true if `substring` appears anywhere in this string.
-
-##### Examples
-
-```
-"hello world".contains(substring: "world");  // true
-"hello world".contains(substring: "xyz");    // false
-```
-
-_Defined in `lang/std/text/str.ks`._
-
-#### function `contains`
-
-```kestrel
-public func contains(where: (Char) -> Bool) -> Bool
-```
-
-Returns true if any code point matches `predicate`.
-
-##### Examples
-
-```
-"abc123".contains(where: { (c) in c.isAsciiDigit });  // true
-```
-
-_Defined in `lang/std/text/str.ks`._
-
-#### function `ends`
-
-```kestrel
-public func ends(with: String) -> Bool
-```
-
-Returns true if this string ends with `suffix`.
-
-Empty suffix always returns true. Comparison is byte-wise.
-
-##### Examples
-
-```
-"hello".ends(with: "llo");  // true
-"hello".ends(with: "xyz");  // false
-```
-
-_Defined in `lang/std/text/str.ks`._
-
-#### function `equalsCaseInsensitive`
-
-```kestrel
-public func equalsCaseInsensitive(String) -> Bool
-```
-
-Compares two strings for equality after Unicode case folding.
-
-Folds each string to its case-folded form and compares the
-results byte-wise. Not normalization-aware — `é` (`U+00E9`)
-and `e\u{0301}` are still considered different.
-
-##### Examples
-
-```
-"Hello".equalsCaseInsensitive("HELLO");  // true
-"Hello".equalsCaseInsensitive("World");  // false
-```
-
-_Defined in `lang/std/text/str.ks`._
-
-#### function `firstIndex`
-
-```kestrel
-public func firstIndex(of: String) -> ByteIndex?
-```
-
-Returns the byte index of the first occurrence of `substring`,
-or `None` if not found.
-
-The empty substring matches at the start. Uses `memmem` for
-efficient byte-level search.
-
-##### Examples
-
-```
-"hello world".firstIndex(of: "world");  // Some(ByteIndex(6))
-"hello world".firstIndex(of: "xyz");    // None
-```
-
-_Defined in `lang/std/text/str.ks`._
-
-#### field `graphemes`
-
-```kestrel
-public var graphemes: GraphemesView { get }
-```
-
-View over grapheme clusters (user-perceived characters).
-
-##### Examples
-
-```
-"caf\u{00E9}".graphemes.count;  // 4
-```
-
-_Defined in `lang/std/text/str.ks`._
-
-#### field `isEmpty`
-
-```kestrel
-public var isEmpty: Bool { get }
-```
-
-True when the string contains no bytes.
-
-##### Examples
-
-```
-"".isEmpty;       // true
-"hello".isEmpty;  // false
-```
-
-_Defined in `lang/std/text/str.ks`._
-
-#### function `lastIndex`
-
-```kestrel
-public func lastIndex(of: String) -> ByteIndex?
-```
-
-Returns the byte index of the last occurrence of `substring`,
-or `None` if not found.
-
-Scans from the left using repeated `memmem` calls, keeping
-the last match position.
-
-##### Examples
-
-```
-"abcabc".lastIndex(of: "abc");  // Some(ByteIndex(3))
-"abcabc".lastIndex(of: "xyz");  // None
-```
-
-_Defined in `lang/std/text/str.ks`._
-
-#### field `lines`
-
-```kestrel
-public var lines: LinesView { get }
-```
-
-View over lines, recognising `\n`, `\r\n`, and `\r`.
-
-##### Examples
-
-```
-"a\nb\nc".lines.count;  // 3
-```
-
-_Defined in `lang/std/text/str.ks`._
-
-#### function `lowercased`
-
-```kestrel
-public func lowercased() -> String
-```
-
-Returns the lowercase form using full Unicode case mapping.
-
-Locale-independent. Handles multi-character expansions
-(e.g. Turkish dotted I). All-ASCII strings with no uppercase
-letters short-circuit to `toOwned()` (no per-char decode).
-
-##### Examples
-
-```
-"Hello".lowercased();      // "hello"
-"\u{0130}".lowercased();   // "i\u{0307}"
-```
-
-_Defined in `lang/std/text/str.ks`._
-
-#### function `lowercasedAscii`
-
-```kestrel
-public func lowercasedAscii() -> String
-```
-
-Returns a copy with only ASCII letters lowercased; non-ASCII
-bytes pass through unchanged.
-
-Cheap byte-level scan with no Unicode tables. For full
-Unicode case mapping, use `lowercased()`.
-
-##### Examples
-
-```
-"H\u{00E9}LLO".lowercasedAscii();  // "h\u{00E9}llo"
-```
-
-_Defined in `lang/std/text/str.ks`._
-
-#### function `pad`
-
-```kestrel
-public func pad(leading: Int64, with: Char) -> String
-```
-
-Returns the string padded at the start with `char` so the
-total *code-point* count is at least `length`.
-
-If the string is already at least `length` code points long,
-returns a copy unchanged.
-
-##### Examples
-
-```
-"42".pad(leading: 5, with: '0');  // "00042"
-```
-
-_Defined in `lang/std/text/str.ks`._
-
-#### function `pad`
-
-```kestrel
-public func pad(trailing: Int64, with: Char) -> String
-```
-
-Returns the string padded at the end with `char` so the
-total *code-point* count is at least `length`.
-
-If the string is already at least `length` code points long,
-returns a copy unchanged.
-
-##### Examples
-
-```
-"42".pad(trailing: 5, with: '.');  // "42..."
-```
-
-_Defined in `lang/std/text/str.ks`._
-
-#### function `repeated`
-
-```kestrel
-public func repeated(Int64) -> String
-```
-
-Returns this string concatenated with itself `count` times.
-
-Non-positive `count` returns the empty string. Pre-allocates
-the result buffer for the exact final length.
-
-##### Examples
-
-```
-"ab".repeated(3);  // "ababab"
-"ab".repeated(0);  // ""
-```
-
-_Defined in `lang/std/text/str.ks`._
-
-#### function `replaced`
-
-```kestrel
-public func replaced(String, with: String) -> String
-```
-
-Returns a copy with every occurrence of `pattern` replaced
-by `replacement`.
-
-Empty `pattern` is a no-op (returns a copy). Searches
-greedily from the left and skips past each replacement so
-substituted text is not re-matched.
-
-##### Examples
-
-```
-"hello world".replaced("o", with: "0");    // "hell0 w0rld"
-"abcabc".replaced("ab", with: "ABCD");     // "ABCDcABCDc"
-```
-
-_Defined in `lang/std/text/str.ks`._
-
-#### function `split`
-
-```kestrel
-public func split(String) -> SplitView
-```
-
-Returns a lazy view that splits on `separator`, yielding
-zero-copy `StringSlice` segments.
-
-The empty separator is special-cased to split per code
-point. Adjacent separators produce empty segments.
-
-##### Examples
-
-```
-"a,b,c".split(",").collect();   // ["a", "b", "c"]
-"a,,b".split(",").count;        // 3 (empty segment preserved)
-```
-
-_Defined in `lang/std/text/str.ks`._
-
-#### function `split`
-
-```kestrel
-public func split(where: (Char) -> Bool) -> SplitWhereView
-```
-
-Returns a lazy view that splits at every code point matching
-`predicate`, yielding zero-copy `StringSlice` segments.
-
-The matching characters are not included in any segment.
-
-##### Examples
-
-```
-"hello world".split(where: { (c) in c.isWhitespace }).count;  // 2
-```
-
-_Defined in `lang/std/text/str.ks`._
-
-#### function `starts`
-
-```kestrel
-public func starts(with: String) -> Bool
-```
-
-Returns true if this string starts with `prefix`.
-
-Empty prefix always returns true. Comparison is byte-wise.
-
-##### Examples
-
-```
-"hello".starts(with: "hel");  // true
-"hello".starts(with: "xyz");  // false
-```
-
-_Defined in `lang/std/text/str.ks`._
-
-#### function `titlecased`
-
-```kestrel
-public func titlecased() -> String
-```
-
-Returns the titlecase form using full Unicode case mapping.
-
-Word boundaries are detected by `Char.isWhitespace`; the
-first non-space character of each run is titlecased and the
-rest lowercased.
-
-##### Examples
-
-```
-"hello world".titlecased();  // "Hello World"
-"FOO BAR".titlecased();      // "Foo Bar"
-```
-
-_Defined in `lang/std/text/str.ks`._
-
-#### function `toOwned`
-
-```kestrel
-public func toOwned() -> String
-```
-
-Copies this string's bytes into a new independent `String`.
-
-For `String`, this is equivalent to `clone()`. For
-`StringSlice`, it copies only the slice's bytes, releasing
-the reference to the source buffer.
-
-##### Examples
-
-```
-let slice = "hello world".asSlice();
-let owned = slice.toOwned();  // independent copy
-```
-
-_Defined in `lang/std/text/str.ks`._
-
-#### function `trimmed`
-
-```kestrel
-public func trimmed() -> StringSlice
-```
-
-Returns a zero-copy slice with leading and trailing ASCII
-whitespace removed.
-
-Whitespace characters: space (`' '`), tab (`'\t'`), newline
-(`'\n'`), carriage return (`'\r'`), and form feed (`'\x0C'`).
-The returned `StringSlice` shares the source buffer — no
-allocation occurs.
-
-##### Examples
-
-```
-"  hello  ".trimmed().toOwned();   // "hello"
-"\t\n".trimmed().isEmpty;          // true
-```
-
-_Defined in `lang/std/text/str.ks`._
-
-#### function `trimmed`
-
-```kestrel
-public func trimmed(where: (Char) -> Bool) -> StringSlice
-```
-
-Returns a zero-copy slice with leading and trailing code points
-matching `predicate` removed.
-
-Decodes the source one `Char` at a time. Leading characters
-that satisfy the predicate are skipped; the trailing boundary
-is the last character that does *not* match.
-
-##### Examples
-
-```
-"00042".trimmed(where: { (c) in c.isEqual(to: '0') }).toOwned();  // "42"
-```
-
-_Defined in `lang/std/text/str.ks`._
-
-#### function `trimmedEnd`
-
-```kestrel
-public func trimmedEnd() -> StringSlice
-```
-
-Returns a zero-copy slice with trailing whitespace removed.
-
-See `trimmed()` for the whitespace set. Leading whitespace
-is preserved.
-
-##### Examples
-
-```
-"  hello  ".trimmedEnd().toOwned();  // "  hello"
-```
-
-_Defined in `lang/std/text/str.ks`._
-
-#### function `trimmedEnd`
-
-```kestrel
-public func trimmedEnd(where: (Char) -> Bool) -> StringSlice
-```
-
-Returns a zero-copy slice with trailing code points matching
-`predicate` removed. Leading matches are preserved.
-
-##### Examples
-
-```
-"abc000".trimmedEnd(where: { (c) in c.isEqual(to: '0') }).toOwned();  // "abc"
-```
-
-_Defined in `lang/std/text/str.ks`._
-
-#### function `trimmedStart`
-
-```kestrel
-public func trimmedStart() -> StringSlice
-```
-
-Returns a zero-copy slice with leading whitespace removed.
-
-See `trimmed()` for the whitespace set. Trailing whitespace
-is preserved.
-
-##### Examples
-
-```
-"  hello  ".trimmedStart().toOwned();  // "hello  "
-```
-
-_Defined in `lang/std/text/str.ks`._
-
-#### function `trimmedStart`
-
-```kestrel
-public func trimmedStart(where: (Char) -> Bool) -> StringSlice
-```
-
-Returns a zero-copy slice with leading code points matching
-`predicate` removed. Trailing matches are preserved.
-
-##### Examples
-
-```
-"000abc".trimmedStart(where: { (c) in c.isEqual(to: '0') }).toOwned();  // "abc"
-```
-
-_Defined in `lang/std/text/str.ks`._
-
-#### function `uppercased`
-
-```kestrel
-public func uppercased() -> String
-```
-
-Returns the uppercase form using full Unicode case mapping.
-
-Locale-independent. Handles multi-character expansions
-(e.g. `ß` → `SS`). All-ASCII strings with no lowercase
-letters short-circuit to `toOwned()`.
-
-##### Examples
-
-```
-"hello".uppercased();             // "HELLO"
-"stra\u{00DF}e".uppercased();     // "STRASSE"
-```
-
-_Defined in `lang/std/text/str.ks`._
-
-#### function `uppercasedAscii`
-
-```kestrel
-public func uppercasedAscii() -> String
-```
-
-Returns a copy with only ASCII letters uppercased; non-ASCII
-bytes pass through unchanged.
-
-Cheap byte-level scan with no Unicode tables. For full
-Unicode case mapping, use `uppercased()`.
-
-##### Examples
-
-```
-"h\u{00E9}llo".uppercasedAscii();  // "H\u{00E9}LLO"
-```
-
-_Defined in `lang/std/text/str.ks`._
-
-### Implements `Iterable`
-
-#### typealias `Item`
-
-```kestrel
-type Item
-```
-
-The element type that iteration yields.
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### typealias `TargetIterator`
-
-```kestrel
-type TargetIterator
-```
-
-The concrete iterator type returned by `iter()`. Constrained so
-`TargetIterator.Item` matches `Self.Item`.
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `iter`
-
-```kestrel
-public func iter() -> CharsIterator
-```
-
-Returns a `CharsIterator` over the code points.
-
-Required by `Iterable`. Each call returns a fresh iterator;
-the source is reusable.
-
-##### Examples
-
-```
-for c in "abc" { ... }  // iterates 'a', 'b', 'c'
-```
-
-_Defined in `lang/std/text/str.ks`._
-
-### Implements `Equatable`
-
-#### typealias `Output`
-
-```kestrel
-type Output = Bool
-```
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `equal`
-
-```kestrel
-public func equal(to: Self) -> Bool
-```
-
-Bridges `Equal.equal(to:)` to `Equatable.isEqual(to:)`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `isEqual`
-
-```kestrel
-public func isEqual(to: Self) -> Bool
-```
-
-Returns true if both strings have the same byte sequence.
-
-Pure byte-wise equality — not normalization-aware. For
-case-insensitive comparison, see `equalsCaseInsensitive`.
-
-##### Examples
-
-```
-"abc".isEqual(to: "abc");  // true
-"abc".isEqual(to: "ABC");  // false
-```
-
-_Defined in `lang/std/text/str.ks`._
-
-#### function `notEqual`
-
-```kestrel
-public func notEqual(to: Self) -> Bool
-```
-
-Default `!=`: delegates to `==` so there's a single source of truth.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-### Implements `Comparable`
-
-#### typealias `Output`
-
-```kestrel
-type Output = Bool
-```
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `compare`
-
-```kestrel
-public func compare(Self) -> Ordering
-```
-
-Lexicographic byte-wise comparison.
-
-Returns `Less` / `Equal` / `Greater` according to the first
-differing byte; if one string is a prefix of the other, the
-shorter is less.
-
-##### Examples
-
-```
-"abc".compare("abd");  // Less
-"abc".compare("ab");   // Greater
-```
-
-_Defined in `lang/std/text/str.ks`._
-
-#### function `greaterThan`
-
-```kestrel
-public func greaterThan(Self) -> Bool
-```
-
-`>` derived from `compare`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `greaterThanOrEqual`
-
-```kestrel
-public func greaterThanOrEqual(Self) -> Bool
-```
-
-`>=` derived from `compare`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `isAtLeast`
-
-```kestrel
-public func isAtLeast(Self) -> Bool
-```
-
-`start..` lower-bound check, derived from `compare`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `isAtMost`
-
-```kestrel
-public func isAtMost(Self) -> Bool
-```
-
-`..=end` upper-bound check, derived from `compare`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `isBelow`
-
-```kestrel
-public func isBelow(Self) -> Bool
-```
-
-`..<end` upper-bound check, derived from `compare`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `lessThan`
-
-```kestrel
-public func lessThan(Self) -> Bool
-```
-
-`<` derived from `compare`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `lessThanOrEqual`
-
-```kestrel
-public func lessThanOrEqual(Self) -> Bool
-```
-
-`<=` derived from `compare`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-### Implements `Hashable`
-
-#### function `hash`
-
-```kestrel
-public func hash[H](into: mutating H) where H: Hasher
-```
-
-Hashes the byte content into `hasher`.
-
-_Defined in `lang/std/text/str.ks`._
-
-### Implements `Formattable`
-
-#### function `format`
-
-```kestrel
-public func format(into: mutating StringBuilder, FormatOptions)
-```
-
-Formats the string using the given options.
-
-##### Examples
-
-```
-"hi".format(FormatOptions(width: 5));  // "hi   "
-```
-
-_Defined in `lang/std/text/str.ks`._
-
-#### function `formatted`
-
-```kestrel
-public func formatted(FormatOptions) -> String
-```
-
-Returns this value rendered as a `String`.
-
-Convenience wrapper: creates a `StringBuilder`, calls
-`format(into:)`, and returns the built string. Uses a distinct
-name to avoid overload-resolution ambiguity with `format(into:)`.
-
-_Defined in `lang/std/text/format.ks`._
-
 ## struct `String`
 
 ```kestrel
-public struct String { /* private fields */ }
+public struct String[A = GlobalAllocator] where A: Allocator { /* private fields */ }
 ```
 
 A UTF-8 encoded, dynamically sized string with copy-on-write semantics.
@@ -13924,7 +4989,7 @@ iteration over the same buffer.
 ```
 var s = "hello";
 s.append(", world");
-s.byteCount;            // 12
+s.bytes.count;          // 12
 s.contains(",");  // true
 for line in "a\nb".lines { /* ... */ }
 ```
@@ -13954,7 +5019,7 @@ retain strings, not pointers.
 ### Guarantees
 
 - Bytes are valid UTF-8 after every public mutator.
-- `byteCount`, `capacity`, and `isEmpty` are O(1); `count` (code
+- `bytes.count`, `capacity`, and `isEmpty` are O(1); `chars.count` (code
   points) is O(n).
 - Clones do not share mutation; `s.clone()` and `s` will diverge as
   soon as either is mutated.
@@ -13963,24 +5028,55 @@ _Defined in `lang/std/text/string.ks`._
 
 ### Members
 
+#### initializer `Copying Bytes`
+
+```kestrel
+init(copying: Pointer[UInt8], count: Int64, allocator: A)
+```
+
+Copies `count` bytes from `ptr` into a buffer from `allocator`,
+without UTF-8 validation. Module-internal: the one place a string
+is built from a byte range.
+
+_Defined in `lang/std/text/string.ks`._
+
 #### initializer `Empty`
 
 ```kestrel
-public init()
+public init() where A: Defaultable
 ```
 
 Constructs an empty string.
 
 Allocates no buffer; the empty string is represented by a null
 pointer with zero length and capacity. Required by
-`Defaultable`.
+`Defaultable`. The buffer, once there is one, comes from a
+default-made `A`.
 
 ##### Examples
 
 ```
 let s = String();
 s.isEmpty;     // true
-s.byteCount;   // 0
+s.bytes.count; // 0
+```
+
+_Defined in `lang/std/text/string.ks`._
+
+#### initializer `Empty With Allocator`
+
+```kestrel
+public init(allocator: A)
+```
+
+An empty string whose buffer will come from `allocator`. Nothing is
+allocated until the first write.
+
+##### Examples
+
+```
+var s = String[ArenaAllocator](allocator: arena);
+s.append("hi");  // the bytes live in `arena`
 ```
 
 _Defined in `lang/std/text/string.ks`._
@@ -13988,10 +5084,15 @@ _Defined in `lang/std/text/string.ks`._
 #### initializer `From CString`
 
 ```kestrel
-public init(from: CString)
+public init(from: CString) where A: Defaultable
 ```
 
 Builds a `String` by copying the bytes out of `cstring`, excluding the null terminator.
+
+Bytes that aren't valid UTF-8 become U+FFFD, as with
+`String(fromUtf8Lossy:)`, so the result is always a valid
+`String`: C strings such as file names and environment values are
+often not UTF-8.
 
 O(n) — `cstring.length` walks to the terminator and the byte
 copy is linear. Empty `CString`s (length zero) yield the
@@ -14015,7 +5116,7 @@ _Defined in `lang/std/ffi/cstring.ks`._
 #### initializer `From Char Iterable`
 
 ```kestrel
-public init[I](from: I) where I: Iterable, I.Item == Char
+public init[I](from: I) where I: Iterable, I: not Static, I.Item == Char, A: Defaultable
 ```
 
 Builds a string by encoding each character of `chars` as UTF-8.
@@ -14025,7 +5126,7 @@ Mirrors `Array.init(from:)` and `Set.init(from:)` — accepts any
 result of an iterator chain back into a `String`:
 
 ```
-let upper = String(from: "hello".chars.iter().map { it.toUpper() });
+let upper = String(from: "hello".chars.iter().map { it.uppercased() }.collect());
 // "HELLO"
 ```
 
@@ -14034,10 +5135,10 @@ _Defined in `lang/std/text/string.ks`._
 #### initializer `From Storage`
 
 ```kestrel
-init(storage: CowBox[StringStorage])
+init(storage: CowBox[StringStorage[A]])
 ```
 
-Wraps an existing `CowBox[StringStorage]` as a new `String`.
+Wraps an existing `CowBox[StringStorage[A]]` as a new `String`.
 
 Module-internal — used by `clone()`, `StringBuilder.build()`,
 and other std.text code that constructs strings from raw storage.
@@ -14047,7 +5148,7 @@ _Defined in `lang/std/text/string.ks`._
 #### initializer `From UTF-8`
 
 ```kestrel
-public init[S](fromUtf8: S) where S: Slice[UInt8]
+public init(fromUtf8: &Slice[UInt8])? where A: Defaultable
 ```
 
 Constructs a string from validated UTF-8 bytes, returning `null`
@@ -14064,7 +5165,7 @@ _Defined in `lang/std/text/string.ks`._
 #### initializer `From UTF-8 Lossy`
 
 ```kestrel
-public init[S](fromUtf8Lossy: S) where S: Slice[UInt8]
+public init(fromUtf8Lossy: &Slice[UInt8]) where A: Defaultable
 ```
 
 Constructs a string from bytes, replacing invalid UTF-8 sequences
@@ -14081,7 +5182,7 @@ _Defined in `lang/std/text/string.ks`._
 #### initializer `From UTF-8 Unchecked`
 
 ```kestrel
-public init[S](fromUtf8Unchecked: S) where S: Slice[UInt8]
+public init(fromUtf8Unchecked: &Slice[UInt8]) where A: Defaultable
 ```
 
 Constructs a string by copying bytes without UTF-8 validation.
@@ -14092,29 +5193,10 @@ The caller must ensure the bytes are valid UTF-8.
 
 _Defined in `lang/std/text/string.ks`._
 
-#### initializer `String Literal`
-
-```kestrel
-public init(stringLiteral: lang.ptr[lang.i8], lang.i64)
-```
-
-Compiler-emitted constructor for string literals.
-
-Receives a static byte pointer and length, then memcpys into a
-fresh heap allocation so the resulting `String` owns its bytes
-(and can be mutated independently of the literal pool).
-
-##### Errors
-
-Panics with `"String allocation failed"` if the system
-allocator returns null.
-
-_Defined in `lang/std/text/string.ks`._
-
 #### initializer `With Capacity`
 
 ```kestrel
-public init(capacity: Int64)
+public init(capacity: Int64) where A: Defaultable
 ```
 
 Constructs an empty string with at least `capacity` bytes preallocated.
@@ -14126,16 +5208,32 @@ as zero.
 
 ##### Errors
 
-Panics with `"String allocation failed"` if the system
-allocator returns null.
+Panics with `"String allocation failed"` if the allocator
+returns null.
 
 ##### Examples
 
 ```
 var s = String(capacity: 64);
-s.byteCount;  // 0
+s.bytes.count;  // 0
 s.capacity;   // 64
 ```
+
+_Defined in `lang/std/text/string.ks`._
+
+#### initializer `With Capacity and Allocator`
+
+```kestrel
+public init(capacity: Int64, allocator: A)
+```
+
+An empty string with at least `capacity` bytes preallocated from
+`allocator`. A non-positive `capacity` allocates nothing.
+
+##### Errors
+
+Panics with `"String allocation failed"` if the allocator returns
+null.
 
 _Defined in `lang/std/text/string.ks`._
 
@@ -14155,10 +5253,20 @@ concatenated to the current buffer, yield valid UTF-8.
 
 _Defined in `lang/std/text/string.ks`._
 
+#### field `allocator`
+
+```kestrel
+public var allocator: A { get }
+```
+
+The allocator this string's buffer comes from.
+
+_Defined in `lang/std/text/string.ks`._
+
 #### function `append`
 
 ```kestrel
-public mutating func append[__opaque_0](__opaque_0) where __opaque_0: Str
+public mutating func append(&StringSlice)
 ```
 
 Appends `other`'s bytes to this string. COW.
@@ -14212,16 +5320,27 @@ inside the stdlib (e.g. an encoder that already produced bytes).
 
 _Defined in `lang/std/text/string.ks`._
 
-#### field `byteCount`
+#### function `asSlice`
 
 ```kestrel
-public var byteCount: Int64 { get }
+public func asSlice() -> &StringSlice
 ```
 
-The number of UTF-8 bytes in the string. O(1).
+Lends the whole string as a `StringSlice`, in place: zero-copy, no
+refcount. Valid until the string next changes or is dropped. Every
+read-only text method is on `StringSlice`; `String` reaches them
+through its `Indirection` peel.
 
-This is **not** the character count — see `count` for that.
-Pure ASCII strings have `byteCount == count`.
+_Defined in `lang/std/text/string.ks`._
+
+#### field `ascii`
+
+```kestrel
+public var ascii: AsciiView? { get }
+```
+
+`s.ascii` — view over an ASCII string by character, O(1) to index;
+`.None` when any byte is non-ASCII. Checks the string once, O(n).
 
 _Defined in `lang/std/text/string.ks`._
 
@@ -14233,7 +5352,8 @@ public var bytes: BytesView { get }
 
 `s.bytes` — view over the raw UTF-8 bytes. O(1) byte indexing,
 byte-level iteration. Index via the view's subscripts:
-`s.bytes(i)`, `s.bytes(checked: i)`, `s.bytes(0..<n)`.
+`s.bytes(i)`, `s.bytes(checked: i)`, `s.bytes(0..<n)`. Passes as a
+`&Slice[UInt8]` without a copy: `SHA256.hash(s.bytes)`.
 
 _Defined in `lang/std/text/string.ks`._
 
@@ -14271,6 +5391,16 @@ Capacity is unchanged, so this is the right primitive for
 reusing a buffer in a hot loop.
 
 _Defined in `lang/std/text/string.ks`._
+
+#### field `containsNulByte`
+
+```kestrel
+internal var containsNulByte: Bool { get }
+```
+
+`true` when some byte is 0, which no C string can hold.
+
+_Defined in `lang/std/streams/error.ks`._
 
 #### function `fromBytesUnchecked`
 
@@ -14357,7 +5487,7 @@ _Defined in `lang/std/text/string.ks`._
 #### function `replace`
 
 ```kestrel
-public mutating func replace(String, with: String)
+public mutating func replace(&StringSlice, with: &StringSlice)
 ```
 
 Replaces every occurrence of `pattern` with `replacement`, in place.
@@ -14367,15 +5497,14 @@ _Defined in `lang/std/text/string.ks`._
 #### function `substringBytes`
 
 ```kestrel
-internal func substringBytes(from: Int64, to: Int64) -> String
+internal func substringBytes(from: Int64, to: Int64) -> String[A]
 ```
 
 Internal substring by byte range. Returns empty for invalid ranges.
 
 Do not use for per-character slicing in a loop — each call copies
 `end - start` bytes, so walking the string yields O(N²) behaviour.
-For iteration, use `decodeUtf8` with a running byte offset, or the
-`chars()` / `bytes()` views.
+For iteration, use the `chars` or `bytes` view.
 
 _Defined in `lang/std/text/string.ks`._
 
@@ -14387,7 +5516,7 @@ public func toCString() -> CString
 
 Allocates a fresh null-terminated copy of this string and returns it as a `CString`.
 
-Sizes the buffer to `byteCount + 1`, copies the source bytes
+Sizes the buffer to `bytes.count + 1`, copies the source bytes
 via `memcpy`, and writes the trailing `\0`. The caller takes
 ownership and must release the buffer with `cstr.free()`.
 
@@ -14402,11 +5531,25 @@ free it.
 
 ```
 let cstr = "Hello, C!".toCString();
-let _ = puts(cstr);
+ puts(cstr);
 cstr.free();
 ```
 
 _Defined in `lang/std/ffi/cstring.ks`._
+
+#### function `toNativeString`
+
+```kestrel
+internal func toNativeString() -> Result[CString, IoError]
+```
+
+This text as a NUL-terminated C string for a system call, or
+`InvalidInput` when it contains a NUL byte. C would stop at that
+byte, so `"data.txt\0.png"` would quietly name `data.txt`. Every
+path, name and argument std passes to the system goes through here.
+The caller frees the result.
+
+_Defined in `lang/std/streams/error.ks`._
 
 #### function `trim`
 
@@ -14512,611 +5655,6 @@ Uppercases ASCII letters in place; non-ASCII bytes are left untouched.
 
 _Defined in `lang/std/text/string.ks`._
 
-### Implements `Str`
-
-#### function `asSlice`
-
-```kestrel
-public func asSlice() -> StringSlice
-```
-
-Returns a `StringSlice` covering this string's entire buffer.
-Shares storage via refcount — zero-copy.
-
-_Defined in `lang/std/text/string.ks`._
-
-#### field `byteCount`
-
-```kestrel
-public var byteCount: Int64 { get }
-```
-
-Number of UTF-8 bytes. O(1).
-
-##### Examples
-
-```
-"hello".byteCount;       // 5
-"\u{00E9}".byteCount;    // 2 (é is two UTF-8 bytes)
-```
-
-_Defined in `lang/std/text/str.ks`._
-
-#### field `bytes`
-
-```kestrel
-public var bytes: BytesView { get }
-```
-
-View over the raw UTF-8 bytes.
-
-##### Examples
-
-```
-"hi".bytes.count;  // 2
-```
-
-_Defined in `lang/std/text/str.ks`._
-
-#### function `caseFolded`
-
-```kestrel
-public func caseFolded() -> String
-```
-
-Returns a new string with Unicode case folding applied to
-each code point.
-
-Case folding maps characters to a canonical form suitable
-for case-insensitive comparison. Currently single-char folds
-only (e.g. `A` → `a`); multi-char expansions like `ß` → `ss`
-are not yet supported.
-
-##### Examples
-
-```
-"Hello".caseFolded();  // "hello"
-```
-
-_Defined in `lang/std/text/str.ks`._
-
-#### field `chars`
-
-```kestrel
-public var chars: CharsView { get }
-```
-
-View over Unicode code points.
-
-##### Examples
-
-```
-"caf\u{00E9}".chars.count;  // 4
-```
-
-_Defined in `lang/std/text/str.ks`._
-
-#### function `compare`
-
-```kestrel
-public func compare(Self) -> Ordering
-```
-
-Lexicographic byte-wise comparison.
-
-Returns `Less` / `Equal` / `Greater` according to the first
-differing byte; if one string is a prefix of the other, the
-shorter is less.
-
-##### Examples
-
-```
-"abc".compare("abd");  // Less
-"abc".compare("ab");   // Greater
-```
-
-_Defined in `lang/std/text/str.ks`._
-
-#### function `contains`
-
-```kestrel
-public func contains(String) -> Bool
-```
-
-Returns true if `substring` appears anywhere in this string.
-
-##### Examples
-
-```
-"hello world".contains(substring: "world");  // true
-"hello world".contains(substring: "xyz");    // false
-```
-
-_Defined in `lang/std/text/str.ks`._
-
-#### function `ends`
-
-```kestrel
-public func ends(with: String) -> Bool
-```
-
-Returns true if this string ends with `suffix`.
-
-Empty suffix always returns true. Comparison is byte-wise.
-
-##### Examples
-
-```
-"hello".ends(with: "llo");  // true
-"hello".ends(with: "xyz");  // false
-```
-
-_Defined in `lang/std/text/str.ks`._
-
-#### function `equalsCaseInsensitive`
-
-```kestrel
-public func equalsCaseInsensitive(String) -> Bool
-```
-
-Compares two strings for equality after Unicode case folding.
-
-Folds each string to its case-folded form and compares the
-results byte-wise. Not normalization-aware — `é` (`U+00E9`)
-and `e\u{0301}` are still considered different.
-
-##### Examples
-
-```
-"Hello".equalsCaseInsensitive("HELLO");  // true
-"Hello".equalsCaseInsensitive("World");  // false
-```
-
-_Defined in `lang/std/text/str.ks`._
-
-#### function `firstIndex`
-
-```kestrel
-public func firstIndex(of: String) -> ByteIndex?
-```
-
-Returns the byte index of the first occurrence of `substring`,
-or `None` if not found.
-
-The empty substring matches at the start. Uses `memmem` for
-efficient byte-level search.
-
-##### Examples
-
-```
-"hello world".firstIndex(of: "world");  // Some(ByteIndex(6))
-"hello world".firstIndex(of: "xyz");    // None
-```
-
-_Defined in `lang/std/text/str.ks`._
-
-#### function `format`
-
-```kestrel
-public func format(into: mutating StringBuilder, FormatOptions)
-```
-
-Formats the string using the given options.
-
-##### Examples
-
-```
-"hi".format(FormatOptions(width: 5));  // "hi   "
-```
-
-_Defined in `lang/std/text/str.ks`._
-
-#### field `graphemes`
-
-```kestrel
-public var graphemes: GraphemesView { get }
-```
-
-View over grapheme clusters (user-perceived characters).
-
-##### Examples
-
-```
-"caf\u{00E9}".graphemes.count;  // 4
-```
-
-_Defined in `lang/std/text/str.ks`._
-
-#### function `hash`
-
-```kestrel
-public func hash[H](into: mutating H) where H: Hasher
-```
-
-Hashes the byte content into `hasher`.
-
-_Defined in `lang/std/text/str.ks`._
-
-#### field `isEmpty`
-
-```kestrel
-public var isEmpty: Bool { get }
-```
-
-True when the string contains no bytes.
-
-##### Examples
-
-```
-"".isEmpty;       // true
-"hello".isEmpty;  // false
-```
-
-_Defined in `lang/std/text/str.ks`._
-
-#### function `isEqual`
-
-```kestrel
-public func isEqual(to: Self) -> Bool
-```
-
-Returns true if both strings have the same byte sequence.
-
-Pure byte-wise equality — not normalization-aware. For
-case-insensitive comparison, see `equalsCaseInsensitive`.
-
-##### Examples
-
-```
-"abc".isEqual(to: "abc");  // true
-"abc".isEqual(to: "ABC");  // false
-```
-
-_Defined in `lang/std/text/str.ks`._
-
-#### function `iter`
-
-```kestrel
-public func iter() -> CharsIterator
-```
-
-Returns a `CharsIterator` over the code points.
-
-Required by `Iterable`. Each call returns a fresh iterator;
-the source is reusable.
-
-##### Examples
-
-```
-for c in "abc" { ... }  // iterates 'a', 'b', 'c'
-```
-
-_Defined in `lang/std/text/str.ks`._
-
-#### function `lastIndex`
-
-```kestrel
-public func lastIndex(of: String) -> ByteIndex?
-```
-
-Returns the byte index of the last occurrence of `substring`,
-or `None` if not found.
-
-Scans from the left using repeated `memmem` calls, keeping
-the last match position.
-
-##### Examples
-
-```
-"abcabc".lastIndex(of: "abc");  // Some(ByteIndex(3))
-"abcabc".lastIndex(of: "xyz");  // None
-```
-
-_Defined in `lang/std/text/str.ks`._
-
-#### field `lines`
-
-```kestrel
-public var lines: LinesView { get }
-```
-
-View over lines, recognising `\n`, `\r\n`, and `\r`.
-
-##### Examples
-
-```
-"a\nb\nc".lines.count;  // 3
-```
-
-_Defined in `lang/std/text/str.ks`._
-
-#### function `lowercased`
-
-```kestrel
-public func lowercased() -> String
-```
-
-Returns the lowercase form using full Unicode case mapping.
-
-Locale-independent. Handles multi-character expansions
-(e.g. Turkish dotted I). All-ASCII strings with no uppercase
-letters short-circuit to `toOwned()` (no per-char decode).
-
-##### Examples
-
-```
-"Hello".lowercased();      // "hello"
-"\u{0130}".lowercased();   // "i\u{0307}"
-```
-
-_Defined in `lang/std/text/str.ks`._
-
-#### function `lowercasedAscii`
-
-```kestrel
-public func lowercasedAscii() -> String
-```
-
-Returns a copy with only ASCII letters lowercased; non-ASCII
-bytes pass through unchanged.
-
-Cheap byte-level scan with no Unicode tables. For full
-Unicode case mapping, use `lowercased()`.
-
-##### Examples
-
-```
-"H\u{00E9}LLO".lowercasedAscii();  // "h\u{00E9}llo"
-```
-
-_Defined in `lang/std/text/str.ks`._
-
-#### function `pad`
-
-```kestrel
-public func pad(leading: Int64, with: Char) -> String
-```
-
-Returns the string padded at the start with `char` so the
-total *code-point* count is at least `length`.
-
-If the string is already at least `length` code points long,
-returns a copy unchanged.
-
-##### Examples
-
-```
-"42".pad(leading: 5, with: '0');  // "00042"
-```
-
-_Defined in `lang/std/text/str.ks`._
-
-#### function `repeated`
-
-```kestrel
-public func repeated(Int64) -> String
-```
-
-Returns this string concatenated with itself `count` times.
-
-Non-positive `count` returns the empty string. Pre-allocates
-the result buffer for the exact final length.
-
-##### Examples
-
-```
-"ab".repeated(3);  // "ababab"
-"ab".repeated(0);  // ""
-```
-
-_Defined in `lang/std/text/str.ks`._
-
-#### function `replaced`
-
-```kestrel
-public func replaced(String, with: String) -> String
-```
-
-Returns a copy with every occurrence of `pattern` replaced
-by `replacement`.
-
-Empty `pattern` is a no-op (returns a copy). Searches
-greedily from the left and skips past each replacement so
-substituted text is not re-matched.
-
-##### Examples
-
-```
-"hello world".replaced("o", with: "0");    // "hell0 w0rld"
-"abcabc".replaced("ab", with: "ABCD");     // "ABCDcABCDc"
-```
-
-_Defined in `lang/std/text/str.ks`._
-
-#### function `split`
-
-```kestrel
-public func split(String) -> SplitView
-```
-
-Returns a lazy view that splits on `separator`, yielding
-zero-copy `StringSlice` segments.
-
-The empty separator is special-cased to split per code
-point. Adjacent separators produce empty segments.
-
-##### Examples
-
-```
-"a,b,c".split(",").collect();   // ["a", "b", "c"]
-"a,,b".split(",").count;        // 3 (empty segment preserved)
-```
-
-_Defined in `lang/std/text/str.ks`._
-
-#### function `starts`
-
-```kestrel
-public func starts(with: String) -> Bool
-```
-
-Returns true if this string starts with `prefix`.
-
-Empty prefix always returns true. Comparison is byte-wise.
-
-##### Examples
-
-```
-"hello".starts(with: "hel");  // true
-"hello".starts(with: "xyz");  // false
-```
-
-_Defined in `lang/std/text/str.ks`._
-
-#### function `titlecased`
-
-```kestrel
-public func titlecased() -> String
-```
-
-Returns the titlecase form using full Unicode case mapping.
-
-Word boundaries are detected by `Char.isWhitespace`; the
-first non-space character of each run is titlecased and the
-rest lowercased.
-
-##### Examples
-
-```
-"hello world".titlecased();  // "Hello World"
-"FOO BAR".titlecased();      // "Foo Bar"
-```
-
-_Defined in `lang/std/text/str.ks`._
-
-#### function `toOwned`
-
-```kestrel
-public func toOwned() -> String
-```
-
-Copies this string's bytes into a new independent `String`.
-
-For `String`, this is equivalent to `clone()`. For
-`StringSlice`, it copies only the slice's bytes, releasing
-the reference to the source buffer.
-
-##### Examples
-
-```
-let slice = "hello world".asSlice();
-let owned = slice.toOwned();  // independent copy
-```
-
-_Defined in `lang/std/text/str.ks`._
-
-#### function `trimmed`
-
-```kestrel
-public func trimmed() -> StringSlice
-```
-
-Returns a zero-copy slice with leading and trailing ASCII
-whitespace removed.
-
-Whitespace characters: space (`' '`), tab (`'\t'`), newline
-(`'\n'`), carriage return (`'\r'`), and form feed (`'\x0C'`).
-The returned `StringSlice` shares the source buffer — no
-allocation occurs.
-
-##### Examples
-
-```
-"  hello  ".trimmed().toOwned();   // "hello"
-"\t\n".trimmed().isEmpty;          // true
-```
-
-_Defined in `lang/std/text/str.ks`._
-
-#### function `trimmedEnd`
-
-```kestrel
-public func trimmedEnd() -> StringSlice
-```
-
-Returns a zero-copy slice with trailing whitespace removed.
-
-See `trimmed()` for the whitespace set. Leading whitespace
-is preserved.
-
-##### Examples
-
-```
-"  hello  ".trimmedEnd().toOwned();  // "  hello"
-```
-
-_Defined in `lang/std/text/str.ks`._
-
-#### function `trimmedStart`
-
-```kestrel
-public func trimmedStart() -> StringSlice
-```
-
-Returns a zero-copy slice with leading whitespace removed.
-
-See `trimmed()` for the whitespace set. Trailing whitespace
-is preserved.
-
-##### Examples
-
-```
-"  hello  ".trimmedStart().toOwned();  // "hello  "
-```
-
-_Defined in `lang/std/text/str.ks`._
-
-#### function `uppercased`
-
-```kestrel
-public func uppercased() -> String
-```
-
-Returns the uppercase form using full Unicode case mapping.
-
-Locale-independent. Handles multi-character expansions
-(e.g. `ß` → `SS`). All-ASCII strings with no lowercase
-letters short-circuit to `toOwned()`.
-
-##### Examples
-
-```
-"hello".uppercased();             // "HELLO"
-"stra\u{00DF}e".uppercased();     // "STRASSE"
-```
-
-_Defined in `lang/std/text/str.ks`._
-
-#### function `uppercasedAscii`
-
-```kestrel
-public func uppercasedAscii() -> String
-```
-
-Returns a copy with only ASCII letters uppercased; non-ASCII
-bytes pass through unchanged.
-
-Cheap byte-level scan with no Unicode tables. For full
-Unicode case mapping, use `uppercased()`.
-
-##### Examples
-
-```
-"h\u{00E9}llo".uppercasedAscii();  // "H\u{00E9}LLO"
-```
-
-_Defined in `lang/std/text/str.ks`._
-
 ### Implements `Iterable`
 
 #### typealias `Item`
@@ -15154,28 +5692,10 @@ _Defined in `lang/std/text/string.ks`._
 
 ### Implements `Equatable`
 
-#### typealias `Output`
-
-```kestrel
-type Output = Bool
-```
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `equal`
-
-```kestrel
-public func equal(to: Self) -> Bool
-```
-
-Bridges `Equal.equal(to:)` to `Equatable.isEqual(to:)`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
 #### function `isEqual`
 
 ```kestrel
-public func isEqual(to: String) -> Bool
+public func isEqual(to: String[A]) -> Bool
 ```
 
 Returns true if both strings have the same byte sequence.
@@ -15192,32 +5712,7 @@ case-insensitive comparison, see `equalsCaseInsensitive`.
 
 _Defined in `lang/std/text/string.ks`._
 
-#### function `notEqual`
-
-```kestrel
-public func notEqual(to: Self) -> Bool
-```
-
-Default `!=`: delegates to `==` so there's a single source of truth.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-### Implements `Matchable`
-
-#### function `matches`
-
-```kestrel
-public func matches(String) -> Bool
-```
-
-Pattern-match form of `isEqual`: each `case "literal" =>` arm
-dispatches through here. Cost is `O(len)` per arm because the
-compiler emits one call per literal — past a handful of arms,
-E316 will suggest an `if/else if` chain instead.
-
-_Defined in `lang/std/text/string.ks`._
-
-### Implements `Comparable`
+### Implements `Equal`
 
 #### typealias `Output`
 
@@ -15225,12 +5720,52 @@ _Defined in `lang/std/text/string.ks`._
 type Output = Bool
 ```
 
-_Defined in `lang/std/core/protocols.ks`._
+_Defined in `lang/std/text/string.ks`._
+
+#### typealias `Output`
+
+```kestrel
+type Output = Bool
+```
+
+_Defined in `lang/std/text/string.ks`._
+
+#### typealias `Output`
+
+```kestrel
+type Output = Bool
+```
+
+_Defined in `lang/std/text/string.ks`._
+
+#### typealias `Output`
+
+```kestrel
+type Output = Bool
+```
+
+_Defined in `lang/std/text/string.ks`._
+
+#### typealias `Output`
+
+```kestrel
+type Output = String[A] where A: Defaultable
+```
+
+The output type of `+` (concatenation) — always `String`.
+
+_Defined in `lang/std/text/string.ks`._
+
+### Implements `NotEqual`
+
+### Implements `Matchable`
+
+### Implements `Comparable`
 
 #### function `compare`
 
 ```kestrel
-public func compare(String) -> Ordering
+public func compare(String[A]) -> Ordering
 ```
 
 Lexicographic byte-wise comparison.
@@ -15251,82 +5786,12 @@ locale-aware collation.
 
 _Defined in `lang/std/text/string.ks`._
 
-#### function `greaterThan`
-
-```kestrel
-public func greaterThan(Self) -> Bool
-```
-
-`>` derived from `compare`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `greaterThanOrEqual`
-
-```kestrel
-public func greaterThanOrEqual(Self) -> Bool
-```
-
-`>=` derived from `compare`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `isAtLeast`
-
-```kestrel
-public func isAtLeast(Self) -> Bool
-```
-
-`start..` lower-bound check, derived from `compare`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `isAtMost`
-
-```kestrel
-public func isAtMost(Self) -> Bool
-```
-
-`..=end` upper-bound check, derived from `compare`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `isBelow`
-
-```kestrel
-public func isBelow(Self) -> Bool
-```
-
-`..<end` upper-bound check, derived from `compare`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `lessThan`
-
-```kestrel
-public func lessThan(Self) -> Bool
-```
-
-`<` derived from `compare`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `lessThanOrEqual`
-
-```kestrel
-public func lessThanOrEqual(Self) -> Bool
-```
-
-`<=` derived from `compare`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
 ### Implements `Cloneable`
 
 #### function `clone`
 
 ```kestrel
-public func clone() -> String
+public func clone() -> String[A]
 ```
 
 Returns a shallow clone — storage is shared until either side mutates.
@@ -15340,7 +5805,7 @@ _Defined in `lang/std/text/string.ks`._
 #### function `format`
 
 ```kestrel
-public func format(into: mutating StringBuilder, FormatOptions)
+public func format(into: mutating some Formatter, FormatOptions)
 ```
 
 Renders this string under the supplied `FormatOptions`.
@@ -15357,74 +5822,14 @@ alignment purposes (display width still depends on font).
 var opts = FormatOptions();
 opts.width = .Some(10);
 opts.alignment = .Left;
-"test".format(opts);   // "test      "
+"test".formatted(opts);   // "test      "
 opts.alignment = .Right;
-"test".format(opts);   // "      test"
+"test".formatted(opts);   // "      test"
 opts.alignment = .Center;
-"test".format(opts);   // "   test   "
+"test".formatted(opts);   // "   test   "
 ```
 
 _Defined in `lang/std/text/string.ks`._
-
-#### function `formatted`
-
-```kestrel
-public func formatted(FormatOptions) -> String
-```
-
-Returns this value rendered as a `String`.
-
-Convenience wrapper: creates a `StringBuilder`, calls
-`format(into:)`, and returns the built string. Uses a distinct
-name to avoid overload-resolution ambiguity with `format(into:)`.
-
-_Defined in `lang/std/text/format.ks`._
-
-### Implements `Addable`
-
-#### typealias `Output`
-
-```kestrel
-type Output = String
-```
-
-The output type of `+` (concatenation) — always `String`.
-
-_Defined in `lang/std/text/string.ks`._
-
-#### function `add`
-
-```kestrel
-public consuming func add(consuming String) -> String
-```
-
-Returns the concatenation `self + other`. Required by `Addable`.
-When `self` is uniquely owned (refcount 1), appends in place —
-no allocation. Otherwise builds a fresh string with both halves.
-
-_Defined in `lang/std/text/string.ks`._
-
-#### field `zero`
-
-```kestrel
-public static var zero: String { get }
-```
-
-The additive identity for strings — the empty string `""`.
-
-_Defined in `lang/std/text/string.ks`._
-
-### Implements `ExpressibleByStringLiteral`
-
-#### initializer `String Literal`
-
-```kestrel
-init(stringLiteral: lang.ptr[lang.i8], lang.i64)
-```
-
-Builds an instance from a string literal.
-
-_Defined in `lang/std/core/literals.ks`._
 
 ### Implements `Hashable`
 
@@ -15441,34 +5846,80 @@ to choose how to consume it.
 
 _Defined in `lang/std/text/string.ks`._
 
-### Implements `Defaultable`
-
-#### initializer `Default`
-
-```kestrel
-init()
-```
-
-Builds the default-valued instance.
-
-_Defined in `lang/std/core/protocols.ks`._
-
 ### Implements `Convertible`
 
-#### initializer `From Source`
+_Conditional: `where A: Defaultable`._
+
+### Implements `ExpressibleByStringInterpolation`
+
+#### typealias `Interpolation`
 
 ```kestrel
-init(from: From)
+public type Interpolation = DefaultStringInterpolation
 ```
 
-Creates an instance from `value`.
+The accumulator `String` interpolation builds into.
 
-_Defined in `lang/std/core/convertible.ks`._
+_Defined in `lang/std/text/format.ks`._
+
+### Implements `Defaultable`
+
+_Conditional: `where A: Defaultable`._
+
+### Implements `ExpressibleByStringLiteral`
+
+_Conditional: `where A: Defaultable`._
+
+### Implements `Addable`
+
+_Conditional: `where A: Defaultable`._
+
+#### function `add`
+
+```kestrel
+public consuming func add(consuming String[A]) -> String[A] where A: Defaultable
+```
+
+Returns the concatenation `self + other`. Required by `Addable`.
+When `self` is uniquely owned (refcount 1), appends in place —
+no allocation. Otherwise builds a fresh string with both halves.
+
+_Defined in `lang/std/text/string.ks`._
+
+#### field `zero`
+
+```kestrel
+public static var zero: String[A] where A: Defaultable { get }
+```
+
+The additive identity for strings — the empty string `""`.
+
+_Defined in `lang/std/text/string.ks`._
+
+### Implements `Indirection`
+
+#### typealias `Target`
+
+```kestrel
+type Target = StringSlice
+```
+
+_Defined in `lang/std/text/string.ks`._
+
+#### field `value`
+
+```kestrel
+public var value: StringSlice { ref }
+```
+
+_Defined in `lang/std/text/string.ks`._
+
+### Implements `DecaysFrom`
 
 ## struct `StringBuilder`
 
 ```kestrel
-public struct StringBuilder { /* private fields */ }
+public struct StringBuilder[A = GlobalAllocator] where A: Allocator { /* private fields */ }
 ```
 
 Write-only buffer for efficient string construction. No COW, no
@@ -15489,7 +5940,7 @@ let s = b.build();   // "hello world", zero-copy
 
 ### Representation
 
-`(ptr: Pointer[UInt8], len: Int64, cap: Int64)`.
+`(ptr: Pointer[UInt8], len: Int64, cap: Int64, allocator: A)`.
 
 ### Memory Model
 
@@ -15504,41 +5955,41 @@ _Defined in `lang/std/text/builder.ks`._
 #### initializer `Empty`
 
 ```kestrel
-public init()
+public init() where A: Defaultable
 ```
 
 Creates an empty builder with no allocation.
 
 _Defined in `lang/std/text/builder.ks`._
 
+#### initializer `Empty With Allocator`
+
+```kestrel
+public init(allocator: A)
+```
+
+Creates an empty builder whose buffer will come from `allocator`.
+
+_Defined in `lang/std/text/builder.ks`._
+
 #### initializer `With Capacity`
 
 ```kestrel
-public init(capacity: Int64)
+public init(capacity: Int64) where A: Defaultable
 ```
 
 Creates an empty builder with at least `capacity` bytes preallocated.
 
 _Defined in `lang/std/text/builder.ks`._
 
-#### function `append`
+#### initializer `With Capacity and Allocator`
 
 ```kestrel
-public mutating func append[__opaque_0](__opaque_0) where __opaque_0: Str
+public init(capacity: Int64, allocator: A)
 ```
 
-Appends the UTF-8 bytes of `other` to this builder. Accepts any
-type conforming to `Str` — `String`, `StringSlice`, etc.
-
-_Defined in `lang/std/text/builder.ks`._
-
-#### function `append`
-
-```kestrel
-public mutating func append(char: Char)
-```
-
-Appends a single code point, encoding it as UTF-8.
+Creates an empty builder with at least `capacity` bytes preallocated
+from `allocator`.
 
 _Defined in `lang/std/text/builder.ks`._
 
@@ -15565,21 +6016,11 @@ _Defined in `lang/std/text/builder.ks`._
 #### function `build`
 
 ```kestrel
-public mutating func build() -> String
+public mutating func build() -> String[A]
 ```
 
 Transfers the buffer into a new `String` without copying.
 The builder resets to empty and can be reused.
-
-_Defined in `lang/std/text/builder.ks`._
-
-#### field `byteCount`
-
-```kestrel
-public var byteCount: Int64 { get }
-```
-
-Number of bytes written so far.
 
 _Defined in `lang/std/text/builder.ks`._
 
@@ -15590,6 +6031,16 @@ public mutating func clear()
 ```
 
 Resets length to zero, keeping the allocated buffer for reuse.
+
+_Defined in `lang/std/text/builder.ks`._
+
+#### field `count`
+
+```kestrel
+public var count: Int64 { get }
+```
+
+Number of bytes written so far.
 
 _Defined in `lang/std/text/builder.ks`._
 
@@ -15608,10 +6059,33 @@ _Defined in `lang/std/text/builder.ks`._
 #### function `clone`
 
 ```kestrel
-public func clone() -> StringBuilder
+public func clone() -> StringBuilder[A]
 ```
 
 Returns a copy with its own buffer.
+
+_Defined in `lang/std/text/builder.ks`._
+
+### Implements `Formatter`
+
+#### function `append`
+
+```kestrel
+public mutating func append(&StringSlice)
+```
+
+Appends the UTF-8 bytes of `other` to this builder: a `String`
+lends its slice.
+
+_Defined in `lang/std/text/builder.ks`._
+
+#### function `append`
+
+```kestrel
+public mutating func append(char: Char)
+```
+
+Appends a single code point, encoding it as UTF-8.
 
 _Defined in `lang/std/text/builder.ks`._
 
@@ -15640,188 +6114,82 @@ _Defined in `lang/std/text/slice.ks`._
 #### function `read`
 
 ```kestrel
-func read(from: StringSlice) -> Yield
+func read(from: &StringSlice) -> Yield
 ```
 
 _Defined in `lang/std/text/slice.ks`._
 
 ### Implements `Equatable`
 
-#### typealias `Output`
-
-```kestrel
-type Output = Bool
-```
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `equal`
-
-```kestrel
-public func equal(to: Self) -> Bool
-```
-
-Bridges `Equal.equal(to:)` to `Equatable.isEqual(to:)`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `isEqual`
-
-```kestrel
-func isEqual(to: Self) -> Bool
-```
-
-Returns `true` iff `self` and `other` are considered equal. Should
-be reflexive, symmetric, and transitive — `Hashable` requires equal
-values to hash equal, so don't drift from those laws.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `notEqual`
-
-```kestrel
-public func notEqual(to: Self) -> Bool
-```
-
-Default `!=`: delegates to `==` so there's a single source of truth.
-
-_Defined in `lang/std/core/protocols.ks`._
-
 ### Implements `Comparable`
-
-#### typealias `Output`
-
-```kestrel
-type Output = Bool
-```
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `compare`
-
-```kestrel
-func compare(Self) -> Ordering
-```
-
-Returns the ordering of `self` relative to `other`. Must be a
-total order — for any `a`, `b`, `c` exactly one of `Less`,
-`Equal`, `Greater` holds, and the order is transitive.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `greaterThan`
-
-```kestrel
-public func greaterThan(Self) -> Bool
-```
-
-`>` derived from `compare`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `greaterThanOrEqual`
-
-```kestrel
-public func greaterThanOrEqual(Self) -> Bool
-```
-
-`>=` derived from `compare`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `isAtLeast`
-
-```kestrel
-public func isAtLeast(Self) -> Bool
-```
-
-`start..` lower-bound check, derived from `compare`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `isAtMost`
-
-```kestrel
-public func isAtMost(Self) -> Bool
-```
-
-`..=end` upper-bound check, derived from `compare`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `isBelow`
-
-```kestrel
-public func isBelow(Self) -> Bool
-```
-
-`..<end` upper-bound check, derived from `compare`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `lessThan`
-
-```kestrel
-public func lessThan(Self) -> Bool
-```
-
-`<` derived from `compare`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `lessThanOrEqual`
-
-```kestrel
-public func lessThanOrEqual(Self) -> Bool
-```
-
-`<=` derived from `compare`.
-
-_Defined in `lang/std/core/protocols.ks`._
 
 ## struct `StringSlice`
 
 ```kestrel
-public struct StringSlice { /* private fields */ }
+public struct StringSlice: not Copyable { /* private fields */ }
 ```
 
-An immutable window into a `String`'s UTF-8 bytes with shared
-ownership. The central read-only abstraction of the text library.
+A read-only run of UTF-8 text, viewed in place.
 
-Zero-cost to create from a String (share the RcBox, cover the
-whole range). Zero-cost to narrow (adjust start/end). Keeps the
-source alive as long as the slice exists.
+`StringSlice` is unsized, like `Slice[T]`: you only ever hold one
+behind a reference, `&StringSlice`, which is two words (the first
+byte's address and the byte count). A `String` lends its whole text
+as one (`s.asSlice()`), and every read-only text method lives here,
+so `String` reaches them through its `Indirection` peel. Narrowing
+(`trimmed()`, `split(by:)`, `subslice(from:to:)`) lends a smaller
+slice of the same bytes; nothing is copied. Use `.toOwned()` to keep
+a piece.
+
+A slice doesn't own its bytes and doesn't keep the buffer alive. A
+slice of a `String` is only valid until the string next changes
+(`append`, `clear`, …) or is dropped; using it after that reads freed
+memory. The compiler does not check this yet.
 
 ### Examples
 
 ```
 let s = "hello, world";
 let slice = s.asSlice();
-slice.byteCount;              // 12
+slice.bytes.count;             // 12
 slice.toOwned();               // "hello, world"
 ```
 
 ### Representation
 
-`(source: RcBox[StringStorage], start: Int64, end: Int64)`.
-
-### Memory Model
-
-Shared ownership via `RcBox`. The source string's buffer stays
-alive as long as any slice references it. Call `.toOwned()` to
-copy just the slice's bytes into an independent `String`.
+A fat pointer, `(first byte, byte count)`, over bytes that are always
+valid UTF-8. Every byte offset std hands out for a slice counts from
+its first byte.
 
 _Defined in `lang/std/text/slice.ks`._
 
 ### Members
 
-#### initializer `From Source`
+#### function `_byteSlice`
 
 ```kestrel
-public init(source: RcBox[StringStorage], start: Int64, end: Int64)
+func _byteSlice() -> &Slice[UInt8]
 ```
 
-Creates a slice covering `[start, end)` in the given storage.
+_Defined in `lang/std/text/str.ks`._
+
+#### function `_bytes`
+
+```kestrel
+func _bytes() -> lang.ptr[lang.i8]
+```
+
+The first byte's address, as the raw pointer the text views read
+through.
+
+_Defined in `lang/std/text/slice.ks`._
+
+#### field `_len`
+
+```kestrel
+var _len: Int64 { get }
+```
+
+The byte count, for std's byte loops (`bytes.count` publicly).
 
 _Defined in `lang/std/text/slice.ks`._
 
@@ -15830,6 +6198,8 @@ _Defined in `lang/std/text/slice.ks`._
 ```kestrel
 func _rawPtr() -> Pointer[UInt8]
 ```
+
+The address of this slice's first byte.
 
 _Defined in `lang/std/text/slice.ks`._
 
@@ -15841,97 +6211,30 @@ func _readByte(at: Int64) -> UInt8
 
 _Defined in `lang/std/text/slice.ks`._
 
-#### field `byteCount`
-
-```kestrel
-public var byteCount: Int64 { get }
-```
-
-Number of UTF-8 bytes in this slice. O(1).
-
-_Defined in `lang/std/text/slice.ks`._
-
-#### field `end`
-
-```kestrel
-public var end: Int64
-```
-
-_Defined in `lang/std/text/slice.ks`._
-
-#### field `isEmpty`
-
-```kestrel
-public var isEmpty: Bool { get }
-```
-
-True when the slice covers zero bytes.
-
-_Defined in `lang/std/text/slice.ks`._
-
-#### field `source`
-
-```kestrel
-var source: RcBox[StringStorage]
-```
-
-_Defined in `lang/std/text/slice.ks`._
-
-#### field `start`
-
-```kestrel
-public var start: Int64
-```
-
-_Defined in `lang/std/text/slice.ks`._
-
-#### function `subslice`
-
-```kestrel
-public func subslice(from: Int64, to: Int64) -> StringSlice
-```
-
-Returns a sub-slice covering `[newStart, newEnd)` relative to
-the source buffer (absolute byte offsets, not relative to this
-slice's start).
-
-_Defined in `lang/std/text/slice.ks`._
-
-#### function `toOwned`
-
-```kestrel
-public func toOwned() -> String
-```
-
-Copies just this slice's bytes into a new independent `String`.
-
-_Defined in `lang/std/text/slice.ks`._
-
-### Implements `Str`
-
 #### function `asSlice`
 
 ```kestrel
-public func asSlice() -> StringSlice
+public func asSlice() -> &StringSlice
 ```
 
-Returns self — StringSlice is already a slice.
+Itself: a slice is already the in-place view.
 
 _Defined in `lang/std/text/slice.ks`._
 
-#### field `byteCount`
+#### field `ascii`
 
 ```kestrel
-public var byteCount: Int64 { get }
+public var ascii: AsciiView? { get }
 ```
 
-Number of UTF-8 bytes. O(1).
+View over an ASCII string by character, O(1) to index; `.None` when
+any byte is non-ASCII. Checks the string once, O(n).
 
 ##### Examples
 
 ```
-"hello".byteCount;       // 5
-"\u{00E9}".byteCount;    // 2 (é is two UTF-8 bytes)
+"a,b".ascii!(1);         // ','
+"caf\u{00E9}".ascii;    // None
 ```
 
 _Defined in `lang/std/text/str.ks`._
@@ -15942,7 +6245,8 @@ _Defined in `lang/std/text/str.ks`._
 public var bytes: BytesView { get }
 ```
 
-View over the raw UTF-8 bytes.
+View over the raw UTF-8 bytes. Passes as a `&Slice[UInt8]`
+without a copy.
 
 ##### Examples
 
@@ -15990,31 +6294,10 @@ View over Unicode code points.
 
 _Defined in `lang/std/text/str.ks`._
 
-#### function `compare`
-
-```kestrel
-public func compare(Self) -> Ordering
-```
-
-Lexicographic byte-wise comparison.
-
-Returns `Less` / `Equal` / `Greater` according to the first
-differing byte; if one string is a prefix of the other, the
-shorter is less.
-
-##### Examples
-
-```
-"abc".compare("abd");  // Less
-"abc".compare("ab");   // Greater
-```
-
-_Defined in `lang/std/text/str.ks`._
-
 #### function `contains`
 
 ```kestrel
-public func contains(String) -> Bool
+public func contains(&StringSlice) -> Bool
 ```
 
 Returns true if `substring` appears anywhere in this string.
@@ -16028,10 +6311,51 @@ Returns true if `substring` appears anywhere in this string.
 
 _Defined in `lang/std/text/str.ks`._
 
+#### function `contains`
+
+```kestrel
+public func contains(where: (Char) -> Bool) -> Bool
+```
+
+Returns true if any code point matches `predicate`.
+
+##### Examples
+
+```
+"abc123".contains(where: { (c) in c.isAsciiDigit });  // true
+```
+
+_Defined in `lang/std/text/str.ks`._
+
+#### field `displayWidth`
+
+```kestrel
+public var displayWidth: Int64 { get }
+```
+
+Number of terminal columns the text occupies when printed.
+
+Sums `Grapheme.displayWidth` over the graphemes, so wide CJK
+characters and emoji count 2, combining marks and ZWJ-joined
+emoji sequences add nothing extra, and control characters
+(including `\n` and `\t`) count 0. Does not interpret ANSI
+escape sequences: strip them first. All-ASCII text takes a fast
+byte-counting path.
+
+##### Examples
+
+```
+"hello".displayWidth;               // 5
+"\u{65E5}\u{672C}".displayWidth;    // 4  (日本)
+"e\u{0301}".displayWidth;           // 1  (é, decomposed)
+```
+
+_Defined in `lang/std/text/str.ks`._
+
 #### function `ends`
 
 ```kestrel
-public func ends(with: String) -> Bool
+public func ends(with: &StringSlice) -> Bool
 ```
 
 Returns true if this string ends with `suffix`.
@@ -16050,7 +6374,7 @@ _Defined in `lang/std/text/str.ks`._
 #### function `equalsCaseInsensitive`
 
 ```kestrel
-public func equalsCaseInsensitive(String) -> Bool
+public func equalsCaseInsensitive(&StringSlice) -> Bool
 ```
 
 Compares two strings for equality after Unicode case folding.
@@ -16068,39 +6392,48 @@ and `e\u{0301}` are still considered different.
 
 _Defined in `lang/std/text/str.ks`._
 
+#### function `equalsCaseInsensitiveAscii`
+
+```kestrel
+public func equalsCaseInsensitiveAscii(&StringSlice) -> Bool
+```
+
+ASCII case-insensitive equality — folds only `A`–`Z` ↔ `a`–`z`;
+bytes `>= 0x80` must match exactly.
+
+Allocates nothing: it compares the raw UTF-8 bytes in place behind a
+length fast-path, so it is far cheaper than `equalsCaseInsensitive`,
+which builds two Unicode-folded `String`s. Use it for ASCII tokens
+such as HTTP header names, where Unicode folding is unnecessary.
+
+##### Examples
+
+```
+"Content-Type".equalsCaseInsensitiveAscii("content-type");  // true
+"Content-Type".equalsCaseInsensitiveAscii("Host");          // false
+```
+
+_Defined in `lang/std/text/str.ks`._
+
 #### function `firstIndex`
 
 ```kestrel
-public func firstIndex(of: String) -> ByteIndex?
+public func firstIndex(of: &StringSlice) -> ByteIndex?
 ```
 
 Returns the byte index of the first occurrence of `substring`,
 or `None` if not found.
 
-The empty substring matches at the start. Uses `memmem` for
-efficient byte-level search.
+The index counts from this string's or slice's first byte, so it
+feeds straight into `subslice(from:to:)` and `bytes`. The empty
+substring matches at the start. Uses `memmem` for efficient
+byte-level search.
 
 ##### Examples
 
 ```
 "hello world".firstIndex(of: "world");  // Some(ByteIndex(6))
 "hello world".firstIndex(of: "xyz");    // None
-```
-
-_Defined in `lang/std/text/str.ks`._
-
-#### function `format`
-
-```kestrel
-public func format(into: mutating StringBuilder, FormatOptions)
-```
-
-Formats the string using the given options.
-
-##### Examples
-
-```
-"hi".format(FormatOptions(width: 5));  // "hi   "
 ```
 
 _Defined in `lang/std/text/str.ks`._
@@ -16121,13 +6454,23 @@ View over grapheme clusters (user-perceived characters).
 
 _Defined in `lang/std/text/str.ks`._
 
-#### function `hash`
+#### field `isAscii`
 
 ```kestrel
-public func hash[H](into: mutating H) where H: Hasher
+public var isAscii: Bool { get }
 ```
 
-Hashes the byte content into `hasher`.
+True when every byte is ASCII (below `0x80`). O(n).
+
+An ASCII string's bytes, code points and grapheme clusters line up
+one to one, so `ascii` can index it in O(1).
+
+##### Examples
+
+```
+"hello".isAscii;         // true
+"caf\u{00E9}".isAscii;   // false
+```
 
 _Defined in `lang/std/text/str.ks`._
 
@@ -16137,60 +6480,14 @@ _Defined in `lang/std/text/str.ks`._
 public var isEmpty: Bool { get }
 ```
 
-True when the string contains no bytes.
+True when the slice covers zero bytes.
 
-##### Examples
-
-```
-"".isEmpty;       // true
-"hello".isEmpty;  // false
-```
-
-_Defined in `lang/std/text/str.ks`._
-
-#### function `isEqual`
-
-```kestrel
-public func isEqual(to: Self) -> Bool
-```
-
-Returns true if both strings have the same byte sequence.
-
-Pure byte-wise equality — not normalization-aware. For
-case-insensitive comparison, see `equalsCaseInsensitive`.
-
-##### Examples
-
-```
-"abc".isEqual(to: "abc");  // true
-"abc".isEqual(to: "ABC");  // false
-```
-
-_Defined in `lang/std/text/str.ks`._
-
-#### function `iter`
-
-```kestrel
-public func iter() -> CharsIterator
-```
-
-Returns a `CharsIterator` over the code points.
-
-Required by `Iterable`. Each call returns a fresh iterator;
-the source is reusable.
-
-##### Examples
-
-```
-for c in "abc" { ... }  // iterates 'a', 'b', 'c'
-```
-
-_Defined in `lang/std/text/str.ks`._
+_Defined in `lang/std/text/slice.ks`._
 
 #### function `lastIndex`
 
 ```kestrel
-public func lastIndex(of: String) -> ByteIndex?
+public func lastIndex(of: &StringSlice) -> ByteIndex?
 ```
 
 Returns the byte index of the last occurrence of `substring`,
@@ -16207,6 +6504,21 @@ the last match position.
 ```
 
 _Defined in `lang/std/text/str.ks`._
+
+#### function `lend`
+
+```kestrel
+static func lend(start: consuming Pointer[UInt8], count: consuming Int64) -> &StringSlice
+```
+
+Lends `count` bytes starting at `start` as a slice.
+
+##### Safety
+
+The bytes must be valid UTF-8 and stay alive, unmoved and
+unchanged, for as long as the slice is used.
+
+_Defined in `lang/std/text/slice.ks`._
 
 #### field `lines`
 
@@ -16265,22 +6577,27 @@ Unicode case mapping, use `lowercased()`.
 
 _Defined in `lang/std/text/str.ks`._
 
-#### function `pad`
+#### function `padded`
 
 ```kestrel
-public func pad(leading: Int64, with: Char) -> String
+public func padded(toWidth: Int64, with: Char, side: PaddingSide) -> String
 ```
 
-Returns the string padded at the start with `char` so the
-total *code-point* count is at least `length`.
+Returns the string padded with `fill` to at least `width` graphemes.
 
-If the string is already at least `length` code points long,
-returns a copy unchanged.
+`side` says where the padding goes: `.Trailing` (the default) after
+the text, `.Leading` before it, or `.Center` on both sides, with the
+extra one after when the padding is odd. Width counts graphemes, so
+`"é"` is one wide whether it is written as one code point or two. A
+string that is already wide enough is returned unchanged.
 
 ##### Examples
 
 ```
-"42".pad(leading: 5, with: '0');  // "00042"
+"ab".padded(toWidth: 5);                           // "ab   "
+"42".padded(toWidth: 5, with: '0', side: .Leading); // "00042"
+"ab".padded(toWidth: 7, with: '*', side: .Center);  // "**ab***"
+"hello".padded(toWidth: 3);                        // "hello"
 ```
 
 _Defined in `lang/std/text/str.ks`._
@@ -16308,7 +6625,7 @@ _Defined in `lang/std/text/str.ks`._
 #### function `replaced`
 
 ```kestrel
-public func replaced(String, with: String) -> String
+public func replaced(&StringSlice, with: &StringSlice) -> String
 ```
 
 Returns a copy with every occurrence of `pattern` replaced
@@ -16330,20 +6647,80 @@ _Defined in `lang/std/text/str.ks`._
 #### function `split`
 
 ```kestrel
-public func split(String) -> SplitView
+public func split(by: &StringSlice) -> SplitView
 ```
 
 Returns a lazy view that splits on `separator`, yielding
 zero-copy `StringSlice` segments.
 
 The empty separator is special-cased to split per code
-point. Adjacent separators produce empty segments.
+point. Adjacent separators produce empty segments, as does a
+separator at either end. An empty string has no segments.
 
 ##### Examples
 
 ```
-"a,b,c".split(",").collect();   // ["a", "b", "c"]
-"a,,b".split(",").count;        // 3 (empty segment preserved)
+"a,b,c".split(by: ",").collect();   // ["a", "b", "c"]
+"a,,b".split(by: ",").count;        // 3 (empty segment preserved)
+"a,".split(by: ",").count;          // 2 (["a", ""])
+```
+
+_Defined in `lang/std/text/str.ks`._
+
+#### function `split`
+
+```kestrel
+public func split(by: &StringSlice, limit: Int64) -> SplitView
+```
+
+Like `split(by:)`, but yields at most `limit` pieces: the last one
+holds the rest of the string, separators and all. `limit` must be
+at least 1.
+
+##### Examples
+
+```
+"a,b,c".split(by: ",", limit: 2).collect();  // ["a", "b,c"]
+"a,b,c".split(by: ",", limit: 1).collect();  // ["a,b,c"]
+```
+
+_Defined in `lang/std/text/str.ks`._
+
+#### function `split`
+
+```kestrel
+public func split(once: &StringSlice) -> (&StringSlice, &StringSlice)?
+```
+
+Splits at the first occurrence of `separator`, returning the parts
+before and after it, or `.None` when it doesn't occur.
+
+##### Examples
+
+```
+if let .Some((key, value)) = "port=8080".split(once: "=") {
+    // key == "port", value == "8080"
+}
+"no-equals".split(once: "=");  // .None
+```
+
+_Defined in `lang/std/text/str.ks`._
+
+#### function `split`
+
+```kestrel
+public func split(where: consuming (Char) -> Bool) -> SplitWhereView
+```
+
+Returns a lazy view that splits at every code point matching
+`predicate`, yielding zero-copy `StringSlice` segments.
+
+The matching characters are not included in any segment.
+
+##### Examples
+
+```
+"hello world".split(where: { (c) in c.isWhitespace }).count;  // 2
 ```
 
 _Defined in `lang/std/text/str.ks`._
@@ -16351,7 +6728,7 @@ _Defined in `lang/std/text/str.ks`._
 #### function `starts`
 
 ```kestrel
-public func starts(with: String) -> Bool
+public func starts(with: &StringSlice) -> Bool
 ```
 
 Returns true if this string starts with `prefix`.
@@ -16366,6 +6743,20 @@ Empty prefix always returns true. Comparison is byte-wise.
 ```
 
 _Defined in `lang/std/text/str.ks`._
+
+#### function `subslice`
+
+```kestrel
+public func subslice(from: Int64, to: Int64) -> &StringSlice
+```
+
+Returns the sub-slice covering bytes `[from, to)` of this slice.
+Offsets count from this slice's first byte, like every byte
+position std hands out for a slice (`firstIndex(of:)`, `bytes`).
+An inverted range (`to < from`) is empty; panics when either end
+falls outside the slice.
+
+_Defined in `lang/std/text/slice.ks`._
 
 #### function `titlecased`
 
@@ -16388,31 +6779,42 @@ rest lowercased.
 
 _Defined in `lang/std/text/str.ks`._
 
+#### function `toBytes`
+
+```kestrel
+public func toBytes() -> Array[UInt8]
+```
+
+Copies this string's raw UTF-8 bytes into a new `Array[UInt8]`.
+
+Single bulk copy of the whole byte range (one buffer clone +
+one memcpy-style loop), so it is O(n) — unlike appending byte
+by byte, where each COW write re-clones the whole buffer and
+the total cost is O(n²).
+
+##### Examples
+
+```
+"Hi".toBytes().count;  // 2
+"Hi".toBytes()(0);     // 72  ('H')
+```
+
+_Defined in `lang/std/text/str.ks`._
+
 #### function `toOwned`
 
 ```kestrel
 public func toOwned() -> String
 ```
 
-Copies this string's bytes into a new independent `String`.
+Copies just this slice's bytes into a new independent `String`.
 
-For `String`, this is equivalent to `clone()`. For
-`StringSlice`, it copies only the slice's bytes, releasing
-the reference to the source buffer.
-
-##### Examples
-
-```
-let slice = "hello world".asSlice();
-let owned = slice.toOwned();  // independent copy
-```
-
-_Defined in `lang/std/text/str.ks`._
+_Defined in `lang/std/text/slice.ks`._
 
 #### function `trimmed`
 
 ```kestrel
-public func trimmed() -> StringSlice
+public func trimmed() -> &StringSlice
 ```
 
 Returns a zero-copy slice with leading and trailing ASCII
@@ -16432,10 +6834,31 @@ allocation occurs.
 
 _Defined in `lang/std/text/str.ks`._
 
+#### function `trimmed`
+
+```kestrel
+public func trimmed(where: (Char) -> Bool) -> &StringSlice
+```
+
+Returns a zero-copy slice with leading and trailing code points
+matching `predicate` removed.
+
+Decodes the source one `Char` at a time. Leading characters
+that satisfy the predicate are skipped; the trailing boundary
+is the last character that does *not* match.
+
+##### Examples
+
+```
+"00042".trimmed(where: { (c) in c.isEqual(to: '0') }).toOwned();  // "42"
+```
+
+_Defined in `lang/std/text/str.ks`._
+
 #### function `trimmedEnd`
 
 ```kestrel
-public func trimmedEnd() -> StringSlice
+public func trimmedEnd() -> &StringSlice
 ```
 
 Returns a zero-copy slice with trailing whitespace removed.
@@ -16451,10 +6874,27 @@ is preserved.
 
 _Defined in `lang/std/text/str.ks`._
 
+#### function `trimmedEnd`
+
+```kestrel
+public func trimmedEnd(where: (Char) -> Bool) -> &StringSlice
+```
+
+Returns a zero-copy slice with trailing code points matching
+`predicate` removed. Leading matches are preserved.
+
+##### Examples
+
+```
+"abc000".trimmedEnd(where: { (c) in c.isEqual(to: '0') }).toOwned();  // "abc"
+```
+
+_Defined in `lang/std/text/str.ks`._
+
 #### function `trimmedStart`
 
 ```kestrel
-public func trimmedStart() -> StringSlice
+public func trimmedStart() -> &StringSlice
 ```
 
 Returns a zero-copy slice with leading whitespace removed.
@@ -16466,6 +6906,23 @@ is preserved.
 
 ```
 "  hello  ".trimmedStart().toOwned();  // "hello  "
+```
+
+_Defined in `lang/std/text/str.ks`._
+
+#### function `trimmedStart`
+
+```kestrel
+public func trimmedStart(where: (Char) -> Bool) -> &StringSlice
+```
+
+Returns a zero-copy slice with leading code points matching
+`predicate` removed. Trailing matches are preserved.
+
+##### Examples
+
+```
+"000abc".trimmedStart(where: { (c) in c.isEqual(to: '0') }).toOwned();  // "abc"
 ```
 
 _Defined in `lang/std/text/str.ks`._
@@ -16511,175 +6968,22 @@ Unicode case mapping, use `uppercased()`.
 
 _Defined in `lang/std/text/str.ks`._
 
-### Implements `Equatable`
-
-#### typealias `Output`
+#### field `words`
 
 ```kestrel
-type Output = Bool
+public var words: WordsView { get }
 ```
 
-_Defined in `lang/std/core/protocols.ks`._
+View over the whitespace-separated words. Runs of whitespace act as
+one break and never yield empty words (unlike `split(by: " ")`).
 
-#### function `equal`
+##### Examples
 
-```kestrel
-public func equal(to: Self) -> Bool
+```
+"  a  b\tc ".words.collect();  // ["a", "b", "c"]
 ```
 
-Bridges `Equal.equal(to:)` to `Equatable.isEqual(to:)`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `isEqual`
-
-```kestrel
-public func isEqual(to: StringSlice) -> Bool
-```
-
-_Defined in `lang/std/text/slice.ks`._
-
-#### function `notEqual`
-
-```kestrel
-public func notEqual(to: Self) -> Bool
-```
-
-Default `!=`: delegates to `==` so there's a single source of truth.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-### Implements `Comparable`
-
-#### typealias `Output`
-
-```kestrel
-type Output = Bool
-```
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `compare`
-
-```kestrel
-public func compare(StringSlice) -> Ordering
-```
-
-_Defined in `lang/std/text/slice.ks`._
-
-#### function `greaterThan`
-
-```kestrel
-public func greaterThan(Self) -> Bool
-```
-
-`>` derived from `compare`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `greaterThanOrEqual`
-
-```kestrel
-public func greaterThanOrEqual(Self) -> Bool
-```
-
-`>=` derived from `compare`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `isAtLeast`
-
-```kestrel
-public func isAtLeast(Self) -> Bool
-```
-
-`start..` lower-bound check, derived from `compare`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `isAtMost`
-
-```kestrel
-public func isAtMost(Self) -> Bool
-```
-
-`..=end` upper-bound check, derived from `compare`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `isBelow`
-
-```kestrel
-public func isBelow(Self) -> Bool
-```
-
-`..<end` upper-bound check, derived from `compare`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `lessThan`
-
-```kestrel
-public func lessThan(Self) -> Bool
-```
-
-`<` derived from `compare`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-#### function `lessThanOrEqual`
-
-```kestrel
-public func lessThanOrEqual(Self) -> Bool
-```
-
-`<=` derived from `compare`.
-
-_Defined in `lang/std/core/protocols.ks`._
-
-### Implements `Hashable`
-
-#### function `hash`
-
-```kestrel
-public func hash[H](into: mutating H) where H: Hasher
-```
-
-_Defined in `lang/std/text/slice.ks`._
-
-### Implements `Cloneable`
-
-#### function `clone`
-
-```kestrel
-public func clone() -> StringSlice
-```
-
-_Defined in `lang/std/text/slice.ks`._
-
-### Implements `Formattable`
-
-#### function `format`
-
-```kestrel
-public func format(into: mutating StringBuilder, FormatOptions)
-```
-
-_Defined in `lang/std/text/slice.ks`._
-
-#### function `formatted`
-
-```kestrel
-public func formatted(FormatOptions) -> String
-```
-
-Returns this value rendered as a `String`.
-
-Convenience wrapper: creates a `StringBuilder`, calls
-`format(into:)`, and returns the built string. Uses a distinct
-name to avoid overload-resolution ambiguity with `format(into:)`.
-
-_Defined in `lang/std/text/format.ks`._
+_Defined in `lang/std/text/str.ks`._
 
 ### Implements `Iterable`
 
@@ -16709,137 +7013,229 @@ Iterates code points in this slice.
 
 _Defined in `lang/std/text/slice.ks`._
 
-## struct `Utf8DecodeResult`
+### Implements `Formattable`
+
+#### function `format`
 
 ```kestrel
-public struct Utf8DecodeResult { /* private fields */ }
+public func format(into: mutating some Formatter, FormatOptions)
 ```
 
-The output of decoding one UTF-8 character from a byte buffer.
+_Defined in `lang/std/text/slice.ks`._
 
-Carries both the decoded `Char` and the number of bytes consumed,
-so the caller can advance their cursor without re-running
-`utf8Length()`. Returned as `Some` from `decodeUtf8`; `None`
-indicates an invalid or truncated sequence.
+### Implements `Equatable`
 
-### Examples
+#### function `isEqual`
 
-```
-let r = Utf8DecodeResult(char: 'a', bytesConsumed: 1);
-r.char;           // 'a'
-r.bytesConsumed;  // 1
+```kestrel
+public func isEqual(to: StringSlice) -> Bool
 ```
 
-### Representation
+Byte-wise equality: not normalization-aware (see
+`equalsCaseInsensitive`).
 
-A plain pair `(char: Char, bytesConsumed: Int64)`. Both fields are
-public to keep the type cheap to inspect.
+_Defined in `lang/std/text/slice.ks`._
 
-_Defined in `lang/std/text/char.ks`._
+### Implements `Equal`
+
+#### typealias `Output`
+
+```kestrel
+type Output = Bool
+```
+
+_Defined in `lang/std/text/slice.ks`._
+
+#### typealias `Output`
+
+```kestrel
+type Output = Bool
+```
+
+_Defined in `lang/std/text/slice.ks`._
+
+#### typealias `Output`
+
+```kestrel
+type Output = Bool
+```
+
+_Defined in `lang/std/text/slice.ks`._
+
+#### typealias `Output`
+
+```kestrel
+type Output = Bool
+```
+
+_Defined in `lang/std/text/slice.ks`._
+
+### Implements `NotEqual`
+
+### Implements `Comparable`
+
+#### function `compare`
+
+```kestrel
+public func compare(StringSlice) -> Ordering
+```
+
+Lexicographic byte-wise order; a prefix sorts first.
+
+_Defined in `lang/std/text/slice.ks`._
+
+### Implements `Hashable`
+
+#### function `hash`
+
+```kestrel
+public func hash[H](into: mutating H) where H: Hasher
+```
+
+_Defined in `lang/std/text/slice.ks`._
+
+## struct `WordsIterator`
+
+```kestrel
+public struct WordsIterator { /* private fields */ }
+```
+
+Iterator over the whitespace-separated words of a string. Runs of
+whitespace count as one break, and leading/trailing whitespace yields
+nothing, so no word is ever empty.
+
+_Defined in `lang/std/text/views.ks`._
 
 ### Members
 
-#### initializer `From Fields`
+#### field `slice`
 
 ```kestrel
-public init(char: Char, bytesConsumed: Int64)
+let slice: &StringSlice
 ```
 
-Constructs a decode result from an already-decoded char and byte length.
+_Defined in `lang/std/text/views.ks`._
 
-Mainly used by `decodeUtf8` itself; user code rarely needs to
-build one directly.
+### Implements `Iterator`
 
-_Defined in `lang/std/text/char.ks`._
-
-#### field `bytesConsumed`
+#### typealias `Item`
 
 ```kestrel
-public var bytesConsumed: Int64
+type Item = &StringSlice
 ```
 
-How many bytes the encoded form occupied (1–4).
+_Defined in `lang/std/text/views.ks`._
 
-_Defined in `lang/std/text/char.ks`._
-
-#### field `char`
+#### function `next`
 
 ```kestrel
-public var char: Char
+public mutating func next() -> &StringSlice?
 ```
 
-The decoded character.
+_Defined in `lang/std/text/views.ks`._
 
-_Defined in `lang/std/text/char.ks`._
+### Implements `Cloneable`
 
-## function `_writePadded`
+#### function `clone`
 
 ```kestrel
-public func _writePadded(into: mutating StringBuilder, String, FormatOptions)
+public func clone() -> WordsIterator
 ```
 
-Writes `content` into `writer` with width/alignment/fill padding applied.
-Used by String, integer, and float `format(into:)` implementations.
+_Defined in `lang/std/text/views.ks`._
 
-_Defined in `lang/std/text/format.ks`._
-
-## function `decodeUtf8`
+## struct `WordsView`
 
 ```kestrel
-public func decodeUtf8(lang.ptr[lang.i8], Int64, at: Int64) -> Utf8DecodeResult?
+public struct WordsView { /* private fields */ }
 ```
 
-Decodes one UTF-8 character starting at `index` inside the buffer of `length` bytes pointed to by `ptr`.
-
-Returns `Some(Utf8DecodeResult)` on success, where `bytesConsumed`
-is `1`–`4`. Returns `None` for any of the malformed-input cases:
-truncated multi-byte sequence, continuation byte where a leading
-byte was expected, or invalid leading byte (`0xF8`–`0xFF`).
-**Does not** validate against overlong encodings or surrogate-range
-scalars — feed only well-formed UTF-8 if those matter.
-
-### Safety
-
-`ptr` must be valid for `length` bytes. The function bounds-checks
-`index` and any continuation bytes against `length`.
+Lazy view over the whitespace-separated words of a string, each a
+zero-copy `StringSlice`. Unlike `split(by: " ")`, runs of whitespace
+never produce empty pieces.
 
 ### Examples
 
 ```
-var result = String("hé");
-// Conceptually:
-// decodeUtf8(rawPtr, 3, at: 0)  // Some(char: 'h', bytesConsumed: 1)
-// decodeUtf8(rawPtr, 3, at: 1)  // Some(char: 'é', bytesConsumed: 2)
-// decodeUtf8(rawPtr, 3, at: 3)  // None (past the end)
+"  a  b\tc ".words.count;   // 3
 ```
 
-_Defined in `lang/std/text/char.ks`._
+_Defined in `lang/std/text/views.ks`._
 
-## function `encodeUtf8`
+### Members
+
+#### function `collect`
 
 ```kestrel
-public func encodeUtf8(Char, lang.ptr[lang.i8], at: Int64) -> Int64
+public func collect() -> Array[String]
 ```
 
-Encodes `c` as UTF-8 starting at `ptr + index`, returning the number of bytes written (1–4).
+Collects the words into an array of owned strings. (A word borrows
+the source string, so an array of slices can't exist.)
 
-Companion of `decodeUtf8`. `c.utf8Length()` predicts the same byte
-count without writing — call it first to ensure the buffer has
-room.
+_Defined in `lang/std/text/views.ks`._
 
-### Safety
+#### field `count`
 
-`ptr + index` through `ptr + index + utf8Length() - 1` must lie
-within an allocated, writable region. No bounds checking happens
-here.
-
-### Examples
-
-```
-// Conceptually, given a buffer `buf` of length 4:
-// encodeUtf8('a',         buf, at: 0);  // 1
-// encodeUtf8('\u{1F600}', buf, at: 0);  // 4
+```kestrel
+public var count: Int64 { get }
 ```
 
-_Defined in `lang/std/text/char.ks`._
+Number of words. O(n).
+
+_Defined in `lang/std/text/views.ks`._
+
+#### field `isEmpty`
+
+```kestrel
+public var isEmpty: Bool { get }
+```
+
+True when there are no words (the source is empty or all whitespace).
+
+_Defined in `lang/std/text/views.ks`._
+
+#### field `slice`
+
+```kestrel
+let slice: &StringSlice
+```
+
+_Defined in `lang/std/text/views.ks`._
+
+### Implements `Iterable`
+
+#### typealias `Item`
+
+```kestrel
+type Item = &StringSlice
+```
+
+_Defined in `lang/std/text/views.ks`._
+
+#### typealias `TargetIterator`
+
+```kestrel
+type TargetIterator = WordsIterator
+```
+
+_Defined in `lang/std/text/views.ks`._
+
+#### function `iter`
+
+```kestrel
+public func iter() -> WordsIterator
+```
+
+_Defined in `lang/std/text/views.ks`._
+
+### Implements `Cloneable`
+
+#### function `clone`
+
+```kestrel
+public func clone() -> WordsView
+```
+
+_Defined in `lang/std/text/views.ks`._
 

@@ -59,7 +59,11 @@ fn find_module_by_name(ctx: &QueryContext<'_>, root: Entity, name: &str) -> Opti
 }
 
 /// Find a direct child module with the given name.
-fn find_child_module(ctx: &QueryContext<'_>, parent: Entity, name: &str) -> Option<Entity> {
+pub(crate) fn find_child_module(
+    ctx: &QueryContext<'_>,
+    parent: Entity,
+    name: &str,
+) -> Option<Entity> {
     ctx.children_of(parent)
         .iter()
         .find(|&&child| {
@@ -85,8 +89,7 @@ impl QueryFn for StdModules {
     type Output = Vec<Entity>;
 
     fn execute(&self, ctx: &QueryContext<'_>) -> Vec<Entity> {
-        // Find the "std" module under root
-        let Some(std_mod) = find_child_module(ctx, self.root, "std") else {
+        let Some(std_mod) = crate::helpers::std_root_module(ctx, self.root) else {
             return Vec::new();
         };
 
@@ -122,11 +125,12 @@ mod tests {
 
         let root = world.spawn();
         world.set(root, NodeKind::Module);
-        world.set(root, Name("<root>".into()));
+        world.set(root, Name(Name::ROOT.into()));
 
         let std = world.spawn();
         world.set(std, NodeKind::Module);
         world.set(std, Name("std".into()));
+        world.set(std, kestrel_ast_builder::StdRootModule);
         world.set_parent(std, root);
 
         let core = world.spawn();
@@ -221,7 +225,7 @@ mod tests {
         world.begin_revision();
         let root = world.spawn();
         world.set(root, NodeKind::Module);
-        world.set(root, Name("<root>".into()));
+        world.set(root, Name(Name::ROOT.into()));
 
         let ctx = world.query_context();
         let modules = ctx.query(StdModules { root });

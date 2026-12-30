@@ -1,4 +1,4 @@
-//! E507 — find `Cloneable` types whose drop looks observable but which are not
+//! E508 — find `Cloneable` types whose drop looks observable but which are not
 //! marked `@observabledrop`.
 //!
 //! Runs on the monomorphized module, where every call is resolved to a concrete
@@ -26,7 +26,17 @@ use kestrel_hecs::Entity;
 /// Externs that only allocate, release or move memory; reaching them is not
 /// observable.
 const MEMORY_EXTERNS: &[&str] = &[
-    "malloc", "calloc", "realloc", "free", "memcpy", "memmove", "memset", "memcmp",
+    "malloc",
+    "calloc",
+    "realloc",
+    "free",
+    "memcpy",
+    "memmove",
+    "memset",
+    "memcmp",
+    // The system allocator's aligned path (`SystemAllocator.allocate`).
+    "posix_memalign",
+    "aligned_alloc",
 ];
 
 /// One unmarked `Cloneable` type whose deinit reaches an observable extern.
@@ -139,7 +149,9 @@ fn reaches_observable_extern(
     visited: &mut FxHashSet<usize>,
     path: &mut Vec<usize>,
 ) -> Option<String> {
-    if let Some(ext) = &mono.functions[fi].extern_info {
+    if let Some(ext) = &mono.functions[fi].extern_info
+        && ext.is_import()
+    {
         if MEMORY_EXTERNS.contains(&ext.symbol_name.as_str()) {
             return None;
         }

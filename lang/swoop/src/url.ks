@@ -41,7 +41,7 @@ public struct ClientUrl: Cloneable {
 
     /// Returns the full request path including query string (e.g. "/users?page=1").
     public func requestPath() -> String {
-        if self.queryString.byteCount > 0 {
+        if self.queryString.bytes.count > 0 {
             var full = String();
             full.append(self.path);
             full.append("?");
@@ -76,8 +76,8 @@ public struct ClientUrl: Cloneable {
 /// Parses a URL string into a ClientUrl.
 ///
 /// Supports: http://host/path, https://host/path, with optional :port and ?query
-public func parseClientUrl(raw: String) -> Result[ClientUrl, SwoopError] {
-    let len = raw.byteCount;
+public func parseClientUrl(raw: String) -> ClientUrl throws SwoopError {
+    let len = raw.bytes.count;
 
     // Determine scheme
     var scheme = String();
@@ -93,14 +93,14 @@ public func parseClientUrl(raw: String) -> Result[ClientUrl, SwoopError] {
         afterScheme = 7;
         defaultPort = 80
     } else {
-        return .Err(SwoopError.invalidUrl("only http:// and https:// URLs are supported"))
+        throw SwoopError.invalidUrl("only http:// and https:// URLs are supported")
     }
 
     // Find end of host:port (first '/' after scheme, or end of string)
     var pathStart = len;
     var si = afterScheme;
     while si < len {
-        if raw.bytes(unchecked: si) == 47 { // '/'
+        if unsafe raw.bytes(unchecked: si) == 47 { // '/'
             pathStart = si;
             break
         }
@@ -110,21 +110,21 @@ public func parseClientUrl(raw: String) -> Result[ClientUrl, SwoopError] {
     // Extract host:port portion
     let rawSlice = raw.asSlice();
     let hostPort = rawSlice.subslice(from: afterScheme, to: pathStart).toOwned();
-    if hostPort.byteCount == 0 {
-        return .Err(SwoopError.invalidUrl("missing host"))
+    if hostPort.bytes.count == 0 {
+        throw SwoopError.invalidUrl("missing host")
     }
 
     var host = hostPort;
     var port = defaultPort;
     let hpSlice = hostPort.asSlice();
     if let .Some(colonIdx) = hostPort.firstIndex(of: ":") {
-        host = hpSlice.subslice(from: hpSlice.start, to: colonIdx.value).toOwned();
-        let portStr = hpSlice.subslice(from: colonIdx.value + 1, to: hpSlice.end).toOwned();
+        host = hpSlice.subslice(from: 0, to: colonIdx.value).toOwned();
+        let portStr = hpSlice.subslice(from: colonIdx.value + 1, to: hpSlice.bytes.count).toOwned();
         let port64 = parseDecimal(portStr);
         if port64 > 0 and port64 <= 65535 {
-            port = UInt16(from: port64)
+            port = UInt16(truncating: port64)
         } else {
-            return .Err(SwoopError.invalidUrl("invalid port"))
+            throw SwoopError.invalidUrl("invalid port")
         }
     }
 
@@ -134,8 +134,8 @@ public func parseClientUrl(raw: String) -> Result[ClientUrl, SwoopError] {
         let remainder = rawSlice.subslice(from: pathStart, to: len).toOwned();
         let remSlice = remainder.asSlice();
         if let .Some(qIdx) = remainder.firstIndex(of: "?") {
-            path = remSlice.subslice(from: remSlice.start, to: qIdx.value).toOwned();
-            queryString = remSlice.subslice(from: qIdx.value + 1, to: remSlice.end).toOwned()
+            path = remSlice.subslice(from: 0, to: qIdx.value).toOwned();
+            queryString = remSlice.subslice(from: qIdx.value + 1, to: remSlice.bytes.count).toOwned()
         } else {
             path = remainder
         }

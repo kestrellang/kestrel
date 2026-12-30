@@ -25,14 +25,14 @@
 //!
 //! **Notes:** (none)
 
-use std::collections::HashMap;
+use indexmap::IndexMap;
 
 use crate::context::DeclContext;
 use crate::diagnostic::*;
 use crate::traits::{AnalyzerId, DeclCheck, Describe};
 use crate::util;
 use kestrel_ast_builder::{Callable, NodeKind};
-use kestrel_name_res::ConformingProtocols;
+use kestrel_hecs::Entity;
 use kestrel_span::Span;
 
 static DESCRIPTORS: &[DiagnosticDescriptor] = &[DiagnosticDescriptor {
@@ -123,8 +123,17 @@ impl DeclCheck for DuplicateCallableAnalyzer {
     }
 
     fn check(&self, cx: &DeclContext<'_>) -> Vec<AnalyzeDiagnostic> {
-        // Map from duplicate key to list of (span, kind_name)
-        let mut seen: HashMap<DuplicateKey, Vec<(Span, &'static str)>> = HashMap::new();
+        // Duplicate key → list of (span, kind_name).
+        //
+        // `IndexMap`, not `HashMap`: this map is iterated below to *emit*
+        // diagnostics, so its order is the order E426s appear in the output. A
+        // `HashMap` randomized that per process (20 runs of a two-group repro
+        // gave 14 distinct orderings). Nothing downstream sorts diagnostics —
+        // `kestrel-analyze`'s aggregators just `.extend()` in query-call order
+        // — so this map's order is the user-visible order. It is populated from
+        // `children_of`, i.e. declaration order, so groups now report in source
+        // order.
+        let mut seen: IndexMap<DuplicateKey, Vec<(Span, &'static str)>> = IndexMap::new();
 
         for &child in cx.query.children_of(cx.entity) {
             let Some(child_kind) = cx.query.get::<NodeKind>(child) else {
@@ -146,11 +155,16 @@ impl DeclCheck for DuplicateCallableAnalyzer {
                 continue;
             }
 
-            // Skip if these are protocol implementations — multiple methods with the
-            // same labels are valid when they implement different instantiations of a
-            // parameterized protocol (e.g., Convertible[Int8], Convertible[Int16]).
-            // Check if a conforming protocol declares a method matching this signature.
-            if is_protocol_method_impl(cx, &key.name, &key.labels) {
+            // Label-only overloading has ONE exception: each callable
+            // witnesses a different instantiation of a parameterized protocol.
+            if crate::util::same_label_witnesses_allowed(
+                cx.query,
+                cx.root,
+                conforming_type(cx),
+                &vec![cx.entity; callables.len()],
+                &key.name,
+                &key.labels,
+            ) {
                 continue;
             }
 
@@ -182,40 +196,102 @@ impl DeclCheck for DuplicateCallableAnalyzer {
     }
 }
 
-/// Check if a callable signature corresponds to a protocol method requirement.
-/// When the parent entity conforms to a protocol that declares a method with
-/// matching name and labels, the "duplicates" are implementations of different
-/// instantiations of a parameterized protocol — not true duplicates.
-fn is_protocol_method_impl(cx: &DeclContext<'_>, name: &str, labels: &[Option<String>]) -> bool {
-    let protocols = cx.query.query(ConformingProtocols {
-        entity: cx.entity,
-        root: cx.root,
-    });
+/// The type whose conformances an extension's callables witness: an
+/// extension's target, else the declaration itself.
+fn conforming_type(cx: &DeclContext<'_>) -> Entity {
+    if cx.query.get::<NodeKind>(cx.entity) != Some(&NodeKind::Extension) {
+        return cx.entity;
+    }
+    cx.query
+        .query(kestrel_name_res::ExtensionTargetEntity {
+            extension: cx.entity,
+            root: cx.root,
+        })
+        .unwrap_or(cx.entity)
+}
 
-    for &proto in &protocols {
-        // Search protocol's children for a matching method
-        let candidates = if name == "init" {
-            util::children_of_kind(cx.query, proto, NodeKind::Initializer)
-        } else {
-            // entity_name (not the Name component) — keys for anonymous
-            // functions carry the "<anonymous>" fallback and must still match.
-            util::children_of_kind(cx.query, proto, NodeKind::Function)
-                .into_iter()
-                .filter(|&c| util::entity_name(cx.query, c) == name)
-                .collect()
-        };
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kestrel_ast_builder::{Name, build_declarations};
+    use kestrel_hecs::{Entity, World};
 
-        for cand in candidates {
-            let Some(callable) = cx.query.get::<Callable>(cand) else {
-                continue;
-            };
-            let cand_labels: Vec<Option<String>> =
-                callable.params.iter().map(|p| p.label.clone()).collect();
-            if cand_labels == *labels {
-                return true;
-            }
-        }
+    /// Parse `source` and run the duplicate-callable analyzer over every
+    /// declaration in it, returning the diagnostic messages in emission order.
+    fn analyze(source: &str) -> Vec<String> {
+        let mut world = World::new();
+        world.begin_revision();
+
+        let root = world.spawn();
+        world.set(root, NodeKind::Module);
+        world.set(root, Name(Name::ROOT.to_string()));
+
+        let file_entity = world.spawn();
+        let tokens: Vec<_> = kestrel_lexer::lex(source, file_entity.index())
+            .filter_map(|r| r.ok())
+            .collect();
+        let token_iter = tokens.iter().map(|t| (t.value.clone(), t.span.clone()));
+        let result = kestrel_parser::parse_source_file_from_source(source, token_iter);
+        build_declarations(&mut world, file_entity, &result.tree(), root, None);
+
+        let targets: Vec<(Entity, NodeKind)> = world
+            .iter_component::<NodeKind>()
+            .filter(|(_, k)| DuplicateCallableAnalyzer.target_kinds().contains(k))
+            .map(|(e, k)| (e, k.clone()))
+            .collect();
+
+        let ctx = world.query_context();
+        targets
+            .into_iter()
+            .flat_map(|(entity, kind)| {
+                DuplicateCallableAnalyzer.check(&DeclContext {
+                    query: &ctx,
+                    entity,
+                    root,
+                    kind,
+                })
+            })
+            .map(|d| d.message)
+            .collect()
     }
 
-    false
+    /// Two distinct duplicate-key groups under one struct must report in
+    /// declaration order, every run.
+    ///
+    /// A testdata fixture cannot cover this: the harness pairs annotations by
+    /// `(line, message-substring)`, so it is blind to the order diagnostics
+    /// come out in. And nothing downstream sorts — `kestrel-analyze`'s
+    /// aggregators just `.extend()` in query-call order — so this analyzer's
+    /// map iteration order IS the user-visible order. With a `HashMap`, 20 runs
+    /// of this source produced 14 different orderings (F43c).
+    #[test]
+    fn duplicate_groups_report_in_declaration_order_every_run() {
+        let source = "module Test\nstruct S {\n\
+                      func alpha(x: ()) -> () { }\n\
+                      func alpha(x: ()) -> () { }\n\
+                      func beta(y: ()) -> () { }\n\
+                      func beta(y: ()) -> () { }\n\
+                      func gamma(z: ()) -> () { }\n\
+                      func gamma(z: ()) -> () { }\n\
+                      func delta(w: ()) -> () { }\n\
+                      func delta(w: ()) -> () { }\n\
+                      }";
+
+        let expected = vec![
+            "duplicate function signature: alpha(_:)".to_string(),
+            "duplicate function signature: beta(_:)".to_string(),
+            "duplicate function signature: gamma(_:)".to_string(),
+            "duplicate function signature: delta(_:)".to_string(),
+        ];
+
+        // The names are not in alphabetical order, so this also rules out a
+        // `BTreeMap` masquerading as "declaration order".
+        for run in 0..50 {
+            assert_eq!(
+                analyze(source),
+                expected,
+                "emission order changed on run {run}"
+            );
+        }
+    }
 }

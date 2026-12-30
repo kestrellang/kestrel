@@ -8,7 +8,7 @@ struct Wrapper[T] {
 }
 
 enum MaybeProvider[T] {
-    case Provider(make: () -> Wrapper[T])
+    case Provider(make: any () -> Wrapper[T])
     case Empty
 }
 

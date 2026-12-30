@@ -1,9 +1,9 @@
 ---
 name: change
-description: Make a targeted behavioral change to an existing lib Kestrel compiler feature, keeping tests and docs in sync. Use when the user asks to change how an existing feature behaves — tweak a diagnostic, adjust inference for a case, modify lowering, fix a semantic bug — especially when the change spans one or two pipeline stages and doesn't need a full design doc. For brand-new features spanning many stages, use `feature` instead. For pure bug hunts with no known fix, use `debug-kestrel` / `debug-test`. For writing the test files, defer to `write-tests`.
+description: Make a targeted change to how an existing compiler feature behaves (a diagnostic, an inference case, a lowering, a semantic bug), keeping tests and docs in sync. For a new multi-stage feature, use `feature`.
 ---
 
-# Making a Semantic Change in the lib Compiler
+# Making a Semantic Change in the Compiler
 
 Scope: one behavior of one existing feature, touching one or two pipeline stages.
 If the change needs a design doc, it belongs in the `feature` skill instead.
@@ -34,17 +34,18 @@ questions) to find:
    - `kestrel-hir-lower` for HIR lowering & desugaring
    - `kestrel-type-infer` for constraints and the solver
    - `kestrel-analyze` for validation diagnostics
-   - `kestrel-mir-lower` / `kestrel-codegen-cranelift` for MIR and code generation
+   - `kestrel-mir-lower` / `kestrel-mir` for MIR lowering and passes (see the `mir` skill)
+   - `kestrel-codegen-cranelift` (`-O0`) / `kestrel-codegen-llvm` (`-O1`, `-O2`) for code generation
 2. **Affected testdata** — grep `lib/kestrel-test-suite/testdata/` for the
    feature's tests. Which will change expected output / `// ERROR:` text /
    `// expect-exit:` value? Which are still correct after the change?
 3. **Documentation** — per-crate `docs/architecture.md` (or topic doc) if
    pipeline position / core types change. `docs/language/{feature}.md` for
-   user-visible semantics. `.claude/skills/write-kestrel/SKILL.md` if a
-   syntax/idiom/gotcha shifts.
-4. **Memory** — check `/Users/dino/.claude/projects/-Users-dino-Documents-Projects-kestrel/memory/`
-   for prior decisions about this feature. A lot of lib inference/MIR
-   history is captured there.
+   user-visible semantics. the `write-kestrel` skill (its `SKILL.md` or
+   the matching side file) if a syntax/idiom/gotcha shifts.
+4. **Memory** — if your Claude memory has notes on this feature (it's
+   per-machine, so cloud sessions usually won't), check them for prior
+   decisions.
 
 Present findings before proposing a plan.
 
@@ -70,7 +71,7 @@ Short checklist, not a design doc:
 ### Documentation
 - [ ] <crate>/docs/<doc>.md — <what to update>
 - [ ] docs/language/<feature>.md — <what to update>
-- [ ] .claude/skills/write-kestrel/SKILL.md — <if syntax/idiom changed>
+- [ ] .claude/skills/write-kestrel/<file>.md — <if syntax/idiom changed>
 ```
 
 > **Confirmation gate.** User signs off on the plan before any code changes.
@@ -90,8 +91,8 @@ touching this feature). Save the full suite for pre-commit.
 ```
 
 Debugging:
-- Use `debug_trace!` plus `VERBOSE_DEBUG_OUTPUT=1`. No `eprintln!` / `println!`
-  in the compiler source; the project rule in `CLAUDE.md` is firm on this.
+- Use `ktrace!("<category>", …)` plus `KESTREL_DEBUG=<category>`. No `eprintln!` /
+  `println!` in the compiler source; the project rule in `CLAUDE.md` is firm on this.
 - After 3 failed fix attempts in the same direction, stop and summarize
   what was tried / ruled out, then ask for guidance. Don't thrash; don't
   revert changes without consent.
@@ -131,8 +132,9 @@ Only what actually changed — don't rewrite unrelated sections.
   structure.
 - **`docs/language/<feature>.md`** — if surface syntax or user-visible
   semantics changed (new / changed error messages count).
-- **`.claude/skills/write-kestrel/SKILL.md`** — if a new gotcha or idiom is
-  now worth warning future writers about.
+- **`.claude/skills/write-kestrel/`** — `SKILL.md` or the side file that
+  covers the area, if a new gotcha or idiom is now worth warning future
+  writers about. Its whole-program examples must still compile.
 - **Nearest `AGENTS.md`** — if the change establishes a new invariant,
   ordering constraint, or diagnostic-ID allocation that applies to the
   subtree. Per project rule, ask before adding an entry; don't silently
@@ -177,7 +179,7 @@ Short report to the user:
 
 - **`feature`** — new feature spanning many pipeline stages; needs design/plan
   gates.
-- **`debug-kestrel` / `debug-test`** — the change is "figure out why X is
+- **`debug`** — the change is "figure out why X is
   broken" and there's no known fix yet.
 - **`write-tests`** — authoring the `.ks` testdata (this skill decides *what*
   needs testdata; that one encodes *how*).

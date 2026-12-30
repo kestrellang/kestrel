@@ -26,7 +26,7 @@ func noteList(notes: Array[Value]) -> Document {
     var cards = Document();
     var i: Int64 = 0;
     while i < notes.count {
-        cards.append(noteCard(notes(unchecked: i)));
+        cards.append(noteCard(unsafe notes(unchecked: i)));
         i = i + 1
     };
     div([cls("note-list")]) { cards }
@@ -38,7 +38,7 @@ func noteCard(note: Value) -> Document {
     let noteBody = getStr(note, "body");
     let updatedAt = getStr(note, "updatedAt");
 
-    let preview = if noteBody.byteCount > 140 {
+    let preview = if noteBody.bytes.count > 140 {
         noteBody.asSlice().subslice(from: 0, to: 140).toOwned() + "..."
     } else {
         noteBody
@@ -100,7 +100,7 @@ func folderPicker(nid: Int64, currentFolderId: Int64, folders: Array[Value]) -> 
 
     var i: Int64 = 0;
     while i < folders.count {
-        let folder = folders(unchecked: i);
+        let folder = unsafe folders(unchecked: i);
         let fid = getInt(folder, "id");
         let name = getStr(folder, "name");
         let optAttrs = if fid == currentFolderId {
@@ -137,7 +137,9 @@ public func noteEditorView(note: Value?, folderId: Int64) -> Document {
         .Some(n) => getStr(n, "body"),
         .None => ""
     };
-    let formAction = if isNew { "/fragments/notes" } else { "/fragments/note/\(nid)" };
+    // Annotated: without it the if/else fails to unify a plain literal
+    // branch with an interpolated one (E109, a compiler bug).
+    let formAction: String = if isNew { "/fragments/notes" } else { "/fragments/note/\(nid)" };
     let submitLabel = if isNew { "Create Note" } else { "Save Changes" };
     let submitIcon = if isNew { "plus" } else { "check" };
 
@@ -186,7 +188,7 @@ func emptyState() -> Document {
 }
 
 func getOptInt(v: Value, key: String) -> Int64 {
-    match v.value(forKey: key) {
+    match v.value(for: key) {
         .Some(n) => match n {
             .Int(val) => val,
             _ => 0

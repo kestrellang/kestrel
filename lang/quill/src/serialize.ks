@@ -16,6 +16,7 @@
 module quill.serialize
 
 import quill.value.(Value)
+import quill.object.(Object)
 import quill.error.(SerializeError)
 
 // ============================================================================
@@ -36,15 +37,15 @@ import quill.error.(SerializeError)
 ///
 /// // Custom type:
 /// // extend MyStruct: Serialize {
-/// //     public func toValue() -> Result[Value, SerializeError] {
-/// //         var obj = Dictionary[String, Value]();
+/// //     public func toValue() -> Value throws SerializeError {
+/// //         var obj = Object();
 /// //         obj.insert("field", try self.field.toValue());
 /// //         .Ok(Value.Obj(obj))
 /// //     }
 /// // }
 /// ```
 public protocol Serialize {
-    func toValue() -> Result[Value, SerializeError]
+    func toValue() -> Value throws SerializeError
 }
 
 // ============================================================================
@@ -53,35 +54,91 @@ public protocol Serialize {
 
 /// Serializes to `.Boolean`.
 extend Bool: Serialize {
-    public func toValue() -> Result[Value, SerializeError] {
+    public func toValue() -> Value throws SerializeError {
         .Ok(Value.Boolean(self))
     }
 }
 
 /// Serializes to `.Int`.
 extend Int64: Serialize {
-    public func toValue() -> Result[Value, SerializeError] {
+    public func toValue() -> Value throws SerializeError {
         .Ok(Value.Int(self))
+    }
+}
+
+/// Serializes to `.Int`.
+extend Int8: Serialize {
+    public func toValue() -> Value throws SerializeError {
+        .Ok(Value.Int(Int64(from: self)))
+    }
+}
+
+/// Serializes to `.Int`.
+extend Int16: Serialize {
+    public func toValue() -> Value throws SerializeError {
+        .Ok(Value.Int(Int64(from: self)))
+    }
+}
+
+/// Serializes to `.Int`.
+extend Int32: Serialize {
+    public func toValue() -> Value throws SerializeError {
+        .Ok(Value.Int(Int64(from: self)))
+    }
+}
+
+/// Serializes to `.Int`.
+extend UInt8: Serialize {
+    public func toValue() -> Value throws SerializeError {
+        .Ok(Value.Int(Int64(from: self)))
+    }
+}
+
+/// Serializes to `.Int`.
+extend UInt16: Serialize {
+    public func toValue() -> Value throws SerializeError {
+        .Ok(Value.Int(Int64(from: self)))
+    }
+}
+
+/// Serializes to `.Int`.
+extend UInt32: Serialize {
+    public func toValue() -> Value throws SerializeError {
+        .Ok(Value.Int(Int64(from: self)))
+    }
+}
+
+/// Serializes to `.Int`, or `.UInt` above `Int64.maxValue`.
+extend UInt64: Serialize {
+    public func toValue() -> Value throws SerializeError {
+        .Ok(Value.integer(self))
+    }
+}
+
+/// Serializes to `.Float`, widened exactly to `Float64`.
+extend Float32: Serialize {
+    public func toValue() -> Value throws SerializeError {
+        .Ok(Value.Float(Float64(from: self)))
     }
 }
 
 /// Serializes to `.Float`.
 extend Float64: Serialize {
-    public func toValue() -> Result[Value, SerializeError] {
+    public func toValue() -> Value throws SerializeError {
         .Ok(Value.Float(self))
     }
 }
 
 /// Serializes to `.Str`.
 extend String: Serialize {
-    public func toValue() -> Result[Value, SerializeError] {
+    public func toValue() -> Value throws SerializeError {
         .Ok(Value.Str(self))
     }
 }
 
 /// Serializes to the inner value, or `.Null` for `.None`.
 extend Optional[T]: Serialize where T: Serialize {
-    public func toValue() -> Result[Value, SerializeError] {
+    public func toValue() -> Value throws SerializeError {
         match self {
             .Some(inner) => inner.toValue(),
             .None => .Ok(Value.Null)
@@ -91,21 +148,32 @@ extend Optional[T]: Serialize where T: Serialize {
 
 /// Serializes each element in order, producing `.Arr`.
 extend Array[T]: Serialize where T: Serialize {
-    public func toValue() -> Result[Value, SerializeError] {
-        var result = Array[Value]();
-        var i: Int64 = 0;
-        while i < self.count {
-            let item = try self(unchecked: i).toValue();
-            result.append(item);
-            i = i + 1
+    public func toValue() -> Value throws SerializeError {
+        var result: [Value] = [];
+        for item in self {
+            result.append(try item.toValue())
         }
         .Ok(Value.Arr(result))
     }
 }
 
+/// Serializes each value under its key, producing `.Obj`. Dictionaries
+/// are unordered, so the keys come out in hash order.
+// `quill.value.Value` spelled out: inside `extend Dictionary`, a bare `Value`
+// names Dictionary's own associated type (the dictionary literal's `Value`).
+extend Dictionary[String, V, H]: Serialize where V: Serialize {
+    public func toValue() -> quill.value.Value throws SerializeError {
+        var result = Object();
+        for (key, item) in self {
+            let _ = result.insert(key.clone(), try item.toValue());
+        }
+        .Ok(quill.value.Value.Obj(result))
+    }
+}
+
 /// Identity — a `Value` is already a `Value`.
 extend Value: Serialize {
-    public func toValue() -> Result[Value, SerializeError] {
+    public func toValue() -> Value throws SerializeError {
         .Ok(self)
     }
 }

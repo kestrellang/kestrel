@@ -13,7 +13,7 @@ public func getFloat(v: Value) -> Float64 {
         .Some(f) => f,
         .None => {
             match v.asInt() {
-                .Some(n) => Float64(from: n),
+                .Some(n) => Float64(rounding: n),
                 .None => 0.0
             }
         }
@@ -33,7 +33,7 @@ public func getInt(v: Value) -> Int64 {
         .None => {
             match v.asFloat() {
                 .Some(f) => {
-                    match f.toInt64() {
+                    match Int64(exactly: f.trunc()) {
                         .Some(n) => n,
                         .None => 0
                     }
@@ -45,14 +45,14 @@ public func getInt(v: Value) -> Int64 {
 }
 
 public func getField(obj: Value, key: String) -> Value {
-    match obj.value(forKey: key) {
+    match obj.value(for: key) {
         .Some(v) => v,
         .None => Value.Null
     }
 }
 
 public func getArrayField(obj: Value, key: String) -> Array[Value] {
-    match obj.value(forKey: key) {
+    match obj.value(for: key) {
         .Some(v) => {
             match v.asArray() {
                 .Some(arr) => arr,
@@ -65,7 +65,7 @@ public func getArrayField(obj: Value, key: String) -> Array[Value] {
 
 public func getFloatFromArray(arr: Array[Value], idx: Int64) -> Float64 {
     if idx < arr.count {
-        getFloat(arr(unchecked: idx))
+        getFloat(unsafe arr(unchecked: idx))
     } else {
         0.0
     }
@@ -73,7 +73,7 @@ public func getFloatFromArray(arr: Array[Value], idx: Int64) -> Float64 {
 
 public func getIntFromArray(arr: Array[Value], idx: Int64) -> Int64 {
     if idx < arr.count {
-        getInt(arr(unchecked: idx))
+        getInt(unsafe arr(unchecked: idx))
     } else {
         0
     }
@@ -157,7 +157,7 @@ public func evocativeDescription(code: Int64) -> String {
 public func formatDateLabel(dateStr: String, idx: Int64) -> String {
     if idx == 0 { return "Today" }
     if idx == 1 { return "Tmrw" }
-    if dateStr.byteCount >= 10 {
+    if dateStr.bytes.count >= 10 {
         return dateStr.asSlice().subslice(from: 5, to: 10).toOwned()
     };
     dateStr
@@ -169,14 +169,14 @@ public func formatDateLabel(dateStr: String, idx: Int64) -> String {
 
 public func getStringFromArray(arr: Array[Value], idx: Int64) -> String {
     if idx < arr.count {
-        getString(arr(unchecked: idx))
+        getString(unsafe arr(unchecked: idx))
     } else {
         ""
     }
 }
 
 public func parseHourFromIso(isoStr: String) -> Int64 {
-    if isoStr.byteCount < 13 { return 0 };
+    if isoStr.bytes.count < 13 { return 0 };
     let hourStr = isoStr.asSlice().subslice(from: 11, to: 13).toOwned();
     match Int64(parsing: hourStr) {
         .Some(n) => n,
@@ -194,7 +194,7 @@ public func formatHourLabel(timeStr: String, idx: Int64) -> String {
 }
 
 public func formatSunTime(isoStr: String) -> String {
-    if isoStr.byteCount < 16 { return "" };
+    if isoStr.bytes.count < 16 { return "" };
     let hourStr = isoStr.asSlice().subslice(from: 11, to: 13).toOwned();
     let minStr = isoStr.asSlice().subslice(from: 14, to: 16).toOwned();
     let hour = match Int64(parsing: hourStr) {

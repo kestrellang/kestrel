@@ -2,7 +2,9 @@
 // stdlib: false
 
 module Test
-import Prelude
+
+@builtin(.Copyable)
+protocol Copyable {}
 
 struct Handle: not Copyable {
     var fd: lang.i64

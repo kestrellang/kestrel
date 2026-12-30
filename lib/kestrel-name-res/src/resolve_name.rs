@@ -8,9 +8,9 @@ use kestrel_ast_builder::{ConformanceItem, Conformances, Name, NodeKind, TypePar
 use kestrel_hecs::{Entity, QueryContext, QueryFn};
 use std::collections::HashSet;
 
-use crate::extensions::ExtensionTargetEntity;
+use crate::extensions::{ExtensionLhsParams, ExtensionTargetEntity};
 use crate::scope::ScopeFor;
-use crate::visibility::VisibleChildrenByName;
+use crate::visibility::{VisibleChildrenByName, is_file_scoped_hidden};
 
 // ===== NameResolution =====
 
@@ -68,11 +68,18 @@ impl QueryFn for ResolveName {
                 return check_ambiguity(ctx, entities.clone());
             }
 
-            // 2. Local declarations
-            if let Some(entities) = scope.declarations.get(&self.name)
-                && !entities.is_empty()
-            {
-                return check_ambiguity(ctx, entities.clone());
+            // 2. Local declarations. A module scope lists every file's
+            // declarations, so drop the file-scoped ones another file wrote
+            // (`HiddenDeclaration` explains the miss).
+            if let Some(entities) = scope.declarations.get(&self.name) {
+                let visible: Vec<Entity> = entities
+                    .iter()
+                    .copied()
+                    .filter(|&e| !is_file_scoped_hidden(ctx, e, self.context))
+                    .collect();
+                if !visible.is_empty() {
+                    return check_ambiguity(ctx, visible);
+                }
             }
 
             // 3. Wildcard imports: check each wildcard source module
@@ -143,6 +150,42 @@ impl QueryFn for ResolveName {
     }
 }
 
+// ===== HiddenDeclaration =====
+
+/// Query: the nearest declaration named `name` that `ResolveName` skipped
+/// because it is `private` / `fileprivate` to another file. Asked only after
+/// a lookup fails, so the error can say "is fileprivate" instead of
+/// "undefined".
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct HiddenDeclaration {
+    pub name: String,
+    pub context: Entity,
+    pub root: Entity,
+}
+
+impl QueryFn for HiddenDeclaration {
+    type Output = Option<Entity>;
+
+    fn execute(&self, ctx: &QueryContext<'_>) -> Option<Entity> {
+        let mut current = self.context;
+        loop {
+            let scope = ctx.query(ScopeFor {
+                entity: current,
+                root: self.root,
+            });
+            if let Some(hidden) = scope.declarations.get(&self.name).and_then(|entities| {
+                entities
+                    .iter()
+                    .copied()
+                    .find(|&e| is_file_scoped_hidden(ctx, e, self.context))
+            }) {
+                return Some(hidden);
+            }
+            current = scope.parent?;
+        }
+    }
+}
+
 /// Check for ambiguity: multiple non-function matches are ambiguous.
 fn check_ambiguity(ctx: &QueryContext<'_>, mut entities: Vec<Entity>) -> NameResolution {
     // Dedup (same entity from multiple import sources)
@@ -167,6 +210,10 @@ fn check_ambiguity(ctx: &QueryContext<'_>, mut entities: Vec<Entity>) -> NameRes
 /// we find Array's type parameter `T`. For `extend Int64: ArrayIndex[T]`,
 /// `T` is introduced by the extension itself (free RHS param) — we check
 /// the extension entity's own TypeParams component too.
+///
+/// Only the target parameters the LHS actually bound are in scope, which is
+/// what `ExtensionLhsParams` answers — inside `extend Box[Int64]`, the name
+/// `T` must not resolve to Box's parameter.
 fn resolve_extension_type_param(
     ctx: &QueryContext<'_>,
     extension: Entity,
@@ -182,14 +229,10 @@ fn resolve_extension_type_param(
         }
     }
 
-    // Then check the target type's type parameters.
-    let target_entity = ctx.query(ExtensionTargetEntity { extension, root })?;
-    let type_params = ctx.get::<TypeParams>(target_entity)?;
-    type_params
-        .0
-        .iter()
-        .find(|&&tp| ctx.get::<Name>(tp).is_some_and(|n| n.0 == name))
-        .copied()
+    // Then the target parameters bound by the LHS.
+    ctx.query(ExtensionLhsParams { extension, root })
+        .into_iter()
+        .find_map(|(written, tp)| (written == name).then_some(tp))
 }
 
 /// Check if an extension targets a protocol, and if so, look up the
@@ -223,7 +266,7 @@ fn resolve_protocol_extension_assoc(
 /// it, `protocol Foo: Foo` (or longer cycles) would stack-overflow here. The
 /// dedicated cycle analyzer in `kestrel-analyze` reports the cycle as a
 /// diagnostic; this function just refuses to recurse through it.
-fn resolve_inherited_protocol_member(
+pub(crate) fn resolve_inherited_protocol_member(
     ctx: &QueryContext<'_>,
     protocol: Entity,
     name: &str,
@@ -236,7 +279,7 @@ fn resolve_inherited_protocol_member(
     let conformances = ctx.get::<Conformances>(protocol)?;
 
     for item in &conformances.0 {
-        let ConformanceItem::Positive(ast_type, _) = item else {
+        let ConformanceItem::Positive(ast_type, ..) = item else {
             continue;
         };
 
@@ -312,12 +355,13 @@ mod tests {
 
         let root = world.spawn();
         world.set(root, NodeKind::Module);
-        world.set(root, Name("<root>".into()));
+        world.set(root, Name(Name::ROOT.into()));
 
         // std.core
         let std = world.spawn();
         world.set(std, NodeKind::Module);
         world.set(std, Name("std".into()));
+        world.set(std, kestrel_ast_builder::StdRootModule);
         world.set_parent(std, root);
 
         let core = world.spawn();

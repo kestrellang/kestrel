@@ -1,22 +1,28 @@
+pub mod box_member;
 pub mod call;
 pub mod closure;
+pub(crate) mod closure_type;
 pub mod control;
+pub(crate) mod erased_view;
+mod existential;
 pub mod expr;
+pub(crate) mod indirect;
 pub mod literal;
+pub mod partial_move;
 pub mod pattern;
 pub mod place;
 pub mod stmt;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use kestrel_hecs::Entity;
-use kestrel_hir::body::{HirBlock, HirBody, HirExpr, HirExprId};
+use kestrel_hir::body::{HirBlock, HirBody, HirExpr, HirExprId, HirStmt};
 use kestrel_hir::res::LocalId as HirLocalId;
 use kestrel_mir::block::BlockParam;
 use kestrel_mir::body::OssaBody;
 use kestrel_mir::callee::Callee;
-use kestrel_mir::inst::{CallArg, InstKind, Instruction};
+use kestrel_mir::inst::{CallArg, DestroyWhy, InstKind, Instruction};
 use kestrel_mir::terminator::{SwitchArm, Terminator, TerminatorKind};
 use kestrel_mir::value::{Ownership, RootProvenance, ValueDef};
 use kestrel_mir::{
@@ -26,6 +32,7 @@ use kestrel_mir::{
 use kestrel_reporting::{Diagnostic, Label};
 use kestrel_span::Span;
 use kestrel_type_infer::captures::{ClosureCaptureMap, PlaceKey};
+use kestrel_type_infer::init_flow::{AssignKind, InitFlowMap};
 use kestrel_type_infer::result::TypedBody;
 
 use crate::context::LowerCtx;
@@ -39,6 +46,9 @@ pub(crate) struct LoopInfo {
     /// Number of slots in the loop's tracker. Break takes the first
     /// N values from the active tracker to thread to the exit block.
     pub tracker_len: usize,
+    /// `var` init-states at each `break` (the loop's only exits), joined at
+    /// the exit block: a var moved before a break is uninit after the loop.
+    pub break_var_inits: Vec<Vec<(HirLocalId, VarState)>>,
 }
 
 pub(crate) enum HirRef<'a> {
@@ -79,6 +89,20 @@ impl std::ops::Deref for TypedRef<'_> {
 pub(crate) enum LocalBinding {
     Ssa(ValueId),
     Var(ValueId),
+}
+
+/// How a captured *projected place* (`self.cap`) is presented inside a closure
+/// body — the place-capture twin of [`LocalBinding`].
+///
+/// - `Value`: the env field holds the place's VALUE (a snapshot taken at
+///   creation). Owning tiers, and the historical single tier.
+/// - `Addr`: the env field holds a `Pointer[T]` INTO the enclosing frame — the
+///   view tier. Reads load through it at each use (so a write between calls,
+///   or reentrantly during one, is observed) and writes store back through it.
+#[derive(Clone, Copy)]
+pub(crate) enum PlaceCapture {
+    Value(ValueId),
+    Addr(ValueId),
 }
 
 impl LocalBinding {
@@ -140,6 +164,40 @@ impl VarInit {
     }
 }
 
+/// One field path of a `var` that this body may move out on its own
+/// (`plan_partial_moves`). Its state and flag mirror the whole var's until the
+/// path itself is moved or reinitialized.
+#[derive(Clone, Debug)]
+pub(crate) struct PathState {
+    pub path: Vec<FieldIdx>,
+    pub init: VarInit,
+    /// In-memory presence flag (`true` = the field holds a value), allocated
+    /// where the var is declared so it dominates every exit.
+    pub flag: ValueId,
+}
+
+/// Static init-state of a `var`: the whole slot, plus each tracked field path
+/// (index-aligned with its `ScopeEntry::Var::paths`). Joined at merges.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct VarState {
+    pub whole: VarInit,
+    pub paths: Vec<VarInit>,
+}
+
+impl VarState {
+    pub fn join(&self, other: &VarState) -> VarState {
+        VarState {
+            whole: self.whole.join(other.whole),
+            paths: self
+                .paths
+                .iter()
+                .zip(&other.paths)
+                .map(|(a, b)| a.join(*b))
+                .collect(),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) enum ScopeEntry {
     Owned(ValueId),
@@ -161,6 +219,10 @@ pub(crate) enum ScopeEntry {
         /// stores drop-vs-StoreInit correctly) but must NOT be DestroyAddr'd at
         /// scope exit — the caller owns and drops the value.
         borrowed: bool,
+        /// Field paths this body may move out (partial moves). Empty for
+        /// nearly every var; non-empty paths make scope exit drop per field
+        /// once any path's state differs from the whole slot's.
+        paths: Vec<PathState>,
     },
     /// @guaranteed borrow needing EndBorrow at scope exit.
     Borrow(ValueId),
@@ -175,12 +237,6 @@ pub(crate) struct ScopeSnapshot {
     pub scopes: Vec<Vec<ScopeEntry>>,
     pub local_map: HashMap<HirLocalId, LocalBinding>,
     pub tracker: LiveTracker,
-    /// Init-body `self`-field definite-init states (see `field_inits`). Saved/
-    /// restored with the scope so each branch arm re-derives from the pre-branch
-    /// state; the merge then joins the arms via `fold_field_inits`. Without this
-    /// a then-arm's `DefInit` would leak into the else-arm and turn its first
-    /// `store_init` into a `store_assign` over uninitialized memory (#154).
-    pub field_inits: Vec<(FieldIdx, VarInit)>,
 }
 
 /// Tracks a fixed set of @owned values across control flow merges.
@@ -277,6 +333,16 @@ impl LiveTracker {
     }
 }
 
+/// A droppable part of an initializer's `self`: a stored field, or the whole
+/// value when `self` has none to track one by one (an enum, a protocol
+/// extension's `Self`).
+#[derive(Clone, Copy)]
+pub(crate) struct InitSelfSlot {
+    field: Option<FieldIdx>,
+    ty: TyId,
+    flag: ValueId,
+}
+
 /// Exit state of one branch/arm that reaches a merge. `slots[i]` is the
 /// `(current value, alive)` of the i-th pre-branch live value at the exit —
 /// `alive == false` means the value was moved/consumed on this edge. Shared by
@@ -287,10 +353,7 @@ pub(crate) struct ArmExit {
     pub slots: Vec<(ValueId, bool)>,
     /// Static init-state of each in-scope `var` (by HIR local) at this arm's exit,
     /// for drop-flag reconciliation at the merge.
-    pub var_inits: Vec<(HirLocalId, VarInit)>,
-    /// Static init-state of each tracked `self` field (init bodies only) at this
-    /// arm's exit, joined by `fold_field_inits` at the merge (#154).
-    pub field_inits: Vec<(FieldIdx, VarInit)>,
+    pub var_inits: Vec<(HirLocalId, VarState)>,
 }
 
 pub(crate) struct OssaBodyCtx<'a, 'w> {
@@ -311,32 +374,50 @@ pub(crate) struct OssaBodyCtx<'a, 'w> {
     /// Remaining use count per SSA local — decremented on each lower_expr.
     /// When the count hits zero, the local is moved instead of copied.
     local_use_counts: HashMap<HirLocalId, usize>,
+    /// Like `local_use_counts`, but a whole-local assignment target
+    /// (`self = .None`) is a write, not a read — the move-or-copy decision
+    /// in `is_single_use` asks about reads only.
+    local_read_counts: HashMap<HirLocalId, usize>,
     /// Place-based closure capture plan for this body, keyed by closure
     /// `HirExprId`. Computed once (post-inference) and consumed by
     /// `lower_closure_expr`. Arc-shared with the query memo cache.
     pub(crate) captures: Arc<ClosureCaptureMap>,
-    /// Inside a closure body: the env value loaded for each captured *place*
-    /// (e.g. `self.cap`). Consulted when lowering reads/borrows so projected
-    /// captures read the env value instead of projecting from a (non-captured)
+    /// Which assignments fill an empty place and which overwrite it
+    /// (`kestrel_type_infer::init_flow`). A local that is not a first fill
+    /// goes by its [`VarInit`] instead: a move empties one again.
+    pub(crate) init_flow: Arc<InitFlowMap>,
+    /// Which field paths of which locals this body moves out on their own
+    /// (`plan_partial_moves`), computed once at `lower_body` entry.
+    pub(crate) partial: Arc<partial_move::PartialMovePlan>,
+    /// Inside a closure body: how each captured *place* (e.g. `self.cap`) is
+    /// presented. Consulted when lowering reads/borrows so projected captures
+    /// go through the env instead of projecting from a (non-captured)
     /// receiver. Whole-local captures use `local_map` instead. Saved/restored
     /// across nested closure bodies like `local_map`.
-    pub(crate) place_capture_map: HashMap<PlaceKey, ValueId>,
-    /// Per-droppable-`self`-field drop-flag tracking in an init body: one entry
-    /// per droppable stored field, as `(field index, substituted field type,
-    /// drop-flag pointer)`. Populated for EVERY init with droppable fields (see
-    /// `setup_init_field_flags`). The flag is set `true` when `self.f = v` runs;
-    /// it is consulted both to flag-guard-drop the field at a failable-init
-    /// failure `return` AND to drop the old value on a `MaybeUninit`
-    /// reassignment. Empty in non-init bodies.
-    pub(crate) init_field_flags: Vec<(FieldIdx, TyId, ValueId)>,
-    /// Compile-time definite-initialization state of each droppable `self` field
-    /// in an init body (the `VarInit` lattice, mirroring `var` slots): `DefUninit`
-    /// until first assigned, `DefInit` after a definite assignment, `MaybeUninit`
-    /// where reaching edges disagree (joined by `fold_field_inits` at merges).
-    /// Drives the `self.f = v` store: `DefUninit` → `store_init`; `DefInit` →
-    /// `store_assign` (drops the old value, #154); `MaybeUninit` → flag-guarded
-    /// drop + `store_init`. Empty outside init bodies / for non-droppable fields.
-    pub(crate) field_inits: Vec<(FieldIdx, VarInit)>,
+    pub(crate) place_capture_map: HashMap<PlaceKey, PlaceCapture>,
+    /// Inside a closure body: whole locals captured by VIEW. They are bound
+    /// to the defining frame's slot address (`LocalBinding::Var`), but this
+    /// frame does not own that slot — it may alias a caller's borrow, and the
+    /// closure may run again — so a consuming read copies, never moves out.
+    /// Saved/restored across nested closure bodies like `local_map`.
+    pub(crate) view_captured_locals: HashSet<HirLocalId>,
+    /// Closure-literal call arguments whose read captures overlap a
+    /// `mutating` argument of the same call: closure expr → (captured local,
+    /// address of its call-time copy). Filled by
+    /// `prepare_closure_arg_snapshots`, consumed by `lower_closure_expr`.
+    pub(crate) closure_arg_snapshots: HashMap<HirExprId, Vec<(HirLocalId, ValueId)>>,
+    /// While lowering a match that moves only its bound parts: the
+    /// scrutinee's root local and each moving binding's full field path.
+    pub(crate) active_match_moves: Option<(HirLocalId, Vec<(HirLocalId, Vec<FieldIdx>)>)>,
+    /// While lowering a match that leaves its scrutinee in place on some
+    /// arms: the scrutinee and, per arm, whether the arm moves it out
+    /// (`plan_late_take`).
+    pub(crate) active_late_take: Option<(HirExprId, Vec<bool>)>,
+    /// One drop flag per droppable part of `self` in an init body, `true`
+    /// while the part holds a value. A flag settles what the body's paths
+    /// disagree on: the old value under an assignment that `init_flow` says
+    /// depends on the path, and what a failure `return` leaves to drop.
+    pub(crate) init_self_slots: Vec<InitSelfSlot>,
     /// Maps an original ValueId to its current SSA representative after a
     /// block-boundary rebind. A call-argument value materialized *before* a
     /// control-flow sibling arg (`if`/`try`/`match`) is threaded through the
@@ -352,6 +433,21 @@ pub(crate) struct OssaBodyCtx<'a, 'w> {
     /// `set_terminator` carve-out. Saved/restored across closure bodies
     /// (closures can never ret_borrow — E491 rejects the function type).
     pub(crate) ret_borrow: bool,
+    /// Set by `lower_expr_for_return` just before lowering an `if`/`match`/
+    /// block whose value leaves the function, and taken (reset) by the
+    /// first `lower_if`/`lower_match`/`lower_hir_block` entered. Their arm
+    /// tails are then return positions too, so a bare `var` there is moved
+    /// out, not copied. One-shot: anything nested reads it as false.
+    pub(crate) return_tail: bool,
+    /// The current `lower_match`'s arms are return positions (taken from
+    /// `return_tail`). Saved/restored per match, read by its arm leaves.
+    pub(crate) match_arms_return: bool,
+    /// Locals named as a bare value in a return position reached through
+    /// `if`/`match`/block arms (`if c { o } else { … }` as the function's
+    /// tail or a `return` value). Such a local may be moved out on one path
+    /// only, so it gets a drop flag at its declaration
+    /// (see [`collect_return_tail_locals`]).
+    pub(crate) return_tail_locals: HashSet<HirLocalId>,
     /// @guaranteed results of ret_borrow calls in this body. A ref is
     /// intra-block in stage 1: force-ending one at a non-Return terminator
     /// is the E497 "ref across a control-flow merge" error, not a silent
@@ -364,11 +460,21 @@ pub(crate) struct OssaBodyCtx<'a, 'w> {
     /// sweeps spare them, and lexical scope exit / terminators own their
     /// end. Saved/restored across closures.
     pub(crate) ref_binding_vals: HashMap<ValueId, HirLocalId>,
+    /// Arg borrows a ret_borrow call left open for its result: ref → the
+    /// call's @guaranteed args. They exist only to keep the ref's possible
+    /// roots alive, so they end with the ref (`end_ref`) instead of at
+    /// scope exit — otherwise `let x = xs(0); xs` would take `xs` while
+    /// the subscript's receiver borrow is still open. Saved/restored
+    /// across closures.
+    pub(crate) ref_arg_borrows: HashMap<ValueId, Vec<ValueId>>,
     /// Remaining HIR reads per ref-binding local — decremented once per
     /// read expr (`note_binding_read`). A binding live at an inside-fn
     /// terminator with remaining > 0 is the E497 binding error (bindings
     /// never cross blocks); remaining == 0 ends silently.
     pub(crate) ref_binding_remaining: HashMap<HirLocalId, usize>,
+    /// Scope depth each ref binding was declared at: a shared-ref `var` may
+    /// only be rebound there (a nested rebind would cross a merge, E497).
+    pub(crate) ref_binding_depth: HashMap<HirLocalId, usize>,
     /// Read exprs already counted against `ref_binding_remaining` — a
     /// re-lowered expr (desugar duplication) must not double-decrement.
     ref_binding_reads: std::collections::HashSet<kestrel_hir::body::HirExprId>,
@@ -388,6 +494,18 @@ pub(crate) struct OssaBodyCtx<'a, 'w> {
     /// returned borrow still chains to it is a verify consume-while-borrowed
     /// ICE (and E498 would blame the temp instead of the real storage).
     pub(crate) addr_anchors: HashMap<ValueId, ValueId>,
+    /// Borrowed arguments that peeled through `Indirection`: the final view
+    /// → the wrapper receiver it was lent from, its type, and the read
+    /// chain. `snapshot_overlapping_borrows` re-peels from a copy of the
+    /// wrapper when it overlaps a `mutating` argument.
+    pub(crate) peeled_arg_views: HashMap<
+        ValueId,
+        (
+            ValueId,
+            TyId,
+            Vec<kestrel_type_infer::result::IndirectionPeel>,
+        ),
+    >,
     /// Active while inline-lowering a default-argument expression (#148): maps
     /// the callee's type params to the call site's concrete type args. The
     /// default body was inferred against the callee's *generic* params, so every
@@ -396,6 +514,24 @@ pub(crate) struct OssaBodyCtx<'a, 'w> {
     /// callee's `TypeParam` leaks into the (possibly non-generic) caller's body
     /// and survives to the mangler. `None` outside default-arg lowering.
     pub(crate) default_arg_subst: Option<kestrel_mir::SubstMap>,
+}
+
+/// Receiver of an accessor-backed member expression (`accessor_member_prelude`).
+/// Usually a real HIR expression; a dotted subscript on a stored field
+/// (`x.field(i)`, HIR MethodCall) has no expression for `x.field` itself, so
+/// the field is carried as base + name and its place fabricated on demand (#129).
+pub(crate) enum AccessorReceiver {
+    Expr(HirExprId),
+    FieldOf { base: HirExprId, name: String },
+}
+
+impl AccessorReceiver {
+    /// The receiver expression the place is rooted in.
+    pub(crate) fn root_expr(&self) -> HirExprId {
+        match self {
+            Self::Expr(e) | Self::FieldOf { base: e, .. } => *e,
+        }
+    }
 }
 
 /// One deferred get→op→set writeback (see `pending_writebacks`).
@@ -409,13 +545,21 @@ pub(crate) struct PendingWriteback {
     type_args: Vec<TyId>,
     /// The receiver PLACE, evaluated once (@guaranteed mut place). The get
     /// call used a sub-borrow of it; the setter consumes it as its MutBorrow
-    /// receiver.
-    recv_place: ValueId,
+    /// receiver. `None` for a static member (`S.calc += 1`): its accessors
+    /// take no receiver.
+    recv_place: Option<ValueId>,
     /// Index values, lowered once; re-borrowed per call.
     index_vals: Vec<ValueId>,
     /// Temp slot holding the element during the mutating operation.
     slot_addr: ValueId,
     elem_ty: TyId,
+    /// A mut-borrow of the slot lent out as a receiver (an observed field
+    /// under a subscript, `o.items(at: 0) += 1`): it, and the refs born
+    /// from it, must end before the slot is taken back.
+    lent: Option<ValueId>,
+    /// The ref results of calls that took `lent` as an argument (a
+    /// `mutating ref` element place), recorded when each call is emitted.
+    lent_refs: Vec<ValueId>,
 }
 
 impl<'a, 'w> OssaBodyCtx<'a, 'w> {
@@ -432,7 +576,13 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
             hir: HirRef::Borrowed(hir),
             typed: typed.map(TypedRef::Borrowed),
             captures,
+            init_flow: Arc::default(),
+            partial: Arc::default(),
             place_capture_map: HashMap::new(),
+            view_captured_locals: HashSet::new(),
+            closure_arg_snapshots: HashMap::new(),
+            active_match_moves: None,
+            active_late_take: None,
             func_entity,
             body_context: if in_protocol_extension {
                 BodyContext::ProtocolExtension
@@ -449,23 +599,29 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
             temp_counter: 0,
             current_span: None,
             local_use_counts: HashMap::new(),
-            init_field_flags: Vec::new(),
-            field_inits: Vec::new(),
+            local_read_counts: HashMap::new(),
+            init_self_slots: Vec::new(),
             value_forwarding: HashMap::new(),
             ret_borrow: false,
+            return_tail: false,
+            match_arms_return: false,
+            return_tail_locals: collect_return_tail_locals(hir),
             ref_results: std::collections::HashSet::new(),
+            ref_arg_borrows: HashMap::new(),
             ref_binding_vals: HashMap::new(),
             ref_binding_remaining: HashMap::new(),
+            ref_binding_depth: HashMap::new(),
             ref_binding_reads: std::collections::HashSet::new(),
             pending_writebacks: Vec::new(),
             addr_anchors: HashMap::new(),
+            peeled_arg_views: HashMap::new(),
             default_arg_subst: None,
         }
     }
 
     /// Apply the active default-argument type substitution (#148) to a lowered
     /// type, if any. A no-op outside default-arg inline lowering.
-    fn subst_default_arg_ty(&mut self, ty: TyId) -> TyId {
+    pub(crate) fn subst_default_arg_ty(&mut self, ty: TyId) -> TyId {
         let Some(subst) = self.default_arg_subst.clone() else {
             return ty;
         };
@@ -480,8 +636,10 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
     // ================================================================
 
     pub fn lower_body(&mut self) {
+        self.partial = Arc::new(self.plan_partial_moves());
         // Build use counts for SSA locals — enables move-on-last-use.
         self.local_use_counts = self.count_local_uses();
+        self.local_read_counts = self.count_local_reads();
 
         let locals: Vec<_> = self
             .hir
@@ -555,8 +713,35 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
             // All params stamp Param(i) — Consuming included, so a borrow of
             // a consuming param carries it to the escape check (E496 there).
             let root = RootProvenance::Param(i as u32);
-            let val = match convention {
-                ParamConvention::MutBorrow => {
+            // A REF-typed signature param, borrowed or `mutating` (an
+            // `extend &T` / `extend &mutating T` method's self): the ABI
+            // value is the ref SLOT either way. A ref is never rebound, so
+            // a `mutating` one reads like a borrowed one: peel the slot into
+            // the let-ref view below, and calls on `self` reach the pointee
+            // instead of the slot holding the address.
+            let sig_ref = matches!(
+                convention,
+                ParamConvention::Borrow | ParamConvention::MutBorrow
+            )
+            .then(|| param_sig_tys.get(i))
+            .flatten()
+            .and_then(|&t| match self.ctx.module.ty_arena.get(t) {
+                MirTy::Ref { pointee, .. } => Some((t, *pointee)),
+                _ => None,
+            });
+            let val = match (convention, sig_ref) {
+                (_, Some((ref_ty, pointee))) => {
+                    let val = self.body.alloc_value(ValueDef {
+                        ty: ref_ty,
+                        ownership: Ownership::Guaranteed,
+                        borrow_source: None,
+                        root,
+                        span: None,
+                    });
+                    pending_ref_param_views.push((val, pointee, *hir_id));
+                    val
+                },
+                (ParamConvention::MutBorrow, None) => {
                     let val = self.body.alloc_value(ValueDef {
                         ty,
                         ownership: Ownership::Guaranteed,
@@ -587,43 +772,23 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
                     }
                     val
                 },
-                ParamConvention::Borrow => {
-                    // A REF-typed SIGNATURE param (`extend &T` methods'
-                    // self/`other: Self`): the ABI value is the ref SLOT
-                    // (resolve_local_type peels to the pointee — the expr
-                    // seam — so it can't type this). Allocate the param at
-                    // its signature type; the entry peel into the let-ref
-                    // VIEW representation is deferred below the loop — the
-                    // first `params_len` ValueIds must be exactly the params.
-                    let sig_ref = param_sig_tys.get(i).and_then(|&t| {
-                        match self.ctx.module.ty_arena.get(t) {
-                            MirTy::Ref { pointee, .. } => Some((t, *pointee)),
-                            _ => None,
-                        }
+                (ParamConvention::Borrow, None) => {
+                    // (Ref-typed signature params took the arm above:
+                    // resolve_local_type peels to the pointee — the expr
+                    // seam — so it can't type them. The entry peel into the
+                    // let-ref VIEW is deferred below the loop — the first
+                    // `params_len` ValueIds must be exactly the params.)
+                    let val = self.body.alloc_value(ValueDef {
+                        ty,
+                        ownership: Ownership::Guaranteed,
+                        borrow_source: None,
+                        root,
+                        span: None,
                     });
-                    if let Some((ref_ty, pointee)) = sig_ref {
-                        let val = self.body.alloc_value(ValueDef {
-                            ty: ref_ty,
-                            ownership: Ownership::Guaranteed,
-                            borrow_source: None,
-                            root,
-                            span: None,
-                        });
-                        pending_ref_param_views.push((val, pointee, *hir_id));
-                        val
-                    } else {
-                        let val = self.body.alloc_value(ValueDef {
-                            ty,
-                            ownership: Ownership::Guaranteed,
-                            borrow_source: None,
-                            root,
-                            span: None,
-                        });
-                        self.local_map.insert(*hir_id, LocalBinding::Ssa(val));
-                        val
-                    }
+                    self.local_map.insert(*hir_id, LocalBinding::Ssa(val));
+                    val
                 },
-                ParamConvention::Consuming => {
+                (ParamConvention::Consuming, None) => {
                     let ownership = self.ownership_for(ty);
                     let val = self.alloc_value(ty, ownership);
                     self.body.values[val.index()].root = root;
@@ -650,11 +815,17 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
         // Failable-init partial drop: allocate drop flags for `self`'s droppable
         // stored fields in the entry block (so they dominate every failure
         // `return`). Must run after the param loop established `self_addr`.
-        self.setup_init_field_flags();
+        self.setup_init_self_slots();
+        self.init_field_defaults();
 
         // Consuming params stay as SSA @owned values — no var_local
-        // promotion. Mutating calls use BeginMutBorrow on the SSA value
-        // directly, and last-use forwarding avoids unnecessary clones.
+        // promotion — and last-use forwarding avoids unnecessary clones.
+        // Exceptions get a slot: a param whose fields this body moves out
+        // (`consuming self` returning `self.inner`), so its other fields
+        // stay in place with per-field drop tracking, and a param the body
+        // mutates in place (`s.bump()`, `s.n += 1`), so the write lands in
+        // storage later reads see.
+        self.spill_partially_moved_params(params_len);
 
         // Lower top-level statements
         for &stmt_id in &statements {
@@ -672,6 +843,9 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
                 // stay @guaranteed and carry their provenance root — the
                 // owned-copy path would re-root at a fresh Local and always
                 // escape-fail (E494 instead of the precise E496 etc.).
+                // The tail is not a statement, so nothing else gives its
+                // diagnostics (e.g. the E503 backstop) a location.
+                let prev_span = self.current_span.replace(tail_span);
                 let value = if self.ret_borrow {
                     self.lower_expr_for_ref_return(tail)
                 } else {
@@ -681,14 +855,16 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
                     let value = self.prepare_return_value(value);
 
                     self.drain_deferred_borrows();
-                    let prev = self.current_span.replace(tail_span);
                     self.destroy_scopes_to_depth(0, &[value]);
+                    // A guarded destroy in the exit renames threaded values.
+                    let value = self.resolve_value(value);
                     self.set_terminator(TerminatorKind::Return(value));
-                    self.current_span = prev;
                 }
+                self.current_span = prev_span;
             } else {
                 let unit = self.emit_literal(Immediate::unit());
                 self.destroy_scopes_to_depth(0, &[unit]);
+                let unit = self.resolve_value(unit);
                 self.set_terminator(TerminatorKind::Return(unit));
             }
         }
@@ -766,6 +942,136 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
         self.ctx.module.ty_arena.error()
     }
 
+    /// `Some(mutating)` when inference typed `expr_id` as a reference
+    /// (`&T` / `&mutating T`). [`Self::resolve_expr_type`] peels the ref,
+    /// since MIR carries a borrow as a `@guaranteed` pointee value.
+    pub(crate) fn expr_ref_mutability(&self, expr_id: HirExprId) -> Option<bool> {
+        match self.typed.as_ref()?.expr_types.get(&expr_id)? {
+            kestrel_type_infer::result::ResolvedTy::Ref { mutating, .. } => Some(*mutating),
+            _ => None,
+        }
+    }
+
+    /// Lower an implicit condition value to the raw `lang.i1` that a `branch`
+    /// terminator (and both backends) actually read.
+    ///
+    /// Every condition position — `if`, `else if`, desugared `while` and
+    /// `guard … else`, the non-binding link of `if let p = e, cond` and of
+    /// multi-condition `while let p = e, cond`, and a `match` arm guard —
+    /// accepts any `BooleanConditional` value in source, but the
+    /// terminator branches on the value's scalar bits: LLVM does
+    /// `resolve_scalar(cond) != 0`, cranelift `icmp_imm(NotEqual, cond, 0)`.
+    /// Without this coercion the witness is never called, so a conformer whose
+    /// `boolValue()` is not the identity on its payload silently branches the
+    /// wrong way (G18).
+    ///
+    /// Returns the value to branch on. When a witness call is emitted the
+    /// result is a fresh scalar the caller owns and must retire; see `lower_if`
+    /// and the `DecisionTree::Guard` arm.
+    ///
+    /// `kind` is only the E101 backstop's wording ("if" / "while" / "guard").
+    pub(crate) fn coerce_condition_to_i1(&mut self, cond_val: ValueId, kind: &str) -> ValueId {
+        let cond_ty = self.body.value(cond_val).ty;
+        // Copy out of the arena before touching `self.ctx` mutably again.
+        let named_entity = match self.ctx.module.ty_arena.get(cond_ty) {
+            // Already the raw i1 a branch wants: `lang.*` intrinsic conditions
+            // and compiler-synthesized drop-flag guards.
+            MirTy::Bool => return cond_val,
+            // Don't cascade off an already-broken or diverging condition —
+            // `condition_check.rs` skips `Error` and `Never` for the same
+            // reason, and the two must admit exactly the same set.
+            MirTy::Error | MirTy::Never => return cond_val,
+            MirTy::Named { entity, .. } => Some(*entity),
+            // Still-generic `T: BooleanConditional` / `Self.Assoc`. Conformance
+            // was proved by the where clause; monomorphization resolves the
+            // witness. Fall through to the call.
+            MirTy::TypeParam(_) | MirTy::AssociatedProjection { .. } => None,
+            // Tuples, functions, pointers, … can never conform.
+            _ => {
+                self.emit_condition_not_bool_backstop(cond_ty, kind);
+                return cond_val;
+            },
+        };
+
+        // `std.core.Bool` is a nominal struct, NOT `MirTy::Bool`, and it is the
+        // condition type of essentially every `if` ever written. Its
+        // `boolValue()` is by construction `{ self.value }` over its single
+        // `lang.i1` field and both backends already scalarize `Bool` to i1, so
+        // branching on it directly computes exactly what the witness would.
+        // There is no MIR inliner, so without this gate every condition in the
+        // language would grow a real call in cranelift and debug builds.
+        // Gated on the resolved `@builtin(.Bool)` ENTITY, never structurally: a
+        // "single-field struct wrapping `lang.i1`" test would also swallow a
+        // user's own `struct MyFlag { var value: lang.i1 }`, whose
+        // `boolValue()` need not be the identity.
+        if let Some(entity) = named_entity
+            && kestrel_mir::ty_query::is_bool_struct(&self.ctx.module, entity)
+        {
+            return cond_val;
+        }
+
+        // No stdlib (or a hand-built unit-test module): branch raw, exactly as
+        // before. Mirrors `emit_array_match_length`'s stdlib fallback.
+        let Some(protocol) = self.ctx.module.boolean_conditional_protocol else {
+            return cond_val;
+        };
+
+        // A non-conforming condition is normally rejected by the analyzer
+        // (E101), but `lower_to_mir_raw` / `lower_to_mir_stage` are reachable
+        // from the LSP and `kestrel dump mir` with no guarantee the analyzer
+        // ran. Re-raise the front-end's own diagnostic (same conformance
+        // definition as `condition_check.rs`, so the two always agree) and fall
+        // back to the raw branch rather than emitting a call to nothing.
+        if let Some(entity) = named_entity {
+            let conforming = self.ctx.query.query(kestrel_name_res::ConformingProtocols {
+                entity,
+                root: self.ctx.root,
+            });
+            if !conforming.contains(&protocol) {
+                self.emit_condition_not_bool_backstop(cond_ty, kind);
+                return cond_val;
+            }
+        }
+
+        let Some(method) = self
+            .ctx
+            .builtin_witness_key(kestrel_hir::Builtin::BooleanConditionalBoolValue)
+        else {
+            return cond_val;
+        };
+        self.ctx.register_name(protocol);
+        let bool_ty = self.ctx.module.ty_arena.bool();
+        let callee = Callee::Witness {
+            protocol,
+            method,
+            self_type: cond_ty,
+            method_type_args: vec![],
+        };
+        let arg = self.prepare_call_arg(cond_val, ParamConvention::Borrow);
+        self.emit_call_returning(callee, vec![arg], bool_ty)
+    }
+
+    /// Backstop for a condition whose type doesn't conform to
+    /// `BooleanConditional`. Reuses the analyzer's E101 with the same
+    /// user-facing wording — this is a real source error the analyzer would
+    /// have caught, not an internal inconsistency.
+    fn emit_condition_not_bool_backstop(&mut self, cond_ty: TyId, kind: &str) {
+        let span = self
+            .current_span
+            .clone()
+            .unwrap_or_else(|| Span::synthetic(0));
+        let ty_str = kestrel_mir::display::ty_to_string(cond_ty, &self.ctx.module);
+        self.ctx.query.accumulate(
+            Diagnostic::error()
+                .with_code("E101")
+                .with_message(format!("{kind} condition must be Bool"))
+                .with_labels(vec![
+                    Label::primary(span.file_id, span.range())
+                        .with_message(format!("expected Bool, found {ty_str}")),
+                ]),
+        );
+    }
+
     pub fn resolve_local_type(&mut self, hir_id: HirLocalId) -> TyId {
         if let Some(typed) = self.typed.as_ref()
             && let Some(resolved) = typed.local_types.get(&hir_id)
@@ -791,10 +1097,25 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
         counts
     }
 
-    /// Returns true if this SSA local is referenced exactly once in the HIR,
-    /// meaning this reference is the only use and the value can be moved.
-    fn is_single_use(&self, hir_id: HirLocalId) -> bool {
-        self.local_use_counts.get(&hir_id).copied().unwrap_or(0) == 1
+    /// `count_local_uses` minus whole-local assignment targets.
+    fn count_local_reads(&self) -> HashMap<HirLocalId, usize> {
+        let mut counts = self.count_local_uses();
+        for (_, expr) in self.hir.exprs.iter() {
+            if let HirExpr::Assign { target, .. } = expr
+                && let HirExpr::Local(id, _) = &self.hir.exprs[*target]
+                && let Some(n) = counts.get_mut(id)
+            {
+                *n -= 1;
+            }
+        }
+        counts
+    }
+
+    /// Returns true if this local is READ exactly once in the HIR, so that
+    /// read can move the value out. Writes (`self = .None` in
+    /// `Optional.take`) do not count: they reinitialize the slot.
+    pub(crate) fn is_single_use(&self, hir_id: HirLocalId) -> bool {
+        self.local_read_counts.get(&hir_id).copied().unwrap_or(0) == 1
     }
 
     /// Total HIR read count for a local (0 if never read). Seeds a ref
@@ -836,7 +1157,10 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
         }
         let pointee_ty = self.body.value(addr).ty;
         let ptr_ty = self.ctx.module.ty_arena.pointer(pointee_ty);
-        self.emit_op1(Op::PtrTo(pointee_ty), addr, ptr_ty)
+        let place = self.emit_op1(Op::PtrTo(pointee_ty), addr, ptr_ty);
+        // The same storage, so what is read from it is rooted where it was.
+        self.stamp_root(place, self.body.value(addr).root);
+        place
     }
 
     fn copy_behavior_of(&self, ty: TyId) -> CopyBehavior {
@@ -873,11 +1197,20 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
             .functions
             .get(&self.func_entity)
             .and_then(|f| f.where_clause.as_ref());
-        kestrel_mir::ty_query::copy_is_mono_dependent(
+        // Gating positions come from the front-end query, not the module:
+        // the container's def may not be lowered yet (see
+        // `copy_is_mono_dependent_by`).
+        let query = &self.ctx.query;
+        let root = self.ctx.root;
+        let gating = |entity: kestrel_hecs::Entity| {
+            Some(query.query(kestrel_semantics::ConditionalCopyableParams { entity, root }))
+        };
+        kestrel_mir::ty_query::copy_is_mono_dependent_by(
             &self.ctx.module.ty_arena,
             &self.ctx.module,
             ty,
             wc,
+            &gating,
         )
     }
 
@@ -962,6 +1295,9 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
     /// scope-tracked, threads through control flow). The pattern-binding
     /// analog of `lower_borrow_init`'s registration.
     pub(crate) fn register_ref_binding(&mut self, v: ValueId, local: HirLocalId) {
+        self.ref_binding_depth
+            .entry(local)
+            .or_insert(self.scope_stack.len());
         self.ref_binding_vals.insert(v, local);
         let uses = self.local_use_count(local);
         self.ref_binding_remaining.insert(local, uses);
@@ -1019,6 +1355,20 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
         flag: Option<ValueId>,
         borrowed: bool,
     ) {
+        // A var whose fields this body moves gets a presence flag per path,
+        // allocated here (the declaration) so it dominates every exit.
+        let planned: Vec<Vec<FieldIdx>> = match (local, borrowed) {
+            (Some(l), false) => self.partial.paths_of(l).to_vec(),
+            _ => Vec::new(),
+        };
+        let paths = planned
+            .into_iter()
+            .map(|path| PathState {
+                path,
+                init: VarInit::DefInit,
+                flag: self.alloc_var_flag(),
+            })
+            .collect();
         if let Some(frame) = self.scope_stack.last_mut() {
             frame.entries.push(ScopeEntry::Var {
                 addr: address,
@@ -1027,6 +1377,7 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
                 flag,
                 local,
                 borrowed,
+                paths,
             });
         }
     }
@@ -1051,21 +1402,101 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
         None
     }
 
-    /// Set the static init-state of the `var` slot for HIR `local`.
-    pub fn set_var_init(&mut self, local: HirLocalId, new_init: VarInit) {
-        for scope in self.scope_stack.iter_mut().rev() {
-            for entry in scope.entries.iter_mut().rev() {
-                if let ScopeEntry::Var {
-                    local: Some(l),
-                    init,
-                    ..
-                } = entry
-                    && *l == local
-                {
-                    *init = new_init;
-                    return;
-                }
+    /// Set the whole-and-paths static state of `local` (a merge join).
+    pub fn set_var_state(&mut self, local: HirLocalId, state: &VarState) {
+        if let Some(ScopeEntry::Var { init, paths, .. }) = self.var_entry_mut(local) {
+            *init = state.whole;
+            for (p, st) in paths.iter_mut().zip(&state.paths) {
+                p.init = *st;
             }
+        }
+    }
+
+    /// The innermost scope entry tracking `local`.
+    fn var_entry_mut(&mut self, local: HirLocalId) -> Option<&mut ScopeEntry> {
+        self.scope_stack
+            .iter_mut()
+            .rev()
+            .flat_map(|scope| scope.entries.iter_mut().rev())
+            .find(|e| matches!(e, ScopeEntry::Var { local: Some(l), .. } if *l == local))
+    }
+
+    /// May `local` be moved out at this point without leaking it on other
+    /// paths? Yes when it has a drop flag, or when it lives in the innermost
+    /// scope frame (no arm boundary between its declaration and here, so the
+    /// move happens on every path through that frame).
+    pub(crate) fn var_movable_here(&self, local: HirLocalId) -> bool {
+        let in_top = self.scope_stack.last().is_some_and(|f| {
+            f.entries
+                .iter()
+                .any(|e| matches!(e, ScopeEntry::Var { local: Some(l), .. } if *l == local))
+        });
+        in_top
+            || matches!(
+                self.var_entry(local),
+                Some(ScopeEntry::Var { flag: Some(_), .. })
+            )
+    }
+
+    pub(crate) fn var_entry(&self, local: HirLocalId) -> Option<&ScopeEntry> {
+        self.scope_stack
+            .iter()
+            .rev()
+            .flat_map(|scope| scope.entries.iter().rev())
+            .find(|e| matches!(e, ScopeEntry::Var { local: Some(l), .. } if *l == local))
+    }
+
+    /// The whole var was moved out (`DefUninit`) or (re)initialized
+    /// (`DefInit`): update its static state and drop flag, and every tracked
+    /// field path with it — a field is present exactly when the slot is.
+    /// Single funnel for whole-var transitions, so field paths never drift.
+    pub fn record_var_whole(&mut self, local: HirLocalId, st: VarInit) {
+        let full = match st {
+            VarInit::DefInit => true,
+            VarInit::DefUninit => false,
+            VarInit::MaybeUninit => unreachable!("a single program point is never Maybe"),
+        };
+        let mut flags = Vec::new();
+        if let Some(ScopeEntry::Var {
+            init, flag, paths, ..
+        }) = self.var_entry_mut(local)
+        {
+            *init = st;
+            flags.extend(*flag);
+            for p in paths.iter_mut() {
+                p.init = st;
+                flags.push(p.flag);
+            }
+        }
+        for f in flags {
+            self.store_drop_flag(f, full);
+        }
+    }
+
+    /// Set one tracked field path (and every tracked path under it) of
+    /// `local` to `st`, with their presence flags.
+    pub fn record_var_path(&mut self, local: HirLocalId, path: &[FieldIdx], st: VarInit) {
+        let full = st == VarInit::DefInit;
+        let mut flags = Vec::new();
+        if let Some(ScopeEntry::Var { paths, .. }) = self.var_entry_mut(local) {
+            for p in paths.iter_mut().filter(|p| p.path.starts_with(path)) {
+                p.init = st;
+                flags.push(p.flag);
+            }
+        }
+        for f in flags {
+            self.store_drop_flag(f, full);
+        }
+    }
+
+    /// Whether any tracked field path of `local` at or under `prefix` is not
+    /// fully initialized — the place is partially moved.
+    pub fn var_partially_moved(&self, local: HirLocalId, prefix: &[FieldIdx]) -> bool {
+        match self.var_entry(local) {
+            Some(ScopeEntry::Var { paths, .. }) => paths
+                .iter()
+                .any(|p| p.path.starts_with(prefix) && p.init != VarInit::DefInit),
+            _ => false,
         }
     }
 
@@ -1096,10 +1527,23 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
         flag
     }
 
-    /// Allocate a drop flag for a non-Copyable var (which may be conditionally
-    /// moved); `None` for Copyable vars (never moved, never need a flag).
+    /// Allocate a drop flag for a var that may be conditionally moved:
+    /// non-Copyable, or mono-dependent (a bare type param / conditionally-
+    /// Copyable container — the consuming read path takes those out of the
+    /// slot too, and the scope-exit guarded destroy needs the flag). `None`
+    /// for definitely-Copyable vars (never moved, never need a flag).
+    /// [`Self::maybe_alloc_var_flag`] for a declared local: a local that a
+    /// return-position arm may move out (`return_tail_locals`) gets a flag
+    /// even when Copyable, since it's moved on some paths only.
+    pub fn maybe_alloc_local_flag(&mut self, local: HirLocalId, ty: TyId) -> Option<ValueId> {
+        if self.return_tail_locals.contains(&local) {
+            return Some(self.alloc_var_flag());
+        }
+        self.maybe_alloc_var_flag(ty)
+    }
+
     pub fn maybe_alloc_var_flag(&mut self, ty: TyId) -> Option<ValueId> {
-        if self.is_non_copyable(ty) {
+        if self.is_non_copyable(ty) || self.copy_behavior_is_mono_dependent(ty) {
             Some(self.alloc_var_flag())
         } else {
             None
@@ -1114,186 +1558,281 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
 
     // ----------------------------------------------------------------
     // Failable-init partial drop (drop already-initialized self fields
-    // on a `return null` / `throw` exit). See `init_field_flags`.
+    // on a `return null` / `throw` exit). See `init_self_slots`.
     // ----------------------------------------------------------------
 
-    /// In an init body, allocate a `false`-initialized drop flag in the entry
-    /// block for each droppable stored field of `self`, record
-    /// `(field_idx, substituted field type, flag)` in `init_field_flags`, and
-    /// seed its `field_inits` state to `DefUninit`. The flag serves two roles:
-    /// flag-guarded partial-drop at a failable-init failure `return`, and
-    /// dropping the old value on a `MaybeUninit` reassignment (#154). No-op for
-    /// every non-init body (no `init_self_addr`), so both vecs stay empty.
-    fn setup_init_field_flags(&mut self) {
+    /// In an init body, give each droppable part of `self` a drop flag in the
+    /// entry block, so it dominates every later use. No-op elsewhere.
+    fn setup_init_self_slots(&mut self) {
         let Some(self_addr) = self.body_context.init_self_addr() else {
             return;
         };
         let self_ty = self.body.value(self_addr).ty;
-        let (entity, type_args) = match self.ctx.module.ty_arena.get(self_ty) {
-            MirTy::Named { entity, type_args } => (*entity, type_args.clone()),
-            _ => return,
+        let is_struct = matches!(self.ctx.module.ty_arena.get(self_ty), MirTy::Named { entity, .. }
+            if self.ctx.module.structs.contains_key(entity));
+        let field_tys = if is_struct {
+            self.struct_field_tys(self_ty)
+        } else {
+            Vec::new()
         };
-        // Snapshot (field_idx, raw field type) + generic params, then release the
-        // module borrow before mutating the arena (substitute) / allocating flags.
-        let (raw_fields, type_params): (Vec<(FieldIdx, TyId)>, Vec<Entity>) = {
-            let Some(def) = self.ctx.module.structs.get(&entity) else {
-                return;
-            };
-            let fields = (0..def.fields.len())
-                .map(FieldIdx::new)
-                .filter_map(|idx| self.ctx.resolve_field_ty(entity, idx).map(|ft| (idx, ft)))
-                .collect();
-            let params = def.type_params.iter().map(|tp| tp.entity).collect();
-            (fields, params)
+        let parts: Vec<(Option<FieldIdx>, TyId)> = if field_tys.is_empty() {
+            vec![(None, self_ty)]
+        } else {
+            let fields = field_tys.into_iter().enumerate();
+            fields.map(|(i, ty)| (Some(FieldIdx::new(i)), ty)).collect()
         };
-        for (field_idx, raw_ft) in raw_fields {
-            // Substitute generic params (identity for non-generic self), exactly
-            // as `emit_field_addr` does, so the recorded type matches the
-            // `field_addr`'s pointee at the failure-return site.
-            let field_ty = if type_args.is_empty() {
-                raw_ft
-            } else {
-                let mut subst = kestrel_mir::SubstMap::new();
-                for (&tp, &ta) in type_params.iter().zip(type_args.iter()) {
-                    subst.type_params.insert(tp, ta);
-                }
-                kestrel_mir::substitute(&mut self.ctx.module.ty_arena, raw_ft, &subst)
-            };
-            // `needs_drop` reads `type_info.drop`, which only reflects user
-            // `deinit`s pre-`drop_fix`; OR in `is_non_copyable` to also catch
-            // structs droppable purely via a non-Copyable field. A trivial
-            // `destroy_addr` (e.g. an Int64 field) would no-op in expand anyway,
-            // but skipping them avoids a useless flag + guard diamond.
-            let droppable = kestrel_mir::ty_query::needs_drop(
-                &self.ctx.module.ty_arena,
-                &self.ctx.module,
-                field_ty,
-            ) || self.is_non_copyable(field_ty);
-            if droppable {
+        for (field, ty) in parts {
+            if self.may_need_drop(ty) {
                 let flag = self.alloc_drop_flag(false);
-                self.init_field_flags.push((field_idx, field_ty, flag));
-                self.field_inits.push((field_idx, VarInit::DefUninit));
+                self.init_self_slots.push(InitSelfSlot { field, ty, flag });
             }
         }
     }
 
-    /// Compile-time init state of a droppable `self` field in an init body, or
-    /// `None` for a non-droppable / untracked field (→ plain `store_init`).
-    pub fn field_init(&self, field: FieldIdx) -> Option<VarInit> {
-        self.field_inits
-            .iter()
-            .find(|(idx, _)| *idx == field)
-            .map(|(_, state)| *state)
+    /// Might a slot of type `ty` have to drop its value? `lower_items` runs
+    /// `fix_drop_behaviors` before any body lowers, so this sees a struct
+    /// droppable only through a field.
+    pub(crate) fn may_need_drop(&self, ty: TyId) -> bool {
+        kestrel_mir::ty_query::needs_drop(&self.ctx.module.ty_arena, &self.ctx.module, ty)
+            || self.is_non_copyable(ty)
     }
 
-    /// Set the compile-time init state of a tracked `self` field (no-op if the
-    /// field isn't tracked).
-    pub fn set_field_init(&mut self, field: FieldIdx, new_state: VarInit) {
-        if let Some((_, state)) = self.field_inits.iter_mut().find(|(idx, _)| *idx == field) {
-            *state = new_state;
-        }
-    }
-
-    /// Snapshot the current `field_inits` (for save/restore around loops).
-    pub fn snapshot_field_inits(&self) -> Vec<(FieldIdx, VarInit)> {
-        self.field_inits.clone()
-    }
-
-    /// Store `rhs` into a `self` field inside an init body, dropping the old
-    /// value when the field is already initialized (definite-initialization
-    /// driven, mirroring `var`-slot assignment — #154):
-    /// - untracked / non-droppable → plain `store_init`;
-    /// - `DefUninit` → `store_init` (first assignment, nothing to drop);
-    /// - `DefInit` → `store_assign` (straight-line reassignment drops the old
-    ///   value via expand — no runtime flag needed);
-    /// - `MaybeUninit` → flag-guarded drop + `store_init` (reaching edges
-    ///   disagree, or inside a loop where the store re-executes).
-    /// Afterwards the field is `DefInit` and its drop flag is set.
-    fn store_init_self_field(&mut self, field_idx: FieldIdx, field_addr: ValueId, rhs: ValueId) {
-        let Some(state) = self.field_init(field_idx) else {
-            // Non-droppable / untracked field: no prior value to drop.
-            self.emit_store_init(field_addr, rhs);
+    /// Before an initializer's body runs, store what every init owes `self`
+    /// regardless of its body (Swift's rule for property initializers):
+    /// each `lazy var` cache starts empty, and each stored field with an
+    /// `= expr` default gets that default. The analyzer accepts a defaulted
+    /// field as initialized, so a body that never assigns it still leaves it
+    /// set; one that does assigns over the default.
+    fn init_field_defaults(&mut self) {
+        let Some(self_addr) = self.body_context.init_self_addr() else {
             return;
         };
-        // Inside a loop, a `DefUninit` field's store re-executes on later
-        // iterations where the field IS initialized — promote to the
-        // flag-guarded path so the prior iteration's value is dropped, sound
-        // regardless of trip count. `DefInit`/`MaybeUninit` already drop.
-        let effective = if state == VarInit::DefUninit && !self.loop_stack.is_empty() {
-            VarInit::MaybeUninit
-        } else {
-            state
-        };
-        match effective {
-            VarInit::DefUninit => self.emit_store_init(field_addr, rhs),
-            VarInit::DefInit => self.emit_store_assign(field_addr, rhs),
-            VarInit::MaybeUninit => {
-                let (field_ty, flag) = self
-                    .init_field_flags
-                    .iter()
-                    .find(|(idx, _, _)| *idx == field_idx)
-                    .map(|(_, ty, f)| (*ty, *f))
-                    .expect("tracked field has a drop flag");
-                // Guard threads `rhs` + `field_addr` through the diamond.
-                let remapped = self.emit_guarded_destroy(flag, field_addr, field_ty, &[rhs, field_addr]);
-                self.emit_store_init(remapped[1], remapped[0]);
-            },
-        }
-        self.set_field_init(field_idx, VarInit::DefInit);
-        if let Some(flag) = self.init_field_flag(field_idx) {
-            self.store_drop_flag(flag, true);
+        let self_ty = self.body.value(self_addr).ty;
+        let mut stores = self.empty_lazy_caches(self_ty);
+        stores.extend(self.field_default_values(self_ty));
+        for (idx, value) in stores {
+            let field_addr = self.emit_field_addr(self_addr, self_ty, idx);
+            self.store_init_self_field(AssignKind::Fill, idx, field_addr, value);
         }
     }
 
-    /// True if `local` is the receiver of the current init body and `self` is
-    /// still FULLY uninitialized — no tracked droppable field has been stored.
-    /// A whole-self store (`self = expr`) at this point is the first
-    /// initialization of `self` and must lower to `StoreInit`: a `StoreAssign`
-    /// would drop the uninitialized `self` (garbage field pointers → heap
-    /// corruption → SIGBUS on the next read). Init `self` is bound as a
-    /// `LocalBinding::Var` but deliberately not enrolled in `var_init` tracking
-    /// (its fields are tracked individually), so the whole-self store path would
-    /// otherwise fall to the `StoreAssign` arm.
-    pub fn is_uninit_whole_self(&self, local: HirLocalId) -> bool {
-        let Some(self_addr) = self.body_context.init_self_addr() else {
-            return false;
+    /// The `= expr` default of each declared stored field of struct type
+    /// `struct_ty` that has one, lowered inline (the same lowering a
+    /// memberwise init's omitted argument gets), with its `FieldIdx`.
+    fn field_default_values(&mut self, struct_ty: TyId) -> Vec<(FieldIdx, ValueId)> {
+        self.field_default_values_except(struct_ty, &[])
+    }
+
+    /// [`Self::field_default_values`] for the defaulted fields not already in
+    /// `given` (a memberwise construction's explicit arguments): a given
+    /// field's default is never evaluated.
+    pub(crate) fn field_default_values_except(
+        &mut self,
+        struct_ty: TyId,
+        given: &[(FieldIdx, ValueId)],
+    ) -> Vec<(FieldIdx, ValueId)> {
+        let MirTy::Named {
+            entity, type_args, ..
+        } = self.ctx.module.ty_arena.get(struct_ty).clone()
+        else {
+            return Vec::new();
         };
-        if self.local_map.get(&local).map(|b| b.value()) != Some(self_addr) {
-            return false;
-        }
-        self.field_inits
+        let world = self.ctx.world;
+        let defaulted: Vec<(Entity, FieldIdx)> = world
+            .children_of(entity)
             .iter()
-            .all(|(_, s)| *s == VarInit::DefUninit)
+            .filter(|&&c| {
+                world.get::<kestrel_ast_builder::Valued>(c).is_some()
+                    && world
+                        .get::<kestrel_ast_builder::FieldClass>(c)
+                        .is_some_and(|fc| fc.is_declared_storage())
+            })
+            .filter_map(|&c| Some((c, self.ctx.field_idx_of(c)?)))
+            .filter(|(_, idx)| !given.iter().any(|(g, _)| g == idx))
+            .collect();
+        let field_tys = self.struct_field_tys(struct_ty);
+        let params = world.get::<kestrel_ast_builder::TypeParams>(entity);
+        let mut subst = kestrel_mir::SubstMap::new();
+        if let Some(params) = params {
+            subst
+                .type_params
+                .extend(params.0.iter().copied().zip(type_args));
+        }
+        defaulted
+            .into_iter()
+            .filter_map(|(field, idx)| {
+                let ty = *field_tys.get(idx.index())?;
+                // A field default is stored, never a borrowed view.
+                let (value, _) =
+                    self.lower_default_arg_inline(field, ty, &subst, ParamConvention::Consuming);
+                Some((idx, value))
+            })
+            .collect()
     }
 
-    /// Mark every tracked `self` field initialized after a whole-self store
-    /// (`self = expr` initializes them all at once): set `field_inits` to
-    /// `DefInit` and raise each drop flag, so a later field reassignment drops
-    /// the old value and a failable-init failure return drops the now-live
-    /// fields. Mirrors the per-field bookkeeping in `store_init_self_field`.
-    pub fn mark_whole_self_init(&mut self) {
-        let fields: Vec<FieldIdx> = self.field_inits.iter().map(|(idx, _)| *idx).collect();
-        for idx in fields {
-            self.set_field_init(idx, VarInit::DefInit);
-            if let Some(flag) = self.init_field_flag(idx) {
-                self.store_drop_flag(flag, true);
+    /// An empty (`.None`) value for each `lazy var` cache field of struct
+    /// type `struct_ty`, with its `FieldIdx` (see `FieldClass::lazy_cache`).
+    pub(crate) fn empty_lazy_caches(&mut self, struct_ty: TyId) -> Vec<(FieldIdx, ValueId)> {
+        let MirTy::Named { entity, .. } = self.ctx.module.ty_arena.get(struct_ty) else {
+            return Vec::new();
+        };
+        let caches: Vec<FieldIdx> = self
+            .ctx
+            .world
+            .children_of(*entity)
+            .iter()
+            .filter(|&&c| {
+                self.ctx
+                    .world
+                    .get::<kestrel_ast_builder::FieldClass>(c)
+                    .is_some_and(|fc| fc.lazy_cache)
+            })
+            .filter_map(|&c| self.ctx.field_idx_of(c))
+            .collect();
+        if caches.is_empty() {
+            return Vec::new();
+        }
+        let field_tys = self.struct_field_tys(struct_ty);
+        let mut out = Vec::new();
+        for idx in caches {
+            let Some(&opt_ty) = field_tys.get(idx.index()) else {
+                continue;
+            };
+            let MirTy::Named { .. } = self.ctx.module.ty_arena.get(opt_ty) else {
+                continue;
+            };
+            let Some(none) = self
+                .ctx
+                .builtin_variant_idx(kestrel_hir::Builtin::OptionalNoneCase)
+            else {
+                continue;
+            };
+            out.push((idx, self.emit_enum_variant(opt_ty, none, Vec::new())));
+        }
+        out
+    }
+
+    /// `self.field = rhs` in an init body, where `kind` says whether the field
+    /// already holds a value to drop.
+    fn store_init_self_field(
+        &mut self,
+        kind: AssignKind,
+        field: FieldIdx,
+        field_addr: ValueId,
+        rhs: ValueId,
+    ) {
+        let slot = self
+            .init_self_slots
+            .iter()
+            .find(|s| s.field == Some(field))
+            .copied();
+        match (kind, slot) {
+            (AssignKind::Overwrite, _) => self.emit_store_assign(field_addr, rhs),
+            (AssignKind::Depends, Some(slot)) => {
+                // Both held values are renamed by the guard's merge.
+                let held =
+                    self.emit_guarded_destroy(slot.flag, field_addr, slot.ty, &[rhs, field_addr]);
+                self.emit_store_init(held[1], held[0]);
+            },
+            // Empty, or nothing to drop.
+            _ => self.emit_store_init(field_addr, rhs),
+        }
+        if let Some(slot) = slot {
+            self.store_drop_flag(slot.flag, true);
+        }
+    }
+
+    /// `self.field = value` in an init body, where the field is an empty
+    /// reference slot: store the address of the place `value` lends.
+    fn fill_init_ref_field(
+        &mut self,
+        field_addr: ValueId,
+        ref_ty: TyId,
+        value: HirExprId,
+    ) -> ValueId {
+        let view = self.lower_slot_value(value, Some(ref_ty));
+        let address = self.emit_place_addr_of(view);
+        // The pointer outlives this frame inside `self`, so the escape check
+        // needs to know what it points at.
+        self.stamp_root(address, self.body.value(view).root);
+        let ptr_ty = self.body.value(address).ty;
+        let slot_ptr = self.ctx.module.ty_arena.pointer(ptr_ty);
+        let slot = self.emit_op1(Op::PtrCast(ptr_ty), field_addr, slot_ptr);
+        self.stamp_root(slot, self.body.value(field_addr).root);
+        self.emit_store_init(slot, address);
+        self.end_ref_if_single_use(view);
+        self.emit_literal(Immediate::unit())
+    }
+
+    /// Is `local` the `self` of the init body being lowered?
+    pub(crate) fn is_init_self(&self, local: HirLocalId) -> bool {
+        self.body_context.init_self_addr().is_some_and(|self_addr| {
+            self.local_map.get(&local).map(|b| b.value()) == Some(self_addr)
+        })
+    }
+
+    /// Drop what `assign`, an assignment of an init body's whole `self`, is
+    /// about to replace, leaving `self` empty. `held` values are threaded
+    /// through the guards and returned under their new names.
+    pub(crate) fn empty_init_self(&mut self, assign: HirExprId, held: &[ValueId]) -> Vec<ValueId> {
+        let mut held = held.to_vec();
+        let Some(self_addr) = self.body_context.init_self_addr() else {
+            return held;
+        };
+        let self_ty = self.body.value(self_addr).ty;
+        let flow = Arc::clone(&self.init_flow);
+        let kind = flow.kind(assign);
+        if kind == AssignKind::Fill {
+            return held;
+        }
+        if kind == AssignKind::Overwrite {
+            let addr = self.whole_slot_addr(self_addr);
+            self.emit_destroy_addr(addr, self_ty);
+        }
+        if kind == AssignKind::Depends {
+            let fields: Vec<(FieldIdx, AssignKind)> = flow
+                .self_fields(assign)
+                .iter()
+                .filter_map(|&(field, kind)| Some((self.ctx.field_idx_of(field)?, kind)))
+                .collect();
+            for slot in self.init_self_slots.clone().into_iter().rev() {
+                let kind = fields
+                    .iter()
+                    .find(|(idx, _)| Some(*idx) == slot.field)
+                    .map_or(kind, |(_, kind)| *kind);
+                if kind != AssignKind::Fill {
+                    held = self.drop_init_self_slot(slot, &held);
+                }
             }
         }
+        self.mark_init_self(false);
+        held
     }
 
-    /// The drop flag for a stored `self` field, if this is a failable init and
-    /// the field is droppable. Used by field-assign to mark the field live.
-    pub fn init_field_flag(&self, field: FieldIdx) -> Option<ValueId> {
-        self.init_field_flags
-            .iter()
-            .find(|(idx, _, _)| *idx == field)
-            .map(|(_, _, flag)| *flag)
+    /// Record in every drop flag whether the whole `self` holds a value.
+    pub(crate) fn mark_init_self(&mut self, filled: bool) {
+        for slot in self.init_self_slots.clone() {
+            self.store_drop_flag(slot.flag, filled);
+        }
+    }
+
+    /// Drop one part of an init body's `self` if it holds a value.
+    fn drop_init_self_slot(&mut self, slot: InitSelfSlot, held: &[ValueId]) -> Vec<ValueId> {
+        let self_addr = self
+            .body_context
+            .init_self_addr()
+            .expect("only init bodies have self slots");
+        let addr = match slot.field {
+            Some(field) => self.emit_field_addr(self_addr, self.body.value(self_addr).ty, field),
+            None => self.whole_slot_addr(self_addr),
+        };
+        self.emit_guarded_destroy(slot.flag, addr, slot.ty, held)
     }
 
     /// Is the current body a failable/throwing init (one that can fail partway
     /// and abandon a partially-initialized `self`)? Only such inits run the
     /// failure-return partial-drop. Distinguishes them from plain inits now that
-    /// `init_field_flags` is populated for ALL inits (reassignment tracking) —
+    /// `init_self_slots` is populated for ALL inits (reassignment tracking) —
     /// without this gate a plain init's `return ()` would be misclassified as a
     /// failure and wrongly drop its initialized fields (double-free).
     pub fn is_failable_init(&self) -> bool {
@@ -1309,34 +1848,40 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
     /// (`ImplicitMember`); failure is anything else (`return null`, `throw` →
     /// `.Err`, `try` → `fromResidual`). A void return (`None`) is not a failure.
     pub fn is_init_failure_return(&self, value: &Option<HirExprId>) -> bool {
-        match value {
-            Some(v) => !matches!(
-                &self.hir.exprs[*v],
-                HirExpr::ImplicitMember { name, .. }
-                    if matches!(name.as_str_or_empty(), "Some" | "Ok")
-            ),
-            None => false,
+        let Some(v) = value else {
+            return false;
+        };
+        if !matches!(&self.hir.exprs[*v], HirExpr::ImplicitMember { .. }) {
+            return true;
         }
+        // The success case, by the tag on the case it resolved to.
+        let resolved = self.typed.as_ref().and_then(|t| t.resolutions.get(v));
+        let is_case = |b| {
+            self.ctx.query.query(kestrel_name_res::ResolveBuiltin {
+                builtin: b,
+                root: self.ctx.root,
+            }) == resolved.copied()
+        };
+        !(is_case(kestrel_hir::Builtin::OptionalSomeCase)
+            || is_case(kestrel_hir::Builtin::ResultOkCase))
     }
 
     /// At a failure `return` in a failable init, flag-guard-drop each
     /// initialized `self` field (reverse declaration order). Threads `ret_val`
     /// through the guard diamonds; returns its continuation-block value.
     pub fn emit_init_partial_drops(&mut self, mut ret_val: ValueId) -> ValueId {
-        let Some(self_addr) = self.body_context.init_self_addr() else {
-            return ret_val;
-        };
-        let self_ty = self.body.value(self_addr).ty;
-        for (field_idx, field_ty, flag) in self.init_field_flags.clone().into_iter().rev() {
-            let field_addr = self.emit_field_addr(self_addr, self_ty, field_idx);
-            let remapped = self.emit_guarded_destroy(flag, field_addr, field_ty, &[ret_val]);
-            ret_val = remapped[0];
+        for slot in self.init_self_slots.clone().into_iter().rev() {
+            ret_val = self.drop_init_self_slot(slot, &[ret_val])[0];
         }
         ret_val
     }
 
     pub fn emit_destroy_addr(&mut self, address: ValueId, ty: TyId) {
-        self.push_inst(InstKind::DestroyAddr { address, ty });
+        self.push_inst(InstKind::DestroyAddr {
+            address,
+            ty,
+            why: DestroyWhy::Cleanup,
+        });
     }
 
     /// Emit `if load(flag) { destroy_addr(slot) }` — Swift's drop-flag-guarded
@@ -1366,7 +1911,11 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
 
         // then arm: run the deinit on the slot, then forward the live set.
         self.switch_to(then_block);
-        self.emit_destroy_addr(slot, ty);
+        self.push_inst(InstKind::DestroyAddr {
+            address: slot,
+            ty,
+            why: DestroyWhy::Guarded,
+        });
         self.emit_jump(merge_block, then_params.clone());
 
         // else arm: forward unchanged.
@@ -1421,6 +1970,60 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
         }
     }
 
+    /// Destroy the owned temporaries an expression statement introduced
+    /// (tracked in the innermost scope at or after `mark`) once it ends: its
+    /// discarded result and any argument temporaries (`peek(mk(1))` borrows
+    /// `mk(1)` only for the call). Only unbound values an instruction of the
+    /// current block defined count: a statement-level `if` re-tracks the
+    /// function's live locals as its merge block's params, and those live on. A
+    /// temporary something still borrows is left for scope exit. Innermost
+    /// first, like scope exit.
+    pub(crate) fn drop_statement_temporaries(&mut self, mark: usize, result: ValueId) {
+        if self.is_terminated() {
+            return;
+        }
+        let (Some(frame), Some(block)) = (self.scope_stack.last(), self.current_block) else {
+            return;
+        };
+        // A desugared `let (a, b) = ...` is an expression statement that
+        // binds locals: those values are variables, not temporaries.
+        let bound: std::collections::HashSet<ValueId> = self
+            .local_map
+            .values()
+            .map(|b| match b {
+                LocalBinding::Ssa(v) | LocalBinding::Var(v) => *v,
+            })
+            .collect();
+        let defined_here: std::collections::HashSet<ValueId> = self.body.blocks[block.index()]
+            .insts
+            .iter()
+            .flat_map(|i| i.kind.results())
+            // The statement's own result counts even when it is a merge
+            // param (`if c { a() } else { b() };`).
+            .chain(std::iter::once(self.resolve_value(result)))
+            .filter(|v| !bound.contains(v))
+            .collect();
+        let since = &frame.entries[mark.min(frame.entries.len())..];
+        let owned: Vec<ValueId> = since
+            .iter()
+            .rev()
+            .filter_map(|e| match e {
+                ScopeEntry::Owned(v) if defined_here.contains(v) => Some(*v),
+                _ => None,
+            })
+            .collect();
+        for v in owned {
+            let borrowed = self.scope_stack.iter().any(|f| {
+                f.entries.iter().any(|e| {
+                    matches!(e, ScopeEntry::Borrow(b) if self.body.value(*b).borrow_source == Some(v))
+                })
+            });
+            if !borrowed {
+                self.emit_destroy_value(v);
+            }
+        }
+    }
+
     pub fn consume(&mut self, value: ValueId) {
         // A genuinely consumed (moved) value must no longer be forwarded
         // through a branch merge.
@@ -1450,7 +2053,7 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
         }
     }
 
-    fn untrack_borrow(&mut self, value: ValueId) {
+    pub(crate) fn untrack_borrow(&mut self, value: ValueId) {
         for scope in self.scope_stack.iter_mut().rev() {
             if let Some(pos) = scope
                 .entries
@@ -1467,7 +2070,95 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
         self.scope_stack.pop();
     }
 
+    /// Emit `if flag { destroy_addr(slot) }` for every conditionally-moved
+    /// (`MaybeUninit`, flagged) var slot in scopes `[target_depth..]`,
+    /// innermost first. This is the scope-exit half of the drop-flag design
+    /// (#107): a slot moved out on only some paths can't be destroyed
+    /// statically — before this, terminating exits destroyed it
+    /// unconditionally (double-free on the moved path) and fallthrough exits
+    /// skipped it (leak on the kept path), so nothing can depend on the old
+    /// behavior. Runs before the callers' destroy snapshots: each diamond
+    /// threads the still-live owned set through block params, renaming it.
+    /// Scope entries are NOT marked `DefUninit` here — exits don't pop
+    /// scopes, and sibling paths still need the pre-exit state.
+    fn emit_guarded_destroys_from_depth(&mut self, target_depth: usize) {
+        if self.is_terminated() {
+            return;
+        }
+        // Partially moved vars drop field by field (guarded where needed).
+        // Same pass as the flag-guarded destroys: both rename threaded values,
+        // so both must precede the callers' destroy snapshots.
+        let split: Vec<ScopeEntry> = self.scope_stack[target_depth..]
+            .iter()
+            .rev()
+            .flat_map(|scope| scope.entries.iter().rev())
+            .filter(|e| Self::var_entry_is_split(e))
+            .cloned()
+            .collect();
+        for entry in split {
+            if let ScopeEntry::Var {
+                addr,
+                ty,
+                init,
+                flag,
+                paths,
+                ..
+            } = entry
+            {
+                self.drop_var_parts(addr, ty, &[], (init, flag), &paths);
+            }
+        }
+        let pending: Vec<(ValueId, ValueId, TyId)> = self.scope_stack[target_depth..]
+            .iter()
+            .rev()
+            .flat_map(|scope| scope.entries.iter().rev())
+            .filter(|e| !Self::var_entry_is_split(e))
+            .filter_map(|e| match e {
+                ScopeEntry::Var {
+                    init: VarInit::MaybeUninit,
+                    flag: Some(flag),
+                    addr,
+                    ty,
+                    borrowed: false,
+                    ..
+                } => Some((*flag, *addr, *ty)),
+                _ => None,
+            })
+            .collect();
+        for (flag, addr, ty) in pending {
+            // Flag and slot are read through their original pointers — valid
+            // in any later block (see `alloc_var_flag`'s design note).
+            self.emit_guarded_destroy(flag, addr, ty, &[]);
+        }
+    }
+
     pub fn destroy_scope_except(&mut self, keep: &[ValueId]) {
+        // End borrows first — they may reference values we're about to
+        // destroy — and drop their entries so the guarded-destroy diamonds
+        // below don't thread an already-ended borrow through block params.
+        if let Some(scope) = self.scope_stack.last_mut() {
+            let borrows: Vec<ValueId> = scope
+                .entries
+                .iter()
+                .rev()
+                .filter_map(|e| match e {
+                    ScopeEntry::Borrow(v) => Some(*v),
+                    _ => None,
+                })
+                .collect();
+            scope
+                .entries
+                .retain(|e| !matches!(e, ScopeEntry::Borrow(_)));
+            for v in borrows {
+                self.push_inst(InstKind::EndBorrow { operand: v });
+            }
+        }
+        // Flag-guarded destroys for this scope's conditionally-moved slots.
+        // Must precede the snapshot below: each diamond threads the live
+        // owned set through block params, renaming it.
+        let last_frame = self.scope_stack.len().saturating_sub(1);
+        self.emit_guarded_destroys_from_depth(last_frame);
+        let keep: Vec<ValueId> = keep.iter().map(|k| self.resolve_value(*k)).collect();
         if let Some(scope) = self.scope_stack.last_mut() {
             // Snapshot in reverse declaration order before mutating the scope, so
             // owned temporaries and scope-local vars are dropped innermost-first.
@@ -1477,13 +2168,10 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
                 ScopeEntry::Var { .. } => true,
                 ScopeEntry::Borrow(_) => false,
             });
-            // End borrows first — they may reference values we're about to destroy.
             for entry in &entries {
-                if let ScopeEntry::Borrow(v) = entry {
-                    self.push_inst(InstKind::EndBorrow { operand: *v });
+                if Self::var_entry_is_split(entry) {
+                    continue; // dropped per field above
                 }
-            }
-            for entry in &entries {
                 match entry {
                     ScopeEntry::Owned(v) if !keep.contains(v) => {
                         self.push_inst(InstKind::DestroyValue { operand: *v });
@@ -1493,10 +2181,9 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
                     // this is the only cleanup the normal arm-exit / loop-back-edge
                     // fallthrough runs (terminating exits go through
                     // `destroy_scopes_to_depth`). DefInit → drop. DefUninit → moved
-                    // out, nothing to drop. MaybeUninit (conditional move) → skip:
-                    // an unconditional DestroyAddr would double-free on the moved
-                    // path; the flag-guarded destroy is deferred, so this stays a
-                    // possible leak — never a double-free.
+                    // out, nothing to drop. MaybeUninit (conditional move) → its
+                    // flag-guarded destroy was emitted above (flagless slots stay
+                    // a possible leak — never a double-free).
                     ScopeEntry::Var {
                         init: VarInit::DefInit,
                         addr,
@@ -1507,6 +2194,7 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
                         self.push_inst(InstKind::DestroyAddr {
                             address: *addr,
                             ty: *ty,
+                            why: DestroyWhy::Cleanup,
                         });
                     },
                     _ => {},
@@ -1516,42 +2204,64 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
     }
 
     pub fn destroy_scopes_to_depth(&mut self, target_depth: usize, keep: &[ValueId]) {
+        // End borrows first — they may reference values we're about to
+        // destroy. `emit_end_borrow` also removes the scope entry, so the
+        // terminator that follows every destroy site doesn't end the same
+        // borrow a second time (and the guarded-destroy diamonds below don't
+        // thread an already-ended borrow). References are deliberately left
+        // tracked: `set_terminator` owns their endgame (the E497 check on
+        // inside-fn jumps and the ret_borrow return carve-out) — EXCEPT named
+        // binding borrows at a FUNCTION exit (depth 0): their lexical scope
+        // ends right here, and the end must precede the destroys below (the
+        // borrowed var slot dies in the same exit; a slot consume under an
+        // open borrow is the verify error the machinery exists to catch).
+        // `keep` exempts a returned borrow (ret_borrow of the binding).
+        let borrow_entries: Vec<ValueId> = self.scope_stack[target_depth..]
+            .iter()
+            .rev()
+            .flat_map(|scope| scope.entries.iter().rev())
+            .filter_map(|e| match e {
+                ScopeEntry::Borrow(v) => Some(*v),
+                _ => None,
+            })
+            .collect();
+        for v in borrow_entries {
+            let binding_at_exit =
+                target_depth == 0 && self.ref_binding_vals.contains_key(&v) && !keep.contains(&v);
+            if !self.ref_results.contains(&v) || binding_at_exit {
+                self.emit_end_borrow(v);
+            }
+        }
+        // Flag-guarded destroys for conditionally-moved slots in the exited
+        // scopes. Must precede the snapshot below: each diamond threads the
+        // live owned set through block params, renaming it — the snapshot
+        // has to read the post-diamond names.
+        self.emit_guarded_destroys_from_depth(target_depth);
+        let keep: Vec<ValueId> = keep.iter().map(|k| self.resolve_value(*k)).collect();
         let entries: Vec<ScopeEntry> = self.scope_stack[target_depth..]
             .iter()
             .rev()
             .flat_map(|scope| scope.entries.iter().rev().cloned())
             .collect();
-        // End borrows first — they may reference values we're about to
-        // destroy. `emit_end_borrow` also removes the scope entry, so the
-        // terminator that follows every destroy site doesn't end the same
-        // borrow a second time. References are deliberately left tracked:
-        // `set_terminator` owns their endgame (the E497 check on inside-fn
-        // jumps and the ret_borrow return carve-out) — EXCEPT named binding
-        // borrows at a FUNCTION exit (depth 0): their lexical scope ends
-        // right here, and the end must precede the destroys below (the
-        // borrowed var slot dies in the same exit; a slot consume under an
-        // open borrow is the verify error the machinery exists to catch).
-        // `keep` exempts a returned borrow (ret_borrow of the binding).
         for entry in &entries {
-            if let ScopeEntry::Borrow(v) = entry {
-                let binding_at_exit = target_depth == 0
-                    && self.ref_binding_vals.contains_key(v)
-                    && !keep.contains(v);
-                if !self.ref_results.contains(v) || binding_at_exit {
-                    self.emit_end_borrow(*v);
-                }
+            if Self::var_entry_is_split(entry) {
+                continue; // dropped per field above
             }
-        }
-        for entry in &entries {
             match entry {
                 ScopeEntry::Owned(v) if !keep.contains(v) => {
                     self.push_inst(InstKind::DestroyValue { operand: *v });
                 },
                 // DefUninit: the slot was moved out (Swift `load [take]`) and owns
                 // nothing — emitting DestroyAddr would double-free. Skip it.
+                // MaybeUninit: the flag-guarded destroy was emitted above
+                // (flagless slots stay a possible leak — never a double-free).
                 // borrowed: inout self/arg — the caller owns the storage. Skip it.
                 ScopeEntry::Var {
                     init: VarInit::DefUninit,
+                    ..
+                }
+                | ScopeEntry::Var {
+                    init: VarInit::MaybeUninit,
                     ..
                 }
                 | ScopeEntry::Var { borrowed: true, .. } => {},
@@ -1559,6 +2269,7 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
                     self.push_inst(InstKind::DestroyAddr {
                         address: *addr,
                         ty: *ty,
+                        why: DestroyWhy::Cleanup,
                     });
                 },
                 _ => {},
@@ -1586,12 +2297,28 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
             .collect()
     }
 
+    /// The single-use expression refs (`ref_results`, not named bindings)
+    /// tracked in scope right now, in creation order.
+    pub(crate) fn tracked_expr_refs(&self) -> Vec<ValueId> {
+        self.scope_stack
+            .iter()
+            .flat_map(|s| s.entries.iter())
+            .filter_map(|e| match e {
+                ScopeEntry::Borrow(v)
+                    if self.ref_results.contains(v) && !self.ref_binding_vals.contains_key(v) =>
+                {
+                    Some(*v)
+                },
+                _ => None,
+            })
+            .collect()
+    }
+
     pub fn snapshot_scope(&self) -> ScopeSnapshot {
         ScopeSnapshot {
             scopes: self.scope_stack.iter().map(|s| s.entries.clone()).collect(),
             local_map: self.local_map.clone(),
             tracker: self.tracker.clone(),
-            field_inits: self.field_inits.clone(),
         }
     }
 
@@ -1615,7 +2342,6 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
         }
         self.local_map = snapshot.local_map.clone();
         self.tracker = snapshot.tracker.clone();
-        self.field_inits = snapshot.field_inits.clone();
     }
 
     /// Replace scope-tracked values when entering a new block.
@@ -1668,14 +2394,16 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
                 let d = self.body.value(old);
                 (d.ownership, d.root, d.ty)
             };
-            let carries_taint = self.ctx.module.ty_arena.contains_ref(ty)
-                || matches!(
-                    self.ctx.module.ty_arena.get(ty),
-                    MirTy::Pointer(p) if self.ctx.module.ty_arena.contains_ref(*p)
-                );
-            if ownership == Ownership::Owned
-                && root != RootProvenance::Local(old)
-                && carries_taint
+            // Refs AND frame-borrowing closures carry escape taint (#174):
+            // `escape_carry`, not `contains_ref` (a closure has no ref type).
+            // Any ADDRESS keeps its stamped root too: a derived address
+            // (`FieldAddr`, a pinned match scrutinee) names the storage it
+            // points into, and borrows taken through it after the merge must
+            // still root there (`match self { .Some(&mutating v) => .Some(v) }`
+            // threads the scrutinee address into each arm).
+            let carries_taint = self.ctx.module.escape_carry(ty).any()
+                || matches!(self.ctx.module.ty_arena.get(ty), MirTy::Pointer(_));
+            if ownership == Ownership::Owned && root != RootProvenance::Local(old) && carries_taint
             {
                 let remapped = match root {
                     RootProvenance::Local(w) => RootProvenance::Local(
@@ -1746,8 +2474,21 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
             return None;
         }
         // A merge param can't carry a borrow — materialize an @owned result.
-        let result = if self.body.value(result).ownership == Ownership::Guaranteed {
-            let owned = self.emit_copy_value(result);
+        // An unsized one (`if c { s.trimmed() } else { … }`, a `StringSlice`)
+        // has no value to copy out: it is a ref crossing the merge (E497).
+        // Moving the borrow keeps the IR well-formed; the error aborts.
+        let guaranteed = self.body.value(result).ownership == Ownership::Guaranteed;
+        let ty = self.body.value(result).ty;
+        let unsized_ref = guaranteed && self.ctx.module.is_unsized(ty);
+        if unsized_ref {
+            self.emit_ref_across_merge_error(result);
+        }
+        let result = if guaranteed {
+            let owned = if unsized_ref {
+                self.emit_move_value(result)
+            } else {
+                self.emit_copy_value(result)
+            };
             // Arm-value decay: when the arm value is a tracked ref (ret_borrow
             // call result), the copy-out above was its single use — end its
             // borrow before the jump to the merge, or `set_terminator`'s sweep
@@ -1765,30 +2506,37 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
         let mut keep = vec![result];
         keep.extend(self.tracker.values());
         self.destroy_scope_except(&keep);
+        // A guarded destroy in the arm exit renames threaded values; the
+        // tracker was rebound in place, but `result` is ours to chase.
+        let result = self.resolve_value(result);
         let block = self.current_block.expect("arm has a current block");
         Some(ArmExit {
             block,
             result,
             slots: self.tracker.slot_states(),
             var_inits: self.scope_var_inits(),
-            field_inits: self.field_inits.clone(),
         })
     }
 
     /// Per-`var` static init-state (keyed by HIR local) across all in-scope
     /// frames, innermost wins. Used to reconcile conditional moves at merges.
-    pub fn scope_var_inits(&self) -> Vec<(HirLocalId, VarInit)> {
-        let mut out: Vec<(HirLocalId, VarInit)> = Vec::new();
+    pub fn scope_var_inits(&self) -> Vec<(HirLocalId, VarState)> {
+        let mut out: Vec<(HirLocalId, VarState)> = Vec::new();
         for scope in self.scope_stack.iter().rev() {
             for entry in scope.entries.iter().rev() {
                 if let ScopeEntry::Var {
                     local: Some(l),
                     init,
+                    paths,
                     ..
                 } = entry
                     && !out.iter().any(|(k, _)| k == l)
                 {
-                    out.push((*l, *init));
+                    let state = VarState {
+                        whole: *init,
+                        paths: paths.iter().map(|p| p.init).collect(),
+                    };
+                    out.push((*l, state));
                 }
             }
         }
@@ -1891,8 +2639,19 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
         // Use the slot's declared type when known (the field type), else the
         // value's own type. Only carry when that type actually carries an escape.
         let ty = slot_ty.unwrap_or(vty);
-        if self.ctx.module.escape_carry(ty).any() {
+        let carry = self.ctx.module.escape_carry(ty);
+        if carry.any() {
             let convs = self.current_param_convs();
+            // A consuming parameter's owning closure MOVED into the aggregate
+            // (`View(slice: s, predicate: predicate)`) is owned by it, not
+            // borrowed from the dying parameter: it carries no frame-bound
+            // storage, so it must not taint a sibling ref field with E496.
+            let moved_consuming = matches!(vroot, RootProvenance::Param(i)
+                if convs.get(i as usize) == Some(&kestrel_mir::ParamConvention::Consuming))
+                && self.body.value(v).ownership == Ownership::Owned;
+            if moved_consuming && !carry.any_ref && !carry.view_closure {
+                return;
+            }
             *taint = Some(match *taint {
                 None => vroot,
                 Some(t) => t.join(vroot, &convs),
@@ -1922,6 +2681,44 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
                     ),
                 ]),
         );
+    }
+
+    /// Reject a named function used as a value when it consumes a non-Copyable
+    /// param: a call through a function value only lends its args, and the
+    /// thunk can't copy this one for the function to take.
+    /// Returns whether it is allowed.
+    pub(super) fn check_function_value_params(&mut self, func: Entity, value_ty: TyId) -> bool {
+        let MirTy::FuncThick { params, .. } = self.ctx.module.ty_arena.get(value_ty) else {
+            return true;
+        };
+        let consumed = params
+            .clone()
+            .into_iter()
+            .zip(self.collect_conventions(func))
+            .find(|&((ty, _), conv)| {
+                conv == ParamConvention::Consuming && self.is_non_copyable(ty)
+            });
+        let Some(((ty, _), _)) = consumed else {
+            return true;
+        };
+        let span = self
+            .current_span
+            .clone()
+            .unwrap_or_else(|| Span::synthetic(0));
+        let ty_str = kestrel_mir::display::ty_to_string(ty, &self.ctx.module);
+        self.ctx.query.accumulate(
+            Diagnostic::error()
+                .with_code("E503")
+                .with_message(format!(
+                    "a function that consumes a non-copyable `{ty_str}` cannot be used as a function value"
+                ))
+                .with_labels(vec![
+                    Label::primary(span.file_id, span.range())
+                        .with_message("a function value only borrows its arguments"),
+                ])
+                .with_notes(vec!["call the function directly".to_string()]),
+        );
+        false
     }
 
     /// Move an @owned value: produces a fresh @owned result and consumes the
@@ -2039,8 +2836,11 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
                 _ => None,
             })
             .collect();
-        for v in stale {
-            self.emit_end_borrow(v);
+        // Newest first; a ref ended as an earlier one's kept arg is skipped.
+        for v in stale.into_iter().rev() {
+            if self.is_borrow_tracked(v) {
+                self.end_ref(v);
+            }
         }
     }
 
@@ -2123,7 +2923,7 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
     /// param escapes into storage, e.g. `Headers.add` doing
     /// `self.entries.append((name, value))`.) Non-Copyable borrows are left
     /// alone: cloning them is illegal and the frontend rejects such escapes.
-    fn own_aggregate_element(&mut self, v: ValueId) -> ValueId {
+    pub(super) fn own_aggregate_element(&mut self, v: ValueId) -> ValueId {
         // Resolve any element value renamed by a block-boundary rebind since it
         // was prepared. When a *later* aggregate element expression splits the
         // current block (a `try`/`if`/`match` field), the values of the earlier
@@ -2189,13 +2989,20 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
             .into_iter()
             .map(|(idx, v)| {
                 if self.slot_is_ref(&slot_tys, idx.index()) {
-                    (idx, self.prep_ref_slot_element(v, &mut taint, &mut end_after))
+                    (
+                        idx,
+                        self.prep_ref_slot_element(v, &mut taint, &mut end_after),
+                    )
                 } else {
                     // A by-value field carrying an escape root — a captured
                     // closure or a nested ref-bearing aggregate — taints the
                     // whole struct: returning it would let the field's
                     // frame-bound storage escape (#174 struct-field laundering).
-                    self.collect_by_value_escape_taint(v, slot_tys.get(idx.index()).copied(), &mut taint);
+                    self.collect_by_value_escape_taint(
+                        v,
+                        slot_tys.get(idx.index()).copied(),
+                        &mut taint,
+                    );
                     (idx, self.own_aggregate_element(v))
                 }
             })
@@ -2251,13 +3058,53 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
         result
     }
 
+    /// A tuple that only lends its elements: a @guaranteed value holding their
+    /// bits, for a call that borrows it (the `Args` of a calling protocol).
+    /// Nothing is copied or consumed, so the caller must keep every element's
+    /// borrow open until the call is done.
+    pub(super) fn emit_lent_tuple(&mut self, ty: TyId, elements: Vec<ValueId>) -> ValueId {
+        let slot_tys = self.tuple_elem_tys(ty);
+        let convs = self.current_param_convs();
+        let mut root: Option<RootProvenance> = None;
+        let mut end_after: Vec<ValueId> = Vec::new();
+        let mut lent = Vec::with_capacity(elements.len());
+        for (i, v) in elements.into_iter().enumerate() {
+            if self.slot_is_ref(&slot_tys, i) {
+                lent.push(self.prep_ref_slot_element(v, &mut root, &mut end_after));
+                continue;
+            }
+            let v = self.resolve_value(v);
+            let from = self.body.value(v).root;
+            root = Some(root.take().map_or(from, |r| r.join(from, &convs)));
+            lent.push(v);
+        }
+        let root = root.unwrap_or(RootProvenance::PointerDerived { mutable: false });
+        let result = self.alloc_guaranteed_rooted(ty, root);
+        self.push_inst(InstKind::Tuple {
+            result,
+            elements: lent,
+        });
+        for v in end_after {
+            self.end_ref_if_single_use(v);
+        }
+        result
+    }
+
     pub fn emit_enum_variant(
         &mut self,
         enum_ty: TyId,
         variant: VariantIdx,
         payload: Vec<ValueId>,
     ) -> ValueId {
-        let slot_tys = self.enum_variant_payload_tys(enum_ty, variant);
+        // A boxed `indirect` case: `payload` is the declared fields; the
+        // physical payload is their box (`body/indirect.rs`).
+        let (payload, slot_tys) = match self.indirect_case(enum_ty, variant) {
+            Some(case) => {
+                let boxed = self.emit_indirect_box(&case, payload);
+                (vec![boxed], vec![case.box_ty])
+            },
+            None => (payload, self.enum_variant_payload_tys(enum_ty, variant)),
+        };
         let result = self.alloc_value(enum_ty, Ownership::Owned);
         let mut taint: Option<RootProvenance> = None;
         let mut end_after: Vec<ValueId> = Vec::new();
@@ -2268,6 +3115,9 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
                 if self.slot_is_ref(&slot_tys, i) {
                     self.prep_ref_slot_element(v, &mut taint, &mut end_after)
                 } else {
+                    // By-value escape-carrying payload taints the case, as
+                    // in structs and tuples (`.Some({ k })`).
+                    self.collect_by_value_escape_taint(v, slot_tys.get(i).copied(), &mut taint);
                     self.own_aggregate_element(v)
                 }
             })
@@ -2397,6 +3247,18 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
         variant: VariantIdx,
         field_tys: &[TyId],
     ) -> Vec<ValueId> {
+        // A boxed `indirect` case: move the box out, then its payload.
+        if let Some(case) = self.indirect_case(self.body.value(operand).ty, variant) {
+            let boxed = self.alloc_value(case.box_ty, Ownership::Owned);
+            self.push_inst(InstKind::DestructureEnum {
+                results: vec![boxed],
+                operand,
+                variant,
+            });
+            self.consume(operand);
+            self.track_owned(boxed);
+            return self.emit_indirect_unbox(&case, boxed);
+        }
         let results: Vec<ValueId> = field_tys
             .iter()
             .map(|&ty| self.alloc_value(ty, Ownership::Owned))
@@ -2414,6 +3276,9 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
     }
 
     /// Consume an @owned struct value, moving ALL fields out as @owned results.
+    /// Each result is an INDEPENDENTLY tracked owner — which is what lets a
+    /// `consuming` closure body move one capture out while the ordinary scope
+    /// teardown drops the rest.
     pub fn emit_destructure_struct(
         &mut self,
         operand: ValueId,
@@ -2451,6 +3316,22 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
         results
     }
 
+    /// The raw `bits`-wide integer of an integer scrutinee, for a switch.
+    /// Codegen reads the value at the result type's width.
+    pub fn emit_int_discriminant(&mut self, operand: ValueId, bits: u32) -> ValueId {
+        let arena = &mut self.ctx.module.ty_arena;
+        let ty = match bits {
+            8 => arena.i8(),
+            16 => arena.i16(),
+            32 => arena.i32(),
+            _ => arena.i64(),
+        };
+        let result = self.alloc_value(ty, Ownership::Owned);
+        self.push_inst(InstKind::Discriminant { result, operand });
+        self.track_owned(result);
+        result
+    }
+
     pub fn emit_discriminant(&mut self, operand: ValueId) -> ValueId {
         let i32_ty = self.ctx.module.ty_arena.i32();
         let result = self.alloc_value(i32_ty, Ownership::Owned);
@@ -2470,19 +3351,26 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
     /// so the GlobalRef resolves. Checking `module.statics` here silently
     /// missed forward refs (a lost write); the `Static` component alone is too
     /// broad (static methods carry it).
+    ///
+    /// A property REQUIREMENT (`static var size: Int64 { get }` in a protocol)
+    /// is also bodyless, but it has no storage: `Self.size` dispatches its
+    /// getter through the witness (`lower_def`), in every position.
     pub fn is_stored_global_def(&self, entity: Entity) -> bool {
-        self.ctx.world.get::<kestrel_ast_builder::NodeKind>(entity)
-            == Some(&kestrel_ast_builder::NodeKind::Field)
-            && self
-                .ctx
-                .world
-                .get::<kestrel_ast_builder::Callable>(entity)
-                .is_none()
+        use kestrel_ast_builder::NodeKind;
+        let world = self.ctx.world;
+        world.get::<NodeKind>(entity) == Some(&NodeKind::Field)
+            && world.get::<kestrel_ast_builder::Callable>(entity).is_none()
+            && !world
+                .parent_of(entity)
+                .is_some_and(|p| world.get::<NodeKind>(p) == Some(&NodeKind::Protocol))
     }
 
-    pub fn emit_global_ref(&mut self, entity: Entity) -> ValueId {
-        let i64_ty = self.ctx.module.ty_arena.i64();
-        let result = self.alloc_value(i64_ty, Ownership::Owned);
+    /// The storage address of a stored global of type `ty`. It is typed
+    /// `Pointer[ty]` like every other address: `StoreAssign` finds the drop
+    /// of the old value through the pointee.
+    pub fn emit_global_ref(&mut self, entity: Entity, ty: TyId) -> ValueId {
+        let ptr_ty = self.ctx.module.ty_arena.pointer(ty);
+        let result = self.alloc_value(ptr_ty, Ownership::Owned);
         // Globals outlive every call — borrows rooted here may escape returns.
         self.stamp_root(result, RootProvenance::Static);
         self.push_inst(InstKind::GlobalRef { result, entity });
@@ -2585,12 +3473,13 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
     /// the taint through memory. Param-rooted stores keep slots (and their
     /// loads) returnable: the cursor-in-a-var flagship is unaffected.
     fn taint_slot_from_store(&mut self, address: ValueId, value: ValueId) {
-        let (v_root, v_ty) = {
-            let d = self.body.value(value);
-            (d.root, d.ty)
-        };
-        if v_root == RootProvenance::Local(value) || !self.ctx.module.ty_arena.contains_ref(v_ty)
-        {
+        let v_root = self.body.value(value).root;
+        // Any non-self root is provenance worth keeping: ref-bearing values
+        // (the original G1 case) AND stack-env closures (root = join of
+        // captures, #174). With lets living at addresses (#107), a tainted
+        // value routinely round-trips through a slot — dropping the root
+        // here would launder the escape (`let f = { closure }; f`).
+        if v_root == RootProvenance::Local(value) {
             return;
         }
         let slot_root = self.body.value(address).root;
@@ -2603,13 +3492,155 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
         self.stamp_root(address, new_root);
     }
 
-    /// The load half of the G1 closure: a load of a ref-bearing type from
-    /// a tainted slot carries the slot's root.
-    fn inherit_slot_taint(&mut self, result: ValueId, address: ValueId, ty: TyId) {
+    /// Value semantics for a borrowed argument that overlaps a `mutating`
+    /// argument of the same call (`xs.append(contentsOf: xs)`, `f(p, p)`,
+    /// `g(arr, arr(at: 0))`): the borrowed one is the value AT the call, as in
+    /// Swift. Without this the callee's writes through the `mutating` side
+    /// show through the borrow, or free the storage it reads. The overlap is
+    /// decided on storage roots (borrow-source chain, then the address
+    /// anchor), and the borrowed argument is replaced by a borrow of a copy
+    /// taken now — for COW storage a refcount bump, so the write that follows
+    /// copies instead. Types whose copy is unknowable before mono (a bare
+    /// type parameter) or impossible (`not Copyable`) keep the alias.
+    pub(crate) fn snapshot_overlapping_borrows(&mut self, args: &mut [CallArg]) {
+        let mut_roots: Vec<ValueId> = args
+            .iter()
+            .filter(|a| a.convention == ParamConvention::MutBorrow)
+            .filter_map(|a| self.storage_root(a.value))
+            .collect();
+        if mut_roots.is_empty() {
+            return;
+        }
+        for a in args.iter_mut() {
+            if a.convention != ParamConvention::Borrow
+                || self.body.value(a.value).ownership != Ownership::Guaranteed
+            {
+                continue;
+            }
+            let Some(root) = self.storage_root(a.value) else {
+                continue;
+            };
+            if !mut_roots.contains(&root) {
+                continue;
+            }
+            // A peeled view (`xs.append(contentsOf: xs)` lends `xs.value`)
+            // snapshots its wrapper and peels again from the copy.
+            if let Some((base, base_ty, peels)) = self.peeled_arg_views.get(&a.value).cloned() {
+                if self.is_non_copyable(base_ty) || self.copy_behavior_is_mono_dependent(base_ty) {
+                    continue;
+                }
+                let snapshot = self.emit_copy_value(base);
+                let recv = CallArg {
+                    value: self.emit_begin_borrow(snapshot),
+                    convention: ParamConvention::Borrow,
+                };
+                a.value = self.apply_indirection_chain(recv, base_ty, &peels, false);
+                continue;
+            }
+            let ty = self.body.value(a.value).ty;
+            if self.is_non_copyable(ty) || self.copy_behavior_is_mono_dependent(ty) {
+                continue;
+            }
+            let snapshot = self.emit_copy_value(a.value);
+            a.value = self.emit_begin_borrow(snapshot);
+        }
+    }
+
+    /// The storage a borrowed value reads: follow the borrow-source chain to
+    /// its origin, then a field address to the slot it projects from.
+    fn storage_root(&self, v: ValueId) -> Option<ValueId> {
+        let mut cur = v;
+        for _ in 0..64 {
+            match self.body.value(cur).borrow_source {
+                Some(src) if src != cur => cur = src,
+                _ => break,
+            }
+        }
+        if cur == v {
+            return None;
+        }
+        Some(self.addr_anchors.get(&cur).copied().unwrap_or(cur))
+    }
+
+    /// The root of an owned call result of type `ty` that CARRIES refs (a
+    /// ref-bearing aggregate, e.g. `-> Optional[&T]`): the join of the
+    /// borrowable args — the callee can only have rooted its refs at its
+    /// params (mirror of the ret_borrow source rule). No candidate args ⇒ the
+    /// callee used statics/pointers — inherit the unverified pointer
+    /// contract. `None` when `ty` carries no refs.
+    pub(crate) fn carried_root(&mut self, args: &[CallArg], ty: TyId) -> Option<RootProvenance> {
+        if !self.ctx.module.escape_carry(ty).any() {
+            return None;
+        }
+        let convs = self.current_param_convs();
+        let mut joined: Option<RootProvenance> = None;
+        let arg_tys: Vec<TyId> = args.iter().map(|a| self.body.value(a.value).ty).collect();
+        let sources = kestrel_semantics::ref_source_mask(
+            &mut crate::ref_sources::MirRefSources(&mut self.ctx.module),
+            &ty,
+            &arg_tys,
+        );
+        for (i, a) in args.iter().enumerate() {
+            let (a_root, a_guaranteed, a_ty) = {
+                let d = self.body.value(a.value);
+                (d.root, d.ownership == Ownership::Guaranteed, d.ty)
+            };
+            let candidate = a_guaranteed
+                || (a.convention == ParamConvention::Consuming
+                    && self.ctx.module.escape_carry(a_ty).any());
+            // Skip args that can't hold what the result points
+            // at: `xs.slice(0)` doesn't borrow the `0` temporary.
+            if candidate && sources[i] {
+                joined = Some(match joined {
+                    None => a_root,
+                    Some(j) => j.join(a_root, &convs),
+                });
+            }
+        }
+        Some(joined.unwrap_or(RootProvenance::PointerDerived { mutable: false }))
+    }
+
+    /// A callee may store any view-closure-carrying argument into a
+    /// `mutating` argument whose type can hold one (`func set(_ slot:
+    /// mutating () -> (), f: () -> ()) { slot = f }`), so that argument's
+    /// slot joins their taint, exactly as a direct store would. Only bare
+    /// closures and tuples reach here: stored fields cannot hold a view
+    /// closure (E626) and generic storage requires `Static`
+    /// (docs/design/closure-fields.md).
+    fn taint_mutating_destinations(&mut self, args: &[CallArg]) {
+        let carries_view = |this: &Self, v: ValueId| {
+            this.ctx
+                .module
+                .escape_carry(this.body.value(v).ty)
+                .view_closure
+        };
+        let sources: Vec<ValueId> = args
+            .iter()
+            .filter(|a| a.convention != ParamConvention::MutBorrow && carries_view(self, a.value))
+            .map(|a| a.value)
+            .collect();
+        if sources.is_empty() {
+            return;
+        }
+        let slots: Vec<ValueId> = args
+            .iter()
+            .filter(|a| a.convention == ParamConvention::MutBorrow && carries_view(self, a.value))
+            .filter_map(|a| self.body.value(a.value).borrow_source)
+            .collect();
+        for slot in slots {
+            for &src in &sources {
+                self.taint_slot_from_store(slot, src);
+            }
+        }
+    }
+
+    /// The load half of the G1 closure: a load/take from a tainted slot
+    /// carries the slot's root. Not gated on `contains_ref` — the slot only
+    /// carries a non-self root when `taint_slot_from_store` stamped one
+    /// (refs AND stack-env closures), and both must survive the round-trip.
+    fn inherit_slot_taint(&mut self, result: ValueId, address: ValueId, _ty: TyId) {
         let slot_root = self.body.value(address).root;
-        if slot_root != RootProvenance::Local(address)
-            && self.ctx.module.ty_arena.contains_ref(ty)
-        {
+        if slot_root != RootProvenance::Local(address) {
             self.stamp_root(result, slot_root);
         }
     }
@@ -2662,6 +3693,16 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
         result
     }
 
+    /// Whether this frame OWNS `local`'s var slot at `addr`, so a consuming
+    /// read may move out of it. Not owned: a `mutating` param (its address is
+    /// @guaranteed — the caller's storage) or a closure's view capture (the
+    /// defining frame's slot, possibly aliasing a borrow; the closure may run
+    /// again). Those reads copy instead.
+    pub(crate) fn owns_var_slot(&self, local: HirLocalId, addr: ValueId) -> bool {
+        self.body.value(addr).ownership == Ownership::Owned
+            && !self.view_captured_locals.contains(&local)
+    }
+
     pub fn emit_take(&mut self, address: ValueId, ty: TyId) -> ValueId {
         let result = self.alloc_value(ty, Ownership::Owned);
         self.inherit_slot_taint(result, address, ty);
@@ -2684,6 +3725,10 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
         let borrow = self.emit_begin_borrow_addr(address, ty);
         let result = self.emit_copy_value(borrow);
         self.emit_end_borrow(borrow);
+        // The copy holds what the slot holds, not a reference to the slot.
+        if self.body.value(address).root == RootProvenance::Local(address) {
+            self.stamp_root(result, RootProvenance::Local(result));
+        }
         result
     }
 
@@ -2695,25 +3740,20 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
     ) -> ValueId {
         let result = self.alloc_value(result_ty, Ownership::Owned);
 
-        // Escape provenance (#174): a capturing closure's environment is
-        // stack-allocated in THIS frame (codegen `alloc_stack_slot`), so the
-        // closure value points into the frame and cannot outlive it — exactly
-        // like a `&local`. Root it at the join over its captures: today every
-        // captured value's storage moves into the stack env, so each
-        // contributes `Local(cap)` and any capture makes the closure
-        // frame-bound. A no-capture closure is a bare function pointer (`Static`,
-        // returnable). FUTURE (heap-owned env): swap `Local(cap)` for the
-        // capture's OWN root — by-value copies become self-rooted (returnable),
-        // and only `&local` captures keep tainting. The escape check never
-        // changes; only this stamp does.
-        if let Some((&first, rest)) = captures.split_first() {
-            let convs = self.current_param_convs();
-            let root = rest.iter().fold(RootProvenance::Local(first), |acc, &c| {
-                acc.join(RootProvenance::Local(c), &convs)
-            });
-            self.stamp_root(result, root);
-        } else {
-            self.stamp_root(result, RootProvenance::Static);
+        // Escape provenance (#174): the environment holds addresses into THIS
+        // frame, so the closure value cannot outlive it — exactly like a
+        // `&local`. Root it at the join over `Local(cap)` for every capture; a
+        // no-capture closure is a bare function pointer (`Static`,
+        // returnable).
+        let roots: Vec<RootProvenance> =
+            captures.iter().map(|&c| RootProvenance::Local(c)).collect();
+        match roots.split_first() {
+            Some((&first, rest)) => {
+                let convs = self.current_param_convs();
+                let root = rest.iter().fold(first, |acc, &r| acc.join(r, &convs));
+                self.stamp_root(result, root);
+            },
+            None => self.stamp_root(result, RootProvenance::Static),
         }
 
         for &v in &captures {
@@ -2732,11 +3772,15 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
     // Emit calls
     // ================================================================
 
+    /// `ret_ref_hint`: the call's instantiated return is a ref (`Some(mutating)`)
+    /// per inference (`TypedBody.ref_return_calls`) — known only for calls
+    /// lowered from a HIR call expression (`emit_call_for_expr`).
     fn emit_call_inner(
         &mut self,
         callee: Callee,
         mut args: Vec<CallArg>,
         result_ty: Option<TyId>,
+        ret_ref_hint: Option<bool>,
     ) -> Option<ValueId> {
         // Resolve any arg / indirect-callee value that was renamed by a
         // block-boundary rebind since it was prepared (e.g. an @owned arg
@@ -2746,9 +3790,11 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
         for a in args.iter_mut() {
             a.value = self.resolve_value(a.value);
         }
+        self.snapshot_overlapping_borrows(&mut args);
         let callee = match callee {
             Callee::Thin(v) => Callee::Thin(self.resolve_value(v)),
             Callee::Thick(v) => Callee::Thick(self.resolve_value(v)),
+            Callee::C(v) => Callee::C(self.resolve_value(v)),
             other => other,
         };
         // ret_borrow callee? Only Direct callees can be: function values
@@ -2781,6 +3827,7 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
                 protocol, method, ..
             } => self
                 .find_protocol_method_entity(*protocol, method)
+                .or_else(|| self.find_protocol_extension_member(*protocol, method))
                 .and_then(|entity| {
                     self.ctx.query.query(kestrel_hir_lower::CallableRefReturn {
                         entity,
@@ -2790,6 +3837,10 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
                 .map(|r| r.mutating),
             _ => None,
         };
+        // A generic return that is a ref only once instantiated (`-> I.Ref`
+        // at `I.Ref = &T`): the mono instance hands back the pointer, so the
+        // caller must register it like a ret_borrow result.
+        let ret_ref_mutating = ret_ref_mutating.or(ret_ref_hint);
         // Stage 2b: a generic `-> T` callee instantiated at `T = &U`
         // (unwrap()/or() on Optional[&U], `identity[&U]`) returns the REF
         // by value — the mono instance's ret IS `MirTy::Ref` while
@@ -2806,10 +3857,12 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
                 return None;
             };
             let kestrel_hir::ty::HirTy::Param(p, _) =
-                self.ctx.query.query(kestrel_hir_lower::LowerCallableReturnType {
-                    entity: *func,
-                    root: self.ctx.root,
-                })
+                self.ctx
+                    .query
+                    .query(kestrel_hir_lower::LowerCallableReturnType {
+                        entity: *func,
+                        root: self.ctx.root,
+                    })
             else {
                 return None;
             };
@@ -2873,9 +3926,10 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
                     Some(src) => {
                         let v = self.alloc_guaranteed(ty, src);
                         if ret_pointer_derived {
-                            self.stamp_root(v, RootProvenance::PointerDerived {
-                                mutable: mutating,
-                            });
+                            self.stamp_root(
+                                v,
+                                RootProvenance::PointerDerived { mutable: mutating },
+                            );
                         }
                         v
                     },
@@ -2893,32 +3947,7 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
             } else {
                 let ownership = self.ownership_for(ty);
                 let v = self.alloc_value(ty, ownership);
-                // Stage 2b: an owned result that CARRIES refs (a ref-bearing
-                // aggregate, e.g. `-> Optional[&T]`) roots at the join of
-                // the borrowable args — the callee can only have rooted its
-                // refs at its params (mirror of the ret_borrow source rule).
-                // No candidate args ⇒ the callee used statics/pointers —
-                // inherit the unverified pointer contract.
-                if self.ctx.module.ty_arena.contains_ref(ty) {
-                    let convs = self.current_param_convs();
-                    let mut joined: Option<RootProvenance> = None;
-                    for a in &args {
-                        let (a_root, a_guaranteed, a_ty) = {
-                            let d = self.body.value(a.value);
-                            (d.root, d.ownership == Ownership::Guaranteed, d.ty)
-                        };
-                        let candidate = a_guaranteed
-                            || (a.convention == ParamConvention::Consuming
-                                && self.ctx.module.ty_arena.contains_ref(a_ty));
-                        if candidate {
-                            joined = Some(match joined {
-                                None => a_root,
-                                Some(j) => j.join(a_root, &convs),
-                            });
-                        }
-                    }
-                    let root = joined
-                        .unwrap_or(RootProvenance::PointerDerived { mutable: false });
+                if let Some(root) = self.carried_root(&args, ty) {
                     self.stamp_root(v, root);
                 }
                 v
@@ -2939,6 +3968,7 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
             .filter(|a| a.convention == ParamConvention::Consuming)
             .map(|a| a.value)
             .collect();
+        self.taint_mutating_destinations(&args);
         self.push_inst(InstKind::Call {
             result,
             callee,
@@ -2948,25 +3978,14 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
             self.consume(v);
         }
         if ret_ref_mutating.is_none() {
-            for borrow_val in borrows {
-                let src = self.body.value(borrow_val).borrow_source;
-                self.emit_end_borrow(borrow_val);
-                // A sub-borrow of a ref (receiver/arg prep) was that ref's
-                // single use — refs aren't nameable, so once the dependent
-                // borrow ends the ref is dead. End it here so it never
-                // reaches a later terminator (a stale ref at a Branch would
-                // be an E497 false positive). Named bindings ARE nameable —
-                // their borrow outlives any one call.
-                if let Some(src) = src
-                    && self.ref_results.contains(&src)
-                {
-                    self.end_ref_if_single_use(src);
-                }
+            for &borrow_val in &borrows {
+                self.end_arg_borrow(borrow_val);
             }
         }
-        // else: the arg borrows stay scope-tracked — every potential root
-        // must outlive the returned ref (cheap under may-alias); the scope
-        // machinery ends them at scope exit or the next terminator.
+        // else: the arg borrows stay open — every potential root must
+        // outlive the returned ref (cheap under may-alias). They are
+        // recorded in `ref_arg_borrows` below and end with the ref
+        // (`end_ref`); scope exit / the next terminator is the fallback.
         self.drain_deferred_borrows();
         if let (Some(ty), Some(r)) = (result_ty, result) {
             if matches!(self.ctx.module.ty_arena.get(ty), MirTy::Never) {
@@ -2977,11 +3996,41 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
             if ret_ref_mutating.is_some() {
                 self.track_borrow(r);
                 self.ref_results.insert(r);
+                self.note_lent_ref(&borrows, r);
+                self.ref_arg_borrows.insert(r, borrows);
             } else {
                 self.track_owned(r);
             }
         }
         result
+    }
+
+    /// End the borrow a call argument was lent through, once the call is done.
+    pub(super) fn end_arg_borrow(&mut self, borrow_val: ValueId) {
+        let src = self.body.value(borrow_val).borrow_source;
+        // An unnamed ref passed straight through (`xs(0).append(v)`'s
+        // receiver) dies with this call: end it through `end_ref` so
+        // the borrows it holds on its sources (`xs`, the index) end
+        // too. A plain end_borrow left `xs` mut-borrowed to scope exit,
+        // so a later closure capture of `xs` read under it (OSSA ICE).
+        if self.ref_results.contains(&borrow_val)
+            && !self.ref_binding_vals.contains_key(&borrow_val)
+        {
+            self.end_ref(borrow_val);
+            return;
+        }
+        self.emit_end_borrow(borrow_val);
+        // A sub-borrow of a ref (receiver/arg prep) was that ref's
+        // single use — refs aren't nameable, so once the dependent
+        // borrow ends the ref is dead. End it here so it never
+        // reaches a later terminator (a stale ref at a Branch would
+        // be an E497 false positive). Named bindings ARE nameable —
+        // their borrow outlives any one call.
+        if let Some(src) = src
+            && self.ref_results.contains(&src)
+        {
+            self.end_ref_if_single_use(src);
+        }
     }
 
     pub fn emit_call_returning(
@@ -2990,11 +4039,29 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
         args: Vec<CallArg>,
         result_ty: TyId,
     ) -> ValueId {
-        self.emit_call_inner(callee, args, Some(result_ty)).unwrap()
+        self.emit_call_inner(callee, args, Some(result_ty), None)
+            .unwrap()
+    }
+
+    /// `emit_call_returning` for the call lowered from HIR expr `expr_id`:
+    /// takes the return convention inference recorded for it.
+    pub fn emit_call_for_expr(
+        &mut self,
+        expr_id: HirExprId,
+        callee: Callee,
+        args: Vec<CallArg>,
+        result_ty: TyId,
+    ) -> ValueId {
+        let hint = self
+            .typed
+            .as_ref()
+            .and_then(|t| t.ref_return_calls.get(&expr_id).copied());
+        self.emit_call_inner(callee, args, Some(result_ty), hint)
+            .unwrap()
     }
 
     pub fn emit_call_void(&mut self, callee: Callee, args: Vec<CallArg>) {
-        self.emit_call_inner(callee, args, None);
+        self.emit_call_inner(callee, args, None, None);
     }
 
     // ================================================================
@@ -3002,6 +4069,17 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
     // ================================================================
 
     pub fn set_terminator(&mut self, kind: TerminatorKind) {
+        // A block ends once. Code lowered at an exit (a call to a `-> !`
+        // function) can end it first; the later terminator is dead, and
+        // writing it would silently replace the real one.
+        if self.is_terminated() {
+            kestrel_debug::ktrace!(
+                "mir-terminated",
+                "skip {:?}: block already terminated",
+                kind
+            );
+            return;
+        }
         self.drain_deferred_borrows();
         // Values this terminator forwards as block args. A NAMED binding
         // borrow among them is THREADED (references "1.75"): verify Check 4
@@ -3018,11 +4096,9 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
                 else_args,
                 ..
             } => then_args.iter().chain(else_args.iter()).copied().collect(),
-            TerminatorKind::Switch { cases, .. } => cases
-                .iter()
-                .flat_map(|c| c.args.iter())
-                .copied()
-                .collect(),
+            TerminatorKind::Switch { cases, .. } => {
+                cases.iter().flat_map(|c| c.args.iter()).copied().collect()
+            },
             _ => Default::default(),
         };
         // Threading is keyed by the binding's LOCAL, not the ValueId: arms
@@ -3091,6 +4167,11 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
                         self.emit_binding_across_merge_error(v, local);
                     }
                 } else if self.ref_results.contains(&v) {
+                    kestrel_debug::ktrace!(
+                        "xblock",
+                        "E497 expression ref: v={v:?} def={:?} kind={kind:?}",
+                        self.body.value(v)
+                    );
                     self.emit_ref_across_merge_error(v);
                 }
             }
@@ -3121,9 +4202,10 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
                 .with_message(
                     "a reference cannot stay live across a control-flow merge in this version",
                 )
-                .with_labels(vec![Label::primary(span.file_id, span.range()).with_message(
-                    "this reference would cross an `if`/`match`/loop boundary",
-                )])
+                .with_labels(vec![
+                    Label::primary(span.file_id, span.range())
+                        .with_message("this reference would cross an `if`/`match`/loop boundary"),
+                ])
                 .with_notes(vec![
                     "bind the value first (`let x = ...;`) or hoist the branching expression \
                      into its own binding"
@@ -3177,14 +4259,15 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
 
     // ================================================================
     // Var-local address access — the address walk lives in `place.rs`
-    // (`try_field_addr_chain` / `try_var_addr`), the place resolver.
+    // (`field_addr_chain` / `write_place_addr`), the place resolver.
     // ================================================================
 
     /// Inside a closure body: if `expr_id` is a captured *projected* place
-    /// (e.g. `self.cap`), return the env value loaded for it. Returns `None`
-    /// when not in a closure, when the expr isn't a captured place, or for
-    /// whole-local captures (those bind through `local_map`).
-    pub(crate) fn captured_place_value(&self, expr_id: HirExprId) -> Option<ValueId> {
+    /// (e.g. `self.cap`), return how it is presented (snapshot value, or a
+    /// frame address for the view tier). Returns `None` when not in a closure,
+    /// when the expr isn't a captured place, or for whole-local captures
+    /// (those bind through `local_map`).
+    pub(crate) fn captured_place_value(&self, expr_id: HirExprId) -> Option<PlaceCapture> {
         if self.place_capture_map.is_empty() {
             return None;
         }
@@ -3192,6 +4275,27 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
         let key =
             kestrel_type_infer::captures::place_key_of(&self.ctx.query, typed, &self.hir, expr_id)?;
         self.place_capture_map.get(&key).copied()
+    }
+
+    /// The pointee type behind a `PlaceCapture::Addr` (`Pointer[T]` → `T`).
+    pub(crate) fn place_capture_pointee(&self, addr: ValueId) -> TyId {
+        match self.ctx.module.ty_arena.get(self.body.value(addr).ty) {
+            MirTy::Pointer(inner) => *inner,
+            _ => self.body.value(addr).ty,
+        }
+    }
+
+    /// Read a captured projected place in VALUE position. A view capture loads
+    /// through the env pointer AT THIS USE (never a per-call prologue
+    /// snapshot); a snapshot capture reuses the env value.
+    pub(crate) fn lower_captured_place_read(&mut self, expr_id: HirExprId) -> Option<ValueId> {
+        match self.captured_place_value(expr_id)? {
+            PlaceCapture::Value(v) => Some(self.emit_value_use(v)),
+            PlaceCapture::Addr(addr) => {
+                let ty = self.place_capture_pointee(addr);
+                Some(self.emit_copy_addr(addr, ty))
+            },
+        }
     }
 
     /// Lower a ret_borrow function's return expression as a PLACE: the
@@ -3202,7 +4306,9 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
     /// @guaranteed views); everything else falls back to the ordinary paths.
     /// Used ONLY at ret_borrow return sites.
     pub fn lower_expr_for_ref_return(&mut self, expr_id: HirExprId) -> ValueId {
-        if let Some(place) = self.lower_place(expr_id, place::FieldViews::Allow) {
+        if let Some(place) =
+            self.lower_place(expr_id, place::FieldViews::Allow, place::Access::Read)
+        {
             return match place.repr {
                 place::PlaceRepr::Addr(addr) => self.emit_begin_borrow_addr(addr, place.pointee),
                 place::PlaceRepr::View(v) => v,
@@ -3212,6 +4318,9 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
     }
 
     pub fn lower_expr_for_borrow(&mut self, expr_id: HirExprId) -> ValueId {
+        if self.has_value_conversion(expr_id) {
+            return self.lower_expr(expr_id);
+        }
         // Local/captured places resolve through the place resolver: var
         // locals borrow their address in place (value-mode would
         // `emit_copy_addr` — an illegal copy for a non-Copyable var); owned
@@ -3220,7 +4329,8 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
         // Field exprs deliberately fall to lower_expr: value-context reads
         // keep the Copyable-field snapshot and its clone counts.
         if !matches!(self.hir.exprs[expr_id], HirExpr::Field { .. })
-            && let Some(place) = self.lower_place(expr_id, place::FieldViews::Forbid)
+            && let Some(place) =
+                self.lower_place(expr_id, place::FieldViews::Forbid, place::Access::Read)
         {
             return match place.repr {
                 place::PlaceRepr::Addr(addr) => self.emit_begin_borrow_addr(addr, place.pointee),
@@ -3235,6 +4345,9 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
     /// and consumes it from scope (no bitwise copy_value). Var locals
     /// and complex expressions fall back to lower_expr.
     pub fn lower_expr_for_consuming(&mut self, expr_id: HirExprId) -> ValueId {
+        if self.has_value_conversion(expr_id) {
+            return self.lower_expr(expr_id);
+        }
         let expr = self.hir.exprs[expr_id].clone();
         match &expr {
             HirExpr::Local(hir_local, _) if !self.is_var_local(hir_local) => {
@@ -3255,8 +4368,13 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
     /// value, never the place — and the copy is the ref's single use, so
     /// its borrow ends here. Mirrors binding decay in `lower_stmt` and the
     /// arm decay in `capture_arm_exit`. Non-ref values pass through.
+    ///
+    /// A named binding counts too: its name in a block it was threaded
+    /// into (a match arm, an `if` body) is a fresh param registered only in
+    /// `ref_binding_vals`, and passing that borrow through wrote it into
+    /// the buffer uncopied (`match m { .A(_) => f([m]) }`: OSSA ICE).
     pub fn decay_if_ref(&mut self, value: ValueId) -> ValueId {
-        if self.ref_results.contains(&value) {
+        if self.ref_results.contains(&value) || self.ref_binding_vals.contains_key(&value) {
             let owned = self.emit_copy_value(value);
             self.end_ref_if_single_use(value);
             owned
@@ -3272,8 +4390,180 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
     /// terminator. Every "the ref's single use — end it" site funnels here.
     pub fn end_ref_if_single_use(&mut self, v: ValueId) {
         if !self.ref_binding_vals.contains_key(&v) {
-            self.emit_end_borrow(v);
+            self.end_ref(v);
         }
+    }
+
+    /// Every borrow currently scope-tracked, outermost scope first.
+    fn tracked_borrows(&self) -> Vec<ValueId> {
+        self.scope_stack
+            .iter()
+            .flat_map(|s| s.entries.iter())
+            .filter_map(|e| match e {
+                ScopeEntry::Borrow(b) => Some(*b),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub(crate) fn is_borrow_tracked(&self, v: ValueId) -> bool {
+        self.scope_stack.iter().any(|s| {
+            s.entries
+                .iter()
+                .any(|e| matches!(e, ScopeEntry::Borrow(b) if *b == v))
+        })
+    }
+
+    /// End ref `v` and then the arg borrows its call kept open for it
+    /// (`ref_arg_borrows`), newest first. An arg borrow is skipped when it
+    /// is no longer scope-tracked (already ended, or a param / outer value
+    /// the call borrowed directly), when it is a named ref binding (its own
+    /// lifetime rules), or when another live borrow still derives from it.
+    /// A kept arg that is itself a ref ends through this same path, so a
+    /// chain (`xs(0)(1)`) unwinds fully.
+    pub(crate) fn end_ref(&mut self, v: ValueId) {
+        self.emit_end_borrow(v);
+        let Some(args) = self.ref_arg_borrows.remove(&v) else {
+            return;
+        };
+        for a in args.into_iter().rev() {
+            let live = self.tracked_borrows();
+            if !live.contains(&a)
+                || self.ref_binding_vals.contains_key(&a)
+                || live
+                    .iter()
+                    .any(|&b| b != a && self.borrow_derives_from(b, a))
+            {
+                continue;
+            }
+            if self.ref_results.contains(&a) {
+                self.end_ref(a);
+                continue;
+            }
+            self.emit_end_borrow(a);
+            // A sub-borrow of an unnamed ref (`xs(i).toOwned()` peeling
+            // through `xs(i)`'s `Indirection`) was that ref's single use:
+            // end it too, as `emit_call_inner` does for a plain call, or it
+            // reaches the next terminator as a false E497.
+            if let Some(src) = self.body.value(a).borrow_source
+                && self.ref_results.contains(&src)
+                && self.is_borrow_tracked(src)
+            {
+                self.end_ref_if_single_use(src);
+            }
+        }
+    }
+
+    /// End a single-use ref and the borrows it was lent from. A ref result
+    /// keeps its source borrow (an existential box's `value` place
+    /// receiver, say) open until scope exit, so a later read of the same
+    /// place in the same block (`a and box.method()` capturing `box`) would
+    /// hit an active borrow. Stops at a named ref binding, which outlives
+    /// any one use, and at anything not an open scope borrow.
+    pub fn end_ref_and_sources(&mut self, v: ValueId) {
+        let mut current = Some(v);
+        while let Some(value) = current {
+            if self.ref_binding_vals.contains_key(&value) || !self.is_open_scope_borrow(value) {
+                return;
+            }
+            current = self.body.value(value).borrow_source;
+            self.emit_end_borrow(value);
+        }
+    }
+
+    /// True if `value` is a borrow the scope machinery still has to end.
+    fn is_open_scope_borrow(&self, value: ValueId) -> bool {
+        self.scope_stack.iter().any(|scope| {
+            scope
+                .entries
+                .iter()
+                .any(|e| matches!(e, ScopeEntry::Borrow(v) if *v == value))
+        })
+    }
+
+    /// End every named ref binding declared in the current block whose last
+    /// mention in the source is behind us (`stmt_end` is the end of the
+    /// statement just lowered): a reference that is never used again no
+    /// longer holds its referent, so a later move or `deinit` of the
+    /// referent is fine (`let r = &x; take(x)` with `r` unused or already
+    /// read). Source order is execution order within one block — a loop
+    /// that uses `r` is a single statement of this block — and `r` cannot
+    /// be mentioned outside the block that declares it.
+    ///
+    /// Kept alive while another live borrow derives from it (`let q =
+    /// &r.f`), or when a closure captures it (the closure may run later).
+    pub fn end_dead_ref_bindings(&mut self, stmt_end: &Span) {
+        if self.is_terminated() {
+            return;
+        }
+        let Some(frame) = self.scope_stack.last() else {
+            return;
+        };
+        let here: Vec<ValueId> = frame
+            .entries
+            .iter()
+            .filter_map(|e| match e {
+                ScopeEntry::Borrow(v) => Some(*v),
+                _ => None,
+            })
+            .collect();
+        let live_borrows: Vec<ValueId> = self
+            .scope_stack
+            .iter()
+            .flat_map(|f| f.entries.iter())
+            .filter_map(|e| match e {
+                ScopeEntry::Borrow(v) => Some(*v),
+                _ => None,
+            })
+            .collect();
+        for v in here {
+            let Some(&local) = self.ref_binding_vals.get(&v) else {
+                continue;
+            };
+            if !self.mentions_end_by(local, stmt_end)
+                || self.captured_by_closure(local)
+                || live_borrows
+                    .iter()
+                    .any(|&b| b != v && self.borrow_derives_from(b, v))
+            {
+                continue;
+            }
+            self.ref_binding_vals.remove(&v);
+            self.ref_results.remove(&v);
+            self.ref_binding_remaining.remove(&local);
+            self.end_ref(v);
+        }
+    }
+
+    /// Every mention of `local` ends by `end` (same file).
+    fn mentions_end_by(&self, local: HirLocalId, end: &Span) -> bool {
+        self.hir.exprs.iter().all(|(_, e)| match e {
+            HirExpr::Local(l, span) if *l == local => {
+                span.file_id == end.file_id && span.end <= end.end
+            },
+            _ => true,
+        })
+    }
+
+    /// Some closure in this body captures `local`.
+    fn captured_by_closure(&self, local: HirLocalId) -> bool {
+        self.hir.exprs.iter().any(|(id, e)| {
+            matches!(e, HirExpr::Closure { .. })
+                && self.captures.get(id).iter().any(|cp| cp.key.root == local)
+        })
+    }
+
+    /// Whether `b`'s borrow-source chain passes through `root`.
+    fn borrow_derives_from(&self, b: ValueId, root: ValueId) -> bool {
+        let mut cur = b;
+        for _ in 0..64 {
+            match self.body.value(cur).borrow_source {
+                Some(src) if src == root => return true,
+                Some(src) if src != cur => cur = src,
+                _ => return false,
+            }
+        }
+        false
     }
 
     /// Count a read of a ref-binding local (once per HIR expr — desugar
@@ -3327,6 +4617,33 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
     /// E497, binding wording: a named ref binding still has uses after an
     /// inside-fn terminator — bindings never cross blocks (no @guaranteed
     /// block params in this version).
+    /// Is `local` being rebound in the scope that declared it?
+    pub(crate) fn in_ref_binding_scope(&self, local: HirLocalId) -> bool {
+        self.ref_binding_depth.get(&local) == Some(&self.scope_stack.len())
+    }
+
+    /// E497 for rebinding a shared-ref `var` inside a nested scope.
+    pub(crate) fn emit_rebind_across_merge_error(&mut self, local: HirLocalId, value: HirExprId) {
+        let name = self.hir.locals[local].name.clone();
+        let span = expr_span(&self.hir, value);
+        self.ctx.query.accumulate(
+            Diagnostic::error()
+                .with_code("E497")
+                .with_message(format!(
+                    "ref binding '{name}' cannot be rebound inside a branch or loop in this version"
+                ))
+                .with_labels(vec![
+                    Label::primary(span.file_id, span.range())
+                        .with_message("the new reference would cross the merge"),
+                ])
+                .with_notes(vec![
+                    "rebind it in the scope that declared it, or bind the branch's \
+                     result (`let x = ...;`) instead"
+                        .into(),
+                ]),
+        );
+    }
+
     fn emit_binding_across_merge_error(&mut self, v: ValueId, local: HirLocalId) {
         let name = self.hir.locals[local].name.clone();
         let span = self
@@ -3342,9 +4659,11 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
                 .with_message(format!(
                     "ref binding '{name}' cannot stay live across a control-flow merge"
                 ))
-                .with_labels(vec![Label::primary(span.file_id, span.range()).with_message(
-                    "this binding is still used after an `if`/`match`/loop boundary",
-                )])
+                .with_labels(vec![
+                    Label::primary(span.file_id, span.range()).with_message(
+                        "this binding is still used after an `if`/`match`/loop boundary",
+                    ),
+                ])
                 .with_notes(vec![
                     "a binding's last use must come before the branch; re-borrow inside \
                      the branch or bind the value (`let x = ...;`) instead"
@@ -3372,6 +4691,14 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
         expr_id: HirExprId,
         convention: ParamConvention,
     ) -> CallArg {
+        // Cross-kind replay and existential conversions are value
+        // conversions. Force them through lower_expr before the place-oriented
+        // Borrow/MutBorrow/Consuming fast paths can return the source local
+        // directly.
+        if self.has_value_conversion(expr_id) {
+            let value = self.lower_expr(expr_id);
+            return self.prepare_call_arg(value, convention);
+        }
         if convention == ParamConvention::MutBorrow {
             // Place-resolved: Addr borrows the address (writes go through);
             // a View (SSA owned receiver like a `consuming` func's self,
@@ -3379,7 +4706,9 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
             // borrowing the value in place, never lower_expr's copy_value,
             // which would strand the mutation on a throwaway copy (the
             // Iterator.fold/reduce infinite loop).
-            if let Some(p) = self.lower_place(expr_id, place::FieldViews::Forbid) {
+            if let Some(p) =
+                self.lower_place(expr_id, place::FieldViews::Forbid, place::Access::Write)
+            {
                 return match p.repr {
                     place::PlaceRepr::Addr(addr) => {
                         let borrow = self.emit_begin_mut_borrow_addr(addr, p.pointee);
@@ -3404,6 +4733,22 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
             if let Some(arg) = self.try_lower_accessor_place_mut(expr_id) {
                 return arg;
             }
+            // A stored field / tuple element of an accessor element
+            // (`arr(0).i.x += v`): mutate it inside the accessor's writeback
+            // slot so the setter stores it back.
+            if matches!(
+                self.hir.exprs[expr_id],
+                HirExpr::Field { .. } | HirExpr::TupleIndex { .. }
+            ) && let wb_mark = self.pending_writebacks.len()
+                && let Some(addr) = self.writeback_place_addr(expr_id)
+            {
+                let pointee = self.resolve_expr_type(expr_id);
+                let borrow = self.mut_borrow_write_addr(addr, pointee, wb_mark);
+                return CallArg {
+                    value: borrow,
+                    convention,
+                };
+            }
             let val = self.lower_expr(expr_id);
             return self.prepare_call_arg(val, convention);
         }
@@ -3415,7 +4760,9 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
             // it never emits the spurious copy_value lower_expr would (a
             // clone() for Cloneable receivers, corrupting @guaranteed
             // aggregates, e.g. `valuePtr().with { v in v.clone() }`).
-            if let Some(p) = self.lower_place(expr_id, place::FieldViews::Forbid) {
+            if let Some(p) =
+                self.lower_place(expr_id, place::FieldViews::Forbid, place::Access::Read)
+            {
                 return match p.repr {
                     place::PlaceRepr::Addr(addr) => {
                         let borrow = self.emit_begin_borrow_addr(addr, p.pointee);
@@ -3465,28 +4812,33 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
     /// `mutating ref` accessor (get/set members keep today's behavior until
     /// the writeback fallback lands).
     fn try_lower_accessor_place_mut(&mut self, expr_id: HirExprId) -> Option<CallArg> {
-        let (receiver_expr, index_args, member, is_static) =
-            self.accessor_member_prelude(expr_id)?;
+        let (receiver, index_args, member, is_static) = self.accessor_member_prelude(expr_id)?;
         let pointee_ty = self.resolve_expr_type(expr_id);
 
         if let Some(accessor) = self.ctx.find_ref_accessor_child(member, true) {
             self.ctx.register_name(accessor);
             let mut call_args: Vec<CallArg> = Vec::new();
-            let type_args = if is_static {
+            let callee = if is_static {
+                let AccessorReceiver::Expr(receiver_expr) = receiver else {
+                    return None;
+                };
                 let self_type = self.type_from_type_ref(receiver_expr);
-                self.prepend_receiver_type_args(self_type, vec![])
+                self.place_accessor_callee(accessor, self_type, vec![])
             } else {
-                let receiver_ty = self.resolve_expr_type(receiver_expr);
+                let (recv_arg, receiver_ty) = match &receiver {
+                    AccessorReceiver::Expr(e) => {
+                        self.member_receiver_arg(expr_id, *e, ParamConvention::MutBorrow)
+                    },
+                    _ => self.accessor_receiver_mut_arg(&receiver)?,
+                };
                 let ta = self.resolve_type_args(expr_id);
-                call_args
-                    .push(self.prepare_call_arg_for_expr(receiver_expr, ParamConvention::MutBorrow));
-                self.prepend_receiver_type_args(receiver_ty, ta)
+                call_args.push(recv_arg);
+                self.place_accessor_callee(accessor, receiver_ty, ta)
             };
             for a in &index_args {
                 let v = self.lower_expr(a.value);
                 call_args.push(self.prepare_call_arg(v, ParamConvention::Borrow));
             }
-            let callee = Callee::direct_with_args(accessor, type_args, None);
             let ref_val = self.emit_call_returning(callee, call_args, pointee_ty);
             return Some(CallArg {
                 value: ref_val,
@@ -3500,12 +4852,184 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
         // emitter (or the statement-boundary drain) writes the slot back
         // through `set`. The slot-borrow IS the by-reference receiver arg.
         let slot_addr =
-            self.fabricate_setter_writeback_slot(expr_id, receiver_expr, &index_args, member)?;
+            self.fabricate_setter_writeback_slot(expr_id, &receiver, &index_args, member)?;
         let slot_borrow = self.emit_begin_mut_borrow_addr(slot_addr, pointee_ty);
         Some(CallArg {
             value: slot_borrow,
             convention: ParamConvention::MutBorrow,
         })
+    }
+
+    /// The setter a write to `member` on `receiver` goes through: its `set`
+    /// child, or an observed stored field's `ObserverSetter`. `None` for an
+    /// observed field this body writes directly (see
+    /// [`Self::writes_observed_storage`]). `receiver` is the written place's
+    /// base; `None` (no receiver expression) never bypasses observers.
+    pub(crate) fn write_setter(
+        &self,
+        member: kestrel_hecs::Entity,
+        receiver: Option<HirExprId>,
+    ) -> Option<kestrel_hecs::Entity> {
+        let setter = self.ctx.find_setter_child(member)?;
+        let observer = self
+            .ctx
+            .world
+            .get::<kestrel_ast_builder::ObserverSetter>(setter)
+            .is_some();
+        if observer && receiver.is_some_and(|r| self.writes_observed_storage(setter, member, r)) {
+            return None;
+        }
+        Some(setter)
+    }
+
+    /// The setter a get→modify→set writeback of `member` calls back:
+    /// [`Self::write_setter`], or a `{ get set }` protocol requirement
+    /// itself (witness `"name.set"`). Without the requirement case a
+    /// generic `x.n -= 1` modified the getter's temporary and was lost.
+    fn writeback_setter(
+        &self,
+        member: kestrel_hecs::Entity,
+        receiver: HirExprId,
+    ) -> Option<kestrel_hecs::Entity> {
+        self.write_setter(member, Some(receiver))
+            .or_else(|| self.ctx.requirement_setter(member))
+    }
+
+    /// An owned copy of an observed stored field read off its receiver
+    /// place; `None` for any other member (those have a getter to call).
+    fn read_observed_storage(
+        &mut self,
+        recv_place: ValueId,
+        receiver_ty: TyId,
+        member: kestrel_hecs::Entity,
+    ) -> Option<ValueId> {
+        if self
+            .ctx
+            .world
+            .get::<kestrel_ast_builder::Callable>(member)
+            .is_some()
+        {
+            return None;
+        }
+        let name = self
+            .ctx
+            .world
+            .get::<kestrel_ast_builder::Name>(member)?
+            .0
+            .clone();
+        let MirTy::Named { entity, .. } = self.ctx.module.ty_arena.get(receiver_ty) else {
+            return None;
+        };
+        let field_idx = self.ctx.resolve_field_idx(*entity, &name)?;
+        let field_ty = *self.struct_field_tys(receiver_ty).get(field_idx.index())?;
+        let borrow = self.emit_begin_borrow(recv_place);
+        let view = self.emit_struct_extract(borrow, field_idx, field_ty);
+        let got = self.emit_copy_value(view);
+        self.emit_end_borrow(borrow);
+        Some(got)
+    }
+
+    /// The writeback slot for stored field `name` of `base` (of struct
+    /// `owner`) when it is observed and this body must run its observers:
+    /// the field is copied out, mutated in the slot, and written back through
+    /// the observer setter when pending writebacks drain. `None` when the
+    /// field isn't observed here (write its storage directly).
+    pub(crate) fn observed_field_slot(
+        &mut self,
+        base: HirExprId,
+        owner: kestrel_hecs::Entity,
+        name: &str,
+        field_ty: TyId,
+    ) -> Option<ValueId> {
+        let field = self.ctx.field_named(owner, name)?;
+        let setter = self.write_setter(field, Some(base))?;
+        self.ctx
+            .world
+            .get::<kestrel_ast_builder::ObserverSetter>(setter)?;
+        self.fabricate_writeback_slot_typed(
+            field_ty,
+            Vec::new(),
+            &AccessorReceiver::Expr(base),
+            &[],
+            field,
+        )
+    }
+
+    /// Does this body store into observed `field` of `receiver` directly,
+    /// without running its observers? Only for its own `self`, and only in
+    /// the observer setter itself or an initializer of the field's type
+    /// (observers never fire during initialization). Any other instance,
+    /// even one of the same type, runs them.
+    fn writes_observed_storage(
+        &self,
+        setter: kestrel_hecs::Entity,
+        field: kestrel_hecs::Entity,
+        receiver: HirExprId,
+    ) -> bool {
+        use kestrel_ast_builder::NodeKind;
+        if !self.is_own_self_place(receiver) {
+            return false;
+        }
+        if self.func_entity == setter {
+            return true;
+        }
+        let world = &self.ctx.world;
+        world.get::<NodeKind>(self.func_entity) == Some(&NodeKind::Initializer)
+            && self.self_type_entity().is_some()
+            && self.self_type_entity() == world.parent_of(field)
+    }
+
+    /// Is the place `expr` rooted at this body's own `self` receiver?
+    fn is_own_self_place(&self, expr: HirExprId) -> bool {
+        let has_receiver = self
+            .ctx
+            .world
+            .get::<kestrel_ast_builder::Callable>(self.func_entity)
+            .is_some_and(|c| c.receiver.is_some());
+        has_receiver
+            && self
+                .hir
+                .place_root(expr)
+                .is_some_and(|root| self.hir.params.first() == Some(&root))
+    }
+
+    /// The type this body's `self` is: the declaring type, or an
+    /// extension's target.
+    fn self_type_entity(&self) -> Option<kestrel_hecs::Entity> {
+        use kestrel_ast_builder::NodeKind;
+        let owner = self.ctx.world.parent_of(self.func_entity)?;
+        if self.ctx.world.get::<NodeKind>(owner) != Some(&NodeKind::Extension) {
+            return Some(owner);
+        }
+        self.ctx
+            .query
+            .query(kestrel_name_res::ExtensionTargetEntity {
+                extension: owner,
+                root: self.ctx.root,
+            })
+    }
+
+    /// Does writing the place `expr_id` pass through an observed stored
+    /// field (`o.count`, `o.pos.x` with `pos` observed) whose writes must
+    /// run its observers? Such places must not resolve to a raw address for
+    /// a write: the accessor writeback (get → mutate → observer setter)
+    /// owns them. Reads keep the plain place path.
+    pub(crate) fn place_crosses_observer(&self, expr_id: HirExprId) -> bool {
+        let (base, is_field) = match &self.hir.exprs[expr_id] {
+            HirExpr::Field { base, .. } => (*base, true),
+            HirExpr::TupleIndex { base, .. } => (*base, false),
+            _ => return false,
+        };
+        let observed = is_field
+            && self
+                .typed
+                .as_ref()
+                .and_then(|t| t.resolutions.get(&expr_id))
+                .is_some_and(|&m| {
+                    kestrel_type_infer::captures::is_observed_field(&self.ctx.query, m)
+                        && self.write_setter(m, Some(base)).is_some()
+                });
+        observed || self.place_crosses_observer(base)
     }
 
     /// Copy an accessor-backed member's value out through its read provider
@@ -3520,21 +5044,32 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
     fn fabricate_setter_writeback_slot(
         &mut self,
         expr_id: HirExprId,
-        receiver_expr: HirExprId,
+        receiver: &AccessorReceiver,
         index_args: &[kestrel_hir::body::HirCallArg],
         member: kestrel_hecs::Entity,
     ) -> Option<ValueId> {
-        // Statics keep today's rejection (not carved by the analyzer either).
-        if self
+        let pointee_ty = self.resolve_expr_type(expr_id);
+        let type_args = self.resolve_type_args(expr_id);
+        self.fabricate_writeback_slot_typed(pointee_ty, type_args, receiver, index_args, member)
+    }
+
+    /// [`Self::fabricate_setter_writeback_slot`] for a member with no HIR
+    /// expression of its own (the stored field under a dotted field
+    /// subscript, `o.items(at: 0) = v`): its type and type args are given.
+    fn fabricate_writeback_slot_typed(
+        &mut self,
+        pointee_ty: TyId,
+        type_args: Vec<TyId>,
+        receiver: &AccessorReceiver,
+        index_args: &[kestrel_hir::body::HirCallArg],
+        member: kestrel_hecs::Entity,
+    ) -> Option<ValueId> {
+        let is_static = self
             .ctx
             .world
             .get::<kestrel_ast_builder::Static>(member)
-            .is_some()
-        {
-            return None;
-        }
-        let pointee_ty = self.resolve_expr_type(expr_id);
-        let setter = self.ctx.find_setter_child(member)?;
+            .is_some();
+        let setter = self.writeback_setter(member, receiver.root_expr())?;
         // NotCopyable elements can't ride a copy-out — backstop the analyzer
         // (mirrors emit_move_out_of_borrow_backstop's accumulate pattern).
         if self.is_non_copyable(pointee_ty) {
@@ -3550,11 +5085,10 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
                         "cannot mutate a non-copyable `{ty_str}` element through get/set \
                          accessors: the writeback copies the element out"
                     ))
-                    .with_labels(vec![kestrel_reporting::Label::primary(
-                        span.file_id,
-                        span.range(),
-                    )
-                    .with_message("this mutation needs an in-place element reference")])
+                    .with_labels(vec![
+                        kestrel_reporting::Label::primary(span.file_id, span.range())
+                            .with_message("this mutation needs an in-place element reference"),
+                    ])
                     .with_notes(vec![
                         "add a `mutating ref` accessor to mutate elements in place".into(),
                     ]),
@@ -3563,51 +5097,43 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
         }
         self.ctx.register_name(setter);
 
-        let receiver_ty = self.resolve_expr_type(receiver_expr);
-        let type_args = self.resolve_type_args(expr_id);
         // Receiver place evaluated ONCE; the get call below uses a
         // sub-borrow so the place survives the call (emit_call_inner ends
         // arg borrows after non-ret_borrow calls), and the setter consumes
         // the place itself as its MutBorrow receiver at drain time.
-        let recv_place = self
-            .prepare_call_arg_for_expr(receiver_expr, ParamConvention::MutBorrow)
-            .value;
+        // A static member's receiver is its type (`S` in `S.calc += 1`):
+        // there is no place to evaluate.
+        let (recv_place, receiver_ty) = match receiver {
+            AccessorReceiver::Expr(base) if is_static => (None, self.type_from_type_ref(*base)),
+            _ if is_static => return None,
+            _ => {
+                let (recv_arg, receiver_ty) = self.accessor_receiver_mut_arg(receiver)?;
+                // A requirement on an existential is reached on the payload,
+                // through the table (the box has no witness of its own).
+                let peeled = self.peel_existential_receiver(recv_arg.value, receiver_ty, member);
+                let (place, receiver_ty) = peeled.unwrap_or((recv_arg.value, receiver_ty));
+                (Some(place), receiver_ty)
+            },
+        };
         let index_vals: Vec<ValueId> = index_args
             .iter()
             .map(|a| self.lower_expr(a.value))
             .collect();
 
-        // GET: copy the element out.
-        let mut get_args: Vec<CallArg> = vec![CallArg {
-            value: self.emit_begin_borrow(recv_place),
-            convention: ParamConvention::Borrow,
-        }];
-        for &v in &index_vals {
-            get_args.push(self.prepare_call_arg(v, ParamConvention::Borrow));
-        }
-        // Read through the member's READ provider: the `ref` accessor child
-        // when present (a ref+set cross-mix leaves the parent bodyless;
-        // emit_store_init below copies out of the @guaranteed ref result),
-        // else the getter on the member itself.
-        let read_callee = self
-            .ctx
-            .find_ref_accessor_child(member, false)
-            .unwrap_or(member);
-        let got = if let Some(protocol) = self.ctx.is_protocol_method(read_callee) {
-            self.ctx.register_name(protocol);
-            let key = self.ctx.witness_method_key(read_callee);
-            let callee = Callee::Witness {
-                protocol,
-                method: key,
-                self_type: receiver_ty,
-                method_type_args: type_args.clone(),
-            };
-            self.emit_call_returning(callee, get_args, pointee_ty)
-        } else {
-            self.ctx.register_name(read_callee);
-            let ta = self.prepend_receiver_type_args(receiver_ty, type_args.clone());
-            let callee = Callee::direct_with_args(read_callee, ta, None);
-            self.emit_call_returning(callee, get_args, pointee_ty)
+        // GET: copy the element out. An observed stored field reads its
+        // storage directly (it has no getter to call).
+        let observed =
+            recv_place.and_then(|place| self.read_observed_storage(place, receiver_ty, member));
+        let got = match observed {
+            Some(got) => got,
+            None => self.emit_read_provider_call(
+                member,
+                recv_place,
+                &index_vals,
+                receiver_ty,
+                &type_args,
+                pointee_ty,
+            ),
         };
 
         // Slot: the mutating operation runs on the slot's address.
@@ -3621,8 +5147,47 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
             index_vals,
             slot_addr,
             elem_ty: pointee_ty,
+            lent: None,
+            lent_refs: Vec::new(),
         });
         Some(slot_addr)
+    }
+
+    /// Call `member`'s READ provider on a sub-borrow of `recv_place` (none
+    /// for a static member): the `ref` accessor child when present (a
+    /// ref+set cross-mix leaves the parent bodyless; the caller copies out
+    /// of the @guaranteed ref result), else the getter on the member itself.
+    fn emit_read_provider_call(
+        &mut self,
+        member: kestrel_hecs::Entity,
+        recv_place: Option<ValueId>,
+        index_vals: &[ValueId],
+        receiver_ty: TyId,
+        type_args: &[TyId],
+        result_ty: TyId,
+    ) -> ValueId {
+        let mut args: Vec<CallArg> = Vec::new();
+        if let Some(place) = recv_place {
+            args.push(CallArg {
+                value: self.emit_begin_borrow(place),
+                convention: ParamConvention::Borrow,
+            });
+        }
+        for &v in index_vals {
+            args.push(self.prepare_call_arg(v, ParamConvention::Borrow));
+        }
+        if self.is_raw_existential(receiver_ty)
+            && let Some(got) = self.emit_dynamic_call(member, receiver_ty, args.clone(), result_ty)
+        {
+            return got;
+        }
+        let read_callee = self
+            .ctx
+            .find_ref_accessor_child(member, false)
+            .unwrap_or(member);
+        self.ctx.register_name(read_callee);
+        let callee = self.place_accessor_callee(read_callee, receiver_ty, type_args.to_vec());
+        self.emit_call_returning(callee, args, result_ty)
     }
 
     /// `o.member.field = v` where `member` is a value-returning computed
@@ -3638,12 +5203,11 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
         field_idx: FieldIdx,
         rhs: ValueId,
     ) -> bool {
-        let Some((receiver_expr, index_args, member, _)) = self.accessor_member_prelude(base)
-        else {
+        let Some((receiver, index_args, member, _)) = self.accessor_member_prelude(base) else {
             return false;
         };
         let Some(slot_addr) =
-            self.fabricate_setter_writeback_slot(base, receiver_expr, &index_args, member)
+            self.fabricate_setter_writeback_slot(base, &receiver, &index_args, member)
         else {
             return false;
         };
@@ -3657,6 +5221,89 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
         true
     }
 
+    /// THE address a write into place `expr_id` stores through: the plain
+    /// var-rooted chain when nothing on it needs a setter, else a writeback.
+    /// A computed accessor (`arr(0)`, `o.proxy`) or an observed stored field
+    /// (`o.pos` with observers) on the chain is gotten into a writeback slot
+    /// (its setter runs when pending writebacks drain), and the stored
+    /// projections below it are field addresses into that slot. `None` when
+    /// the place is neither (an rvalue, a let-bound value, ...).
+    pub(crate) fn write_place_addr(&mut self, expr_id: HirExprId) -> Option<ValueId> {
+        if let Some(addr) = self.field_addr_chain(expr_id, place::Access::Write) {
+            return Some(addr);
+        }
+        self.writeback_place_addr(expr_id)
+    }
+
+    /// [`Self::write_place_addr`] for a place with no plain address: the
+    /// writeback half. Without it a nested store mutated a temporary copy
+    /// and was lost, or skipped an observed field's observers.
+    pub(crate) fn writeback_place_addr(&mut self, expr_id: HirExprId) -> Option<ValueId> {
+        // A `mutating ref` accessor lends the place itself: write through it.
+        // Without this a nested store (`w.value.x = 5`, `w.value.x += 1`)
+        // fell back to the READ provider and wrote through its shared `&T`,
+        // skipping the write accessor's work (a copy-on-write fork).
+        if let Some(addr) = self.mutating_ref_place_addr(expr_id) {
+            return Some(addr);
+        }
+        if let Some((receiver, index_args, member, _)) = self.accessor_member_prelude(expr_id)
+            && self
+                .writeback_setter(member, receiver.root_expr())
+                .is_some()
+        {
+            return self.fabricate_setter_writeback_slot(expr_id, &receiver, &index_args, member);
+        }
+        let (base, idx) = match &self.hir.exprs[expr_id] {
+            HirExpr::Field { base, name, .. } => {
+                let base = *base;
+                let name = name.as_str_or_empty().to_string();
+                let base_ty = self.resolve_expr_type(base);
+                let entity = match self.ctx.module.ty_arena.get(base_ty) {
+                    MirTy::Named { entity, .. } => *entity,
+                    _ => return None,
+                };
+                // An observed stored field: its own writeback slot IS the place.
+                let field_ty = self.resolve_expr_type(expr_id);
+                if let Some(slot) = self.observed_field_slot(base, entity, &name, field_ty) {
+                    return Some(slot);
+                }
+                (base, self.ctx.resolve_field_idx(entity, &name)?)
+            },
+            HirExpr::TupleIndex { base, index, .. } => (*base, FieldIdx::new(*index as usize)),
+            _ => return None,
+        };
+        let base_ty = self.resolve_expr_type(base);
+        // A ref slot: the place is its pointee. Projecting the slot itself
+        // took the stored pointer's bits for the pointee.
+        let slot_tys = match self.hir.exprs[expr_id] {
+            HirExpr::TupleIndex { .. } => self.tuple_elem_tys(base_ty),
+            _ => self.struct_field_tys(base_ty),
+        };
+        if self.slot_is_ref(&slot_tys, idx.index()) {
+            let view = self.lower_expr_for_ref_return(expr_id);
+            return Some(self.emit_place_addr_of(view));
+        }
+        let base_addr = self.write_place_addr(base)?;
+        Some(self.emit_field_addr(base_addr, base_ty, idx))
+    }
+
+    /// The address of an accessor-backed member (`w.value`, `x(i)`) whose
+    /// `mutating ref` accessor lends it: the accessor's `&mutating` result,
+    /// as a pointer. `None` for a member without one.
+    fn mutating_ref_place_addr(&mut self, expr_id: HirExprId) -> Option<ValueId> {
+        let (_, _, member, _) = self.accessor_member_prelude(expr_id)?;
+        self.ctx.find_ref_accessor_child(member, true)?;
+        let arg = self.try_lower_accessor_place_mut(expr_id)?;
+        Some(self.emit_place_addr_of(arg.value))
+    }
+
+    /// The address a loaded ref points at.
+    fn emit_place_addr_of(&mut self, view: ValueId) -> ValueId {
+        let pointee = self.body.value(view).ty;
+        let ptr_ty = self.ctx.module.ty_arena.pointer(pointee);
+        self.emit_op1(Op::PtrTo(pointee), view, ptr_ty)
+    }
+
     /// Resolve an accessor-backed member expression (`x(i)`, `x.first`,
     /// `o.proxy`) to its prelude: `(receiver_expr, index_args, member,
     /// is_static)`. `None` when the expression isn't a Subscript/Field member
@@ -3664,14 +5311,42 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
     fn accessor_member_prelude(
         &mut self,
         expr_id: HirExprId,
-    ) -> Option<(HirExprId, Vec<kestrel_hir::body::HirCallArg>, kestrel_hecs::Entity, bool)> {
+    ) -> Option<(
+        AccessorReceiver,
+        Vec<kestrel_hir::body::HirCallArg>,
+        kestrel_hecs::Entity,
+        bool,
+    )> {
         let expr = self.hir.exprs[expr_id].clone();
-        let (receiver_expr, index_args): (HirExprId, Vec<kestrel_hir::body::HirCallArg>) = match &expr
-        {
-            HirExpr::Call { callee, args, .. } => (*callee, args.clone()),
-            HirExpr::Field { base, .. } => (*base, Vec::new()),
-            _ => return None,
-        };
+        let (receiver, index_args): (AccessorReceiver, Vec<kestrel_hir::body::HirCallArg>) =
+            match &expr {
+                HirExpr::Call { callee, args, .. } => {
+                    (AccessorReceiver::Expr(*callee), args.clone())
+                },
+                // Dotted subscript on a stored field (`x.field(i)`) parses as
+                // MethodCall; the NodeKind gate below keeps real method calls
+                // out, and the subscript's receiver is the FIELD, which has no
+                // HirExprId of its own (#129).
+                HirExpr::MethodCall {
+                    receiver,
+                    method,
+                    args,
+                    ..
+                } => {
+                    let kestrel_hir::body::HirName::Name(name) = method else {
+                        return None;
+                    };
+                    (
+                        AccessorReceiver::FieldOf {
+                            base: *receiver,
+                            name: name.clone(),
+                        },
+                        args.clone(),
+                    )
+                },
+                HirExpr::Field { base, .. } => (AccessorReceiver::Expr(*base), Vec::new()),
+                _ => return None,
+            };
         let member = self
             .typed
             .as_ref()
@@ -3688,7 +5363,298 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
             .world
             .get::<kestrel_ast_builder::Static>(member)
             .is_some();
-        Some((receiver_expr, index_args, member, is_static))
+        Some((receiver, index_args, member, is_static))
+    }
+
+    /// A dotted subscript on a stored REFERENCE field (`s.base(i)` with
+    /// `base: &Array[T]` or `&mutating Array[T]`) addresses the REFERENT:
+    /// load the stored address with the ref-slot extract and hand back the
+    /// pointee view + pointee type (the receiver type the solver dispatched
+    /// on). `None` when the field isn't a reference. One source of truth for
+    /// the read (`rewrite_field_subscript`), assign
+    /// (`try_lower_method_call_setter`) and in-place (`+=`, mutating call)
+    /// paths. The referent's mutability is the analyzers' business
+    /// (`util::field_subscript_ref`): a write through a `&mutating` field
+    /// needs no mutable base, so this never asks for the base's address.
+    pub(crate) fn ref_field_view(
+        &mut self,
+        base: HirExprId,
+        field_idx: kestrel_mir::FieldIdx,
+        field_ty: TyId,
+    ) -> Option<(ValueId, TyId)> {
+        let MirTy::Ref { pointee, .. } = *self.ctx.module.ty_arena.get(field_ty) else {
+            return None;
+        };
+        let base_val = self.lower_expr_for_borrow(base);
+        Some((
+            self.emit_struct_extract(base_val, field_idx, field_ty),
+            pointee,
+        ))
+    }
+
+    /// Receiver for a subscript applied to a computed property
+    /// (`p.value(i)`, `p.mutatingValue(i) = v`): call the property's getter
+    /// on `receiver` and hand its result to the subscript. The property type
+    /// is substituted with the receiver's type args (the declared `&T` names
+    /// the owner's own params). A reference-typed property (`var value: &T`)
+    /// lends its pointee in place, so the subscript dispatches on — and
+    /// writes through to — the referent, never a temporary copy.
+    pub(crate) fn computed_prefix_receiver(
+        &mut self,
+        receiver: CallArg,
+        receiver_ty: TyId,
+        prop: Entity,
+        convention: ParamConvention,
+    ) -> (CallArg, TyId) {
+        let prop_ty = self.computed_prop_ty(prop, receiver_ty);
+        // A place property (`var item: T { ref … mutating ref … }`) lends
+        // through its accessor child: the `mutating ref` for a mutable use,
+        // else the `ref`. The caller prepares `receiver` with that
+        // accessor's receiver convention.
+        let mutating = convention == ParamConvention::MutBorrow;
+        if let Some(accessor) = self.ctx.find_ref_accessor_child(prop, mutating) {
+            self.ctx.register_name(accessor);
+            let callee = self.place_accessor_callee(accessor, receiver_ty, vec![]);
+            let value = self.emit_call_returning(callee, vec![receiver], prop_ty);
+            return (CallArg { value, convention }, prop_ty);
+        }
+        self.ctx.register_name(prop);
+        // Same callee rule as a plain `x.prop` read: a getter declared in a
+        // protocol extension dispatches through the witness with the
+        // receiver as `Self`, never a direct call with `Self` unbound.
+        let callee = self.place_accessor_callee(prop, receiver_ty, vec![]);
+        let result = self.emit_call_returning(callee, vec![receiver], prop_ty);
+        if let MirTy::Ref { pointee, .. } = *self.ctx.module.ty_arena.get(prop_ty) {
+            let arg = CallArg {
+                value: result,
+                convention,
+            };
+            return (arg, pointee);
+        }
+        (self.prepare_call_arg(result, convention), prop_ty)
+    }
+
+    /// The accessor child a READ of place member `member` at `expr_id` calls:
+    /// the `mutating ref` when type inference typed the read `&mutating T`
+    /// (`TypedBody::mutating_lends`), else the `ref`. `None` when the member has neither. Without the mutating case
+    /// `func f(mutating xs: [T]) -> &mutating T { xs(0) }` lent the shared
+    /// `ref` and wrote through it, skipping Array's copy-on-write.
+    pub(crate) fn read_place_provider(&self, member: Entity, expr_id: HirExprId) -> Option<Entity> {
+        let mutating = self
+            .typed
+            .as_ref()
+            .is_some_and(|t| t.mutating_lends.contains(&expr_id));
+        mutating
+            .then(|| self.ctx.find_ref_accessor_child(member, true))
+            .flatten()
+            .or_else(|| self.ctx.find_ref_accessor_child(member, false))
+    }
+
+    /// Computed property `prop`'s type at a receiver of type `receiver_ty`:
+    /// its declared type with the receiver's type args (and a protocol
+    /// requirement's `Self`) substituted.
+    pub(crate) fn computed_prop_ty(&mut self, prop: Entity, receiver_ty: TyId) -> TyId {
+        let declared = crate::ty::resolve_type_annotation(self.ctx, prop);
+        let prop_ty = self.subst_receiver_args(receiver_ty, declared);
+        self.requirement_ty_at(prop, receiver_ty, prop_ty)
+    }
+
+    /// A subscript store through a value-returning get/set computed
+    /// property (`u.g(0) = 5`, `g: G { get set }`): get `u.g` into a
+    /// writeback slot and lend the slot as the subscript's receiver, so the
+    /// property's setter writes the mutated value back when the statement
+    /// ends. `None` when the property lends a place instead (a `mutating
+    /// ref` accessor or a `&mutating` getter) or has no setter.
+    pub(crate) fn computed_prefix_writeback_receiver(
+        &mut self,
+        receiver: HirExprId,
+        receiver_ty: TyId,
+        prop: Entity,
+    ) -> Option<(CallArg, TyId)> {
+        if self.ctx.find_ref_accessor_child(prop, true).is_some() {
+            return None;
+        }
+        let prop_ty = self.computed_prop_ty(prop, receiver_ty);
+        if matches!(self.ctx.module.ty_arena.get(prop_ty), MirTy::Ref { .. }) {
+            return None;
+        }
+        self.writeback_setter(prop, receiver)?;
+        let slot_addr = self.fabricate_writeback_slot_typed(
+            prop_ty,
+            Vec::new(),
+            &AccessorReceiver::Expr(receiver),
+            &[],
+            prop,
+        )?;
+        let slot_borrow = self.emit_begin_mut_borrow_addr(slot_addr, prop_ty);
+        let arg = CallArg {
+            value: slot_borrow,
+            convention: ParamConvention::MutBorrow,
+        };
+        Some((arg, prop_ty))
+    }
+
+    /// A protocol requirement's declared type (`var item: Item`, read as
+    /// `Self.Item`) at a generic receiver `H`: `Self` → `H`, then the
+    /// function's where-clause equalities (`H.Item = Array[Int64]`) pin it.
+    /// Other members' types pass through unchanged.
+    fn requirement_ty_at(&mut self, member: Entity, receiver_ty: TyId, ty: TyId) -> TyId {
+        let Some(protocol) = self.ctx.world.parent_of(member) else {
+            return ty;
+        };
+        use kestrel_ast_builder::NodeKind;
+        if self.ctx.world.get::<NodeKind>(protocol) != Some(&NodeKind::Protocol) {
+            return ty;
+        }
+        let mut subst = kestrel_mir::SubstMap::new();
+        subst.type_params.insert(protocol, receiver_ty);
+        let ty = kestrel_mir::substitute(&mut self.ctx.module.ty_arena, ty, &subst);
+        self.normalize_where_equal(ty)
+    }
+
+    /// `ty` rewritten through the current function's where-clause equalities
+    /// (`where H.Item = Array[Int64]`): the pinned type when `ty` is one's
+    /// subject, else `ty` unchanged.
+    pub(crate) fn normalize_where_equal(&self, ty: TyId) -> TyId {
+        let Some(wc) = self
+            .ctx
+            .module
+            .functions
+            .get(&self.func_entity)
+            .and_then(|f| f.where_clause.as_ref())
+        else {
+            return ty;
+        };
+        wc.constraints
+            .iter()
+            .find_map(|c| match c {
+                kestrel_mir::item::function::WhereConstraint::Equal { subject, rhs }
+                    if *subject == ty =>
+                {
+                    Some(*rhs)
+                },
+                _ => None,
+            })
+            .unwrap_or(ty)
+    }
+
+    /// Substitute a member's declared type (written against its owner's type
+    /// params) with `receiver_ty`'s concrete type args.
+    pub(crate) fn subst_receiver_args(&mut self, receiver_ty: TyId, ty: TyId) -> TyId {
+        let MirTy::Named { entity, type_args } = self.ctx.module.ty_arena.get(receiver_ty) else {
+            return ty;
+        };
+        let (entity, type_args) = (*entity, type_args.clone());
+        let params = match self.ctx.module.structs.get(&entity) {
+            Some(s) => &s.type_params,
+            None => match self.ctx.module.enums.get(&entity) {
+                Some(e) => &e.type_params,
+                None => return ty,
+            },
+        };
+        let mut subst = kestrel_mir::SubstMap::new();
+        for (tp, &arg) in params.iter().zip(type_args.iter()) {
+            subst.type_params.insert(tp.entity, arg);
+        }
+        kestrel_mir::substitute(&mut self.ctx.module.ty_arena, ty, &subst)
+    }
+
+    /// Mut-borrow receiver arg + receiver type for an accessor prelude.
+    /// `FieldOf` fabricates the stored field's address from the base's var
+    /// address (mirrors `try_lower_method_call_setter`'s field-addr path);
+    /// None when the base has no address or the member isn't a stored field —
+    /// callers fall back to prior behavior.
+    fn accessor_receiver_mut_arg(&mut self, recv: &AccessorReceiver) -> Option<(CallArg, TyId)> {
+        match recv {
+            AccessorReceiver::Expr(e) => {
+                let ty = self.resolve_expr_type(*e);
+                Some((
+                    self.prepare_call_arg_for_expr(*e, ParamConvention::MutBorrow),
+                    ty,
+                ))
+            },
+            AccessorReceiver::FieldOf { base, name } => {
+                let base_ty = self.resolve_expr_type(*base);
+                let MirTy::Named { entity, type_args } = self.ctx.module.ty_arena.get(base_ty)
+                else {
+                    return None;
+                };
+                let (entity, type_args) = (*entity, type_args.clone());
+                let field_idx = self.ctx.resolve_field_idx(entity, name)?;
+                let mut field_ty = self
+                    .ctx
+                    .module
+                    .structs
+                    .get(&entity)
+                    .and_then(|s| s.fields.get(field_idx.index()))
+                    .map(|f| f.ty)?;
+                // Substitute struct type params → the base's concrete type args.
+                if let Some(sdef) = self.ctx.module.structs.get(&entity) {
+                    let mut subst = kestrel_mir::SubstMap::new();
+                    for (tp, &arg) in sdef.type_params.iter().zip(type_args.iter()) {
+                        subst.type_params.insert(tp.entity, arg);
+                    }
+                    field_ty =
+                        kestrel_mir::substitute(&mut self.ctx.module.ty_arena, field_ty, &subst);
+                }
+                // A stored REF field: the place is the referent, reached
+                // through the stored address — not the field's own slot.
+                if let Some((view, pointee)) = self.ref_field_view(*base, field_idx, field_ty) {
+                    return Some((
+                        CallArg {
+                            value: view,
+                            convention: ParamConvention::MutBorrow,
+                        },
+                        pointee,
+                    ));
+                }
+                // An observed field is written through its observer setter.
+                if let Some(slot) = self.observed_field_slot(*base, entity, name, field_ty) {
+                    let borrow = self.lend_writeback_slot(slot, field_ty);
+                    return Some((
+                        CallArg {
+                            value: borrow,
+                            convention: ParamConvention::MutBorrow,
+                        },
+                        field_ty,
+                    ));
+                }
+                // Field addr through the base's var address (not a shallow
+                // copy) so the writeback's setter mutates the real storage.
+                let wb_mark = self.pending_writebacks.len();
+                let Some(recv_addr) = self.write_place_addr(*base) else {
+                    // No address, but the base is a place VIEW (a named
+                    // `&mutating` binding, a `mutating` param): the field
+                    // view of its borrow IS the place. Without this,
+                    // `s.xs(1) += 1` fell back to the READ accessor and
+                    // wrote into storage another copy shared, skipping the
+                    // copy-on-write fork.
+                    let place =
+                        self.lower_place(*base, place::FieldViews::Forbid, place::Access::Write)?;
+                    let place::PlaceRepr::View(v) = place.repr else {
+                        return None;
+                    };
+                    let base_arg = self.prepare_call_arg(v, ParamConvention::MutBorrow);
+                    let view = self.emit_struct_extract(base_arg.value, field_idx, field_ty);
+                    return Some((
+                        CallArg {
+                            value: view,
+                            convention: ParamConvention::MutBorrow,
+                        },
+                        field_ty,
+                    ));
+                };
+                let field_addr = self.emit_field_addr(recv_addr, base_ty, field_idx);
+                let borrow = self.mut_borrow_write_addr(field_addr, field_ty, wb_mark);
+                Some((
+                    CallArg {
+                        value: borrow,
+                        convention: ParamConvention::MutBorrow,
+                    },
+                    field_ty,
+                ))
+            },
+        }
     }
 
     /// Drain writebacks pushed at or above `watermark`: take the mutated
@@ -3698,15 +5664,32 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
     pub(crate) fn drain_writebacks(&mut self, watermark: usize) {
         while self.pending_writebacks.len() > watermark {
             let wb = self.pending_writebacks.pop().expect("len checked");
+            if let Some(lent) = wb.lent {
+                self.end_lent_slot_borrow(lent, &wb.lent_refs);
+            }
             let new_val = self.emit_take(wb.slot_addr, wb.elem_ty);
-            let mut args: Vec<CallArg> = vec![CallArg {
-                value: wb.recv_place,
-                convention: ParamConvention::MutBorrow,
-            }];
+            // A payload view (see `peel_existential_receiver`): set through
+            // the table.
+            if let Some(view) = wb.recv_place
+                && self.is_raw_existential(wb.receiver_ty)
+                && self
+                    .emit_dynamic_setter_call(wb.setter, wb.receiver_ty, view, new_val)
+                    .is_some()
+            {
+                continue;
+            }
+            let mut args: Vec<CallArg> = wb
+                .recv_place
+                .map(|value| CallArg {
+                    value,
+                    convention: ParamConvention::MutBorrow,
+                })
+                .into_iter()
+                .collect();
             for &v in &wb.index_vals {
                 args.push(self.prepare_call_arg(v, ParamConvention::Borrow));
             }
-            args.push(self.prepare_call_arg(new_val, ParamConvention::Borrow));
+            args.push(self.prepare_call_arg(new_val, setter_value()));
             if let Some(protocol) = self.ctx.is_protocol_method(wb.setter) {
                 self.ctx.register_name(protocol);
                 let key = self.ctx.witness_setter_key(wb.setter);
@@ -3721,6 +5704,92 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
                 let ta = self.prepend_receiver_type_args(wb.receiver_ty, wb.type_args);
                 let callee = Callee::direct_with_args(wb.setter, ta, None);
                 self.emit_call_void(callee, args);
+            }
+        }
+    }
+
+    /// Mut-borrow the newest writeback slot to lend it out as a receiver;
+    /// its drain ends the borrow (see [`PendingWriteback::lent`]).
+    pub(crate) fn lend_writeback_slot(&mut self, slot: ValueId, ty: TyId) -> ValueId {
+        let borrow = self.emit_begin_mut_borrow_addr(slot, ty);
+        if let Some(wb) = self.pending_writebacks.last_mut() {
+            wb.lent = Some(borrow);
+        }
+        borrow
+    }
+
+    /// If `borrow` mut-borrows a pending writeback's slot (of type
+    /// `slot_ty`), end it and lend field `field` of the slot instead, so a
+    /// call on a field of the slot's value mutates the slot in place rather
+    /// than opening a second writeback of the same place.
+    pub(crate) fn relend_lent_field(
+        &mut self,
+        borrow: ValueId,
+        slot_ty: TyId,
+        field: FieldIdx,
+        field_ty: TyId,
+    ) -> Option<ValueId> {
+        let i = self.pending_writebacks.iter().position(|wb| {
+            wb.lent == Some(borrow) || self.body.value(borrow).borrow_source == Some(wb.slot_addr)
+        })?;
+        let slot = self.pending_writebacks[i].slot_addr;
+        self.emit_end_mut_borrow(borrow);
+        let faddr = self.emit_field_addr(slot, slot_ty, field);
+        let relent = self.emit_begin_mut_borrow_addr(faddr, field_ty);
+        self.pending_writebacks[i].lent = Some(relent);
+        Some(relent)
+    }
+
+    /// Mut-borrow `addr` (from [`Self::write_place_addr`]) to pass to a call.
+    /// When resolving it opened a writeback (pending count grew past
+    /// `wb_mark`), `addr` points into the newest slot, so the borrow is lent
+    /// from it: the drain ends it before storing the slot back.
+    pub(crate) fn mut_borrow_write_addr(
+        &mut self,
+        addr: ValueId,
+        ty: TyId,
+        wb_mark: usize,
+    ) -> ValueId {
+        let borrow = self.emit_begin_mut_borrow_addr(addr, ty);
+        if self.pending_writebacks.len() > wb_mark
+            && let Some(wb) = self.pending_writebacks.last_mut()
+            && wb.lent.is_none()
+        {
+            wb.lent = Some(borrow);
+        }
+        borrow
+    }
+
+    /// Record ref result `r` against the pending writeback whose lent slot
+    /// borrow is among the call's borrowed `args`: the ref points into the
+    /// slot, so it must end before the slot is taken back.
+    fn note_lent_ref(&mut self, args: &[ValueId], r: ValueId) {
+        if let Some(wb) = self
+            .pending_writebacks
+            .iter_mut()
+            .find(|wb| wb.lent.is_some_and(|l| args.contains(&l)))
+        {
+            wb.lent_refs.push(r);
+        }
+    }
+
+    /// End a lent slot borrow, and the refs born from it, if the calls that
+    /// took it left them open (newest first).
+    fn end_lent_slot_borrow(&mut self, lent: ValueId, lent_refs: &[ValueId]) {
+        let open: Vec<ValueId> = self
+            .scope_stack
+            .iter()
+            .flat_map(|s| s.entries.iter())
+            .filter_map(|e| match e {
+                ScopeEntry::Borrow(v) if *v == lent || lent_refs.contains(v) => Some(*v),
+                _ => None,
+            })
+            .collect();
+        for v in open.into_iter().rev() {
+            if v == lent {
+                self.emit_end_mut_borrow(v);
+            } else {
+                self.emit_end_borrow(v);
             }
         }
     }
@@ -3811,6 +5880,10 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
     ) -> Vec<TyId> {
         let parent_args = match self.ctx.module.ty_arena.get(receiver_ty) {
             MirTy::Named { type_args, .. } => type_args.clone(),
+            // A tuple's elements are the args of its `lang.(,)` entity, the
+            // owner of `extend (X, Y)` methods (mirrors type-infer's
+            // `structural_view`; `try_lang_primitive` is the reverse).
+            MirTy::Tuple(elems) if elems.len() >= 2 => elems.clone(),
             _ => Vec::new(),
         };
         if parent_args.is_empty() {
@@ -3823,10 +5896,17 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
 
     pub fn type_from_type_ref(&mut self, expr_id: HirExprId) -> TyId {
         use kestrel_hir::body::HirExpr;
-        let expr = &self.hir.exprs[expr_id];
-        if let HirExpr::Def(entity, hir_args, _) = expr {
-            let entity = *entity;
-            let args: Vec<TyId> = hir_args.iter().map(|a| lower_type(self.ctx, a)).collect();
+        if let HirExpr::Def(entity, hir_args, _) = self.hir.exprs[expr_id].clone() {
+            // Inference records the full args: the written ones, plus the
+            // defaulted ones left out (`Array[Int64]` is
+            // `Array[Int64, SystemAllocator]`).
+            let recorded = self.resolve_type_args(expr_id);
+            let failed = |a: &TyId| matches!(self.ctx.module.ty_arena.get(*a), MirTy::Error);
+            let args: Vec<TyId> = if recorded.is_empty() || recorded.iter().any(failed) {
+                hir_args.iter().map(|a| lower_type(self.ctx, a)).collect()
+            } else {
+                recorded
+            };
             self.ctx.register_name(entity);
             let ty = crate::ty::lower_named_type(self.ctx, entity, args);
             self.subst_default_arg_ty(ty)
@@ -3837,17 +5917,78 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
 
     /// Lower a block of HIR statements + optional tail expression.
     pub fn lower_hir_block(&mut self, block: &HirBlock) -> ValueId {
+        let returns = std::mem::take(&mut self.return_tail);
         for &stmt_id in &block.stmts {
             self.lower_stmt(stmt_id);
             if self.is_terminated() {
                 return self.emit_literal(Immediate::unit());
             }
         }
-        if let Some(tail) = block.tail_expr {
-            self.lower_expr(tail)
-        } else {
-            self.emit_literal(Immediate::unit())
+        let Some(tail) = block.tail_expr else {
+            return self.emit_literal(Immediate::unit());
+        };
+        if returns {
+            return self.lower_expr_for_return(tail);
         }
+        // A tail naming a local this block declared is that local's last use:
+        // the slot dies at the block's end. Move it out instead of copying —
+        // a copy is a wasted clone, and inside a type's own `clone()` (where
+        // CopyValue isn't expanded to a clone call) a bitwise alias that the
+        // scope exit then also drops (double free).
+        if self.declares_local_movably(block, tail)
+            && let Some(v) = self.try_move_var_local(tail)
+        {
+            return v;
+        }
+        self.lower_expr(tail)
+    }
+
+    /// Lower a block that is its own drop scope (`unsafe { }`): its locals
+    /// drop at its `}`, and its value (with anything still live-tracked)
+    /// moves to the enclosing frame.
+    pub fn lower_scoped_block(&mut self, block: &HirBlock) -> ValueId {
+        self.push_scope();
+        let value = self.lower_hir_block(block);
+        if self.is_terminated() {
+            self.pop_scope();
+            return value;
+        }
+        let mut keep = vec![value];
+        keep.extend(self.tracker.values());
+        self.destroy_scope_except(&keep);
+        // A guarded destroy in the exit renames threaded values.
+        let value = self.resolve_value(value);
+        let survivors = self
+            .scope_stack
+            .pop()
+            .map(|f| f.entries)
+            .unwrap_or_default();
+        if let Some(top) = self.scope_stack.last_mut() {
+            top.entries.extend(
+                survivors
+                    .into_iter()
+                    .filter(|e| matches!(e, ScopeEntry::Owned(_))),
+            );
+        }
+        value
+    }
+
+    /// Is `tail` a bare local declared by a `let`/`var` in `block` itself,
+    /// with no `deinit` action registered on it (which needs the value at
+    /// scope exit)?
+    fn declares_local_movably(&self, block: &HirBlock, tail: HirExprId) -> bool {
+        let HirExpr::Local(local, _) = self.hir.exprs[tail] else {
+            return false;
+        };
+        let mut declared = false;
+        for &stmt_id in &block.stmts {
+            match &self.hir.stmts[stmt_id] {
+                HirStmt::Let { local: l, .. } if *l == local => declared = true,
+                HirStmt::Deinit { local: Some(l), .. } if *l == local => return false,
+                _ => {},
+            }
+        }
+        declared
     }
 }
 
@@ -3872,7 +6013,7 @@ pub(crate) fn synthesize_static_var_getter(
     bctx.body.entry = entry;
     bctx.current_block = Some(entry);
     bctx.push_scope();
-    let addr = bctx.emit_global_ref(field_entity);
+    let addr = bctx.emit_global_ref(field_entity, field_ty);
     let result = bctx.emit_copy_addr(addr, field_ty);
     bctx.emit_destroy_value(addr);
     bctx.emit_ret(result);
@@ -3882,11 +6023,21 @@ pub(crate) fn synthesize_static_var_getter(
     }
 }
 
+/// How every setter receives its new value at the MIR level — derived from
+/// the one source of truth, [`kestrel_ast_builder::SETTER_NEW_VALUE_MODE`]
+/// (which also shapes a hand-written setter's implicit `newValue` param), so
+/// setter call sites, hand-written setters and synthesized witness setters
+/// can't disagree (they did: a `Consuming` synthesized setter fed a `Borrow`
+/// argument double-freed a String property set through a protocol).
+pub(crate) fn setter_value() -> ParamConvention {
+    crate::items::function_sig::receiver_convention(&kestrel_ast_builder::SETTER_NEW_VALUE_MODE)
+}
+
 /// Synthesize the MIR body of a setter for a stored `static var` witnessing a
 /// protocol `static var { set }` requirement (twin of
 /// [`synthesize_static_var_getter`]). The body is `global = value` — a
 /// `StoreAssign` (drops the old value, stores the consumed param). The
-/// FunctionDef must already exist with one consuming `value` param at
+/// FunctionDef must already exist with one [`setter_value`] `value` param at
 /// `ValueId(0)` and a unit return type.
 pub(crate) fn synthesize_static_var_setter(
     ctx: &mut LowerCtx,
@@ -3905,7 +6056,7 @@ pub(crate) fn synthesize_static_var_setter(
     // param). `param_count` seeds the verifier's defined-on-entry set.
     bctx.body.param_count = 1;
     let value = bctx.body.alloc_value(ValueDef::owned(field_ty));
-    let addr = bctx.emit_global_ref(field_entity);
+    let addr = bctx.emit_global_ref(field_entity, field_ty);
     bctx.emit_store_assign(addr, value);
     bctx.emit_destroy_value(addr);
     let unit = bctx.emit_literal(kestrel_mir::Immediate::unit());
@@ -3953,11 +6104,57 @@ pub(crate) fn synthesize_instance_var_getter(
     }
 }
 
+/// Synthesize the MIR body of a ref accessor for a stored INSTANCE var
+/// witnessing a protocol `var { ref [mutating ref] }` requirement: it lends
+/// `self.field` in place, the body a written `ref { self.field }` lowers to
+/// (a view of the borrowed `self`; for `mutating ref`, a borrow of the field
+/// address of the mutably borrowed `self`). The FunctionDef must already
+/// exist with the `self` param at `ValueId(0)` and a `&T` / `&mutating T`
+/// return type.
+pub(crate) fn synthesize_instance_var_ref(
+    ctx: &mut LowerCtx,
+    accessor: Entity,
+    self_ty: TyId,
+    field_idx: FieldIdx,
+    field_ty: TyId,
+    mutating: bool,
+) {
+    let empty = HirBody::empty();
+    let captures = Arc::new(ClosureCaptureMap::default());
+    let mut bctx = OssaBodyCtx::new(ctx, &empty, None, captures, accessor, false);
+    let entry = bctx.new_block();
+    bctx.body.entry = entry;
+    bctx.current_block = Some(entry);
+    bctx.push_scope();
+    bctx.body.param_count = 1;
+    let self_val = bctx.body.alloc_value(ValueDef {
+        ty: self_ty,
+        ownership: Ownership::Guaranteed,
+        borrow_source: None,
+        root: RootProvenance::Param(0),
+        span: None,
+    });
+    let result = if mutating {
+        let field_addr = bctx.emit_field_addr(self_val, self_ty, field_idx);
+        let borrow = bctx.emit_begin_borrow_addr(field_addr, field_ty);
+        bctx.emit_destroy_value(field_addr);
+        borrow
+    } else {
+        bctx.emit_struct_extract(self_val, field_idx, field_ty)
+    };
+    bctx.emit_ret(result);
+    let body = bctx.body;
+    if let Some(f) = ctx.module.functions.get_mut(&accessor) {
+        f.body = Some(body);
+    }
+}
+
 /// Synthesize the MIR body of a setter for a stored INSTANCE var witnessing a
 /// protocol `var { set }` requirement. The body is `self.field = value` — a
-/// `StoreAssign` through the field address of the (mutably-borrowed) `self`. The
-/// FunctionDef must already exist with a mutating `self` param at `ValueId(0)`,
-/// a consuming `value` param at `ValueId(1)`, and a unit return type.
+/// `StoreAssign` through the field address of the (mutably-borrowed) `self`.
+/// The FunctionDef must already exist with a mutating `self` param at
+/// `ValueId(0)`, a [`setter_value`] `value` param at `ValueId(1)`, and a unit
+/// return type.
 pub(crate) fn synthesize_instance_var_setter(
     ctx: &mut LowerCtx,
     setter_entity: Entity,
@@ -3981,7 +6178,7 @@ pub(crate) fn synthesize_instance_var_setter(
         root: RootProvenance::Param(0),
         span: None,
     });
-    // value: consuming param (ValueId 1).
+    // value: consumed param (ValueId 1) — moved into the field.
     let value = bctx.body.alloc_value(ValueDef::owned(field_ty));
     let field_addr = bctx.emit_field_addr(self_val, self_ty, field_idx);
     bctx.emit_store_assign(field_addr, value);
@@ -3990,6 +6187,66 @@ pub(crate) fn synthesize_instance_var_setter(
     bctx.emit_ret(unit);
     let body = bctx.body;
     if let Some(f) = ctx.module.functions.get_mut(&setter_entity) {
+        f.body = Some(body);
+    }
+}
+
+/// Synthesize the body of a plain init's effect adapter (see
+/// `witness_lower::init_effect_adapter`): forward every param to `init`, then
+/// wrap its `()` in the requirement's success case. The FunctionDef must
+/// already exist with `init`'s params and `ret` as its return type.
+pub(crate) fn synthesize_init_effect_adapter(
+    ctx: &mut LowerCtx,
+    adapter: Entity,
+    init: &kestrel_mir::item::function::FunctionDef,
+    ret: TyId,
+    success: VariantIdx,
+) {
+    let empty = HirBody::empty();
+    let captures = Arc::new(ClosureCaptureMap::default());
+    let mut bctx = OssaBodyCtx::new(ctx, &empty, None, captures, adapter, false);
+    let entry = bctx.new_block();
+    bctx.body.entry = entry;
+    bctx.current_block = Some(entry);
+    bctx.push_scope();
+    bctx.body.param_count = init.params.len();
+    let args: Vec<CallArg> = init
+        .params
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let ownership = match p.convention {
+                ParamConvention::Consuming => Ownership::Owned,
+                _ => Ownership::Guaranteed,
+            };
+            let value = bctx.body.alloc_value(ValueDef {
+                ty: p.ty,
+                ownership,
+                borrow_source: None,
+                root: RootProvenance::Param(i as u32),
+                span: None,
+            });
+            CallArg {
+                value,
+                convention: p.convention,
+            }
+        })
+        .collect();
+    let type_args: Vec<TyId> = init
+        .type_params
+        .iter()
+        .map(|tp| bctx.ctx.module.ty_arena.intern(MirTy::TypeParam(tp.entity)))
+        .collect();
+    let unit_ty = bctx.ctx.module.ty_arena.unit();
+    let done = bctx.emit_call_returning(
+        kestrel_mir::callee::Callee::direct_with_args(init.entity, type_args, None),
+        args,
+        unit_ty,
+    );
+    let wrapped = bctx.emit_enum_variant(ret, success, vec![done]);
+    bctx.emit_ret(wrapped);
+    let body = bctx.body;
+    if let Some(f) = ctx.module.functions.get_mut(&adapter) {
         f.body = Some(body);
     }
 }
@@ -4016,9 +6273,11 @@ pub(crate) fn expr_span(hir: &HirBody, id: HirExprId) -> Span {
         | kestrel_hir::body::HirExpr::Local(_, span)
         | kestrel_hir::body::HirExpr::Tuple { span, .. }
         | kestrel_hir::body::HirExpr::Borrow { span, .. }
+        | kestrel_hir::body::HirExpr::TakePayload { span, .. }
         | kestrel_hir::body::HirExpr::Field { span, .. }
         | kestrel_hir::body::HirExpr::TupleIndex { span, .. }
         | kestrel_hir::body::HirExpr::Def(_, _, span)
+        | kestrel_hir::body::HirExpr::TypeRef { span, .. }
         | kestrel_hir::body::HirExpr::OverloadSet { span, .. }
         | kestrel_hir::body::HirExpr::ImplicitMember { span, .. }
         | kestrel_hir::body::HirExpr::Call { span, .. }
@@ -4049,7 +6308,7 @@ pub(crate) fn expr_span(hir: &HirBody, id: HirExprId) -> Span {
 pub(crate) fn lower_function_body(ctx: &mut LowerCtx, hir_entity: Entity, func_entity: Entity) {
     use kestrel_hir_lower::LowerBody;
     use kestrel_name_res::ExtensionTargetEntity;
-    use kestrel_type_infer::{ClosureCaptures, InferBody};
+    use kestrel_type_infer::{ClosureCaptures, InferBody, InitFlow};
 
     let Some(hir) = ctx.query.query(LowerBody {
         entity: hir_entity,
@@ -4066,6 +6325,11 @@ pub(crate) fn lower_function_body(ctx: &mut LowerCtx, hir_entity: Entity, func_e
     // Place-based closure capture plan (single source of truth — see
     // kestrel-type-infer/src/captures.rs). Consumed by lower_closure_expr.
     let captures = ctx.query.query(ClosureCaptures {
+        entity: hir_entity,
+        root: ctx.root,
+    });
+
+    let init_flow = ctx.query.query(InitFlow {
         entity: hir_entity,
         root: ctx.root,
     });
@@ -4096,6 +6360,7 @@ pub(crate) fn lower_function_body(ctx: &mut LowerCtx, hir_entity: Entity, func_e
         func_entity,
         in_protocol_extension,
     );
+    bctx.init_flow = init_flow;
     bctx.lower_body();
     let ossa_body = bctx.body;
 
@@ -4107,4 +6372,46 @@ pub(crate) fn lower_function_body(ctx: &mut LowerCtx, hir_entity: Entity, func_e
         }
     }
     func.body = Some(ossa_body);
+}
+
+/// Every local named as a bare value in a return position: the body's tail
+/// or a `return` value, and recursively the arm tails of an `if`/`match`/
+/// block in such a position. Lowering moves these out instead of copying
+/// them (`lower_expr_for_return`), so each needs a drop flag for the paths
+/// that don't move it.
+fn collect_return_tail_locals(hir: &HirBody) -> HashSet<HirLocalId> {
+    fn visit(hir: &HirBody, expr: HirExprId, out: &mut HashSet<HirLocalId>) {
+        let block_tail = |b: &HirBlock, out: &mut HashSet<HirLocalId>| {
+            if let Some(t) = b.tail_expr {
+                visit(hir, t, out);
+            }
+        };
+        match &hir.exprs[expr] {
+            HirExpr::Local(l, _) => {
+                out.insert(*l);
+            },
+            HirExpr::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                block_tail(then_body, out);
+                if let Some(e) = else_body {
+                    block_tail(e, out);
+                }
+            },
+            HirExpr::Match { arms, .. } => arms.iter().for_each(|a| visit(hir, a.body, out)),
+            HirExpr::Block { body, .. } => block_tail(body, out),
+            _ => {},
+        }
+    }
+    let mut out = HashSet::new();
+    let returns = hir.exprs.iter().filter_map(|(_, e)| match e {
+        HirExpr::Return { value: Some(v), .. } => Some(*v),
+        _ => None,
+    });
+    for root in hir.tail_expr.into_iter().chain(returns) {
+        visit(hir, root, &mut out);
+    }
+    out
 }

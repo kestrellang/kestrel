@@ -1,427 +1,204 @@
-//! `textDocument/hover` — show docs and a signature for the symbol under
-//! the cursor. Falls back to the inferred expression type when the cursor
-//! isn't on a symbol (literals, locals, sub-expressions, etc).
+//! `textDocument/hover` — what the thing under the cursor is.
 //!
-//! For function-like entities (functions, methods, initializers, setters,
-//! subscripts) the signature is the source text from the decl span up to
-//! (but not including) the body block. For types (structs, enums,
-//! protocols, extensions, type aliases) it's the source text up to the
-//! body block too — so the user sees the type's header + generics +
-//! conformances without the noise of the body. Stored fields use the full
-//! decl span (no body to trim). Doc comments are read from the
-//! `Documentation` component attached during AST building.
+//! - A name of a declaration: its attributes and signature as written, its
+//!   deprecation, its doc comment, and links to the types involved.
+//! - A local: `let name: Type`.
+//! - An attribute: what it does, from the compiler's attribute registry.
+//! - Any other expression: its inferred type.
+//!
+//! What a name refers to is [`FileNames`]'s answer, shared with definition
+//! and references. A signature is the source from the declaration's start to
+//! its body, so it shows a type's header and conformances, not its members.
 
-use kestrel_ast_builder::{CstNode, DeclSpan, Documentation, Name, NodeKind, Valued};
+use kestrel_ast_builder::attrs::{UseRestrictionOf, registry};
+use kestrel_ast_builder::{DeclSpan, Documentation, Name, NodeKind};
 use kestrel_hecs::{Entity, World};
-use kestrel_hir::body::{HirBody, HirExpr, HirExprId, HirPat};
 use kestrel_hir::res::LocalId;
-use kestrel_hir_lower::LowerBody;
-use kestrel_syntax_tree::utils::get_name_span;
-use kestrel_syntax_tree::{SyntaxKind, SyntaxNode};
+use kestrel_syntax_tree::{SyntaxKind, SyntaxNode, SyntaxToken};
 use kestrel_type_infer::InferBody;
-use kestrel_type_infer::result::{ResolvedTy, TypedBody};
-use rowan::TextSize;
-use std::collections::HashMap;
-use tower_lsp::lsp_types::{Hover, HoverContents, HoverParams, MarkupContent, MarkupKind, Range};
+use kestrel_type_infer::result::ResolvedTy;
+use rowan::TextRange;
+use tower_lsp_server::ls_types::{Hover, HoverContents, HoverParams, MarkupContent, MarkupKind};
 
-use crate::semantic;
-use crate::server::{SharedState, url_to_path};
-use crate::ty_format::format_ty;
+use crate::names::{FileNames, Role};
+use crate::request::{DocumentCx, in_document};
+use crate::semantic::{self, Target};
+use crate::server::SharedState;
+use crate::sources::Sources;
+use crate::ty_format::{format_ty, named_entities};
 
 pub async fn handle(state: SharedState, params: HoverParams) -> Option<Hover> {
     let uri = params.text_document_position_params.text_document.uri;
     let pos = params.text_document_position_params.position;
-    let path = url_to_path(&uri);
 
-    let (handle, stdlib, user, sources, line_index) = {
-        let s = state.lock().await;
-        let line_index = s.docs.get(&uri).map(|d| d.line_index.clone())?;
-        let (stdlib, user) = s.partition_sources();
-        (
-            s.compiler_handle.clone(),
-            stdlib,
-            user,
-            s.sources.clone(),
+    in_document(&state, &uri, move |cx| {
+        let DocumentCx {
+            world,
+            root,
+            sources,
             line_index,
-        )
-    };
-    let offset = line_index.position_to_offset(pos);
-
-    let result = handle
-        .with_compiler(
-            stdlib,
-            user,
-            move |compiler, _by_path| -> Option<(String, Range)> {
-                let file_entity = semantic::file_entity_for_path(compiler, &path)?;
-                let world = compiler.world();
-                let root = compiler.root();
-
-                // Try entity-shaped hover first (functions, types, methods, etc).
-                // Range is the cursor's expression / identifier span — NOT the
-                // entity's whole DeclSpan, otherwise hovering anywhere on a name
-                // would highlight the entire declaration that defines it.
-                if let Some((mut md, entity)) =
-                    entity_hover_with_entity(world, &sources, file_entity, offset, root)
-                {
-                    let range = entity_hover_range(world, file_entity, offset, root, &line_index);
-                    // "Defined in" link for members of a type.
-                    if let Some(parent) = world.parent_of(entity) {
-                        let parent_is_type = matches!(
-                            world.get::<NodeKind>(parent),
-                            Some(
-                                NodeKind::Struct
-                                    | NodeKind::Enum
-                                    | NodeKind::Protocol
-                                    | NodeKind::Extension
-                            )
-                        );
-                        if parent_is_type && let Some(link) = entity_link(world, &sources, parent) {
-                            let name = world
-                                .get::<Name>(parent)
-                                .map(|n| n.0.clone())
-                                .unwrap_or_else(|| "?".into());
-                            md.push_str(&format!("\n\nDefined in [{}]({})", name, link));
-                        }
-                    }
-                    // Return type links: get the expression's inferred type.
-                    if let Some(body_entity) = semantic::body_entity_at(world, file_entity, offset)
-                    {
-                        let ctx = world.query_context();
-                        if let Some(hir) = ctx.query(LowerBody {
-                            entity: body_entity,
-                            root,
-                        }) && let Some(expr_id) = semantic::hir_expr_at(&hir, offset)
-                            && let Some(typed) = ctx.query(InferBody {
-                                entity: body_entity,
-                                root,
-                            })
-                            && let Some(ty) = typed.expr_types.get(&expr_id)
-                        {
-                            append_type_links(&mut md, world, &sources, ty);
-                        }
-                    }
-                    return Some((md, range));
-                }
-
-                // Type-position hover: cursor on `Foo` in `func bar(x: Foo)`. There
-                // is no expression at the cursor, so the body-based fallbacks below
-                // would miss it; resolve via the file CST instead.
-                let file_cst = compiler.parse(file_entity).tree;
-                if let Some((entity, span)) =
-                    crate::types::type_at_cursor(world, root, &file_cst, file_entity, offset)
-                    && let Some(mut md) = render_entity(world, &sources, entity)
-                {
-                    if let Some(link) = entity_link(world, &sources, entity) {
-                        let name = world
-                            .get::<Name>(entity)
-                            .map(|n| n.0.clone())
-                            .unwrap_or_else(|| "?".into());
-                        md.push_str(&format!("\n\n[{}]({})", name, link));
-                    }
-                    let range = line_index.range_for(span.start, span.end);
-                    return Some((md, range));
-                }
-
-                // Fall back to "inferred type of the expression at the cursor".
-                let body_entity = semantic::body_entity_at(world, file_entity, offset)?;
-                let ctx = world.query_context();
-                let hir = ctx.query(LowerBody {
-                    entity: body_entity,
-                    root,
-                })?;
-                let typed = ctx.query(InferBody {
-                    entity: body_entity,
-                    root,
-                })?;
-
-                // Pattern-position cursor (e.g. on `x` in `let x = 42`): no HIR
-                // expression covers the binding, so the smallest-expr lookup below
-                // would miss it and the whole hover would return None. Try the CST
-                // BindingPattern path first.
-                if let Some((local_id, ty, range)) =
-                    local_at_binding(world, body_entity, &hir, &typed, offset, &line_index)
-                {
-                    let local = &hir.locals[local_id];
-                    let kw = if local.is_mut { "var" } else { "let" };
-                    let rendered = format_ty(world, &ty);
-                    let mut md = format!("```kestrel\n{} {}: {}\n```", kw, local.name, rendered);
-                    append_type_links(&mut md, world, &sources, &ty);
-                    return Some((md, range));
-                }
-
-                // Pattern hover: cursor on a match pattern or destructuring.
-                if let Some(pat_id) = semantic::hir_pat_at(&hir, offset) {
-                    let pat = &hir.pats[pat_id];
-                    let span = semantic::hir_pat_span(pat);
-                    let range = line_index.range_for(span.start, span.end);
-                    let md = match pat {
-                        HirPat::Variant { entity, .. } => {
-                            let mut md = render_entity(world, &sources, *entity)?;
-                            if let Some(ty) = scrutinee_resolved_ty(&hir, &typed, pat_id) {
-                                let rendered = format_ty(world, &ty);
-                                md.push_str(&format!("\n\nType: `{}`", rendered));
-                                append_type_links(&mut md, world, &sources, &ty);
-                            }
-                            Some(md)
-                        },
-                        HirPat::Binding { local, .. } => typed.local_types.get(local).map(|ty| {
-                            let l = &hir.locals[*local];
-                            let kw = if l.is_mut { "var" } else { "let" };
-                            let mut md = format!(
-                                "```kestrel\n{} {}: {}\n```",
-                                kw,
-                                l.name,
-                                format_ty(world, ty)
-                            );
-                            append_type_links(&mut md, world, &sources, ty);
-                            md
-                        }),
-                        _ => scrutinee_resolved_ty(&hir, &typed, pat_id).map(|ty| {
-                            let rendered = format_ty(world, &ty);
-                            let mut md = format!("```kestrel\n{}\n```", rendered);
-                            append_type_links(&mut md, world, &sources, &ty);
-                            md
-                        }),
-                    };
-                    if let Some(md) = md {
-                        return Some((md, range));
-                    }
-                }
-
-                let expr_id = semantic::hir_expr_at(&hir, offset)?;
-                let ty = typed.expr_types.get(&expr_id)?;
-                let rendered = format_ty(world, ty);
-                let md = match &hir.exprs[expr_id] {
-                    HirExpr::Local(local_id, _) => {
-                        let local = &hir.locals[*local_id];
-                        let kw = if local.is_mut { "var" } else { "let" };
-                        let mut s = format!("```kestrel\n{} {}: {}\n```", kw, local.name, rendered);
-                        append_type_links(&mut s, world, &sources, ty);
-                        s
-                    },
-                    _ => {
-                        let mut s = format!("```kestrel\n{}\n```", rendered);
-                        append_type_links(&mut s, world, &sources, ty);
-                        s
-                    },
-                };
-                let span = semantic::hir_expr_span(&hir.exprs[expr_id]);
-                let range = line_index.range_for(span.start, span.end);
-                Some((md, range))
-            },
-        )
-        .await??;
-
-    let (md, range) = result;
-    Some(Hover {
-        contents: HoverContents::Markup(MarkupContent {
-            kind: MarkupKind::Markdown,
-            value: md,
-        }),
-        range: Some(range),
+            file,
+            ..
+        } = cx;
+        let (value, range) = hover_at(world, root, sources, file, cx.offset(pos))?;
+        Some(Hover {
+            contents: HoverContents::Markup(MarkupContent {
+                kind: MarkupKind::Markdown,
+                value,
+            }),
+            range: Some(line_index.range_for(range.start().into(), range.end().into())),
+        })
     })
+    .await
 }
 
-/// Cursor on a `BindingPattern` in the body's CST → the local being bound.
-/// Returns the local id, its inferred type, and the LSP range of the
-/// binding's identifier so the editor highlights just the name. Pattern
-/// positions don't appear in `hir.exprs`, so the standard expr-type
-/// fallback misses them; this fills the gap.
-fn local_at_binding(
+/// The hover text at `offset`, and the source it describes: the name under
+/// the cursor, never the declaration or expression around it.
+fn hover_at(
     world: &World,
-    body_entity: Entity,
-    hir: &HirBody,
-    typed: &TypedBody,
+    root: Entity,
+    sources: &Sources,
+    file: Entity,
     offset: usize,
-    line_index: &crate::position::LineIndex,
-) -> Option<(LocalId, ResolvedTy, Range)> {
-    let cst = world.get::<Valued>(body_entity)?.0.clone();
-    let pos = TextSize::from(offset as u32);
-
-    let mut best: Option<SyntaxNode> = None;
-    for n in cst.descendants() {
-        if n.kind() != SyntaxKind::BindingPattern {
-            continue;
-        }
-        let r = n.text_range();
-        if r.start() <= pos && pos <= r.end() {
-            let smaller = best
-                .as_ref()
-                .map(|b| n.text_range().len() < b.text_range().len())
-                .unwrap_or(true);
-            if smaller {
-                best = Some(n);
+) -> Option<(String, TextRange)> {
+    let names = FileNames::new(world, root, file)?;
+    let token = names.token_at(offset)?;
+    let inferred = inferred_type(world, root, file, offset);
+    let md = match names.target_at(offset) {
+        Some(Target::Entity(entity)) => {
+            let mut md = render_entity(world, sources, entity)?;
+            append_container(&mut md, world, sources, entity);
+            if let Some((ty, _)) = &inferred {
+                append_type_links(&mut md, world, sources, ty);
             }
-        }
-    }
-    let bp = best?;
-    let ident = bp
-        .children_with_tokens()
-        .filter_map(|e| e.into_token())
-        .find(|t| t.kind() == SyntaxKind::Identifier)?;
-    let ident_range = ident.text_range();
-    let ident_start: usize = ident_range.start().into();
-    let ident_end: usize = ident_range.end().into();
-    if !(ident_start <= offset && offset <= ident_end) {
-        return None;
-    }
-    let name = ident.text();
-
-    // Locals carry the enclosing let/var stmt span. The right local is the
-    // one whose name matches and whose span contains the binding token.
-    for (id, local) in hir.locals.iter() {
-        if local.name == name && local.span.start <= ident_start && ident_end <= local.span.end {
-            let ty = typed.local_types.get(&id)?.clone();
-            let range = line_index.range_for(ident_start, ident_end);
-            return Some((id, ty, range));
-        }
-    }
-    None
-}
-
-/// Locate the entity at the cursor and render its signature + docs as
-/// markdown. Returns both the markdown and the entity so callers can
-/// append links (defining member, return type, etc).
-fn entity_hover_with_entity(
-    world: &World,
-    sources: &HashMap<String, String>,
-    file_entity: Entity,
-    offset: usize,
-    root: Entity,
-) -> Option<(String, Entity)> {
-    let entity = entity_at_cursor(world, file_entity, offset, root)?;
-    let md = render_entity(world, sources, entity)?;
-    Some((md, entity))
-}
-
-/// Compute the LSP range to highlight for an entity hover. We want the
-/// identifier under the cursor, not the entity's whole declaration. Order
-/// of preference: HIR expression span at the cursor → enclosing decl's
-/// name span (for cursor on the decl's own identifier).
-fn entity_hover_range(
-    world: &World,
-    file_entity: Entity,
-    offset: usize,
-    root: Entity,
-    line_index: &crate::position::LineIndex,
-) -> Range {
-    if let Some(body_entity) = semantic::body_entity_at(world, file_entity, offset) {
-        let ctx = world.query_context();
-        if let Some(hir) = ctx.query(LowerBody {
-            entity: body_entity,
-            root,
-        }) && let Some(expr_id) = semantic::hir_expr_at(&hir, offset)
-        {
-            let span = semantic::hir_expr_span(&hir.exprs[expr_id]);
-            return line_index.range_for(span.start, span.end);
-        }
-    }
-    if let Some(decl) = semantic::enclosing_decl_at(world, file_entity, offset)
-        && let Some(cst) = world.get::<CstNode>(decl)
-        && let Some(decl_span) = world.get::<DeclSpan>(decl)
-    {
-        if let Some(name_span) = get_name_span(&cst.0, decl_span.0.file_id) {
-            return line_index.range_for(name_span.start, name_span.end);
-        }
-        return line_index.range_for(decl_span.0.start, decl_span.0.end);
-    }
-    // Last resort: zero-length range at the cursor.
-    let pos = line_index.offset_to_position(offset);
-    Range {
-        start: pos,
-        end: pos,
-    }
-}
-
-/// What entity does the cursor refer to? Tries (in order):
-///   1. The HIR expression at the cursor (Def, OverloadSet[0], Field /
-///      MethodCall / Call / ImplicitMember / ProtocolCall via inference's
-///      `resolutions`). Cursor on `foo` in `foo()` → the `foo` entity.
-///   2. **Only when no HIR expression covers the cursor** — the smallest
-///      enclosing declaration whose `DeclSpan` covers the cursor. This
-///      catches "cursor on `func foo` itself" (signature position has no
-///      body expression). Crucially, when there IS an expression but it's
-///      a local / literal / other non-entity value, we return `None` so
-///      the caller falls back to the type-of-expression renderer instead
-///      of incorrectly showing the enclosing function's signature.
-fn entity_at_cursor(
-    world: &World,
-    file_entity: Entity,
-    offset: usize,
-    root: Entity,
-) -> Option<Entity> {
-    if let Some(body_entity) = semantic::body_entity_at(world, file_entity, offset) {
-        let ctx = world.query_context();
-        if let Some(hir) = ctx.query(LowerBody {
-            entity: body_entity,
-            root,
-        }) && let Some(expr_id) = semantic::hir_expr_at(&hir, offset)
-        {
-            return entity_from_expr(&hir, body_entity, expr_id, &ctx, root);
-        }
-        // Inside a body but no expression at cursor — let the caller
-        // fall through to local_at_binding / inferred-type paths.
-        return None;
-    }
-    // Outside any body (e.g. on a declaration signature).
-    semantic::enclosing_decl_at(world, file_entity, offset)
-}
-
-fn entity_from_expr(
-    hir: &HirBody,
-    body: Entity,
-    expr_id: HirExprId,
-    ctx: &kestrel_hecs::QueryContext<'_>,
-    root: Entity,
-) -> Option<Entity> {
-    match &hir.exprs[expr_id] {
-        HirExpr::Def(entity, _, _) => Some(*entity),
-        HirExpr::OverloadSet { candidates, .. } => candidates.first().copied(),
-        HirExpr::MethodCall { .. }
-        | HirExpr::Field { .. }
-        | HirExpr::Call { .. }
-        | HirExpr::ImplicitMember { .. }
-        | HirExpr::ProtocolCall { .. } => {
-            let typed = ctx.query(InferBody { entity: body, root })?;
-            typed.resolutions.get(&expr_id).copied()
+            md
         },
-        _ => None,
+        Some(Target::Local { body, id }) => local_hover(world, root, sources, body, id)?,
+        None if names.role(&token) == Role::Attribute => attribute_hover(&token)?,
+        None if token.kind() == SyntaxKind::Identifier => return None,
+        None => {
+            let (ty, range) = inferred?;
+            let mut md = format!("```kestrel\n{}\n```", format_ty(world, root, &ty));
+            append_type_links(&mut md, world, sources, &ty);
+            return Some((md, range));
+        },
+    };
+    Some((md, token.text_range()))
+}
+
+/// The type inferred for the innermost expression at `offset`, with the
+/// expression's extent.
+pub(crate) fn inferred_type(
+    world: &World,
+    root: Entity,
+    file: Entity,
+    offset: usize,
+) -> Option<(ResolvedTy, TextRange)> {
+    let body = semantic::body_entity_at(world, file, offset)?;
+    let lowered = semantic::lowered_body(world, root, body)?;
+    let expr = semantic::expr_at(world, body, &lowered, offset)?;
+    let typed = world
+        .query_context()
+        .query(InferBody { entity: body, root })?;
+    let span = semantic::hir_expr_span(&lowered.body.exprs[expr]);
+    let range = TextRange::new((span.start as u32).into(), (span.end as u32).into());
+    Some((typed.expr_types.get(&expr)?.clone(), range))
+}
+
+/// `let total: Int64`, for a local, a parameter or a pattern binding.
+fn local_hover(
+    world: &World,
+    root: Entity,
+    sources: &Sources,
+    body: Entity,
+    id: LocalId,
+) -> Option<String> {
+    let lowered = semantic::lowered_body(world, root, body)?;
+    let typed = world
+        .query_context()
+        .query(InferBody { entity: body, root })?;
+    let ty = typed.local_types.get(&id)?;
+    let local = &lowered.body.locals[id];
+    let keyword = if local.is_mut { "var" } else { "let" };
+    let mut md = format!(
+        "```kestrel\n{keyword} {}: {}\n```",
+        local.name,
+        format_ty(world, root, ty)
+    );
+    append_type_links(&mut md, world, sources, ty);
+    Some(md)
+}
+
+/// What an attribute does, from the registry the compiler checks it against.
+fn attribute_hover(name: &SyntaxToken) -> Option<String> {
+    let def = registry::lookup(name.text())?;
+    Some(format!("```kestrel\n@{}\n```\n\n{}", def.name, def.doc))
+}
+
+/// "Defined in `Point`", for a member of a type.
+fn append_container(md: &mut String, world: &World, sources: &Sources, entity: Entity) {
+    let container = world.parent_of(entity).filter(|p| {
+        world
+            .get::<NodeKind>(*p)
+            .is_some_and(NodeKind::is_type_scope)
+    });
+    if let Some(container) = container
+        && let Some(link) = entity_link(world, sources, container)
+    {
+        let name = world.get::<Name>(container).map_or("?", |n| n.0.as_str());
+        md.push_str(&format!("\n\nDefined in [{name}]({link})"));
     }
 }
 
-/// Build the markdown body for an entity hover. The fenced kestrel block is
-/// the entity's signature (decl-span source, trimmed to the body block when
-/// there is one); the prose under it is its leading doc comments.
-fn render_entity(
-    world: &World,
-    sources: &HashMap<String, String>,
-    entity: Entity,
-) -> Option<String> {
+/// The markdown for a declaration: a code block with its attributes and
+/// signature, then its deprecation, then its doc comment.
+fn render_entity(world: &World, sources: &Sources, entity: Entity) -> Option<String> {
     let kind = world.get::<NodeKind>(entity)?;
     if !is_renderable(kind) {
         return None;
     }
-    let cst = world.get::<CstNode>(entity)?;
+    let cst = kestrel_ast_builder::syntax::cst_node(world, entity)?;
     let decl_span = world.get::<DeclSpan>(entity)?.0.clone();
-    let file_path = crate::semantic::entity_file_path(world, entity)?;
-    let source = sources.get(&file_path)?;
+    let source = sources.get(&semantic::entity_file_path(world, entity)?)?;
 
-    let signature = signature_text(source, &cst.0, &decl_span);
-    let docs = world
-        .get::<Documentation>(entity)
-        .map(|d| d.0.clone())
-        .unwrap_or_default();
+    let mut code: Vec<String> = written_attributes(&cst);
+    let signature = signature_text(source.text(), &cst, &decl_span);
+    code.push(signature.trim().to_string());
+    let mut md = format!("```kestrel\n{}\n```", code.join("\n"));
 
-    let mut md = String::new();
-    md.push_str("```kestrel\n");
-    md.push_str(signature.trim());
-    md.push_str("\n```");
-    if !docs.is_empty() {
-        md.push_str("\n\n");
-        md.push_str(&docs);
+    let restriction = world.query_context().query(UseRestrictionOf { entity });
+    if let Some(restriction) = restriction {
+        let name = world.get::<Name>(entity).map_or("this", |n| n.0.as_str());
+        let text = restriction.describe(&format!("`{name}`"));
+        md.push_str(&format!("\n\n**{text}**"));
     }
-
+    if let Some(docs) = world
+        .get::<Documentation>(entity)
+        .filter(|d| !d.0.is_empty())
+    {
+        md.push_str(&format!("\n\n{}", docs.0));
+    }
     Some(md)
+}
+
+/// The attributes on a declaration as written, one per line, without the
+/// comments the parser keeps with them.
+fn written_attributes(cst: &SyntaxNode) -> Vec<String> {
+    let list = cst
+        .children()
+        .find(|n| n.kind() == SyntaxKind::AttributeList);
+    list.iter()
+        .flat_map(|l| l.children())
+        .filter(|n| n.kind() == SyntaxKind::Attribute)
+        .map(|attribute| {
+            let tokens = attribute
+                .descendants_with_tokens()
+                .filter_map(|e| e.into_token())
+                .skip_while(|t| t.kind().is_trivia());
+            let text: String = tokens.map(|t| t.text().to_string()).collect();
+            text.trim_end().to_string()
+        })
+        .collect()
 }
 
 fn is_renderable(kind: &NodeKind) -> bool {
@@ -439,6 +216,7 @@ fn is_renderable(kind: &NodeKind) -> bool {
             | NodeKind::Protocol
             | NodeKind::Extension
             | NodeKind::TypeAlias
+            | NodeKind::TypeParameter
     )
 }
 
@@ -477,144 +255,38 @@ fn first_body_block_offset(cst: &SyntaxNode) -> Option<usize> {
 
 /// Build a `file://` URL pointing at an entity's declaration site.
 /// Returns `None` for intrinsic entities with no `FilePath` (e.g. `lang.i64`).
-fn entity_link(world: &World, sources: &HashMap<String, String>, entity: Entity) -> Option<String> {
+fn entity_link(world: &World, sources: &Sources, entity: Entity) -> Option<String> {
     let path = crate::semantic::entity_file_path(world, entity)?;
     let span = world.get::<DeclSpan>(entity)?.0.clone();
-    let source = sources.get(&path)?;
-    let li = crate::position::LineIndex::new(source.clone());
-    let pos = li.offset_to_position(span.start);
+    let pos = sources.get(&path)?.offset_to_position(span.start);
     Some(format!("file://{path}#L{}", pos.line + 1))
 }
 
-/// Collect `(display_name, link_url)` for every named type in a `ResolvedTy`,
-/// recursively walking generic arguments. Deduplicates by entity.
+/// `(declaration, name, link)` for every type `ty` mentions.
 fn collect_type_links(
     world: &World,
-    sources: &HashMap<String, String>,
+    sources: &Sources,
     ty: &ResolvedTy,
     out: &mut Vec<(Entity, String, String)>,
 ) {
-    match ty {
-        ResolvedTy::Named { entity, args } => {
-            if !out.iter().any(|(e, _, _)| e == entity)
-                && let Some(link) = entity_link(world, sources, *entity)
-            {
-                let name = world
-                    .get::<Name>(*entity)
-                    .map(|n| n.0.clone())
-                    .unwrap_or_else(|| "?".into());
-                out.push((*entity, name, link));
-            }
-            for arg in args {
-                collect_type_links(world, sources, arg, out);
-            }
-        },
-        ResolvedTy::Tuple(elems) => {
-            for elem in elems {
-                collect_type_links(world, sources, elem, out);
-            }
-        },
-        ResolvedTy::Function { params, ret, .. } => {
-            for p in params {
-                collect_type_links(world, sources, p, out);
-            }
-            collect_type_links(world, sources, ret, out);
-        },
-        ResolvedTy::AssocProjection { base, .. } => {
-            collect_type_links(world, sources, base, out);
-        },
-        ResolvedTy::Opaque { bounds, .. } => {
-            for (_, args) in bounds {
-                for arg in args {
-                    collect_type_links(world, sources, arg, out);
-                }
-            }
-        },
-        _ => {},
-    }
+    out.extend(named_entities(ty).into_iter().filter_map(|entity| {
+        let name = world.get::<Name>(entity)?.0.clone();
+        Some((entity, name, entity_link(world, sources, entity)?))
+    }));
 }
 
-/// Format collected type links as `[Name1](link) | [Name2](link)`.
-fn format_type_links(links: &[(Entity, String, String)]) -> Option<String> {
-    if links.is_empty() {
-        return None;
-    }
-    let parts: Vec<String> = links
-        .iter()
-        .map(|(_, name, url)| format!("[{}]({})", name, url))
-        .collect();
-    Some(parts.join(" | "))
-}
-
-/// Append type navigation links to a hover markdown string.
-fn append_type_links(
-    md: &mut String,
-    world: &World,
-    sources: &HashMap<String, String>,
-    ty: &ResolvedTy,
-) {
+/// Append `[Name1](link) | [Name2](link)`, for the types `ty` mentions.
+fn append_type_links(md: &mut String, world: &World, sources: &Sources, ty: &ResolvedTy) {
     let mut links = Vec::new();
     collect_type_links(world, sources, ty, &mut links);
-    if let Some(text) = format_type_links(&links) {
-        md.push_str(&format!("\n\n{}", text));
+    if links.is_empty() {
+        return;
     }
-}
-
-/// Find the scrutinee's resolved type for a pattern by locating the enclosing Match.
-fn scrutinee_resolved_ty(
-    hir: &HirBody,
-    typed: &TypedBody,
-    pat_id: kestrel_hir::body::HirPatId,
-) -> Option<ResolvedTy> {
-    for (_id, expr) in hir.exprs.iter() {
-        let HirExpr::Match {
-            scrutinee, arms, ..
-        } = expr
-        else {
-            continue;
-        };
-        let contains = arms
-            .iter()
-            .any(|arm| pat_contains(hir, arm.pattern, pat_id));
-        if !contains {
-            continue;
-        }
-        return typed.expr_types.get(scrutinee).cloned();
-    }
-    None
-}
-
-/// Check if `root_pat` is or transitively contains `target`.
-fn pat_contains(
-    hir: &HirBody,
-    root: kestrel_hir::body::HirPatId,
-    target: kestrel_hir::body::HirPatId,
-) -> bool {
-    if root == target {
-        return true;
-    }
-    match &hir.pats[root] {
-        HirPat::Tuple { prefix, suffix, .. } => prefix
-            .iter()
-            .chain(suffix.iter())
-            .any(|&p| pat_contains(hir, p, target)),
-        HirPat::Variant { args, .. } | HirPat::ImplicitVariant { args, .. } => {
-            args.iter().any(|a| pat_contains(hir, a.pattern, target))
-        },
-        HirPat::Struct { fields, .. } => fields
-            .iter()
-            .filter_map(|f| f.pattern)
-            .any(|p| pat_contains(hir, p, target)),
-        HirPat::Array { prefix, suffix, .. } => prefix
-            .iter()
-            .chain(suffix.iter())
-            .any(|&p| pat_contains(hir, p, target)),
-        HirPat::Or { alternatives, .. } => {
-            alternatives.iter().any(|&p| pat_contains(hir, p, target))
-        },
-        HirPat::At { subpattern, .. } => pat_contains(hir, *subpattern, target),
-        _ => false,
-    }
+    let links: Vec<String> = links
+        .into_iter()
+        .map(|(_, name, url)| format!("[{name}]({url})"))
+        .collect();
+    md.push_str(&format!("\n\n{}", links.join(" | ")));
 }
 
 #[cfg(test)]
@@ -622,16 +294,29 @@ mod tests {
     use super::*;
 
     use kestrel_compiler::Compiler;
-    use std::collections::HashMap;
 
     fn entity_hover_for(src: &str, needle: &str) -> Option<String> {
         let mut c = Compiler::new();
         let f = c.set_source("/tmp/hover_test.ks", src.into());
         c.build(f);
-        let mut sources = HashMap::new();
-        sources.insert("/tmp/hover_test.ks".to_string(), src.to_string());
+        let mut sources = Sources::default();
+        sources.set_text("/tmp/hover_test.ks".to_string(), src.to_string());
         let offset = src.find(needle).expect("needle not in source");
-        entity_hover_with_entity(c.world(), &sources, f, offset, c.root()).map(|(md, _)| md)
+        entity_hover(&c, &sources, f, offset)
+    }
+
+    /// The hover at `offset`, when it is on a declaration's name.
+    fn entity_hover(
+        c: &Compiler,
+        sources: &Sources,
+        file: Entity,
+        offset: usize,
+    ) -> Option<String> {
+        let (world, root) = (c.world(), c.root());
+        match semantic::target_at(world, root, file, offset)? {
+            Target::Entity(_) => hover_at(world, root, sources, file, offset).map(|(md, _)| md),
+            Target::Local { .. } => None,
+        }
     }
 
     #[test]
@@ -644,12 +329,10 @@ mod tests {
         let mut c = Compiler::new();
         let f = c.set_source("/tmp/hover_test.ks", src.into());
         c.build(f);
-        let mut sources = HashMap::new();
-        sources.insert("/tmp/hover_test.ks".to_string(), src.to_string());
+        let mut sources = Sources::default();
+        sources.set_text("/tmp/hover_test.ks".to_string(), src.to_string());
 
-        let md = entity_hover_with_entity(c.world(), &sources, f, pos, c.root())
-            .map(|(md, _)| md)
-            .expect("entity hover");
+        let md = entity_hover(&c, &sources, f, pos).expect("entity hover");
         assert!(md.contains("func bump(x: lang.i64) -> lang.i64"), "{md}");
         assert!(md.contains("Adds one to its argument."), "{md}");
     }
@@ -665,15 +348,13 @@ mod tests {
         let mut c = Compiler::new();
         let f = c.set_source("/tmp/hover_struct.ks", src.into());
         c.build(f);
-        let mut sources = HashMap::new();
-        sources.insert("/tmp/hover_struct.ks".to_string(), src.to_string());
+        let mut sources = Sources::default();
+        sources.set_text("/tmp/hover_struct.ks".to_string(), src.to_string());
         let _ = (pos, &sources, &c, f);
         // Type-position hovers aren't yet supported (see follow-up note).
         // For now, verify cursor on the struct's declaration name renders.
         let decl_pos = src.find("struct Point").unwrap() + "struct ".len();
-        let md = entity_hover_with_entity(c.world(), &sources, f, decl_pos, c.root())
-            .map(|(md, _)| md)
-            .expect("entity hover");
+        let md = entity_hover(&c, &sources, f, decl_pos).expect("entity hover");
         assert!(md.contains("struct Point"), "{md}");
         assert!(md.contains("A 2D point."), "{md}");
         // Struct body should be trimmed.
@@ -705,10 +386,9 @@ mod tests {
         let mut c = Compiler::new();
         let f = c.set_source("/tmp/hover_local.ks", src.into());
         c.build(f);
-        let mut sources = HashMap::new();
-        sources.insert("/tmp/hover_local.ks".to_string(), src.to_string());
-        let result =
-            entity_hover_with_entity(c.world(), &sources, f, pos, c.root()).map(|(md, _)| md);
+        let mut sources = Sources::default();
+        sources.set_text("/tmp/hover_local.ks".to_string(), src.to_string());
+        let result = entity_hover(&c, &sources, f, pos);
         assert!(result.is_none(), "entity hover fired on local: {result:?}");
     }
 
@@ -718,8 +398,8 @@ mod tests {
         let mut c = Compiler::new();
         let f = c.set_source("/tmp/link.ks", src.into());
         c.build(f);
-        let mut sources = HashMap::new();
-        sources.insert("/tmp/link.ks".to_string(), src.to_string());
+        let mut sources = Sources::default();
+        sources.set_text("/tmp/link.ks".to_string(), src.to_string());
 
         use kestrel_ast_builder::{FileId as F, Name as N};
         let point = c
@@ -738,8 +418,8 @@ mod tests {
         let mut c = Compiler::new();
         let f = c.set_source("/tmp/links.ks", src.into());
         c.build(f);
-        let mut sources = HashMap::new();
-        sources.insert("/tmp/links.ks".to_string(), src.to_string());
+        let mut sources = Sources::default();
+        sources.set_text("/tmp/links.ks".to_string(), src.to_string());
 
         use kestrel_ast_builder::{FileId as F, Name as N};
         let world = c.world();
@@ -766,78 +446,68 @@ mod tests {
         assert_eq!(links[1].1, "Inner");
     }
 
+    /// The hover at `offset` and the source it covers, in a one-file program.
+    fn hover_in(src: &str, offset: usize) -> (String, String) {
+        let mut c = Compiler::new();
+        let path = "/tmp/hover_in.ks";
+        let f = c.set_source(path, src.into());
+        c.build(f);
+        let mut sources = Sources::default();
+        sources.set_text(path.to_string(), src);
+        let (md, range) = hover_at(c.world(), c.root(), &sources, f, offset).expect("hover");
+        (md, src[range].to_string())
+    }
+
     #[test]
     fn pattern_hover_for_let_binding() {
-        // Cursor on `x` in `let x = p` should render the local + its type,
-        // not None. This exercises `local_at_binding` since `x` at the
-        // binding site has no covering HIR expression.
+        // A binding is not an expression, so its type comes from the local.
         let src = "module T\nstruct P { var x: lang.i64 }\nfunc f(p: P) {\n    let z = p;\n}\n";
-        let mut c = Compiler::new();
-        let f = c.set_source("/tmp/pat_hover.ks", src.into());
-        c.build(f);
-        let world = c.world();
-        let root = c.root();
-        let ctx = world.query_context();
-
-        let body_entity = crate::semantic::body_entity_at(
-            world,
-            f,
-            src.find("let z").unwrap() + "let z".len() - 1,
-        )
-        .expect("body");
-        let hir = ctx
-            .query(LowerBody {
-                entity: body_entity,
-                root,
-            })
-            .expect("hir");
-        let typed = ctx
-            .query(InferBody {
-                entity: body_entity,
-                root,
-            })
-            .expect("typed");
-        let li = crate::position::LineIndex::new(src.to_string());
-        let cursor = src.find("let z").unwrap() + "let ".len(); // on `z`
-        let result = local_at_binding(world, body_entity, &hir, &typed, cursor, &li);
-        let (_id, ty, _range) = result.expect("pattern hover hit");
-        let rendered = format_ty(world, &ty);
-        assert!(rendered.contains("P"), "rendered = {rendered:?}");
+        let (md, covered) = hover_in(src, src.find("let z").unwrap() + "let ".len());
+        assert_eq!(covered, "z");
+        assert!(md.contains("let z: P"), "{md}");
     }
 
     #[test]
     fn pattern_hover_var_keyword() {
         let src = "module T\nstruct P { var x: lang.i64 }\nfunc f(p: P) {\n    var z = p;\n}\n";
-        let mut c = Compiler::new();
-        let f = c.set_source("/tmp/pat_hover_var.ks", src.into());
-        c.build(f);
-        let world = c.world();
-        let root = c.root();
-        let ctx = world.query_context();
+        let (md, _) = hover_in(src, src.find("var z").unwrap() + "var ".len());
+        assert!(md.contains("var z: P"), "{md}");
+    }
 
-        let body_entity = crate::semantic::body_entity_at(
-            world,
-            f,
-            src.find("var z").unwrap() + "var z".len() - 1,
-        )
-        .expect("body");
-        let hir = ctx
-            .query(LowerBody {
-                entity: body_entity,
-                root,
-            })
-            .expect("hir");
-        let typed = ctx
-            .query(InferBody {
-                entity: body_entity,
-                root,
-            })
-            .expect("typed");
-        let li = crate::position::LineIndex::new(src.to_string());
-        let cursor = src.find("var z").unwrap() + "var ".len();
-        let (id, _ty, _range) = local_at_binding(world, body_entity, &hir, &typed, cursor, &li)
-            .expect("pattern hover hit");
-        assert!(hir.locals[id].is_mut, "var binding must be mutable");
+    #[test]
+    fn a_parameter_and_its_function_hover_separately() {
+        let src =
+            "module T\nfunc apply(f: (lang.i64) -> lang.i64, x: lang.i64) -> lang.i64 { f(x) }\n";
+        let (md, covered) = hover_in(src, src.find("apply").unwrap());
+        assert_eq!(covered, "apply");
+        assert!(md.contains("func apply(f:"), "{md}");
+        let (md, covered) = hover_in(src, src.find("x:").unwrap());
+        assert_eq!(covered, "x");
+        assert!(md.contains("let x: "), "{md}");
+    }
+
+    #[test]
+    fn a_deprecated_function_says_so() {
+        let src = "module T\n/// Old news.\n@deprecated(\"slow\", replacement: \"new\")\n\
+                   func old() -> lang.i64 { 1 }\n";
+        let (md, _) = hover_in(src, src.find("old()").unwrap());
+        assert!(
+            md.starts_with("```kestrel\n@deprecated(\"slow\", replacement: \"new\")\nfunc old()"),
+            "{md}"
+        );
+        assert!(
+            md.contains("**`old` is deprecated: slow; use 'new' instead**"),
+            "{md}"
+        );
+        assert!(md.ends_with("Old news."), "{md}");
+    }
+
+    #[test]
+    fn an_attribute_explains_itself() {
+        let src = "module T\n@deprecated\nfunc old() -> lang.i64 { 1 }\n";
+        let (md, covered) = hover_in(src, src.find("deprecated").unwrap());
+        assert_eq!(covered, "deprecated");
+        assert!(md.contains("Warns at every use"), "{md}");
     }
 
     #[test]
@@ -850,5 +520,18 @@ mod tests {
         let md = entity_hover_for(src, "greet").expect("hover");
         assert!(md.contains("public func greet()"), "{md}");
         assert!(md.contains("Public-facing message."), "{md}");
+    }
+
+    /// G26: the receiver of `B.Item.zero()` is a `TypeRef`, not a `Def`.
+    /// Hovering `Item` there must render the associated type declaration.
+    #[test]
+    fn entity_hover_on_projection_receiver_names_assoc_type() {
+        let src = "module T\n\
+                   protocol Zero { static func zero() -> Self }\n\
+                   protocol Producer { type Item; func produce() -> Item }\n\
+                   func make[B](b: B) -> B.Item where B: Producer, B.Item: Zero { B.Item.zero() }\n";
+        let needle = src.find("B.Item.zero").unwrap() + "B.".len();
+        let md = entity_hover_for(src, &src[needle..]).expect("hover on `Item`");
+        assert!(md.contains("type Item"), "{md}");
     }
 }

@@ -27,17 +27,20 @@
 //! - `Constructor::matches()` — compatibility check for specialization
 //! - `Constructor::field_types()` — sub-pattern types for a constructor
 //! - `Constructor::all_for_type()` — enumerate all constructors (via TypeShape)
+//! - `Constructor::all_at_site()` — the same, seen from a match's module:
+//!   a `@nonExhaustive` enum from another module is open there
 
 use std::collections::HashSet;
 
-use kestrel_ast_builder::{Callable, Intrinsic, Name, NodeKind, TypeAnnotation, TypeParams};
+use kestrel_ast_builder::{
+    Callable, FieldClass, Intrinsic, Name, NodeKind, TypeAnnotation, TypeParams,
+};
 use kestrel_hecs::{Entity, QueryContext};
 use kestrel_hir::Builtin;
-use kestrel_name_res::{
-    ConformingProtocols, ResolveBuiltin, ResolveTypePath, TypeResolution, extensions::ExtensionsFor,
-};
+use kestrel_name_res::{ConformingProtocols, ResolveBuiltin, extensions::ExtensionsFor};
 use kestrel_type_infer::result::ResolvedTy;
 
+use super::split;
 use super::witness::Witness;
 
 // ===== Constructor =====
@@ -59,11 +62,11 @@ pub enum Constructor {
     /// Struct (single constructor for the type)
     Struct { entity: Entity, arity: usize },
     /// Integer literal
-    IntLiteral(i64),
+    IntLiteral(i128),
     /// Integer range (both ends inclusive after normalization, None = unbounded)
     IntRange {
-        start: Option<i64>,
-        end: Option<i64>,
+        start: Option<i128>,
+        end: Option<i128>,
     },
     /// Character literal
     CharLiteral(char),
@@ -84,6 +87,10 @@ pub enum Constructor {
         suffix_len: usize,
         has_rest: bool,
     },
+    /// `is T` on an existential: the payload is a `T`. One field, the
+    /// payload viewed as `T`. Existentials have an open set of payload types,
+    /// so like integer literals these never cover the type.
+    TypeTest(ResolvedTy),
     /// Marker for types with infinite constructors
     NonExhaustive,
     /// Placeholder for missing constructors in witness generation
@@ -100,6 +107,7 @@ impl Constructor {
             Constructor::IntLiteral(_) | Constructor::IntRange { .. } => 0,
             Constructor::CharLiteral(_) | Constructor::CharRange { .. } => 0,
             Constructor::StringLiteral(_) => 0,
+            Constructor::TypeTest(_) => 1,
             Constructor::Unit => 0,
             Constructor::Wildcard => 0,
             Constructor::Array {
@@ -115,9 +123,12 @@ impl Constructor {
         matches!(self, Constructor::Wildcard)
     }
 
-    /// Check if this constructor is compatible with `other` for specialization.
+    /// Does this row constructor cover every value of `other`?
     ///
-    /// Returns true if a value matching `self` could also match `other`.
+    /// `other` is the constructor being specialized on. It is containment, not
+    /// overlap: specialization keeps a row only if the row matches the whole
+    /// case. Overlapping families (int/char ranges, array lengths) are cut into
+    /// disjoint pieces by `split::split` first, so containment is exact (F1).
     /// This is the SINGLE compatibility check — no duplicates elsewhere.
     pub fn matches(&self, other: &Constructor) -> bool {
         match (self, other) {
@@ -135,28 +146,19 @@ impl Constructor {
             },
             (Constructor::Tuple { arity: a1 }, Constructor::Tuple { arity: a2 }) => a1 == a2,
 
-            // Integer comparisons
-            (Constructor::IntLiteral(v1), Constructor::IntLiteral(v2)) => v1 == v2,
-            (Constructor::IntLiteral(v), Constructor::IntRange { start, end }) => {
-                start.is_none_or(|s| *v >= s) && end.is_none_or(|e| *v <= e)
-            },
+            // Integers and chars: the case's interval lies inside the row's.
             (
-                Constructor::IntRange { start: s1, end: e1 },
-                Constructor::IntRange { start: s2, end: e2 },
-            ) => ranges_overlap_i64(*s1, *e1, *s2, *e2),
-
-            // Character comparisons
-            (Constructor::CharLiteral(v1), Constructor::CharLiteral(v2)) => v1 == v2,
-            (Constructor::CharLiteral(v), Constructor::CharRange { start, end }) => {
-                start.is_none_or(|s| *v >= s) && end.is_none_or(|e| *v <= e)
-            },
+                Constructor::IntLiteral(_) | Constructor::IntRange { .. },
+                Constructor::IntLiteral(_) | Constructor::IntRange { .. },
+            ) => interval_contains(split::int_interval(self), split::int_interval(other)),
             (
-                Constructor::CharRange { start: s1, end: e1 },
-                Constructor::CharRange { start: s2, end: e2 },
-            ) => ranges_overlap_char(*s1, *e1, *s2, *e2),
+                Constructor::CharLiteral(_) | Constructor::CharRange { .. },
+                Constructor::CharLiteral(_) | Constructor::CharRange { .. },
+            ) => interval_contains(split::char_interval(self), split::char_interval(other)),
 
             // String
             (Constructor::StringLiteral(s1), Constructor::StringLiteral(s2)) => s1 == s2,
+            (Constructor::TypeTest(t1), Constructor::TypeTest(t2)) => t1 == t2,
 
             // Array length compatibility
             (
@@ -173,10 +175,11 @@ impl Constructor {
             ) => {
                 let min1 = p1 + s1;
                 let min2 = p2 + s2;
+                // A rest row covers every length from its minimum up; a fixed
+                // row covers one length, so never an open-ended case.
                 match (*r1, *r2) {
-                    (true, true) => true,
-                    (true, false) => min1 <= min2,
-                    (false, true) => min2 <= min1,
+                    (true, _) => min1 <= min2,
+                    (false, true) => false,
                     (false, false) => min1 == min2,
                 }
             },
@@ -195,8 +198,23 @@ impl Constructor {
         root: Entity,
         parent_ty: &ResolvedTy,
     ) -> Vec<ResolvedTy> {
+        // Patterns never see a ref: a `&T` field (an `Optional[&T]`
+        // payload, a ref-typed tuple element) is matched as its pointee.
+        self.raw_field_types(query, root, parent_ty)
+            .into_iter()
+            .map(|ty| crate::pattern_ty(&ty).clone())
+            .collect()
+    }
+
+    fn raw_field_types(
+        &self,
+        query: &QueryContext<'_>,
+        root: Entity,
+        parent_ty: &ResolvedTy,
+    ) -> Vec<ResolvedTy> {
         match (self, parent_ty) {
             (Constructor::Tuple { .. }, ResolvedTy::Tuple(elems)) => elems.clone(),
+            (Constructor::TypeTest(target), _) => vec![target.clone()],
 
             (
                 Constructor::Variant { entity, arity },
@@ -268,6 +286,22 @@ impl Constructor {
         shape.constructors(query)
     }
 
+    /// [`Self::all_for_type`] as seen from a match at `site`: outside a
+    /// `@nonExhaustive` enum's module the case list also holds
+    /// [`Constructor::NonExhaustive`], the cases a later version may add,
+    /// which only a catch-all covers.
+    pub fn all_at_site(
+        query: &QueryContext<'_>,
+        site: MatchSite,
+        ty: &ResolvedTy,
+    ) -> Option<Vec<Constructor>> {
+        let mut all = Self::all_for_type(query, site.root, ty)?;
+        if open_enum_at(query, site, ty).is_some() {
+            all.push(Constructor::NonExhaustive);
+        }
+        Some(all)
+    }
+
     /// Find constructors not covered by `covered`. Returns `None` if impossible.
     pub fn missing(
         query: &QueryContext<'_>,
@@ -337,6 +371,7 @@ impl Constructor {
                 }
             },
             Constructor::StringLiteral(s) => format!("\"{}\"", s),
+            Constructor::TypeTest(t) => format!("is {}", type_test_name(query, t)),
             Constructor::Unit => "()".into(),
             Constructor::Wildcard | Constructor::NonExhaustive | Constructor::Missing => "_".into(),
             Constructor::Array {
@@ -393,6 +428,9 @@ impl Constructor {
                 }
             },
             Constructor::StringLiteral(s) => Witness::string(s),
+            Constructor::TypeTest(t) => {
+                Witness::Literal(format!("is {}", type_test_name(query, t)))
+            },
             Constructor::Unit => Witness::tuple(vec![]),
             Constructor::Array {
                 prefix_len,
@@ -403,6 +441,14 @@ impl Constructor {
                 Witness::any()
             },
         }
+    }
+}
+
+/// The target of an `is` constructor, for messages.
+fn type_test_name(query: &QueryContext<'_>, ty: &ResolvedTy) -> String {
+    match ty {
+        ResolvedTy::Named { entity, .. } => entity_name(query, *entity),
+        _ => "_".into(),
     }
 }
 
@@ -449,6 +495,14 @@ impl TypeShape {
                 } else {
                     TypeShape::Tuple(elems.len())
                 }
+            },
+
+            // An existential box (`B[rawany P]`): its payload type is open,
+            // so only `_` covers it, whatever the box's own shape.
+            ResolvedTy::Named { args, .. }
+                if matches!(args.first(), Some(ResolvedTy::RawExistential { .. })) =>
+            {
+                TypeShape::Infinite
             },
 
             ResolvedTy::Named { entity, .. } => {
@@ -536,6 +590,49 @@ impl TypeShape {
     }
 }
 
+// ===== Match sites =====
+
+/// Where a match is written, for `@nonExhaustive` enums.
+#[derive(Clone, Copy, Debug)]
+pub struct MatchSite {
+    pub root: Entity,
+    /// The `internal_boundary` (top-level module) of the matching code.
+    /// `None` treats every enum as closed: code generation compiles the
+    /// cases that exist today.
+    pub boundary: Option<Entity>,
+}
+
+impl MatchSite {
+    /// A site that sees every enum as closed.
+    pub fn closed(root: Entity) -> Self {
+        Self {
+            root,
+            boundary: None,
+        }
+    }
+
+    /// The site of code in `owner` (a function, initializer, accessor, ...).
+    pub fn of(query: &QueryContext<'_>, root: Entity, owner: Entity) -> Self {
+        Self {
+            root,
+            boundary: kestrel_name_res::internal_boundary(query, owner),
+        }
+    }
+}
+
+/// The enum `ty` names if it is `@nonExhaustive` and `site` is outside its
+/// module, so its case list is open there.
+pub fn open_enum_at(query: &QueryContext<'_>, site: MatchSite, ty: &ResolvedTy) -> Option<Entity> {
+    let ResolvedTy::Named { entity, .. } = ty else {
+        return None;
+    };
+    let boundary = site.boundary?;
+    (query.get::<NodeKind>(*entity) == Some(&NodeKind::Enum)
+        && kestrel_ast_builder::attrs::attrs_of(query, *entity).is_non_exhaustive()
+        && kestrel_name_res::internal_boundary(query, *entity) != Some(boundary))
+    .then_some(*entity)
+}
+
 // ===== Helpers =====
 
 fn entity_name(query: &QueryContext<'_>, entity: Entity) -> String {
@@ -595,6 +692,73 @@ fn classify_by_conformances(
     None
 }
 
+/// The value range of an integer type: its bit width and signedness.
+/// Integer patterns test and tile against it (a `UInt8` switch covers
+/// `[0, 255]`, compared unsigned), so width and signedness have ONE source.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IntDomain {
+    pub bits: u32,
+    pub signed: bool,
+}
+
+impl IntDomain {
+    pub fn min(self) -> i128 {
+        if self.signed {
+            -(1i128 << (self.bits - 1))
+        } else {
+            0
+        }
+    }
+
+    pub fn max(self) -> i128 {
+        if self.signed {
+            (1i128 << (self.bits - 1)) - 1
+        } else {
+            (1i128 << self.bits) - 1
+        }
+    }
+}
+
+/// The integer domain of `ty`: a `lang.iN` intrinsic (signed), or a stdlib
+/// integer struct (`ExpressibleByIntegerLiteral` wrapping a single `lang.iN`
+/// field), unsigned when it conforms to the `UnsignedInteger` builtin.
+pub fn int_domain(query: &QueryContext<'_>, root: Entity, ty: &ResolvedTy) -> Option<IntDomain> {
+    let ResolvedTy::Named { entity, args } = ty else {
+        return None;
+    };
+    if let Some(bits) = intrinsic_int_bits(query, *entity) {
+        return Some(IntDomain { bits, signed: true });
+    }
+    if !conforms_to_builtin(query, root, *entity, Builtin::ExpressibleByIntegerLiteral) {
+        return None;
+    }
+    let [field] = collect_fields(query, *entity)[..] else {
+        return None;
+    };
+    let ResolvedTy::Named { entity: raw, .. } =
+        resolve_field_type(query, root, field, *entity, args)
+    else {
+        return None;
+    };
+    let bits = intrinsic_int_bits(query, raw)?;
+    let signed = !conforms_to_builtin(query, root, *entity, Builtin::UnsignedInteger);
+    Some(IntDomain { bits, signed })
+}
+
+/// Bit width of a `lang.i8`…`lang.i64` intrinsic.
+fn intrinsic_int_bits(query: &QueryContext<'_>, entity: Entity) -> Option<u32> {
+    if !query.has::<Intrinsic>(entity) {
+        return None;
+    }
+    match query.get::<Name>(entity)?.0.as_str() {
+        "i8" => Some(8),
+        "i16" => Some(16),
+        "i32" => Some(32),
+        "i64" => Some(64),
+        _ => None,
+    }
+}
+
 /// Test whether an entity transitively conforms to a builtin protocol.
 /// Resolves the protocol's entity via ResolveBuiltin, then checks membership
 /// in ConformingProtocols — no name-based matching.
@@ -637,22 +801,26 @@ fn is_array_type(query: &QueryContext<'_>, root: Entity, ty: &ResolvedTy) -> boo
         )
 }
 
-/// Collect Field children of an entity, in declaration order.
-pub(super) fn collect_fields(query: &QueryContext<'_>, entity: Entity) -> Vec<Entity> {
+/// Collect the stored instance fields of an entity, in declaration order.
+///
+/// Must stay index-aligned with the MIR layout (`items/struct_lower.rs`), since
+/// sub-pattern positions index into the scrutinee's fields. Including computed
+/// properties here made a pattern read past the end of the struct — an OSSA
+/// block-arg type mismatch rather than a diagnostic.
+pub(crate) fn collect_fields(query: &QueryContext<'_>, entity: Entity) -> Vec<Entity> {
     query
         .children_of(entity)
         .iter()
-        .filter(|&&child| matches!(query.get::<NodeKind>(child), Some(NodeKind::Field)))
+        .filter(|&&child| {
+            query
+                .get::<FieldClass>(child)
+                .is_some_and(FieldClass::is_stored_instance)
+        })
         .copied()
         .collect()
 }
 
 /// Resolve an enum case parameter type, substituting the enum's type args.
-///
-/// Builds a name→type map from the enum's TypeParams + the concrete type args,
-/// then looks up each case param's AstType. If the param type is a simple
-/// named reference to a type parameter, substitutes it. Otherwise falls back
-/// to the raw AstType resolution.
 fn resolve_case_param_type(
     query: &QueryContext<'_>,
     root: Entity,
@@ -660,7 +828,7 @@ fn resolve_case_param_type(
     type_args: &[ResolvedTy],
     param: &kestrel_ast_builder::AstParam,
 ) -> ResolvedTy {
-    let subs = build_type_param_subs(query, enum_entity, type_args);
+    let subs = TypeParamSubs::of(query, enum_entity, type_args);
     resolve_ast_type_with_subs(query, root, param.ty.as_ref(), &subs, enum_entity)
 }
 
@@ -672,7 +840,7 @@ fn resolve_field_type(
     parent_entity: Entity,
     type_args: &[ResolvedTy],
 ) -> ResolvedTy {
-    let subs = build_type_param_subs(query, parent_entity, type_args);
+    let subs = TypeParamSubs::of(query, parent_entity, type_args);
     let ast_ty = query.get::<TypeAnnotation>(field_entity).map(|ta| &ta.0);
     resolve_ast_type_with_subs(query, root, ast_ty, &subs, parent_entity)
 }
@@ -685,7 +853,7 @@ fn resolve_field_type(
 /// uniformly — the previous "first type arg" shortcut only worked when
 /// `Element == the first type param`. Falls back to the first type arg if the
 /// binding can't be found.
-pub(super) fn array_element_ty(
+pub(crate) fn array_element_ty(
     query: &QueryContext<'_>,
     root: Entity,
     array_ty: &ResolvedTy,
@@ -702,10 +870,9 @@ pub(super) fn array_element_ty(
     };
     // The binding's `T` may name either the target type's own param or the
     // conforming extension's binder; both align positionally with the
-    // scrutinee's args, so include both (resolve_ast_type_with_subs matches by
-    // name, so duplicate names are harmless).
-    let mut subs = build_type_param_subs(query, *entity, args);
-    subs.extend(build_type_param_subs(query, owner, args));
+    // scrutinee's args, so include both.
+    let mut subs = TypeParamSubs::of(query, *entity, args);
+    subs.extend(TypeParamSubs::of(query, owner, args));
     resolve_ast_type_with_subs(query, root, Some(&ast_ty), &subs, owner)
 }
 
@@ -739,128 +906,62 @@ fn find_type_alias_named(query: &QueryContext<'_>, parent: Entity, name: &str) -
     })
 }
 
-/// Build a mapping from type parameter names to their concrete types.
+/// Type params paired with the concrete args that replace them.
 ///
-/// Given `enum Optional[T]` with args `[Int]`, returns `{"T" → Int}`.
-fn build_type_param_subs(
-    query: &QueryContext<'_>,
-    parent_entity: Entity,
-    type_args: &[ResolvedTy],
-) -> Vec<(String, ResolvedTy)> {
-    let Some(type_params) = query.get::<TypeParams>(parent_entity) else {
-        return vec![];
-    };
-    type_params
-        .0
-        .iter()
-        .zip(type_args.iter())
-        .filter_map(|(&param_entity, arg_ty)| {
-            let name = query.get::<Name>(param_entity)?.0.clone();
-            Some((name, arg_ty.clone()))
-        })
-        .collect()
+/// Given `enum Optional[T]` with args `[Int]`, holds `T → Int`.
+struct TypeParamSubs {
+    params: Vec<Entity>,
+    args: Vec<ResolvedTy>,
 }
 
-/// Resolve an AstType using a name→type substitution map.
+impl TypeParamSubs {
+    fn of(query: &QueryContext<'_>, owner: Entity, type_args: &[ResolvedTy]) -> Self {
+        let params = query
+            .get::<TypeParams>(owner)
+            .map(|tp| tp.0.clone())
+            .unwrap_or_default();
+        let n = params.len().min(type_args.len());
+        TypeParamSubs {
+            params: params[..n].to_vec(),
+            args: type_args[..n].to_vec(),
+        }
+    }
+
+    fn extend(&mut self, other: TypeParamSubs) {
+        self.params.extend(other.params);
+        self.args.extend(other.args);
+    }
+}
+
+/// Resolve a declared type in `scope_entity` and substitute its type params.
 ///
-/// Handles type parameter substitution (e.g., `T` → `Int`), and falls back
-/// to scope-based lookup for concrete named types (e.g., `Point` → entity).
-/// `scope_entity` is used to walk up the parent chain for name resolution.
+/// Lowers through the canonical type lowering, so the result matches what
+/// inference sees for the same annotation: aliases expanded and omitted
+/// trailing type args filled with their declared defaults (`String` is
+/// `String[GlobalAllocator]`).
 fn resolve_ast_type_with_subs(
     query: &QueryContext<'_>,
     root: Entity,
     ast_ty: Option<&kestrel_ast::AstType>,
-    subs: &[(String, ResolvedTy)],
+    subs: &TypeParamSubs,
     scope_entity: Entity,
 ) -> ResolvedTy {
-    use kestrel_ast::AstType;
-
     let Some(ty) = ast_ty else {
         return ResolvedTy::Error;
     };
+    let hir = kestrel_hir_lower::lower_ast_type(query, scope_entity, root, ty);
+    let resolved = kestrel_type_infer::compare::resolve_hir_type(query, &hir);
+    kestrel_type_infer::substitute_resolved_ty(&resolved, &subs.params, &subs.args)
+}
 
-    match ty {
-        AstType::Named { segments, .. } => {
-            // A bare single-segment name may be a type parameter — substitute it.
-            if segments.len() == 1 && segments[0].type_args.is_empty() {
-                let name = &segments[0].name;
-                if let Some((_, resolved)) = subs.iter().find(|(n, _)| n == name) {
-                    return resolved.clone();
-                }
-            }
-            // Resolve the path to its type entity via the canonical resolver
-            // (handles builtins like `Bool`/`Int64`, stdlib types, and generic
-            // instantiations like `Optional[Int64]` — the hand-rolled
-            // sibling-scope lookup could not, leaving such payload/field types
-            // as `Error` and breaking nested pattern matching, #189/#190).
-            let path: Vec<String> = segments.iter().map(|s| s.name.clone()).collect();
-            let entity = match query.query(ResolveTypePath {
-                segments: path,
-                context: scope_entity,
-                root,
-            }) {
-                TypeResolution::Found(entity) => entity,
-                _ => return ResolvedTy::Error,
-            };
-            // Recursively resolve the trailing segment's type arguments.
-            let args: Vec<ResolvedTy> = segments
-                .last()
-                .map(|seg| {
-                    seg.type_args
-                        .iter()
-                        .map(|a| resolve_ast_type_with_subs(query, root, Some(a), subs, scope_entity))
-                        .collect()
-                })
-                .unwrap_or_default();
-            ResolvedTy::Named { entity, args }
-        },
-
-        AstType::Tuple(elems, _) => {
-            let resolved: Vec<_> = elems
-                .iter()
-                .map(|e| resolve_ast_type_with_subs(query, root, Some(e), subs, scope_entity))
-                .collect();
-            ResolvedTy::Tuple(resolved)
-        },
-
-        AstType::Unit(_) => ResolvedTy::Tuple(vec![]),
-
-        AstType::Never(_) => ResolvedTy::Never,
-
-        _ => ResolvedTy::Error,
+/// Is `inner` inside `outer`? An empty `inner` covers no value, so nothing
+/// needs to match it and it is inside everything.
+fn interval_contains(outer: Option<(i128, i128)>, inner: Option<(i128, i128)>) -> bool {
+    match (outer, inner) {
+        (_, None) => true,
+        (None, Some(_)) => false,
+        (Some((os, oe)), Some((is, ie))) => os <= is && ie <= oe,
     }
-}
-
-
-/// Check if two optional i64 ranges overlap.
-fn ranges_overlap_i64(s1: Option<i64>, e1: Option<i64>, s2: Option<i64>, e2: Option<i64>) -> bool {
-    let start_ok = match (s1, e2) {
-        (Some(s), Some(e)) => s <= e,
-        _ => true,
-    };
-    let end_ok = match (s2, e1) {
-        (Some(s), Some(e)) => s <= e,
-        _ => true,
-    };
-    start_ok && end_ok
-}
-
-/// Check if two optional char ranges overlap.
-fn ranges_overlap_char(
-    s1: Option<char>,
-    e1: Option<char>,
-    s2: Option<char>,
-    e2: Option<char>,
-) -> bool {
-    let start_ok = match (s1, e2) {
-        (Some(s), Some(e)) => s <= e,
-        _ => true,
-    };
-    let end_ok = match (s2, e1) {
-        (Some(s), Some(e)) => s <= e,
-        _ => true,
-    };
-    start_ok && end_ok
 }
 
 /// Find missing array constructors given covered patterns.

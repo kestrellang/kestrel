@@ -14,7 +14,7 @@ public func folderSidebar(folders: Array[Value], activeFolderId: Int64) -> Docum
     var items = Document();
     var i: Int64 = 0;
     while i < folders.count {
-        let folder = folders(unchecked: i);
+        let folder = unsafe folders(unchecked: i);
         let fid = getInt(folder, "id");
         let name = getStr(folder, "name");
         let itemCls = if fid == activeFolderId { "folder-item active" } else { "folder-item" };
@@ -47,7 +47,7 @@ public func folderSidebar(folders: Array[Value], activeFolderId: Int64) -> Docum
 }
 
 func getStr(v: Value, key: String) -> String {
-    match v.value(forKey: key) {
+    match v.value(for: key) {
         .Some(s) => match s {
             .Str(val) => val,
             _ => ""
@@ -57,7 +57,7 @@ func getStr(v: Value, key: String) -> String {
 }
 
 func getInt(v: Value, key: String) -> Int64 {
-    match v.value(forKey: key) {
+    match v.value(for: key) {
         .Some(n) => match n {
             .Int(val) => val,
             _ => 0

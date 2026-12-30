@@ -3,16 +3,15 @@
 //! All type lowering returns `TyId` (interned). No `MirTy` clones flow
 //! through the pipeline — the arena deduplicates automatically.
 
-use std::cell::RefCell;
-use std::collections::HashSet;
-
-use kestrel_ast_builder::{Name, NodeKind, TypeParams};
+use kestrel_ast_builder::{NodeKind, TypeParams};
 use kestrel_hecs::Entity;
 use kestrel_hir::ty::HirTy;
 use kestrel_hir_lower::{LowerCallableReturnType, LowerCallableTypes, LowerTypeAnnotation};
-use kestrel_mir::{MirTy, ParamConvention, TyId};
-use kestrel_type_infer::InferBody;
+use kestrel_mir::{FnKind, MirTy, ParamConvention, TyId};
 use kestrel_type_infer::result::ResolvedTy;
+use kestrel_type_infer::{
+    InferBody, OpaqueConcrete, OpaqueConcreteTy, origin_type_params, substitute_resolved_ty,
+};
 
 use crate::context::LowerCtx;
 
@@ -20,12 +19,72 @@ use crate::context::LowerCtx;
 /// MIR convention. The two enums are structurally identical; this is the
 /// crate boundary where the conversion happens (mir keeps its own enum so
 /// codegen can depend on mir without an ast edge).
-fn to_mir_convention(c: kestrel_ast::ParamConvention) -> ParamConvention {
+pub(crate) fn to_mir_convention(c: kestrel_ast::ParamConvention) -> ParamConvention {
     match c {
         kestrel_ast::ParamConvention::Borrow => ParamConvention::Borrow,
         kestrel_ast::ParamConvention::MutBorrow => ParamConvention::MutBorrow,
         kestrel_ast::ParamConvention::Consuming => ParamConvention::Consuming,
     }
+}
+
+/// The tier of a function-type value: a frame view (`Normal` / `Mutating`),
+/// whose captures are frame addresses. Single mapping point. An erased
+/// closure is a boxed existential, and a literal headed for a `consuming`
+/// holder has its own type, so a `Consuming` function type reaching MIR is an
+/// ICE.
+pub(crate) fn to_mir_fn_kind(k: kestrel_ast::FnTypeKind) -> FnKind {
+    match k {
+        kestrel_ast::FnTypeKind::Normal => FnKind::Normal,
+        kestrel_ast::FnTypeKind::Mutating => FnKind::Mutating,
+        kestrel_ast::FnTypeKind::Consuming => {
+            unreachable!("ICE: a `consuming` function type is never a value type")
+        },
+        kestrel_ast::FnTypeKind::C => unreachable!("C function types lower to MirTy::FuncC"),
+    }
+}
+
+/// The MIR type of a function type of `kind`: a closure (`FuncThick`), or
+/// for `@extern(.C)` a C function address (`FuncC`), where a `&T` param
+/// becomes a pointer-passed `T`. Single point every function type lowers
+/// through.
+pub(crate) fn intern_fn_ty(
+    ctx: &mut LowerCtx,
+    kind: kestrel_ast::FnTypeKind,
+    params: Vec<(TyId, ParamConvention)>,
+    ret: TyId,
+) -> TyId {
+    if kind != kestrel_ast::FnTypeKind::C {
+        return ctx.intern(MirTy::FuncThick {
+            kind: to_mir_fn_kind(kind),
+            params,
+            ret,
+        });
+    }
+    let params: Vec<(TyId, ParamConvention)> = params
+        .into_iter()
+        .map(|(ty, conv)| match ctx.module.ty_arena.get(ty) {
+            MirTy::Ref { pointee, mutating } => (
+                *pointee,
+                if *mutating {
+                    ParamConvention::MutBorrow
+                } else {
+                    ParamConvention::Borrow
+                },
+            ),
+            _ => (ty, conv),
+        })
+        .collect();
+    let unsigned = params
+        .iter()
+        .map(|(ty, _)| *ty)
+        .chain([ret])
+        .map(|ty| crate::items::function_sig::is_unsigned_int(ctx, ty))
+        .collect();
+    ctx.intern(MirTy::FuncC {
+        params,
+        ret,
+        unsigned,
+    })
 }
 
 // === Public query wrappers ===
@@ -123,6 +182,7 @@ pub fn lower_type(ctx: &mut LowerCtx, ty: &HirTy) -> TyId {
             ctx.module.ty_arena.tuple(elems)
         },
         HirTy::Function {
+            kind,
             params,
             param_conventions,
             ret,
@@ -141,18 +201,39 @@ pub fn lower_type(ctx: &mut LowerCtx, ty: &HirTy) -> TyId {
                 })
                 .collect();
             let lowered_ret = lower_type(ctx, ret);
-            ctx.intern(MirTy::FuncThick {
-                params: lowered_params,
-                ret: lowered_ret,
-            })
+            intern_fn_ty(ctx, *kind, lowered_params, lowered_ret)
         },
         HirTy::Param(entity, _) => {
             ctx.register_name(*entity);
             ctx.intern(MirTy::TypeParam(*entity))
         },
-        HirTy::AliasUse { .. } => ctx.module.ty_arena.error(),
+        // Aliases arrive expanded; bounds were checked by inference.
+        HirTy::Alias { expanded, .. } => lower_type(ctx, expanded),
+        HirTy::AbstractAssoc { .. } => ctx.module.ty_arena.error(),
         HirTy::AssocProjection { base, assoc, .. } => lower_assoc_projection(ctx, base, *assoc),
         HirTy::Opaque { .. } => ctx.module.ty_arena.error(),
+        HirTy::RawExistential {
+            bounds, bindings, ..
+        } => {
+            let bounds: Vec<(Entity, Vec<TyId>)> = bounds
+                .iter()
+                .filter_map(|b| match b {
+                    HirTy::Protocol { entity, args, .. } => {
+                        ctx.register_name(*entity);
+                        Some((*entity, args.iter().map(|a| lower_type(ctx, a)).collect()))
+                    },
+                    _ => None,
+                })
+                .collect();
+            let bindings: Vec<(Entity, TyId)> = bindings
+                .iter()
+                .map(|b| {
+                    ctx.register_name(b.assoc);
+                    (b.assoc, lower_type(ctx, &b.ty))
+                })
+                .collect();
+            ctx.module.ty_arena.raw_existential(bounds, bindings)
+        },
         HirTy::Never(_) => ctx.module.ty_arena.never(),
         HirTy::Infer(_) => ctx.module.ty_arena.error(),
         HirTy::Error(_) => ctx.module.ty_arena.error(),
@@ -170,10 +251,6 @@ pub fn lower_type(ctx: &mut LowerCtx, ty: &HirTy) -> TyId {
 }
 
 // === ResolvedTy → TyId ===
-
-thread_local! {
-    static OPAQUE_RESOLVE_STACK: RefCell<HashSet<Entity>> = RefCell::new(HashSet::new());
-}
 
 /// Lower a ResolvedTy (from type inference) to an interned TyId — the
 /// EXPRESSION seam: a TOP-LEVEL ref-typed expression value registers as an
@@ -229,6 +306,7 @@ pub fn lower_resolved_ty_preserving(ctx: &mut LowerCtx, ty: &ResolvedTy) -> TyId
             ctx.module.ty_arena.tuple(lowered)
         },
         ResolvedTy::Function {
+            kind,
             params,
             conventions,
             ret,
@@ -246,65 +324,96 @@ pub fn lower_resolved_ty_preserving(ctx: &mut LowerCtx, ty: &ResolvedTy) -> TyId
                 })
                 .collect();
             let lowered_ret = lower_resolved_ty_preserving(ctx, ret);
-            ctx.intern(MirTy::FuncThick {
-                params: lowered_params,
-                ret: lowered_ret,
-            })
+            intern_fn_ty(ctx, *kind, lowered_params, lowered_ret)
+        },
+        // A closure literal's own type is its environment struct, generic
+        // over its owner's params in `origin_type_params` order.
+        ResolvedTy::Closure {
+            owner, expr, args, ..
+        } => {
+            let entity = ctx.closure_type_entity(*owner, *expr);
+            let type_args: Vec<TyId> = origin_type_params(&ctx.query, *owner, ctx.root)
+                .into_iter()
+                .map(|param| match args.iter().find(|(p, _)| *p == param) {
+                    Some((_, arg)) => lower_resolved_ty_preserving(ctx, arg),
+                    None => ctx.intern(MirTy::TypeParam(param)),
+                })
+                .collect();
+            ctx.module.ty_arena.named(entity, type_args)
         },
         ResolvedTy::Opaque {
             origin,
             origin_args,
             ..
         } => {
-            let is_cycle = OPAQUE_RESOLVE_STACK.with(|stack| !stack.borrow_mut().insert(*origin));
-            if is_cycle {
-                return ctx.module.ty_arena.error();
-            }
-
-            let body = ctx.query.query(InferBody {
-                entity: *origin,
+            // `OpaqueConcreteTy` expands nested opaque types and answers
+            // `Cyclic` for an infinite one (reported as E408), so this
+            // lowering never recurses into the same origin.
+            let concrete = ctx.query.query(OpaqueConcreteTy {
+                origin: *origin,
                 root: ctx.root,
             });
-            let concrete = body
-                .as_ref()
-                .and_then(|b| b.opaque_concrete_type.as_ref())
-                .cloned()
-                .unwrap_or_else(|| {
-                    panic!("ICE: opaque type origin {:?} has no concrete type", origin)
-                });
-
-            // `origin_args` is built parallel to the opaque origin's
-            // substitution list: the origin's OWN type params first, then the
-            // params of its enclosing container(s). For a free function the own
-            // params suffice, but a method's `some P` underlier can mention the
-            // ENCLOSING type's params (`Factory[T].makeOne() -> some Counter {
-            // self.proto }`, underlier `T`). Collecting only the method's own
-            // params left `T` unsubstituted, leaking a `TypeParam` past mono
-            // (#183). Walk origin → ancestors so the zip covers the container
-            // params too; the by-index substitute ignores any trailing params
-            // that `origin_args` doesn't carry.
-            let mut type_params: Vec<Entity> = ctx
-                .world
-                .get::<TypeParams>(*origin)
-                .map(|tp| tp.0.clone())
-                .unwrap_or_default();
-            let mut ancestor = ctx.world.parent_of(*origin);
-            while let Some(p) = ancestor {
-                if let Some(tp) = ctx.world.get::<TypeParams>(p) {
-                    type_params.extend(tp.0.iter().copied());
-                }
-                ancestor = ctx.world.parent_of(p);
-            }
-
+            let OpaqueConcrete::Resolved(concrete) = concrete else {
+                // Fail soft: the failure was already reported, and `error()`
+                // lets the rest of the module lower.
+                return ctx.module.ty_arena.error();
+            };
+            let type_params = origin_type_params(&ctx.query, *origin, ctx.root);
             let substituted = substitute_resolved_ty(&concrete, &type_params, origin_args);
-            let result = lower_resolved_ty_preserving(ctx, &substituted);
-
-            OPAQUE_RESOLVE_STACK.with(|stack| stack.borrow_mut().remove(origin));
-            result
+            lower_resolved_ty_preserving(ctx, &substituted)
+        },
+        ResolvedTy::RawExistential { bounds, bindings } => {
+            let bounds: Vec<(Entity, Vec<TyId>)> = bounds
+                .iter()
+                .map(|(p, args)| {
+                    ctx.register_name(*p);
+                    (
+                        *p,
+                        args.iter()
+                            .map(|a| lower_resolved_ty_preserving(ctx, a))
+                            .collect(),
+                    )
+                })
+                .collect();
+            let bindings: Vec<(Entity, TyId)> = bindings
+                .iter()
+                .map(|(a, t)| {
+                    ctx.register_name(*a);
+                    (*a, lower_resolved_ty_preserving(ctx, t))
+                })
+                .collect();
+            ctx.module.ty_arena.raw_existential(bounds, bindings)
         },
         ResolvedTy::Never => ctx.module.ty_arena.never(),
         ResolvedTy::Error => ctx.module.ty_arena.error(),
     }
+}
+
+/// `given` padded with the defaults of `entity`'s trailing defaulted type
+/// params, for a type the compiler names itself (`OwnedBox[payload]` for an
+/// indirect case, a closure's box): `OwnedBox[T, A = GlobalAllocator]` must
+/// still get its `A`. Stops at the first param without a default.
+pub fn with_default_type_args(
+    ctx: &mut LowerCtx,
+    entity: Entity,
+    mut given: Vec<TyId>,
+) -> Vec<TyId> {
+    let params = ctx
+        .world
+        .get::<kestrel_ast_builder::TypeParams>(entity)
+        .map(|tp| tp.0.clone())
+        .unwrap_or_default();
+    for &param in params.iter().skip(given.len()) {
+        if ctx
+            .world
+            .get::<kestrel_ast_builder::TypeAnnotation>(param)
+            .is_none()
+        {
+            break;
+        }
+        given.push(resolve_type_annotation(ctx, param));
+    }
+    given
 }
 
 // === Shared helpers ===
@@ -357,49 +466,49 @@ fn lower_assoc_projection(ctx: &mut LowerCtx, base: &HirTy, assoc: Entity) -> Ty
     })
 }
 
-/// Recognize lang primitive types by checking the entity's parent is the
-/// `lang` module.
+/// Map a seeded `lang` entity to its primitive / structural MIR type, by its
+/// `LangType` tag.
 fn try_lang_primitive(ctx: &mut LowerCtx, entity: Entity, type_args: &[TyId]) -> Option<TyId> {
-    let parent = ctx.world.parent_of(entity)?;
-    let parent_kind = ctx.world.get::<NodeKind>(parent)?;
-    if *parent_kind != NodeKind::Module {
-        return None;
-    }
-    let parent_name = ctx.world.get::<Name>(parent)?;
-    if parent_name.0 != "lang" {
-        return None;
-    }
-
-    let name = ctx.world.get::<Name>(entity)?;
-    match name.0.as_str() {
-        "i1" => Some(ctx.module.ty_arena.bool()),
-        "i8" => Some(ctx.module.ty_arena.i8()),
-        "i16" => Some(ctx.module.ty_arena.i16()),
-        "i32" => Some(ctx.module.ty_arena.i32()),
-        "i64" => Some(ctx.module.ty_arena.i64()),
-        "f16" => Some(ctx.module.ty_arena.f16()),
-        "f32" => Some(ctx.module.ty_arena.f32()),
-        "f64" => Some(ctx.module.ty_arena.f64()),
-        "str" => Some(ctx.module.ty_arena.str_ty()),
+    use kestrel_ast_builder::LangType;
+    let lang_ty = *ctx.world.get::<LangType>(entity)?;
+    let arena = &mut ctx.module.ty_arena;
+    Some(match lang_ty {
+        LangType::I1 => arena.bool(),
+        LangType::I8 => arena.i8(),
+        LangType::I16 => arena.i16(),
+        LangType::I32 => arena.i32(),
+        LangType::I64 => arena.i64(),
+        LangType::F16 => arena.f16(),
+        LangType::F32 => arena.f32(),
+        LangType::F64 => arena.f64(),
+        LangType::Str => arena.str_ty(),
         // Synthetic structural singletons (see `seed_lang_module`).
-        "()" => Some(ctx.module.ty_arena.unit()),
-        "!" => Some(ctx.module.ty_arena.never()),
-        "ptr" => {
-            let inner = type_args.first().copied()?;
-            Some(ctx.module.ty_arena.pointer(inner))
-        },
+        LangType::Unit => arena.unit(),
+        LangType::Never => arena.never(),
+        LangType::Ptr => arena.pointer(*type_args.first()?),
+        LangType::Slice => arena.slice(*type_args.first()?),
         // Synthetic ref-extension targets: the type layer always uses
         // `MirTy::Ref` — the entities exist only for decl/name-res.
-        "&" => {
-            let inner = type_args.first().copied()?;
-            Some(ctx.module.ty_arena.ref_ty(inner, false))
+        LangType::Ref { mutating } => arena.ref_ty(*type_args.first()?, mutating),
+        // Synthetic tuple-extension targets (`lang.(,)`, …): the elements
+        // are the type args.
+        LangType::Tuple(arity) if type_args.len() == arity => arena.tuple(type_args.to_vec()),
+        LangType::Tuple(_) => return None,
+        // Synthetic function-type extension targets: the params (owned, the
+        // default convention) then the result.
+        LangType::Function { kind, arity } if type_args.len() == arity + 1 => {
+            let params = type_args[..arity]
+                .iter()
+                .map(|&t| (t, ParamConvention::Consuming))
+                .collect();
+            arena.intern(MirTy::FuncThick {
+                kind: to_mir_fn_kind(kind),
+                params,
+                ret: type_args[arity],
+            })
         },
-        "&mutating" => {
-            let inner = type_args.first().copied()?;
-            Some(ctx.module.ty_arena.ref_ty(inner, true))
-        },
-        _ => None,
-    }
+        LangType::Function { .. } => return None,
+    })
 }
 
 /// Walk HirTy, replacing Opaque nodes with the concrete type from inference.
@@ -436,7 +545,9 @@ fn lower_type_replacing_opaque(ctx: &mut LowerCtx, ty: &HirTy, concrete: &Resolv
                 .collect();
             ctx.module.ty_arena.tuple(lowered)
         },
-        HirTy::Function { params, ret, .. } => {
+        HirTy::Function {
+            kind, params, ret, ..
+        } => {
             let lowered_params: Vec<(TyId, ParamConvention)> = params
                 .iter()
                 .map(|p| {
@@ -453,10 +564,7 @@ fn lower_type_replacing_opaque(ctx: &mut LowerCtx, ty: &HirTy, concrete: &Resolv
             } else {
                 lower_type(ctx, ret)
             };
-            ctx.intern(MirTy::FuncThick {
-                params: lowered_params,
-                ret: lowered_ret,
-            })
+            intern_fn_ty(ctx, *kind, lowered_params, lowered_ret)
         },
         HirTy::AssocProjection { base, assoc, .. } if contains_opaque(base) => {
             let base_ty = lower_type_replacing_opaque(ctx, base, concrete);
@@ -477,10 +585,10 @@ fn lower_type_replacing_opaque(ctx: &mut LowerCtx, ty: &HirTy, concrete: &Resolv
 fn contains_opaque(ty: &HirTy) -> bool {
     match ty {
         HirTy::Opaque { .. } => true,
-        HirTy::Struct { args, .. }
-        | HirTy::Enum { args, .. }
-        | HirTy::Protocol { args, .. }
-        | HirTy::AliasUse { args, .. } => args.iter().any(contains_opaque),
+        HirTy::Struct { args, .. } | HirTy::Enum { args, .. } | HirTy::Protocol { args, .. } => {
+            args.iter().any(contains_opaque)
+        },
+        HirTy::Alias { expanded, .. } => contains_opaque(expanded),
         HirTy::Tuple(elems, _) => elems.iter().any(contains_opaque),
         HirTy::Function { params, ret, .. } => {
             params.iter().any(contains_opaque) || contains_opaque(ret)
@@ -490,71 +598,16 @@ fn contains_opaque(ty: &HirTy) -> bool {
     }
 }
 
-/// Substitute type params in a ResolvedTy (for opaque return type resolution).
-fn substitute_resolved_ty(
-    ty: &ResolvedTy,
-    type_params: &[Entity],
-    args: &[ResolvedTy],
-) -> ResolvedTy {
-    match ty {
-        ResolvedTy::Param { entity } => {
-            for (i, tp) in type_params.iter().enumerate() {
-                if tp == entity
-                    && let Some(arg) = args.get(i)
-                {
-                    return arg.clone();
-                }
-            }
-            ty.clone()
-        },
-        ResolvedTy::Named {
-            entity,
-            args: ty_args,
-        } => ResolvedTy::Named {
-            entity: *entity,
-            args: ty_args
-                .iter()
-                .map(|a| substitute_resolved_ty(a, type_params, args))
-                .collect(),
-        },
-        ResolvedTy::Tuple(elems) => ResolvedTy::Tuple(
-            elems
-                .iter()
-                .map(|e| substitute_resolved_ty(e, type_params, args))
-                .collect(),
-        ),
-        ResolvedTy::Function {
-            params: fn_params,
-            conventions,
-            ret,
-        } => ResolvedTy::Function {
-            params: fn_params
-                .iter()
-                .map(|p| substitute_resolved_ty(p, type_params, args))
-                .collect(),
-            conventions: conventions.clone(),
-            ret: Box::new(substitute_resolved_ty(ret, type_params, args)),
-        },
-        ResolvedTy::AssocProjection { base, assoc } => ResolvedTy::AssocProjection {
-            base: Box::new(substitute_resolved_ty(base, type_params, args)),
-            assoc: *assoc,
-        },
-        _ => ty.clone(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kestrel_ast_builder::Name;
     use kestrel_compiler::Compiler;
     use kestrel_hecs::World;
     use kestrel_mir::MirTy;
 
     fn stdlib_path() -> std::path::PathBuf {
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../lang/std")
-            .canonicalize()
-            .expect("stdlib path should exist at lang/std")
+        kestrel_compiler::stdlib_path::repo_std_path()
     }
 
     #[test]
@@ -642,6 +695,74 @@ mod tests {
         assert_eq!(ctx.module.ty_arena.get(ty), &MirTy::TypeParam(param_entity));
     }
 
+    // === substitute_resolved_ty (fragility audit F32) ===
+
+    /// `Ref` and `Opaque` both carry nested `ResolvedTy`s. The kernel used to
+    /// end in `_ => ty.clone()`, so substitution stopped at either of them and
+    /// the type parameter inside survived into MIR unsubstituted.
+    #[test]
+    fn substitution_reaches_inside_refs_and_opaques() {
+        let param = Entity::from_raw(999);
+        let concrete = Entity::from_raw(7);
+        let named = |e| ResolvedTy::Named {
+            entity: e,
+            args: vec![],
+        };
+        let params = [param];
+        let args = [named(concrete)];
+
+        let through_ref = substitute_resolved_ty(
+            &ResolvedTy::Ref {
+                pointee: Box::new(ResolvedTy::Param { entity: param }),
+                mutating: true,
+            },
+            &params,
+            &args,
+        );
+        match through_ref {
+            ResolvedTy::Ref { pointee, mutating } => {
+                assert!(mutating, "substitution must not drop `mutating`");
+                assert_eq!(*pointee, named(concrete), "T survived inside &mutating T");
+            },
+            other => panic!("Ref did not stay a Ref: {other:?}"),
+        }
+
+        let through_opaque = substitute_resolved_ty(
+            &ResolvedTy::Opaque {
+                origin: Entity::from_raw(1),
+                bounds: vec![(
+                    Entity::from_raw(2),
+                    vec![ResolvedTy::Param { entity: param }],
+                )],
+                origin_args: vec![ResolvedTy::Param { entity: param }],
+                index: 3,
+                not_copyable: true,
+                bindings: Vec::new(),
+            },
+            &params,
+            &args,
+        );
+        match through_opaque {
+            ResolvedTy::Opaque {
+                bounds,
+                origin_args,
+                index,
+                not_copyable,
+                ..
+            } => {
+                assert_eq!(bounds[0].1, vec![named(concrete)], "T survived in a bound");
+                assert_eq!(
+                    origin_args,
+                    vec![named(concrete)],
+                    "T survived in origin_args"
+                );
+                assert_eq!(index, 3);
+                assert!(not_copyable, "substitution must not drop `not_copyable`");
+            },
+            other => panic!("Opaque did not stay an Opaque: {other:?}"),
+        }
+    }
+
     #[test]
     fn lower_resolved_ty_primitives() {
         let mut ctx = setup_stdlib_ctx();
@@ -683,7 +804,7 @@ mod tests {
     fn setup_stdlib_compiler() -> Compiler {
         let mut c = Compiler::new();
         let path = stdlib_path();
-        c.load_dir(&path);
+        c.load_std_dir(&path);
         c
     }
 

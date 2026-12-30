@@ -461,19 +461,42 @@ Convention on `CallArg` determines ownership at the call site:
 
 ### Closures
 
+A frame-view closure value has type `MirTy::FuncThick { kind, params, ret }`.
+The `kind` is a `FnKind`, the MIR mirror of the surface `mutating` prefix,
+and is part of the interned type identity.
+
 ```rust
-/// Create a thick closure (partial application). Captures are
-/// consumed (if @owned) or copied trivially (if @none). Borrow
-/// captures are not supported directly — the lowerer materializes
-/// borrowed captures as ref temps (Pointer(T), which is @none)
-/// before ApplyPartial. This is consistent with "borrows are
-/// call-scoped only" — closure environments own their captures.
+/// Create a thick closure (partial application).
 ApplyPartial {
     result: ValueId,
-    func: Entity,
+    /// Pre-mono a `Callee::Direct` (entity + type args); mono rewrites it
+    /// to `Callee::Resolved` exactly like a `Call`.
+    callee: Callee,
+    /// The values packed into a freshly allocated stack environment
+    /// (codegen owns the packing). Each one is an address into the
+    /// enclosing frame, so the env owns nothing.
     captures: Vec<ValueId>,
 }
 ```
+
+Borrow captures are not supported directly — the lowerer materializes
+borrowed captures as ref temps (`Pointer(T)`, which is `@none`) before
+`ApplyPartial`, consistent with "borrows are call-scoped only".
+
+#### Closure kinds
+
+`FnKind` has two variants, `Normal` and `Mutating`. Both are frame views:
+the env holds addresses into the enclosing frame and owns nothing, so a
+`FuncThick` is `Bitwise`, needs no drop, and is always 2 words
+(`{fn_ptr, env_ptr}`, `FUNC_THICK_WORDS`). `CoerceFnKind` relabels a
+`Normal` value as `Mutating`; it is a no-op at the machine level.
+
+Owning closures never reach MIR as a `FuncThick`. A closure literal headed
+for `any (A) -> R` or an owning `some` slot has its own nominal type (its
+env struct), which conforms to `Callable` / `MutatingCallable` /
+`ConsumingCallable` through synthesized witnesses. An `any` closure is an
+ordinary existential (`ClosureBox[RawExistential{Callable, …}]`), so copy,
+drop and calls go through vtables like any other existential.
 
 ### Address Projection
 
@@ -614,3 +637,4 @@ invariant structural in the IR rather than recovered by a separate analysis:
 | `BeginBorrow` / `EndBorrow` instructions | Borrow scopes are explicit |
 | `CopyAddr` / `Take` / `StoreInit` / `StoreAssign` / `DestroyAddr` | Memory ownership is explicit |
 | `FieldAddr { base, ty, field }` | Verifier tracks per-field init state without layout |
+| `FnKind` on `MirTy::FuncThick` | Closure environment ownership is in the type, not recovered from the capture list |

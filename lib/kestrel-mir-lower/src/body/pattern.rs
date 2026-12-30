@@ -7,16 +7,15 @@
 //! to destructure values.
 
 use kestrel_hecs::Entity;
-use kestrel_hir::body::{HirExpr, HirExprId, HirMatchArm, MatchSource};
+use kestrel_hir::body::{HirExpr, HirExprId, HirMatchArm, LET_DESTRUCTURE_TEMP, MatchSource};
 use kestrel_hir::res::LocalId;
 use kestrel_mir::callee::Callee;
-use kestrel_mir::item::witness::WitnessMethodKey;
 use kestrel_mir::terminator::{SwitchArm, SwitchCase};
 use kestrel_mir::{
     FieldIdx, Immediate, IntBits, MirTy, Op, Ownership, ParamConvention, Signedness, TyId, ValueId,
     VariantIdx,
 };
-use kestrel_pattern_matching::constructor::Constructor;
+use kestrel_pattern_matching::constructor::{Constructor, IntDomain};
 use kestrel_pattern_matching::decision_tree::{Binding, DecisionTree, PathElement};
 use kestrel_type_infer::result::ResolvedTy;
 
@@ -64,7 +63,14 @@ impl OssaBodyCtx<'_, '_> {
     /// Unconditionally non-Copyable scrutinees already move via
     /// `emit_copy_value`; genuinely-Copyable scrutinees keep the copy (they may
     /// be read after the match), so both route through `lower_expr` unchanged.
-    fn lower_match_scrutinee(&mut self, scrutinee_expr: HirExprId) -> ValueId {
+    /// Returns the scrutinee and whether it is an ADDRESS (place mode): a
+    /// non-copyable ref result can't be copied out, so it is pinned as an
+    /// address like a place-mode scrutinee and its view ends here.
+    fn lower_match_scrutinee(
+        &mut self,
+        scrutinee_expr: HirExprId,
+        has_guard: bool,
+    ) -> (ValueId, bool) {
         let expr = self.hir.exprs[scrutinee_expr].clone();
         if let HirExpr::Local(hir_local, _) = &expr
             && !self.is_var_local(hir_local)
@@ -72,7 +78,7 @@ impl OssaBodyCtx<'_, '_> {
             let val = self.map_local(*hir_local);
             let vdef = self.body.value(val);
             if vdef.ownership == Ownership::Owned && self.copy_behavior_is_mono_dependent(vdef.ty) {
-                return self.emit_move_value(val);
+                return (self.emit_move_value(val), false);
             }
         }
         let val = self.lower_expr(scrutinee_expr);
@@ -80,51 +86,84 @@ impl OssaBodyCtx<'_, '_> {
         // ref-typed scrutinee (ret_borrow call result) is copied out and its
         // borrow ends here, BEFORE the decision tree's branch terminators
         // (a live ref at the first Branch would be a false E497). A named
-        // binding scrutinee copies too but its borrow stays — and it had
-        // better be the binding's LAST use, or the branch terminator
-        // reports the binding E497 (bindings never cross blocks).
+        // binding scrutinee is not copied: its borrow threads through the
+        // arms as a @guaranteed block param.
         if self.ref_results.contains(&val) {
+            // A ref call result (`match xs(i)`, `xs(1) is A`, an `any P`
+            // element) is pinned as an address so no view reaches the
+            // branches, and the match reads it in place: only the payload
+            // fields an arm binds are copied, never the whole value. Copying
+            // it out first cloned the entire scrutinee (an `Instr` with a
+            // `String` case ran its clone shim on every `match code(pc)`).
+            //
+            // Not with a guard: a guard is user code that runs between the
+            // pin and later arms' reads, and can mutate the storage the
+            // address points into (`.T(s) if grow(arr)` reallocating `arr`),
+            // so such a match still copies the scrutinee out. A non-copyable
+            // pointee has no copy to fall back on and is always pinned.
+            let copyable = self.is_copy_type(self.body.value(val).ty);
+            if !self.ref_binding_vals.contains_key(&val) && (!copyable || !has_guard) {
+                return (self.pin_view_address(val), true);
+            }
+            // A named ref binding matches through the view itself, like a
+            // borrowed parameter: arms copy only the payloads they bind.
+            // Copying it out first cloned the whole referent, so
+            // `let x = &xs(i); match x` cost more than `match xs(i)`. The
+            // binding's borrow keeps the referent frozen across a guard.
+            if self.ref_binding_vals.contains_key(&val) {
+                return (val, false);
+            }
             let owned = self.emit_copy_value(val);
             self.end_ref_if_single_use(val);
-            return owned;
+            return (owned, false);
         }
-        val
+        (val, false)
     }
 
-    /// Does any arm pattern contain a `&`/`&mutating` binder? Returns the
-    /// place-mode request: `None` = value mode (today's lowering, byte
-    /// identical), `Some(mutating)` = place mode, mutable place iff any
-    /// binder is `&mutating`.
-    fn arms_ref_binding_mode(&self, arms: &[HirMatchArm]) -> Option<bool> {
-        fn walk(hir: &kestrel_hir::body::HirBody, id: kestrel_hir::body::HirPatId) -> Option<bool> {
-            use kestrel_hir::body::HirPat;
-            match &hir.pats[id] {
-                HirPat::Binding { by_ref, .. } => *by_ref,
-                HirPat::At { subpattern, .. } => walk(hir, *subpattern),
-                HirPat::Tuple { prefix, suffix, .. } => prefix
-                    .iter()
-                    .chain(suffix)
-                    .filter_map(|&p| walk(hir, p))
-                    .max(),
-                HirPat::Variant { args, .. } | HirPat::ImplicitVariant { args, .. } => {
-                    args.iter().filter_map(|a| walk(hir, a.pattern)).max()
-                },
-                HirPat::Struct { fields, .. } => fields
-                    .iter()
-                    .filter_map(|f| f.pattern.and_then(|p| walk(hir, p)))
-                    .max(),
-                HirPat::Array { prefix, suffix, .. } => prefix
-                    .iter()
-                    .chain(suffix)
-                    .filter_map(|&p| walk(hir, p))
-                    .max(),
-                HirPat::Or { alternatives, .. } => {
-                    alternatives.iter().filter_map(|&p| walk(hir, p)).max()
-                },
-                _ => None,
+    /// End the single-use refs a decision-tree test loaded since `before`
+    /// (the `&V` inside a lent `Optional[&V]` scrutinee). A test only reads
+    /// through them and the subtrees re-project from the scrutinee, so they
+    /// end before the branch instead of crossing it (E497).
+    fn end_path_refs(&mut self, before: &[ValueId]) {
+        let loaded: Vec<ValueId> = self
+            .tracked_expr_refs()
+            .into_iter()
+            .filter(|v| !before.contains(v))
+            .collect();
+        for r in loaded.into_iter().rev() {
+            self.emit_end_borrow(r);
+        }
+    }
+
+    /// The raw address of `view`, rooted where the viewed storage lives;
+    /// the view itself ends here unless a named binding owns it.
+    fn pin_view_address(&mut self, view: ValueId) -> ValueId {
+        let pointee = self.body.value(view).ty;
+        let ptr_ty = self.ctx.module.ty_arena.pointer(pointee);
+        let addr = self.emit_op1(Op::PtrTo(pointee), view, ptr_ty);
+        // The address lives where the viewed storage lives: inherit its
+        // provenance root (as `FieldAddr` does). Otherwise it self-roots
+        // `Local` and a `&mutating` payload binder on a `mutating` receiver
+        // (`match self { .Some(&mutating v) => .Some(v), … }`) fails E494
+        // "borrows local" when returned.
+        let view_root = self.body.value(view).root;
+        self.stamp_root(addr, view_root);
+        // The view's job is done — the address stays valid while the
+        // underlying storage lives (var slot / pinned temp / borrowed
+        // receiver). Named bindings keep their own lifecycle.
+        if !self.ref_binding_vals.contains_key(&view) {
+            let src = self.body.value(view).borrow_source;
+            self.emit_end_borrow(view);
+            // A sub-borrow of a ref call result (`xs(1) is A`) was that
+            // ref's single use: end it too, or it reaches the decision
+            // tree's first branch (E497), as a direct call's arg does.
+            if let Some(src) = src
+                && self.ref_results.contains(&src)
+            {
+                self.end_ref_if_single_use(src);
             }
         }
-        arms.iter().filter_map(|a| walk(&self.hir, a.pattern)).max()
+        addr
     }
 
     /// Place-mode scrutinee: evaluate the scrutinee as a PLACE and pin its
@@ -154,19 +193,96 @@ impl OssaBodyCtx<'_, '_> {
         let view = self
             .prepare_call_arg_for_expr(scrutinee_expr, convention)
             .value;
-        let pointee = self.body.value(view).ty;
-        let ptr_ty = self.ctx.module.ty_arena.pointer(pointee);
-        let addr = self.emit_op1(Op::PtrTo(pointee), view, ptr_ty);
-        // The view's job is done — the address stays valid while the
-        // underlying storage lives (var slot / pinned temp / borrowed
-        // receiver). Named bindings keep their own lifecycle.
-        if !self.ref_binding_vals.contains_key(&view) {
-            self.emit_end_borrow(view);
+        self.pin_view_address(view)
+    }
+
+    /// Which arms of a match on a non-Copyable local move it, when the match
+    /// has to leave the local in place on the other arms.
+    ///
+    /// The move checker charges an arm with the move only if it binds a
+    /// non-Copyable part by value, so `if let .Err(e) = r { return }` leaves
+    /// `r` usable. The match then tests `r` in place, and only the moving arms
+    /// take it (`emit_success_leaf`). `None` keeps the whole-value move, which
+    /// is the same thing when every arm moves or nothing reads the local
+    /// again, and lets arms move Cloneable payloads instead of cloning them.
+    /// So does a guard: it can write the local between the test and the take,
+    /// and a binding whose type is only known after monomorphization, which
+    /// may or may not move.
+    ///
+    /// A `var` slot this body doesn't own (a `mutating` parameter, a captured
+    /// local) can't be moved out of at all, so there every match that moves
+    /// nothing has to stay in place, even with a guard. A guard that writes
+    /// the slot then changes what the arm reads, as it does for a Copyable
+    /// scrutinee and for `&` binders.
+    fn plan_late_take(
+        &mut self,
+        scrutinee_expr: HirExprId,
+        arms: &[HirMatchArm],
+    ) -> Option<(HirExprId, Vec<bool>)> {
+        let HirExpr::Local(local, _) = self.hir.exprs[scrutinee_expr] else {
+            return None;
+        };
+        let is_var = self.is_var_local(&local);
+        let owned = if is_var {
+            matches!(
+                self.var_entry(local),
+                Some(super::ScopeEntry::Var {
+                    borrowed: false,
+                    ..
+                })
+            )
+        } else {
+            let value = self.map_local(local);
+            self.body.value(value).ownership == Ownership::Owned
+        };
+        let read_again = !self.is_single_use(local) || !self.loop_stack.is_empty();
+        let ty = self.resolve_local_type(local);
+        let lent = is_var && !owned;
+        if !self.is_non_copyable(ty) || !(owned || lent) {
+            return None;
         }
-        addr
+        if owned && (!read_again || arms.iter().any(|a| a.guard.is_some())) {
+            return None;
+        }
+        let mut moves = Vec::with_capacity(arms.len());
+        for arm in arms {
+            let mut bound = Default::default();
+            kestrel_type_infer::captures::collect_pat_bindings(&self.hir, arm.pattern, &mut bound);
+            let mut arm_moves = false;
+            for binding in bound {
+                if self.local_is_ref(binding) {
+                    continue;
+                }
+                let ty = self.resolve_local_type(binding);
+                if self.is_non_copyable(ty) {
+                    arm_moves = true;
+                } else if self.copy_behavior_is_mono_dependent(ty) {
+                    return None;
+                }
+            }
+            moves.push(arm_moves);
+        }
+        if lent && moves.contains(&true) {
+            return None;
+        }
+        (!moves.iter().all(|&m| m)).then_some((scrutinee_expr, moves))
     }
 
     pub fn lower_match(
+        &mut self,
+        expr_id: HirExprId,
+        scrutinee_expr: HirExprId,
+        arms: &[HirMatchArm],
+        source: MatchSource,
+    ) -> ValueId {
+        let returns = std::mem::take(&mut self.return_tail);
+        let saved_arms_return = std::mem::replace(&mut self.match_arms_return, returns);
+        let value = self.lower_match_inner(expr_id, scrutinee_expr, arms, source);
+        self.match_arms_return = saved_arms_return;
+        value
+    }
+
+    fn lower_match_inner(
         &mut self,
         expr_id: HirExprId,
         scrutinee_expr: HirExprId,
@@ -193,10 +309,45 @@ impl OssaBodyCtx<'_, '_> {
 
         // Place mode (any `&` binder in the arms): the scrutinee is pinned
         // as an address; value mode keeps today's lowering byte-identical.
-        let place_mode = self.arms_ref_binding_mode(arms);
-        let scrutinee_val = match place_mode {
-            Some(mutating) => self.lower_match_scrutinee_place(scrutinee_expr, mutating),
-            None => self.lower_match_scrutinee(scrutinee_expr),
+        let place_mode = self.hir.arms_borrow_mode(arms);
+        // A match that moves only its bound parts (partial moves) keeps the
+        // scrutinee in place too: bindings take their fields out of it.
+        let part_moves = self
+            .partial
+            .matches
+            .get(&expr_id)
+            .cloned()
+            .filter(|(root, _)| {
+                matches!(
+                    self.var_entry(*root),
+                    Some(super::ScopeEntry::Var {
+                        borrowed: false,
+                        ..
+                    })
+                )
+            });
+        let place_mode = match (place_mode, &part_moves) {
+            (None, Some(_)) => Some(false),
+            (mode, _) => mode,
+        };
+        let late_take = match place_mode {
+            None => self.plan_late_take(scrutinee_expr, arms),
+            Some(_) => None,
+        };
+        let place_mode = place_mode.or(late_take.as_ref().map(|_| false));
+        let saved_late_take = std::mem::replace(&mut self.active_late_take, late_take);
+        let saved_match_moves = std::mem::replace(&mut self.active_match_moves, part_moves);
+        let (scrutinee_val, place_mode) = match place_mode {
+            Some(mutating) => (
+                self.lower_match_scrutinee_place(scrutinee_expr, mutating),
+                place_mode,
+            ),
+            None => match self
+                .lower_match_scrutinee(scrutinee_expr, arms.iter().any(|a| a.guard.is_some()))
+            {
+                (val, true) => (val, Some(false)),
+                (val, false) => (val, None),
+            },
         };
         let scrutinee_ty = self.resolve_expr_type(scrutinee_expr);
 
@@ -275,7 +426,7 @@ impl OssaBodyCtx<'_, '_> {
         }
         // Stage 2b: a ref-bearing result's escape taint must survive the
         // merge — join the per-edge result roots (mirror of `lower_if`).
-        if self.ctx.module.ty_arena.contains_ref(result_ty) {
+        if self.ctx.module.escape_carry(result_ty).any() {
             let convs = self.current_param_convs();
             let mut joined: Option<kestrel_mir::value::RootProvenance> = None;
             for exit in &exits {
@@ -302,9 +453,19 @@ impl OssaBodyCtx<'_, '_> {
             }
         }
 
+        self.active_match_moves = saved_match_moves;
+        self.active_late_take = saved_late_take;
         // Reconcile conditional moves of `var` slots across the match arms.
         let reaching: Vec<&super::ArmExit> = exits.iter().collect();
         self.fold_var_inits(&reaching);
+
+        // Every arm diverged: the merge has no predecessors. Leave no open
+        // block, or an enclosing `if`/loop would treat the dead merge as a
+        // live exit (with every arm's moves applied) and thread or drop
+        // values on a path that never runs.
+        if exits.is_empty() {
+            self.current_block = None;
+        }
 
         result_param
     }
@@ -319,7 +480,30 @@ impl OssaBodyCtx<'_, '_> {
         scrutinee_expr: HirExprId,
         arm: &HirMatchArm,
     ) -> ValueId {
-        let scrutinee_val = self.lower_expr(scrutinee_expr);
+        // A destructure that moves only some parts of an owned place
+        // (`let (x, _) = t`) keeps the place and takes just those parts.
+        let part_moves = self
+            .partial
+            .matches
+            .get(&_expr_id)
+            .cloned()
+            .filter(|(root, _)| {
+                matches!(
+                    self.var_entry(*root),
+                    Some(super::ScopeEntry::Var {
+                        borrowed: false,
+                        ..
+                    })
+                )
+            });
+        // `&` / `&mutating` binders (`let (&a, b) = pair`) borrow the
+        // scrutinee place, so they bind in place like a partial move.
+        let ref_mode = self.hir.arms_borrow_mode(std::slice::from_ref(arm));
+        if part_moves.is_some() || ref_mode.is_some() {
+            let mutating = ref_mode.unwrap_or(false);
+            return self.lower_destructure_in_place(scrutinee_expr, arm, part_moves, mutating);
+        }
+        let scrutinee_val = self.lower_destructure_scrutinee(scrutinee_expr);
         let scrutinee_ty = self.resolve_expr_type(scrutinee_expr);
         let scrutinee_resolved_ty = self.resolve_expr_resolved_ty(scrutinee_expr);
 
@@ -336,6 +520,53 @@ impl OssaBodyCtx<'_, '_> {
         self.emit_bindings(&bindings, scrutinee_val, scrutinee_ty);
 
         // Lower the arm body (typically `()` for let destructures).
+        self.lower_expr(arm.body)
+    }
+
+    /// The scrutinee of an irrefutable destructure. The desugared
+    /// `$let_tmp` of `let (a, b) = f()` is read only here, so it is MOVED:
+    /// a copy would leave the temp holding a second reference until scope
+    /// exit, and a copy-on-write binding (`a: Array`) would then fork its
+    /// whole buffer on the first write.
+    fn lower_destructure_scrutinee(&mut self, scrutinee_expr: HirExprId) -> ValueId {
+        let is_temp = matches!(
+            self.hir.exprs[scrutinee_expr],
+            HirExpr::Local(local, _) if self.hir.locals[local].name == LET_DESTRUCTURE_TEMP
+        );
+        if !is_temp {
+            return self.lower_expr(scrutinee_expr);
+        }
+        if let Some(v) = self.try_move_var_local(scrutinee_expr) {
+            return v;
+        }
+        self.lower_expr_for_consuming(scrutinee_expr)
+    }
+
+    /// `lower_irrefutable_destructure` for a partial move or `&` binders:
+    /// bind from the pinned scrutinee address; moving bindings take their
+    /// fields out of the slot (`emit_bindings_place`), `&` binders borrow
+    /// it (a mutable place when `mutating`), the rest copy as usual.
+    fn lower_destructure_in_place(
+        &mut self,
+        scrutinee_expr: HirExprId,
+        arm: &HirMatchArm,
+        part_moves: Option<(LocalId, Vec<(LocalId, Vec<FieldIdx>)>)>,
+        mutating: bool,
+    ) -> ValueId {
+        let addr = self.lower_match_scrutinee_place(scrutinee_expr, mutating);
+        let scrutinee_ty = self.resolve_expr_type(scrutinee_expr);
+        let scrutinee_resolved_ty = self.resolve_expr_resolved_ty(scrutinee_expr);
+        let tree = kestrel_pattern_matching::compile_decision_tree(
+            &self.hir,
+            &self.ctx.query,
+            self.ctx.root,
+            &scrutinee_resolved_ty,
+            std::slice::from_ref(arm),
+        );
+        let bindings = Self::extract_irrefutable_bindings(&tree);
+        let saved = std::mem::replace(&mut self.active_match_moves, part_moves);
+        self.emit_bindings_place(&bindings, addr, scrutinee_ty);
+        self.active_match_moves = saved;
         self.lower_expr(arm.body)
     }
 
@@ -425,6 +656,7 @@ impl OssaBodyCtx<'_, '_> {
                     // mode reads through an intra-block view of the pinned
                     // address; the owned copy joins the extra test values
                     // destroyed per successor.
+                    let refs_before = self.tracked_expr_refs();
                     let test_val = if place {
                         let view = self.emit_begin_borrow_addr(scrutinee, scrutinee_ty);
                         let (proj, _) = self.apply_access_path(view, scrutinee_ty, path);
@@ -432,8 +664,16 @@ impl OssaBodyCtx<'_, '_> {
                         self.emit_end_borrow(view);
                         owned
                     } else {
-                        self.apply_access_path(scrutinee, scrutinee_ty, path).0
+                        let proj = self.apply_access_path(scrutinee, scrutinee_ty, path).0;
+                        // Read through a lent payload: copy the Bool out
+                        // before its ref ends.
+                        if self.body.value(proj).ownership == Ownership::Guaranteed {
+                            self.emit_copy_value(proj)
+                        } else {
+                            proj
+                        }
                     };
+                    self.end_path_refs(&refs_before);
                     let branch_snapshot = self.snapshot_scope();
                     let current_live: Vec<ValueId> =
                         self.all_live_tracked().iter().map(|&(v, _, _)| v).collect();
@@ -498,95 +738,72 @@ impl OssaBodyCtx<'_, '_> {
                     return;
                 }
 
-                // String literal chain
+                // String literal chain: one `Matchable.matches` test per case.
                 if cases
                     .iter()
                     .any(|(c, _)| matches!(c, Constructor::StringLiteral(_)))
                 {
-                    // String is Copyable — extract-copy is fine here (place
-                    // mode: through an intra-block view, see the bool path).
-                    let test_val = if place {
-                        let view = self.emit_begin_borrow_addr(scrutinee, scrutinee_ty);
-                        let (proj, _) = self.apply_access_path(view, scrutinee_ty, path);
-                        let owned = self.emit_copy_value(proj);
-                        self.emit_end_borrow(view);
-                        owned
-                    } else {
-                        self.apply_access_path(scrutinee, scrutinee_ty, path).0
-                    };
+                    // Each test borrows the CURRENT scrutinee: the branch
+                    // threads the scrutinee into its successors, so a value
+                    // computed before the chain is stale after the first test,
+                    // and an owned copy taken up front is never released on
+                    // the failing edges (it leaked in place mode). Place mode
+                    // reads through a fresh intra-block view of the pinned
+                    // address instead of a borrow.
                     let test_mir_ty = lower_resolved_ty(self.ctx, ty);
-                    let mut current_scrutinee = scrutinee;
-                    // Snapshot before the chain so each iteration starts clean.
-                    let chain_snapshot = self.snapshot_scope();
-                    let chain_live: Vec<ValueId> =
-                        self.all_live_tracked().iter().map(|&(v, _, _)| v).collect();
-                    let chain_descs: Vec<(TyId, Ownership)> = chain_live
-                        .iter()
-                        .map(|&v| (self.body.value(v).ty, self.body.value(v).ownership))
-                        .collect();
-                    for (ctor, subtree) in cases.iter() {
+                    let chain = TestChain {
+                        cases,
+                        default: default.as_deref(),
+                        scrutinee,
+                        scrutinee_ty,
+                        place,
+                        failure: "match failure: non-exhaustive string patterns",
+                    };
+                    self.emit_test_chain(chain, arms, exits, &mut |this, ctor, current| {
                         let Constructor::StringLiteral(lit) = ctor else {
-                            continue;
+                            return None;
                         };
-                        let cmp = self.emit_string_match_test(test_val, test_mir_ty, lit);
-                        // Use the chain-level live set (not the inflated post-test set)
-                        // so intermediates from emit_string_match_test are destroyed
-                        // in each arm rather than forwarded and accumulated.
-                        let str_live: Vec<ValueId> =
-                            self.all_live_tracked().iter().map(|&(v, _, _)| v).collect();
-                        let str_descs: Vec<(TyId, Ownership)> = str_live
-                            .iter()
-                            .map(|&v| (self.body.value(v).ty, self.body.value(v).ownership))
-                            .collect();
-                        let (hit_block, hit_params) = self.new_block_with_params(&str_descs);
-                        let (miss_block, miss_params) = self.new_block_with_params(&chain_descs);
-                        self.emit_branch(
-                            cmp,
-                            hit_block,
-                            str_live.clone(),
-                            miss_block,
-                            chain_live.clone(),
-                        );
-
-                        self.switch_to(hit_block);
-                        self.rebind_scope_values(&str_live, &hit_params);
-                        // Destroy test intermediates — they're only needed
-                        // for the branch condition, not the arm body.
-                        let chain_set: std::collections::HashSet<ValueId> =
-                            chain_live.iter().copied().collect();
-                        for (old, new) in str_live.iter().zip(hit_params.iter()) {
-                            if !chain_set.contains(old) {
-                                self.emit_destroy_value(*new);
-                            }
+                        if place {
+                            let view = this.emit_begin_borrow_addr(current, scrutinee_ty);
+                            let test_val = this.apply_access_path(view, scrutinee_ty, path).0;
+                            let cmp = this.emit_string_match_test(test_val, test_mir_ty, lit);
+                            this.emit_end_borrow(view);
+                            return Some(cmp);
                         }
-                        let rebound = rebound_value(current_scrutinee, &str_live, &hit_params);
-                        self.emit_decision_tree_threaded(
-                            subtree,
-                            rebound,
-                            scrutinee_ty,
-                            place,
-                            arms,
-                            exits,
-                        );
+                        let borrow = (this.body.value(current).ownership != Ownership::Guaranteed)
+                            .then(|| this.emit_begin_borrow(current));
+                        let base = borrow.unwrap_or(current);
+                        let test_val = this.apply_access_path(base, scrutinee_ty, path).0;
+                        let cmp = this.emit_string_match_test(test_val, test_mir_ty, lit);
+                        if let Some(b) = borrow {
+                            this.emit_end_borrow(b);
+                        }
+                        Some(cmp)
+                    });
+                    return;
+                }
 
-                        self.restore_scope(&chain_snapshot);
-                        self.switch_to(miss_block);
-                        self.rebind_scope_values(&chain_live, &miss_params);
-                        current_scrutinee =
-                            rebound_value(current_scrutinee, &chain_live, &miss_params);
-                    }
-                    if let Some(def_tree) = default {
-                        self.emit_decision_tree_threaded(
-                            def_tree,
-                            current_scrutinee,
-                            scrutinee_ty,
-                            place,
-                            arms,
-                            exits,
-                        );
-                    } else {
-                        self.emit_panic("match failure: non-exhaustive string patterns");
-                    }
+                // `is T` chain: one table comparison per case (existentials
+                // design §8b). The payload set is open, so there is always a
+                // default.
+                if cases
+                    .iter()
+                    .any(|(c, _)| matches!(c, Constructor::TypeTest(_)))
+                {
+                    let chain = TestChain {
+                        cases,
+                        default: default.as_deref(),
+                        scrutinee,
+                        scrutinee_ty,
+                        place,
+                        failure: "match failure: non-exhaustive type tests",
+                    };
+                    self.emit_test_chain(chain, arms, exits, &mut |this, ctor, current| {
+                        let Constructor::TypeTest(target) = ctor else {
+                            return None;
+                        };
+                        Some(this.emit_type_test_at(current, scrutinee_ty, place, path, target))
+                    });
                     return;
                 }
 
@@ -595,6 +812,7 @@ impl OssaBodyCtx<'_, '_> {
                 // to be inspected. The borrow is closed right after the read.
                 // Place mode: the read goes through an intra-block view of
                 // the pinned address.
+                let refs_before = self.tracked_expr_refs();
                 let (disc_operand, borrow_to_end) = if place {
                     let view = self.emit_begin_borrow_addr(scrutinee, scrutinee_ty);
                     let operand = if path.is_empty() {
@@ -631,7 +849,23 @@ impl OssaBodyCtx<'_, '_> {
                 } else {
                     disc_operand
                 };
-                let discriminant = self.emit_discriminant(disc_operand);
+                // An integer switch reads the value at its own width and
+                // signedness (the enum-tag default is 32-bit, which truncated
+                // `5000000000` to `705032704`).
+                let domain = if is_array_switch {
+                    None
+                } else {
+                    kestrel_pattern_matching::constructor::int_domain(
+                        &self.ctx.query,
+                        self.ctx.root,
+                        ty,
+                    )
+                };
+                let discriminant = match domain {
+                    Some(d) => self.emit_int_discriminant(disc_operand, d.bits),
+                    None => self.emit_discriminant(disc_operand),
+                };
+                self.end_path_refs(&refs_before);
                 if let Some(borrow) = borrow_to_end {
                     self.emit_end_borrow(borrow);
                 }
@@ -648,7 +882,7 @@ impl OssaBodyCtx<'_, '_> {
                 let mut switch_arms: Vec<SwitchArm> = Vec::with_capacity(cases.len());
                 let mut case_blocks = Vec::with_capacity(cases.len());
                 for (ctor, _) in cases.iter() {
-                    let pattern = constructor_to_switch_case(self, ctor);
+                    let pattern = constructor_to_switch_case(self, ctor, domain);
                     let (block, params) = self.new_block_with_params(&switch_descs);
                     switch_arms.push(SwitchArm {
                         pattern,
@@ -691,7 +925,14 @@ impl OssaBodyCtx<'_, '_> {
                     // Destroy values that aren't in the tracker (e.g., discriminant)
                     self.destroy_extra_test_values(&extra_vals, &switch_live, params);
                     let rebound = rebound_value(scrutinee, &switch_live, params);
-                    self.emit_decision_tree_threaded(subtree, rebound, scrutinee_ty, place, arms, exits);
+                    self.emit_decision_tree_threaded(
+                        subtree,
+                        rebound,
+                        scrutinee_ty,
+                        place,
+                        arms,
+                        exits,
+                    );
                 }
 
                 if let (Some(def_tree), Some((def_block, def_params))) = (default, default_block) {
@@ -700,7 +941,14 @@ impl OssaBodyCtx<'_, '_> {
                     self.rebind_scope_values(&switch_live, &def_params);
                     self.destroy_extra_test_values(&extra_vals, &switch_live, &def_params);
                     let rebound = rebound_value(scrutinee, &switch_live, &def_params);
-                    self.emit_decision_tree_threaded(def_tree, rebound, scrutinee_ty, place, arms, exits);
+                    self.emit_decision_tree_threaded(
+                        def_tree,
+                        rebound,
+                        scrutinee_ty,
+                        place,
+                        arms,
+                        exits,
+                    );
                 }
             },
 
@@ -768,6 +1016,11 @@ impl OssaBodyCtx<'_, '_> {
                     self.emit_bindings_for_guard(bindings, scrutinee, scrutinee_ty);
                 }
                 let guard_val = self.lower_expr(guard_expr);
+                // A match guard is the one condition position that isn't a
+                // `HirExpr::If`, so it needs the same coercion independently.
+                // The synthesized scalar (when one is emitted) is picked up by
+                // the `extra_vals` sweep below like every other guard temporary.
+                let guard_val = self.coerce_condition_to_i1(guard_val, "guard");
                 let guard_live: Vec<ValueId> =
                     self.all_live_tracked().iter().map(|&(v, _, _)| v).collect();
                 let guard_descs: Vec<(TyId, Ownership)> = guard_live
@@ -808,7 +1061,15 @@ impl OssaBodyCtx<'_, '_> {
                 self.destroy_extra_test_values(&extra_vals, &guard_live, &success_params);
                 let rebound = rebound_value(scrutinee, &guard_live, &success_params);
                 self.pop_scope();
-                self.emit_success_leaf(*arm_index, bindings, rebound, scrutinee_ty, place, arms, exits);
+                self.emit_success_leaf(
+                    *arm_index,
+                    bindings,
+                    rebound,
+                    scrutinee_ty,
+                    place,
+                    arms,
+                    exits,
+                );
 
                 // Failure: scrutinee untouched — continue matching other patterns.
                 // `restore_scope` to the entry snapshot pops the guard frame and
@@ -819,7 +1080,14 @@ impl OssaBodyCtx<'_, '_> {
                 self.rebind_scope_values(&guard_live, &failure_params);
                 self.destroy_extra_test_values(&extra_vals, &guard_live, &failure_params);
                 let rebound = rebound_value(scrutinee, &guard_live, &failure_params);
-                self.emit_decision_tree_threaded(failure, rebound, scrutinee_ty, place, arms, exits);
+                self.emit_decision_tree_threaded(
+                    failure,
+                    rebound,
+                    scrutinee_ty,
+                    place,
+                    arms,
+                    exits,
+                );
             },
 
             DecisionTree::Failure => {
@@ -842,13 +1110,28 @@ impl OssaBodyCtx<'_, '_> {
         exits: &mut Vec<super::ArmExit>,
     ) {
         self.push_scope();
-        if place {
+        let late_take = match &self.active_late_take {
+            Some((expr, moves)) if moves[arm_index] => Some(*expr),
+            _ => None,
+        };
+        if let Some(expr) = late_take {
+            let taken = self.lower_expr(expr);
+            self.emit_bindings(bindings, taken, scrutinee_ty);
+        } else if place {
             self.emit_bindings_place(bindings, scrutinee, scrutinee_ty);
         } else {
             self.emit_bindings(bindings, scrutinee, scrutinee_ty);
         }
         if let Some(arm) = arms.get(arm_index) {
-            let body_val = self.lower_expr(arm.body);
+            // In a return-position match each arm body is a return position.
+            // Saved across the body: a nested match inside it resets the flag.
+            let returns = self.match_arms_return;
+            let body_val = if returns {
+                self.lower_expr_for_return(arm.body)
+            } else {
+                self.lower_expr(arm.body)
+            };
+            self.match_arms_return = returns;
             // Arm-value decay copies in `capture_arm_exit` diagnose at the
             // arm's value expression, not the enclosing statement.
             let arm_span = super::value_expr_span(&self.hir, arm.body);
@@ -948,6 +1231,32 @@ impl OssaBodyCtx<'_, '_> {
         scrutinee_addr: ValueId,
         scrutinee_ty: TyId,
     ) {
+        // Partial-move bindings first: take each bound field out of the
+        // scrutinee's storage before any view of it is open.
+        let moving = self.active_match_moves.clone();
+        let mut moved_here = std::collections::HashSet::new();
+        if let Some((root, moves)) = &moving {
+            for binding in bindings.iter().filter(|b| b.by_ref.is_none()) {
+                let Some((_, full)) = moves.iter().find(|(l, _)| *l == binding.local_id) else {
+                    continue;
+                };
+                let Some(addr) = self.field_addr_path(scrutinee_addr, scrutinee_ty, &binding.path)
+                else {
+                    continue;
+                };
+                let ty = self.resolve_local_type(binding.local_id);
+                let value = self.emit_take(addr, ty);
+                self.record_var_path(*root, full, super::VarInit::DefUninit);
+                self.bind_pattern_local(binding.local_id, value);
+                moved_here.insert(binding.local_id);
+            }
+        }
+        let bindings: Vec<Binding> = bindings
+            .iter()
+            .filter(|b| !moved_here.contains(&b.local_id))
+            .cloned()
+            .collect();
+        let bindings = bindings.as_slice();
         let needs_mut = bindings.iter().any(|b| b.by_ref == Some(true));
         let view = if needs_mut {
             self.emit_begin_mut_borrow_addr(scrutinee_addr, scrutinee_ty)
@@ -980,11 +1289,44 @@ impl OssaBodyCtx<'_, '_> {
                     // value (the direct-view binding is the legacy
                     // borrowed-scrutinee behavior).
                     let owned = self.emit_copy_value(proj);
-                    self.local_map
-                        .insert(binding.local_id, super::LocalBinding::Ssa(owned));
+                    self.bind_pattern_local(binding.local_id, owned);
                 },
             }
         }
+    }
+
+    /// The address of the stored field/tuple element `path` names under the
+    /// place at `base` (`None` through an enum downcast or array element).
+    fn field_addr_path(
+        &mut self,
+        base: ValueId,
+        base_ty: TyId,
+        path: &[PathElement],
+    ) -> Option<ValueId> {
+        let mut addr = base;
+        let mut ty = base_ty;
+        for elem in path {
+            // An array element is a `matchGet` call result, not a stored
+            // field: there is no address to take it from.
+            if self.is_array_matchable_ty(ty) {
+                return None;
+            }
+            let idx = match elem {
+                PathElement::Index(i) => FieldIdx::new(*i),
+                PathElement::Field(name) => {
+                    let entity = self.ty_entity(ty)?;
+                    self.ctx.resolve_field_idx(entity, name)?
+                },
+                _ => return None,
+            };
+            let field_ty = match self.ctx.module.ty_arena.get(ty) {
+                MirTy::Tuple(elems) => elems.get(idx.index()).copied()?,
+                _ => self.struct_field_tys(ty).get(idx.index()).copied()?,
+            };
+            addr = self.emit_field_addr(addr, ty, idx);
+            ty = field_ty;
+        }
+        Some(addr)
     }
 
     /// Borrow-extract-copy a single binding from `base` and insert it into the
@@ -1001,6 +1343,7 @@ impl OssaBodyCtx<'_, '_> {
         path: &[PathElement],
         local_id: LocalId,
     ) {
+        let refs_before = self.tracked_expr_refs();
         let (extracted, _) = self.apply_access_path(base, base_ty, path);
         // Stage 2b: a ref-slot extraction binds as a NAMED ref binding —
         // `.Some(r)` on `Optional[&T]` gives `r: &T` (no decay; reads
@@ -1009,13 +1352,58 @@ impl OssaBodyCtx<'_, '_> {
             self.register_ref_binding(extracted, local_id);
             return;
         }
-        let bound_val = if self.body.value(extracted).ownership == Ownership::Owned {
-            self.emit_copy_value(extracted)
-        } else {
-            extracted
-        };
-        self.local_map
-            .insert(local_id, super::LocalBinding::Ssa(bound_val));
+        // A leaf read THROUGH a lent payload (`some .B(b)` on an
+        // `Optional[&V]`) binds by value, like any plain binding: copy (or
+        // implicitly clone) it out and end the refs the path loaded, so they
+        // don't stay live into the arm and cross its branches (E497). A
+        // `not Copyable` leaf can't be duplicated and keeps the borrow.
+        let leaf_ty = self.body.value(extracted).ty;
+        if self.body.value(extracted).ownership == Ownership::Guaranteed
+            && !self.is_non_copyable(leaf_ty)
+            && !self.copy_behavior_is_mono_dependent(leaf_ty)
+            && self
+                .tracked_expr_refs()
+                .iter()
+                .any(|v| !refs_before.contains(v))
+        {
+            let owned = self.emit_copy_value(extracted);
+            self.end_path_refs(&refs_before);
+            self.bind_pattern_local(local_id, owned);
+            return;
+        }
+        // An @owned extraction off a path is already a fresh copy the
+        // binding can own (`emit_enum_payload` / `emit_struct_extract` copy
+        // out of an @owned operand); only the scrutinee itself (an empty
+        // path) must be copied, since the match still owns it.
+        let bound_val =
+            if self.body.value(extracted).ownership == Ownership::Owned && extracted == base {
+                self.emit_copy_value(extracted)
+            } else {
+                extracted
+            };
+        self.bind_pattern_local(local_id, bound_val);
+    }
+
+    /// Bind a pattern variable to an owned (or borrowed) value. A `var`
+    /// binding of an owned value gets a frame slot, like a `var` statement
+    /// (#107), so writes through it (`r.v = 1`, mutating calls) update the
+    /// binding instead of consuming an immutable SSA value.
+    fn bind_pattern_local(&mut self, local: kestrel_hir::LocalId, value: ValueId) {
+        let is_var = self.hir.locals[local].is_mut;
+        if !is_var || self.body.value(value).ownership != Ownership::Owned {
+            self.local_map
+                .insert(local, super::LocalBinding::Ssa(value));
+            return;
+        }
+        let ty = self.body.value(value).ty;
+        let addr = self.emit_uninit(ty);
+        self.emit_store_init(addr, value);
+        self.body
+            .value_names
+            .insert(addr, self.hir.locals[local].name.clone());
+        self.local_map.insert(local, super::LocalBinding::Var(addr));
+        let flag = self.maybe_alloc_var_flag(ty);
+        self.track_var(addr, ty, Some(local), flag);
     }
 
     /// Bind pattern variables for a guard condition **without consuming** the
@@ -1041,6 +1429,23 @@ impl OssaBodyCtx<'_, '_> {
             self.local_map
                 .insert(binding.local_id, super::LocalBinding::Ssa(view));
         }
+    }
+
+    /// An @owned scrutinee's component of type `ty` is moved out rather than
+    /// borrow-extract-copied when copying it would be wrong or wasteful:
+    /// NotCopyable (no clone shim, copy is illegal), Cloneable (the copy would
+    /// redundantly clone an already-owned temporary — bug #180), or
+    /// mono-dependent (pre-mono Bitwise but may resolve to move-only).
+    ///
+    /// `needs_drop` catches the Cloneable case for types whose clone is only
+    /// derived structurally later (the clone-shim pass): pre-mono a plain
+    /// `struct Box { var s: String }` still reports `Bitwise`, so without it
+    /// `try` and `match f() { .Ok(b) => .. }` clone every struct payload (an
+    /// AST node's whole subtree) and then drop the original.
+    fn payload_moves_out(&self, ty: TyId) -> bool {
+        !self.is_copy_type(ty)
+            || self.copy_behavior_is_mono_dependent(ty)
+            || kestrel_mir::ty_query::needs_drop(&self.ctx.module.ty_arena, &self.ctx.module, ty)
     }
 
     /// True if applying `path` to a value of `root_ty` extracts a component
@@ -1078,17 +1483,17 @@ impl OssaBodyCtx<'_, '_> {
                     if matches!(self.ctx.module.ty_arena.get(field_ty), MirTy::Ref { .. }) {
                         return false;
                     }
-                    // Move out any non-bitwise-Copyable payload: NotCopyable
-                    // (no clone shim, copy is illegal), Cloneable (borrow-
-                    // extract-copy would redundantly clone an already-owned
-                    // temporary — bug #180), or mono-dependent (pre-mono
-                    // Bitwise but may resolve to move-only post-mono).
-                    if !self.is_copy_type(field_ty)
-                        || self.copy_behavior_is_mono_dependent(field_ty)
-                    {
+                    if self.payload_moves_out(field_ty) {
                         return true;
                     }
                     current_ty = field_ty;
+                },
+                // An array element comes from `matchGet` (an owned call
+                // result), not from destructuring the array's storage.
+                PathElement::Index(_)
+                    if pending_downcast.is_none() && self.is_array_matchable_ty(current_ty) =>
+                {
+                    return false;
                 },
                 PathElement::Index(i) => {
                     let field_ty = if let Some(variant_idx) = pending_downcast.take() {
@@ -1098,19 +1503,19 @@ impl OssaBodyCtx<'_, '_> {
                             FieldIdx::new(*i),
                         )
                     } else {
-                        self.resolve_tuple_element(current_ty, *i)
+                        self.index_component_ty(current_ty, *i)
                     };
                     if matches!(self.ctx.module.ty_arena.get(field_ty), MirTy::Ref { .. }) {
                         return false;
                     }
-                    if !self.is_copy_type(field_ty)
-                        || self.copy_behavior_is_mono_dependent(field_ty)
-                    {
+                    if self.payload_moves_out(field_ty) {
                         return true;
                     }
                     current_ty = field_ty;
                 },
                 // Array suffix/rest patterns aren't aggregate destructures.
+                // The payload is borrowed from the box in place: never moved.
+                PathElement::Payload(_) => return false,
                 PathElement::IndexFromEnd(_) | PathElement::RestSlice { .. } => return false,
             }
         }
@@ -1145,6 +1550,13 @@ impl OssaBodyCtx<'_, '_> {
                     }
                     current_ty = field_ty;
                 },
+                // An array element comes from `matchGet` (an owned call
+                // result), not from destructuring the array's storage.
+                PathElement::Index(_)
+                    if pending_downcast.is_none() && self.is_array_matchable_ty(current_ty) =>
+                {
+                    return false;
+                },
                 PathElement::Index(i) => {
                     let field_ty = if let Some(variant_idx) = pending_downcast.take() {
                         self.resolve_enum_payload_field_by_index(
@@ -1153,13 +1565,15 @@ impl OssaBodyCtx<'_, '_> {
                             FieldIdx::new(*i),
                         )
                     } else {
-                        self.resolve_tuple_element(current_ty, *i)
+                        self.index_component_ty(current_ty, *i)
                     };
                     if matches!(self.ctx.module.ty_arena.get(field_ty), MirTy::Ref { .. }) {
                         return true;
                     }
                     current_ty = field_ty;
                 },
+                // The payload view is a borrow, like a ref slot.
+                PathElement::Payload(_) => return true,
                 PathElement::IndexFromEnd(_) | PathElement::RestSlice { .. } => return false,
             }
         }
@@ -1174,8 +1588,7 @@ impl OssaBodyCtx<'_, '_> {
     fn emit_moveout(&mut self, value: ValueId, value_ty: TyId, items: Vec<MoveItem>) {
         // A binding that ends here owns the whole (already @owned) value.
         if let Some(item) = items.iter().find(|it| it.path.is_empty()) {
-            self.local_map
-                .insert(item.local_id, super::LocalBinding::Ssa(value));
+            self.bind_pattern_local(item.local_id, value);
             return;
         }
 
@@ -1326,8 +1739,12 @@ impl OssaBodyCtx<'_, '_> {
             .get(&entity)
             .and_then(|edef| edef.cases.get(variant_idx.index()).map(|c| (c, edef)))
         {
-            Some((case, edef)) => (
-                case.payload_fields.iter().map(|f| f.ty).collect(),
+            // Logical: a boxed `indirect` case answers its declared fields.
+            Some((_, edef)) => (
+                edef.logical_fields(variant_idx.index())
+                    .iter()
+                    .map(|f| f.ty)
+                    .collect(),
                 edef.type_params.iter().map(|tp| tp.entity).collect(),
             ),
             None => (vec![], vec![]),
@@ -1447,6 +1864,12 @@ impl OssaBodyCtx<'_, '_> {
                         let raw = self.emit_literal(Immediate::i64(*i as i128));
                         current = self.emit_array_match_get(current, current_ty, raw);
                         current_ty = self.ctx.module.ty_arena.peel_ref(elem_ty);
+                    } else if matches!(self.aggregate_kind(current_ty), AggKind::Struct) {
+                        // A struct pattern's fields are positional in the
+                        // decision tree (`Constructor::Struct` children).
+                        let field_ty = self.index_component_ty(current_ty, *i);
+                        current = self.emit_struct_extract(current, FieldIdx::new(*i), field_ty);
+                        current_ty = self.ctx.module.ty_arena.peel_ref(field_ty);
                     } else {
                         let elem_ty = self.resolve_tuple_element(current_ty, *i);
                         current = self.emit_tuple_extract(current, *i as u32, elem_ty);
@@ -1468,6 +1891,12 @@ impl OssaBodyCtx<'_, '_> {
                     current = self.emit_array_match_get(current, current_ty, raw);
                     current_ty = self.ctx.module.ty_arena.peel_ref(elem_ty);
                 },
+                // `is T`: the box's payload, viewed in place as a `T`.
+                PathElement::Payload(target) => {
+                    let target = lower_resolved_ty(self.ctx, target);
+                    current = self.emit_payload_view(current, current_ty, target);
+                    current_ty = target;
+                },
                 // `..rest` binding: `matchSlice(prefix, matchLength() - suffix)`.
                 PathElement::RestSlice {
                     prefix_len,
@@ -1482,6 +1911,114 @@ impl OssaBodyCtx<'_, '_> {
         (current, current_ty)
     }
 
+    /// A sequential test chain (string literals, `is T`): per case, `test`
+    /// computes a Bool from the (rebound) scrutinee; a hit runs the case's
+    /// subtree, a miss falls through to the next case, and the last miss runs
+    /// the default. Test intermediates are destroyed on the hit edge.
+    fn emit_test_chain(
+        &mut self,
+        chain: TestChain<'_>,
+        arms: &[HirMatchArm],
+        exits: &mut Vec<super::ArmExit>,
+        test: &mut dyn FnMut(&mut Self, &Constructor, ValueId) -> Option<ValueId>,
+    ) {
+        let TestChain {
+            cases,
+            default,
+            scrutinee,
+            scrutinee_ty,
+            place,
+            failure,
+        } = chain;
+        let mut current_scrutinee = scrutinee;
+        for (ctor, subtree) in cases.iter() {
+            // Each test starts from the previous miss block, whose live values
+            // were rebound to its params: snapshot and read them afresh, so the
+            // miss edge forwards (and the hit edge keeps) the current values.
+            let chain_snapshot = self.snapshot_scope();
+            let chain_live: Vec<ValueId> =
+                self.all_live_tracked().iter().map(|&(v, _, _)| v).collect();
+            let chain_descs: Vec<(TyId, Ownership)> = chain_live
+                .iter()
+                .map(|&v| (self.body.value(v).ty, self.body.value(v).ownership))
+                .collect();
+            let refs_before = self.tracked_expr_refs();
+            let Some(cmp) = test(self, ctor, current_scrutinee) else {
+                continue;
+            };
+            self.end_path_refs(&refs_before);
+            // Use the chain-level live set (not the inflated post-test set)
+            // so test intermediates are destroyed in each arm rather than
+            // forwarded and accumulated.
+            let test_live: Vec<ValueId> =
+                self.all_live_tracked().iter().map(|&(v, _, _)| v).collect();
+            let test_descs: Vec<(TyId, Ownership)> = test_live
+                .iter()
+                .map(|&v| (self.body.value(v).ty, self.body.value(v).ownership))
+                .collect();
+            let (hit_block, hit_params) = self.new_block_with_params(&test_descs);
+            let (miss_block, miss_params) = self.new_block_with_params(&chain_descs);
+            self.emit_branch(
+                cmp,
+                hit_block,
+                test_live.clone(),
+                miss_block,
+                chain_live.clone(),
+            );
+
+            self.switch_to(hit_block);
+            self.rebind_scope_values(&test_live, &hit_params);
+            // Destroy test intermediates — they're only needed for the branch
+            // condition, not the arm body.
+            let chain_set: std::collections::HashSet<ValueId> =
+                chain_live.iter().copied().collect();
+            for (old, new) in test_live.iter().zip(hit_params.iter()) {
+                if !chain_set.contains(old) {
+                    self.emit_destroy_value(*new);
+                }
+            }
+            let rebound = rebound_value(current_scrutinee, &test_live, &hit_params);
+            self.emit_decision_tree_threaded(subtree, rebound, scrutinee_ty, place, arms, exits);
+
+            self.restore_scope(&chain_snapshot);
+            self.switch_to(miss_block);
+            self.rebind_scope_values(&chain_live, &miss_params);
+            current_scrutinee = rebound_value(current_scrutinee, &chain_live, &miss_params);
+        }
+        match default {
+            Some(def_tree) => self.emit_decision_tree_threaded(
+                def_tree,
+                current_scrutinee,
+                scrutinee_ty,
+                place,
+                arms,
+                exits,
+            ),
+            None => self.emit_panic(failure),
+        }
+    }
+
+    /// Bool: is the payload of the existential box at `path` a `target`?
+    /// Reads through an intra-block view in place mode.
+    fn emit_type_test_at(
+        &mut self,
+        scrutinee: ValueId,
+        scrutinee_ty: TyId,
+        place: bool,
+        path: &[PathElement],
+        target: &ResolvedTy,
+    ) -> ValueId {
+        if !place {
+            let (boxed, box_ty) = self.apply_access_path(scrutinee, scrutinee_ty, path);
+            return self.emit_payload_is(boxed, box_ty, target);
+        }
+        let view = self.emit_begin_borrow_addr(scrutinee, scrutinee_ty);
+        let (boxed, box_ty) = self.apply_access_path(view, scrutinee_ty, path);
+        let hit = self.emit_payload_is(boxed, box_ty, target);
+        self.emit_end_borrow(view);
+        hit
+    }
+
     /// Emit a `Matchable.matches(other:)` call for string matching.
     ///
     /// Materializes the string literal, then calls the Matchable protocol
@@ -1493,34 +2030,26 @@ impl OssaBodyCtx<'_, '_> {
         literal: &str,
     ) -> ValueId {
         // Materialize the string literal
-        let lit_val = if let MirTy::Named { entity, .. } = self.ctx.module.ty_arena.get(string_ty) {
-            let entity = *entity;
-            if let Some(init) = self.find_string_literal_init(entity) {
-                let ptr = self.emit_literal(Immediate::string_pointer(literal.to_string()));
-                let len = self.emit_literal(Immediate::i64(literal.len() as i128));
-                self.ctx.register_name(init);
-                let callee = Callee::direct_with_args(init, vec![], None);
-                self.emit_init_literal_call(callee, vec![ptr, len], string_ty)
-            } else {
-                self.emit_literal(Immediate::string(literal.to_string()))
-            }
-        } else {
-            self.emit_literal(Immediate::string(literal.to_string()))
+        let lit_val = match self.emit_string_literal_value(literal, string_ty) {
+            Some(value) => value,
+            None => self.emit_literal(Immediate::string(literal.to_string())),
         };
 
-        // Resolve Matchable protocol
-        let proto_entity = self.ctx.query.query(kestrel_name_res::ResolveBuiltin {
-            builtin: kestrel_hir::Builtin::Matchable,
+        // Call the tagged `Matchable.matches(other:)` requirement via witness
+        // dispatch; its key comes from the requirement, not a spelled-out name.
+        let requirement = self.ctx.query.query(kestrel_name_res::ResolveBuiltin {
+            builtin: kestrel_hir::Builtin::MatchableMatches,
             root: self.ctx.root,
         });
-        let Some(proto) = proto_entity else {
+        let Some((proto, method_key)) = requirement.and_then(|r| {
+            let proto = self.ctx.is_protocol_method(r)?;
+            Some((proto, self.ctx.witness_method_key(r)))
+        }) else {
             return self.emit_literal(Immediate::bool(false));
         };
         self.ctx.register_name(proto);
 
-        // Call Matchable.matches(other:) via witness dispatch
         let bool_ty = self.ctx.module.ty_arena.bool();
-        let method_key = WitnessMethodKey::new("matches", vec![None]);
         let callee = Callee::Witness {
             protocol: proto,
             method: method_key,
@@ -1570,7 +2099,11 @@ impl OssaBodyCtx<'_, '_> {
                 root: self.ctx.root,
             })
             .map(|e| self.ctx.witness_method_key(e))
-            .unwrap_or_else(|| WitnessMethodKey::simple("matchLength"));
+            // The protocol resolved (the caller found `ArrayMatchable`), so a
+            // missing method tag is a broken stdlib — never guess a name.
+            .unwrap_or_else(|| {
+                panic!("ICE: `ArrayMatchable` requirement {method_builtin:?} is not tagged")
+            });
         let callee = Callee::Witness {
             protocol: proto,
             method,
@@ -1642,12 +2175,17 @@ impl OssaBodyCtx<'_, '_> {
     /// binding `type Element = T` substitutes `T → Int64`; for a non-generic
     /// one (`Trio` with `type Element = Int64`) the binding is concrete.
     fn array_element_ty(&mut self, array_ty: TyId) -> TyId {
-        let MirTy::Named { entity, type_args } =
-            self.ctx.module.ty_arena.get(array_ty).clone()
+        self.array_assoc_ty(array_ty, kestrel_hir::Builtin::ArrayMatchableElement)
+    }
+
+    /// An `ArrayMatchable` associated type (`Element` or `Rest`) of the
+    /// conformer `array_ty`, substituted with its type args.
+    fn array_assoc_ty(&mut self, array_ty: TyId, assoc: kestrel_hir::Builtin) -> TyId {
+        let MirTy::Named { entity, type_args } = self.ctx.module.ty_arena.get(array_ty).clone()
         else {
             return array_ty;
         };
-        let Some((binding, owner)) = self.resolve_array_element_binding(entity) else {
+        let Some((binding, owner)) = self.resolve_array_assoc_binding(entity, assoc) else {
             // Binding lookup failed (broken stdlib / missing protocol) — fall
             // back to the first type arg so generic conformers still work.
             return type_args.first().copied().unwrap_or(array_ty);
@@ -1662,7 +2200,11 @@ impl OssaBodyCtx<'_, '_> {
         // scrutinee's type args, so map both entities' params to `type_args`.
         let mut subst = kestrel_mir::SubstMap::new();
         for params_owner in [entity, owner] {
-            if let Some(tp) = self.ctx.world.get::<kestrel_ast_builder::TypeParams>(params_owner) {
+            if let Some(tp) = self
+                .ctx
+                .world
+                .get::<kestrel_ast_builder::TypeParams>(params_owner)
+            {
                 for (&param, &arg) in tp.0.iter().zip(type_args.iter()) {
                     subst.type_params.insert(param, arg);
                 }
@@ -1671,49 +2213,36 @@ impl OssaBodyCtx<'_, '_> {
         kestrel_mir::substitute(&mut self.ctx.module.ty_arena, binding, &subst)
     }
 
-    /// Find the `type Element = ...` binding for an `ArrayMatchable` conformer,
+    /// Find the `type <assoc> = ...` binding (`Element` or `Rest`) for an `ArrayMatchable` conformer,
     /// returning the (unsubstituted) binding type and the entity that OWNS it
     /// (the type body, or the conforming extension) — the owner provides the
     /// type params for substitution.
-    fn resolve_array_element_binding(&mut self, type_entity: Entity) -> Option<(TyId, Entity)> {
-        let proto = self.ctx.query.query(kestrel_name_res::ResolveBuiltin {
-            builtin: kestrel_hir::Builtin::ArrayMatchable,
-            root: self.ctx.root,
-        })?;
-        let elem_member = self
+    fn resolve_array_assoc_binding(
+        &mut self,
+        type_entity: Entity,
+        assoc: kestrel_hir::Builtin,
+    ) -> Option<(TyId, Entity)> {
+        let assoc = self.array_matchable_assoc(assoc)?;
+        let (alias, owner) = self
             .ctx
             .query
-            .query(kestrel_name_res::ProtocolAssociatedTypes {
-                protocol: proto,
+            .query(kestrel_name_res::AssociatedTypeBinding {
+                type_entity,
+                assoc,
+                conformance_source: None,
                 root: self.ctx.root,
-            })
-            .into_iter()
-            .find(|m| {
-                self.ctx
-                    .world
-                    .get::<kestrel_ast_builder::Name>(m.entity)
-                    .map(|n| n.0.as_str())
-                    == Some("Element")
-            })?
-            .entity;
-        // Binding in the type body, then in a conforming extension.
-        if let Some(ty) =
-            crate::items::witness_lower::find_associated_type(self.ctx, type_entity, elem_member)
-        {
-            return Some((ty, type_entity));
-        }
-        let extensions = self.ctx.query.query(kestrel_name_res::extensions::ExtensionsFor {
-            target: type_entity,
+            })?;
+        let ty = crate::ty::resolve_type_annotation(self.ctx, alias);
+        Some((ty, owner))
+    }
+
+    /// An `ArrayMatchable` associated-type requirement, by its `@builtin` tag
+    /// (`ArrayMatchableElement` / `ArrayMatchableRest`).
+    fn array_matchable_assoc(&mut self, assoc: kestrel_hir::Builtin) -> Option<Entity> {
+        self.ctx.query.query(kestrel_name_res::ResolveBuiltin {
+            builtin: assoc,
             root: self.ctx.root,
-        });
-        for ext in extensions {
-            if let Some(ty) =
-                crate::items::witness_lower::find_associated_type(self.ctx, ext, elem_member)
-            {
-                return Some((ty, ext));
-            }
-        }
-        None
+        })
     }
 
     /// The stdlib `Int64` type — the index/length type of `ArrayMatchable`,
@@ -1729,23 +2258,11 @@ impl OssaBodyCtx<'_, '_> {
             .unwrap_or_else(|| self.ctx.module.ty_arena.i64())
     }
 
-    /// Wrap a raw `lang.i64` value into a stdlib `Int64` via its `intLiteral`
+    /// Wrap a raw `lang.i64` value into a stdlib `Int64` via its integer-literal
     /// init (the `matchGet`/`matchSlice` bounds are `Int64`-typed).
     fn emit_int64_wrap(&mut self, raw: ValueId, int64_ty: TyId) -> ValueId {
-        let MirTy::Named { entity, .. } = self.ctx.module.ty_arena.get(int64_ty) else {
-            return raw;
-        };
-        let entity = *entity;
-        if let Some(init) = self.find_literal_init(
-            entity,
-            kestrel_hir::Builtin::ExpressibleByIntegerLiteral,
-            "intLiteral",
-        ) {
-            self.ctx.register_name(init);
-            let callee = Callee::direct_with_args(init, vec![], None);
-            return self.emit_init_literal_call(callee, vec![raw], int64_ty);
-        }
-        raw
+        self.emit_integer_literal_value(raw, int64_ty)
+            .unwrap_or(raw)
     }
 
     /// Emit `array.matchGet(index)` where `raw_index` is a raw `lang.i64`.
@@ -1795,7 +2312,7 @@ impl OssaBodyCtx<'_, '_> {
     }
 
     /// Emit `array.matchSlice(prefix, matchLength() - suffix)` — the rest
-    /// slice bound by `..rest`. Returns an `ArraySlice[Element]`. The compiler
+    /// slice bound by `..rest`. Returns the conformer's `Rest` type. The compiler
     /// guarantees `0 <= from <= to <= matchLength()`.
     fn emit_array_match_slice(
         &mut self,
@@ -1814,16 +2331,7 @@ impl OssaBodyCtx<'_, '_> {
         // suffix elements; `suffix_len == 0` gives the whole tail).
         let to_raw = self.emit_array_index_from_end(array, array_ty, suffix_len);
         let to = self.emit_int64_wrap(to_raw, int64_ty);
-        let elem_ty = self.array_element_ty(array_ty);
-        let result_ty = self
-            .ctx
-            .query
-            .query(kestrel_name_res::ResolveBuiltin {
-                builtin: kestrel_hir::Builtin::SliceStruct,
-                root: self.ctx.root,
-            })
-            .map(|e| self.ctx.module.ty_arena.named(e, vec![elem_ty]))
-            .unwrap_or(array_ty);
+        let result_ty = self.array_assoc_ty(array_ty, kestrel_hir::Builtin::ArrayMatchableRest);
         self.emit_array_matchable_call(
             proto,
             kestrel_hir::Builtin::ArrayMatchableMatchSlice,
@@ -1843,6 +2351,9 @@ impl OssaBodyCtx<'_, '_> {
         field: FieldIdx,
         result_ty: TyId,
     ) -> ValueId {
+        if let Some(case) = self.indirect_case(self.body.value(operand).ty, variant) {
+            return self.emit_indirect_payload(operand, variant, field, result_ty, &case);
+        }
         // Stage 2b ref slot: extraction LOADS the stored address — the
         // result IS the ref (@guaranteed pointee, rooted at the aggregate's
         // root, borrowing nothing: the loaded pointer doesn't depend on the
@@ -1882,6 +2393,45 @@ impl OssaBodyCtx<'_, '_> {
             self.emit_end_borrow(borrow);
             result
         }
+    }
+
+    /// `emit_enum_payload` for a boxed `indirect` case: view the box, read
+    /// the payload in place through it, then pick the declared `field`. An
+    /// @owned operand gets a copy, as for an inline payload.
+    fn emit_indirect_payload(
+        &mut self,
+        operand: ValueId,
+        variant: VariantIdx,
+        field: FieldIdx,
+        result_ty: TyId,
+        case: &super::indirect::IndirectCase,
+    ) -> ValueId {
+        let owned = self.body.value(operand).ownership != Ownership::Guaranteed;
+        let base = if owned {
+            self.emit_begin_borrow(operand)
+        } else {
+            operand
+        };
+        let box_view = self.alloc_guaranteed(case.box_ty, base);
+        self.push_inst(kestrel_mir::inst::InstKind::EnumPayload {
+            result: box_view,
+            operand: base,
+            variant,
+            field: FieldIdx::new(0),
+        });
+        let payload = self.emit_indirect_view(box_view, case);
+        let view = if case.is_tuple {
+            self.emit_tuple_extract(payload, field.index() as u32, result_ty)
+        } else {
+            payload
+        };
+        if !owned {
+            return view;
+        }
+        let result = self.emit_copy_value(view);
+        self.emit_end_borrow(payload);
+        self.emit_end_borrow(base);
+        result
     }
 
     // ================================================================
@@ -1933,6 +2483,15 @@ impl OssaBodyCtx<'_, '_> {
     }
 
     /// Resolve a tuple element index to its type.
+    /// The type of positional component `index` of a tuple or struct (a
+    /// struct pattern's decision-tree children are positional).
+    fn index_component_ty(&mut self, ty: TyId, index: usize) -> TyId {
+        if matches!(self.aggregate_kind(ty), AggKind::Struct) {
+            return self.struct_field_tys(ty).get(index).copied().unwrap_or(ty);
+        }
+        self.resolve_tuple_element(ty, index)
+    }
+
     fn resolve_tuple_element(&self, tuple_ty: TyId, index: usize) -> TyId {
         match self.ctx.module.ty_arena.get(tuple_ty) {
             MirTy::Tuple(elements) => elements.get(index).copied().unwrap_or(tuple_ty),
@@ -1940,7 +2499,8 @@ impl OssaBodyCtx<'_, '_> {
         }
     }
 
-    /// Resolve an enum variant payload field to its index and type.
+    /// Resolve an enum variant payload field to its LOGICAL index and type
+    /// (a boxed `indirect` case answers its declared fields).
     ///
     /// Finds the enum definition, looks up the variant by index, and
     /// resolves the field within that variant's payload. Applies type
@@ -1960,13 +2520,12 @@ impl OssaBodyCtx<'_, '_> {
 
         if let Some(entity) = entity
             && let Some(edef) = self.ctx.module.enums.get(&entity)
-            && let Some(case) = edef.cases.get(variant_idx.index())
-            && let Some(idx) = case
-                .payload_fields
+            && let Some(idx) = edef
+                .logical_fields(variant_idx.index())
                 .iter()
                 .position(|f| f.name == field_name)
         {
-            let mut field_ty = case.payload_fields[idx].ty;
+            let mut field_ty = edef.logical_fields(variant_idx.index())[idx].ty;
 
             // Substitute generic type params if needed
             if !type_args.is_empty() {
@@ -2000,8 +2559,9 @@ impl OssaBodyCtx<'_, '_> {
 
         if let Some(entity) = entity
             && let Some(edef) = self.ctx.module.enums.get(&entity)
-            && let Some(case) = edef.cases.get(variant_idx.index())
-            && let Some(field) = case.payload_fields.get(field_idx.index())
+            && let Some(field) = edef
+                .logical_fields(variant_idx.index())
+                .get(field_idx.index())
         {
             let mut field_ty = field.ty;
             if !type_args.is_empty() {
@@ -2019,7 +2579,14 @@ impl OssaBodyCtx<'_, '_> {
 }
 
 /// Map a decision-tree Constructor to an OSSA SwitchCase.
-fn constructor_to_switch_case(bctx: &mut OssaBodyCtx, ctor: &Constructor) -> SwitchCase {
+/// `domain` is the switched integer type's width and signedness (`None` for
+/// a non-integer switch): bounds become its raw bits, compared accordingly.
+fn constructor_to_switch_case(
+    bctx: &mut OssaBodyCtx,
+    ctor: &Constructor,
+    domain: Option<IntDomain>,
+) -> SwitchCase {
+    let signed = domain.is_none_or(|d| d.signed);
     match ctor {
         Constructor::True => SwitchCase::Bool(true),
         Constructor::False => SwitchCase::Bool(false),
@@ -2047,13 +2614,16 @@ fn constructor_to_switch_case(bctx: &mut OssaBodyCtx, ctor: &Constructor) -> Swi
                 });
             SwitchCase::Variant(idx)
         },
-        Constructor::IntLiteral(v) => SwitchCase::IntLiteral(*v),
+        // Values are within the type's domain (E121 rejects the rest), so
+        // the `as i64` keeps exactly the type's raw bits.
+        Constructor::IntLiteral(v) => SwitchCase::IntLiteral(*v as i64),
         // Keep open ends as `None` — they must be left untested rather than
         // filled with a sentinel that truncates under the switch discriminant
         // width (#186).
         Constructor::IntRange { start, end } => SwitchCase::IntRange {
-            start: *start,
-            end: *end,
+            start: start.map(|v| v as i64),
+            end: end.map(|v| v as i64),
+            signed,
         },
         Constructor::CharLiteral(c) => SwitchCase::CharLiteral(*c as u32),
         Constructor::CharRange { start, end } => SwitchCase::CharRange {
@@ -2077,6 +2647,7 @@ fn constructor_to_switch_case(bctx: &mut OssaBodyCtx, ctor: &Constructor) -> Swi
                 SwitchCase::IntRange {
                     start: Some(min),
                     end: None,
+                    signed: true,
                 }
             } else {
                 SwitchCase::IntLiteral(min)
@@ -2088,6 +2659,18 @@ fn constructor_to_switch_case(bctx: &mut OssaBodyCtx, ctor: &Constructor) -> Swi
         | Constructor::Unit
         | Constructor::NonExhaustive
         | Constructor::Missing
-        | Constructor::StringLiteral(_) => SwitchCase::Wildcard,
+        | Constructor::StringLiteral(_)
+        | Constructor::TypeTest(_) => SwitchCase::Wildcard,
     }
+}
+
+/// The shared shape of a sequential test chain (`emit_test_chain`).
+struct TestChain<'a> {
+    cases: &'a [(Constructor, DecisionTree)],
+    default: Option<&'a DecisionTree>,
+    scrutinee: ValueId,
+    scrutinee_ty: TyId,
+    place: bool,
+    /// Panic message when no case matches and there is no default.
+    failure: &'static str,
 }

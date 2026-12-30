@@ -18,107 +18,66 @@
 //!      character offsets for each parameter so VS Code can highlight by
 //!      label range.
 
-use kestrel_ast_builder::{AstType, Callable, Computed, Name, NodeKind, Static, TypeAnnotation};
+use kestrel_ast_builder::{AstType, Callable, Name, NodeKind, TypeAnnotation};
 use kestrel_hecs::{Entity, World};
 use kestrel_hir::body::{HirBody, HirExpr, HirExprId};
 use kestrel_hir_lower::LowerBody;
-use kestrel_name_res::TypeMembersByName;
+use kestrel_ide::calls::callees;
 use kestrel_span::Span;
 use kestrel_syntax_tree::{SyntaxKind, SyntaxNode};
 use kestrel_type_infer::InferBody;
-use kestrel_type_infer::result::{ResolvedTy, TypedBody};
 use rowan::TextSize;
-use std::collections::HashMap;
-use tower_lsp::lsp_types::{
+use tower_lsp_server::ls_types::{
     ParameterInformation, ParameterLabel, SignatureHelp, SignatureHelpParams, SignatureInformation,
 };
 
+use crate::request::{DocumentCx, in_document};
 use crate::semantic;
-use crate::server::{SharedState, url_to_path};
+use crate::server::SharedState;
+use crate::sources::Sources;
 
 pub async fn handle(state: SharedState, params: SignatureHelpParams) -> Option<SignatureHelp> {
     let uri = params.text_document_position_params.text_document.uri;
     let pos = params.text_document_position_params.position;
-    let path = url_to_path(&uri);
 
-    let (handle, stdlib, user, sources, line_index) = {
-        let s = state.lock().await;
-        let li = s.docs.get(&uri).map(|d| d.line_index.clone())?;
-        let (stdlib, user) = s.partition_sources();
-        (
-            s.compiler_handle.clone(),
-            stdlib,
-            user,
-            s.sources.clone(),
-            li,
-        )
-    };
-    let offset = line_index.position_to_offset(pos);
+    in_document(&state, &uri, move |cx| {
+        let DocumentCx {
+            world,
+            root,
+            sources,
+            file: file_entity,
+            ..
+        } = cx;
+        let offset = cx.offset(pos);
 
-    handle
-        .with_compiler(
-            stdlib,
-            user,
-            move |compiler, _by_path| -> Option<SignatureHelp> {
-                let file_entity = semantic::file_entity_for_path(compiler, &path)?;
-                signature_help_at(
-                    compiler.world(),
-                    &sources,
-                    file_entity,
-                    offset,
-                    compiler.root(),
-                )
-            },
-        )
-        .await
-        .flatten()
+        signature_help_at(world, sources, file_entity, offset, root)
+    })
+    .await
 }
 
 /// Sync core. Returns a SignatureHelp for the call enclosing `offset`, or
 /// `None` if the cursor isn't inside the argument list of any call.
 pub fn signature_help_at(
     world: &World,
-    sources: &HashMap<String, String>,
+    sources: &Sources,
     file_entity: Entity,
     offset: usize,
     root: Entity,
 ) -> Option<SignatureHelp> {
-    // 1. Find the enclosing call via CST so we can confirm cursor is in the
-    //    argument list (not on the callee) and count commas. The CST is the
-    //    source of truth for trivia/comma layout — HIR drops them.
-    let body_entity = semantic::body_entity_at(world, file_entity, offset)?;
-    let cst = world.get::<kestrel_ast_builder::Valued>(body_entity)?;
-    let pos = TextSize::from(offset as u32);
-    let (_call_node, arg_list) = enclosing_call_at(&cst.0, pos)?;
-    let active = active_param_index(&arg_list, pos);
-
-    // 2. Match the CST call to its HirExpr by finding the smallest call-like
-    //    HirExpr whose span contains the cursor offset. (CST text ranges
-    //    include leading trivia and don't line up exactly with HIR spans, so
-    //    we don't try to match end-to-end.)
-    let ctx = world.query_context();
-    let hir = ctx.query(LowerBody {
-        entity: body_entity,
-        root,
-    })?;
-    let expr_id = enclosing_call_hir(&hir, offset)?;
-
-    // 3. Resolve candidate callee entities.
-    let typed = ctx.query(InferBody {
-        entity: body_entity,
-        root,
-    });
-    let candidates = resolve_callees(world, &hir, typed.as_deref(), expr_id, body_entity, root)?;
+    let CallSite {
+        candidates,
+        resolved,
+        active,
+        ..
+    } = call_site_at(world, file_entity, offset, root)?;
     if candidates.is_empty() {
         return None;
     }
 
-    // 4. Render each candidate. Skip ones we can't render (intrinsics
+    // Render each candidate. Skip ones we can't render (intrinsics
     //    without a Callable component, etc).
     let mut signatures: Vec<SignatureInformation> = Vec::new();
-    let mut active_resolved: Option<Entity> = typed
-        .as_ref()
-        .and_then(|t| t.resolutions.get(&expr_id).copied());
+    let mut active_resolved = resolved;
     let mut active_signature: Option<u32> = None;
     for e in candidates.iter() {
         if let Some(sig) = render_signature(world, sources, *e, active) {
@@ -138,6 +97,57 @@ pub fn signature_help_at(
         signatures,
         active_signature: Some(active_signature),
         active_parameter: Some(active),
+    })
+}
+
+/// The call whose arguments the cursor is among.
+pub(super) struct CallSite {
+    /// What it may call, and what inference settled on.
+    pub candidates: Vec<Entity>,
+    pub resolved: Option<Entity>,
+    pub arguments: SyntaxNode,
+    /// The index of the argument at the cursor.
+    pub active: u32,
+}
+
+/// `None` if the cursor isn't inside the argument list of any call.
+pub(super) fn call_site_at(
+    world: &World,
+    file_entity: Entity,
+    offset: usize,
+    root: Entity,
+) -> Option<CallSite> {
+    // 1. Find the enclosing call via CST so we can confirm cursor is in the
+    //    argument list (not on the callee) and count commas. The CST is the
+    //    source of truth for trivia/comma layout — HIR drops them.
+    let body_entity = semantic::body_entity_at(world, file_entity, offset)?;
+    let cst = kestrel_ast_builder::syntax::valued_node(world, body_entity)?;
+    let pos = TextSize::from(offset as u32);
+    let (_call_node, arguments) = enclosing_call_at(&cst, pos)?;
+    let active = active_param_index(&arguments, pos);
+
+    // 2. Match the CST call to its HirExpr by finding the smallest call-like
+    //    HirExpr whose span contains the cursor offset. (CST text ranges
+    //    include leading trivia and don't line up exactly with HIR spans, so
+    //    we don't try to match end-to-end.)
+    let ctx = world.query_context();
+    let hir = ctx.query(LowerBody {
+        entity: body_entity,
+        root,
+    })?;
+    let expr_id = enclosing_call_hir(&hir, offset)?;
+
+    // 3. Resolve candidate callee entities.
+    let typed = ctx.query(InferBody {
+        entity: body_entity,
+        root,
+    });
+    let candidates = callees(world, &hir, typed.as_deref(), expr_id, body_entity, root)?;
+    Some(CallSite {
+        candidates,
+        resolved: typed.and_then(|t| t.resolutions.get(&expr_id).copied()),
+        arguments,
+        active,
     })
 }
 
@@ -215,145 +225,12 @@ fn enclosing_call_hir(body: &HirBody, offset: usize) -> Option<HirExprId> {
     best.map(|(id, _)| id)
 }
 
-fn resolve_callees(
-    world: &World,
-    hir: &HirBody,
-    typed: Option<&TypedBody>,
-    expr_id: HirExprId,
-    body_entity: Entity,
-    root: Entity,
-) -> Option<Vec<Entity>> {
-    match &hir.exprs[expr_id] {
-        HirExpr::Call { callee, .. } => match &hir.exprs[*callee] {
-            HirExpr::Def(e, _, _) => Some(vec![*e]),
-            HirExpr::OverloadSet { candidates, .. } => Some(candidates.clone()),
-            _ => {
-                if let Some(e) = typed.and_then(|t| t.resolutions.get(&expr_id).copied()) {
-                    if world.get::<Callable>(e).is_some() && !world.has::<Computed>(e) {
-                        return Some(vec![e]);
-                    }
-                    // Computed property or non-callable — look up "subscript"
-                    // on the return type.
-                    if let Some(subs) = subscripts_on_property(world, e, body_entity, root) {
-                        return Some(subs);
-                    }
-                }
-                let type_entity = receiver_type_entity(typed, *callee)?;
-                let ctx = world.query_context();
-                let members = ctx.query(TypeMembersByName {
-                    type_entity,
-                    name: "subscript".to_string(),
-                    context: body_entity,
-                    root,
-                });
-                let candidates: Vec<Entity> = members
-                    .into_iter()
-                    .filter(|m| world.get::<Callable>(m.entity).is_some())
-                    .map(|m| m.entity)
-                    .collect();
-                if candidates.is_empty() {
-                    None
-                } else {
-                    Some(candidates)
-                }
-            },
-        },
-        HirExpr::MethodCall {
-            receiver, method, ..
-        } => {
-            if let Some(e) = typed.and_then(|t| t.resolutions.get(&expr_id).copied()) {
-                if world.get::<Callable>(e).is_some() && !world.has::<Computed>(e) {
-                    return Some(vec![e]);
-                }
-                // Computed property or non-callable — look up "subscript"
-                // on the property's return type.
-                if let Some(subscripts) = subscripts_on_property(world, e, body_entity, root) {
-                    return Some(subscripts);
-                }
-            }
-            // Fallback: inference didn't resolve this call. Look up
-            // members by name on the receiver's type.
-            let method_name = method.as_str()?;
-            let type_entity = receiver_type_entity(typed, *receiver)?;
-            let ctx = world.query_context();
-            let members = ctx.query(TypeMembersByName {
-                type_entity,
-                name: method_name.to_string(),
-                context: body_entity,
-                root,
-            });
-            let candidates: Vec<Entity> = members
-                .into_iter()
-                .filter(|m| {
-                    world.get::<Callable>(m.entity).is_some() && !world.has::<Static>(m.entity)
-                })
-                .map(|m| m.entity)
-                .collect();
-            if candidates.is_empty() {
-                None
-            } else {
-                Some(candidates)
-            }
-        },
-        HirExpr::ProtocolCall { .. } => typed
-            .and_then(|t| t.resolutions.get(&expr_id).copied())
-            .map(|e| vec![e]),
-        _ => None,
-    }
-}
-
-/// When a resolved entity is a computed property (not callable), read its
-/// return type and look up "subscript" members on that type. Handles the
-/// `"".chars(0)` pattern where `chars` is a property returning a subscriptable type.
-fn subscripts_on_property(
-    world: &World,
-    property_entity: Entity,
-    body_entity: Entity,
-    root: Entity,
-) -> Option<Vec<Entity>> {
-    use kestrel_hir::ty::HirTy;
-    let ctx = world.query_context();
-    let hir_ty = ctx.query(kestrel_hir_lower::LowerTypeAnnotation {
-        entity: property_entity,
-        root,
-    })?;
-    let type_entity = match hir_ty {
-        HirTy::Struct { entity, .. } | HirTy::Enum { entity, .. } => entity,
-        _ => return None,
-    };
-    let members = ctx.query(TypeMembersByName {
-        type_entity,
-        name: "subscript".to_string(),
-        context: body_entity,
-        root,
-    });
-    let candidates: Vec<Entity> = members
-        .into_iter()
-        .filter(|m| world.get::<Callable>(m.entity).is_some())
-        .map(|m| m.entity)
-        .collect();
-    if candidates.is_empty() {
-        None
-    } else {
-        Some(candidates)
-    }
-}
-
-/// Extract the type entity from the receiver expression's inferred type.
-fn receiver_type_entity(typed: Option<&TypedBody>, receiver: HirExprId) -> Option<Entity> {
-    let resolved = typed?.expr_types.get(&receiver)?;
-    match resolved {
-        ResolvedTy::Named { entity, .. } | ResolvedTy::Param { entity } => Some(*entity),
-        _ => None,
-    }
-}
-
 /// Render a function/initializer/method entity as a `SignatureInformation`.
 /// The label is built programmatically (rather than slicing source) so we
 /// can return precise character offsets for each parameter.
 fn render_signature(
     world: &World,
-    sources: &HashMap<String, String>,
+    sources: &Sources,
     entity: Entity,
     active_hint: u32,
 ) -> Option<SignatureInformation> {
@@ -375,7 +252,7 @@ fn render_signature(
     let file_path = crate::semantic::entity_file_path(world, entity);
     let source = file_path
         .as_ref()
-        .and_then(|p| sources.get(p).map(|s| s.as_str()));
+        .and_then(|p| sources.get(p).map(|s| s.text()));
 
     let mut label = String::new();
     let mut params: Vec<ParameterInformation> = Vec::new();
@@ -465,34 +342,20 @@ fn collapse_ws(s: &str) -> String {
 }
 
 fn ast_type_span(ty: &AstType) -> Span {
-    match ty {
-        AstType::Named { span, .. } => span.clone(),
-        AstType::Tuple(_, span) => span.clone(),
-        AstType::Function { span, .. } => span.clone(),
-        AstType::Array(_, span) => span.clone(),
-        AstType::Dictionary(_, _, span) => span.clone(),
-        AstType::Optional(_, span) => span.clone(),
-        AstType::Result { span, .. } => span.clone(),
-        AstType::Unit(span) => span.clone(),
-        AstType::Never(span) => span.clone(),
-        AstType::Inferred(span) => span.clone(),
-        AstType::Some { span, .. } => span.clone(),
-        AstType::Ref { span, .. } => span.clone(),
-    }
+    ty.span()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use kestrel_compiler::Compiler;
-    use std::collections::HashMap;
 
     fn at_offset(src: &str, offset: usize) -> Option<SignatureHelp> {
         let mut c = Compiler::new();
         let f = c.set_source("/tmp/sig.ks", src.into());
         c.build(f);
-        let mut sources = HashMap::new();
-        sources.insert("/tmp/sig.ks".to_string(), src.to_string());
+        let mut sources = Sources::default();
+        sources.set_text("/tmp/sig.ks".to_string(), src.to_string());
         super::signature_help_at(c.world(), &sources, f, offset, c.root())
     }
 

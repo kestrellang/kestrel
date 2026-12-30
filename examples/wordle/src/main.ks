@@ -4,10 +4,7 @@
 
 module wordle.main
 
-import perch.app.(App)
-import perch.request.(Request)
-import perch.response.(Response)
-import perch.middleware.(Logger)
+import perch.(App, Logger, Get, Request, Response, HttpError, IntoResponse)
 import http.content.(Html)
 import wordle.words.(wordList, pickWord, isValidWord)
 import wordle.game.(MAX_GUESSES, WORD_LEN, outcome, Outcome)
@@ -26,7 +23,7 @@ struct Ctx: Cloneable {
         var copy = Array[String]();
         var i: Int64 = 0;
         while i < self.words.count {
-            copy.append(self.words(unchecked: i).clone());
+            copy.append(unsafe self.words(unchecked: i).clone());
             i = i + 1
         };
         Ctx(words: copy)
@@ -37,45 +34,33 @@ struct Ctx: Cloneable {
 // ROUTE HANDLER
 // ============================================================================
 
-func handleRoot(req: Request, ctx: Ctx) -> Response {
-    let sParam = match req.query("s") {
-        .Some(v) => v,
-        .None => ""
-    };
-    if sParam.byteCount == 0 {
-        // First visit — pick a default seed and redirect so the URL is shareable.
-        return Response.redirect(to: "/?s=42")
-    };
+struct Handlers {
+    /// The game page. Takes the raw request: the whole game state is four
+    /// query parameters (`s` seed, `g` guesses, `err` code, `w` new guess).
+    /// Answers with a redirect whenever the URL isn't in canonical form.
+    static func index(ctx: Ctx, request: Request) -> Response throws HttpError {
+        let sParam = request.query("s") ?? "";
+        if sParam.bytes.count == 0 {
+            // First visit — pick a default seed and redirect so the URL is shareable.
+            return Response.redirect(to: "/?s=42")
+        };
 
-    let seed = parseSeed(sParam);
-    let answer = pickWord(seed, ctx.words);
-    var guesses = splitGuesses(match req.query("g") {
-        .Some(v) => v,
-        .None => ""
-    });
+        let seed = parseSeed(sParam);
+        let answer = pickWord(seed, ctx.words);
+        let guesses = splitGuesses(request.query("g") ?? "");
+        let errFromUrl = decodeError(request.query("err") ?? "");
 
-    let errFromUrl = match req.query("err") {
-        .Some(v) => decodeError(v),
-        .None => ""
-    };
+        let raw = request.query("w") ?? "";
+        if raw.bytes.count > 0 {
+            let target = match validateAndAppend(raw, guesses, answer, ctx.words) {
+                .Ok(newGuesses) => cleanUrl(seed, newGuesses, ""),
+                .Err(msg) => cleanUrl(seed, guesses, msg)
+            };
+            return Response.redirect(to: target)
+        };
 
-    let raw = match req.query("w") {
-        .Some(v) => v,
-        .None => ""
-    };
-
-    if raw.byteCount > 0 {
-        match validateAndAppend(raw, guesses, answer, ctx.words) {
-            .Ok(newGuesses) => {
-                return Response.redirect(to: cleanUrl(seed, newGuesses, ""))
-            },
-            .Err(msg) => {
-                return Response.redirect(to: cleanUrl(seed, guesses, msg))
-            }
-        }
-    };
-
-    Response.ok(Html(pageHtml(seed, guesses, answer, errFromUrl)))
+        Html(pageHtml(seed, guesses, answer, errFromUrl)).intoResponse()
+    }
 }
 
 // ============================================================================
@@ -102,14 +87,14 @@ func validateAndAppend(raw: String, guesses: Array[String], answer: String, word
     };
 
     let normalized = normalizeGuess(raw);
-    if normalized.byteCount == 0 {
+    if normalized.bytes.count == 0 {
         return GuessResult.Err("bad-format")
     };
 
     var newList = Array[String]();
     var i: Int64 = 0;
     while i < guesses.count {
-        newList.append(guesses(unchecked: i).clone());
+        newList.append(unsafe guesses(unchecked: i).clone());
         i = i + 1
     };
     newList.append(normalized);
@@ -128,7 +113,7 @@ func cleanUrl(seed: Int64, guesses: Array[String], err: String) -> String {
         u.append("&g=");
         u.append(joinGuesses(guesses))
     };
-    if err.byteCount > 0 {
+    if err.bytes.count > 0 {
         u.append("&err=");
         u.append(percentEncode(err))
     };
@@ -148,20 +133,15 @@ func decodeError(code: String) -> String {
 
 @main
 func main() {
-    let ctx = Ctx(words: wordList());
-    var app = App[Ctx](ctx);
-    app.use(Logger[Ctx]());
-
-    app.route(get: "/", { (req: Request, ctx: Ctx) in
-        handleRoot(req, ctx)
-    });
+    let app = App(Ctx(words: wordList())).using(Logger());
+    app.on(Get("/"), Handlers.index);
 
     let port: UInt16 = 8090;
-     println("Wordle running on http://localhost:8090");
+    println("Wordle running on http://localhost:8090");
     match app.listen(port) {
         .Ok(_) => {},
         .Err(e) => {
-             println("Error: " + e.description());
+            println("Error: " + e.description());
         }
     }
 }

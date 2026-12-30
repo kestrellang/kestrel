@@ -4,8 +4,10 @@
 //! A `let` binding, temporary value, or immutable field cannot be passed to a
 //! `mutating` parameter since the callee would modify it.
 //!
-//! Walks all Call/MethodCall/ProtocolCall expressions, looks up the callee's
-//! `Callable` component, and classifies each argument's mutability.
+//! Walks every call and `modifying` member read, takes the operands it uses
+//! mutably from `kestrel_type_infer::mutating_use` (the same fact closure
+//! capture planning and E603 read), and classifies each one's mutability. So
+//! does the value that an initializer sets a `&mutating` field to.
 //!
 //! ## Diagnostics
 //!
@@ -17,8 +19,9 @@ use crate::context::BodyContext;
 use crate::diagnostic::*;
 use crate::traits::{AnalyzerId, BodyCheck, Describe};
 use crate::util;
-use kestrel_ast_builder::{Callable, NodeKind, ReceiverKind, Settable};
+use kestrel_ast_builder::{NodeKind, Settable};
 use kestrel_hir::body::*;
+use kestrel_type_infer::result::ResolvedTy;
 
 static DESCRIPTORS: &[DiagnosticDescriptor] = &[
     DiagnosticDescriptor {
@@ -71,6 +74,20 @@ static DESCRIPTORS: &[DiagnosticDescriptor] = &[
     },
 ];
 
+/// Look a descriptor up by its E-code.
+///
+/// Emit sites name the code, never a position. The positional form
+/// (`DESCRIPTORS[5]`, aliased behind `const E210: usize = 5;`) tied a code to
+/// an array index with nothing but the constant's *name* — inserting a
+/// descriptor in the middle silently reassigned every later code, its severity
+/// and its docs link (F16). `descriptor()` makes that reordering a no-op.
+fn descriptor(id: &str) -> &'static DiagnosticDescriptor {
+    DESCRIPTORS
+        .iter()
+        .find(|d| d.id == id)
+        .expect("descriptor id must be declared in this analyzer's DESCRIPTORS")
+}
+
 pub struct AccessModeAnalyzer;
 
 impl Describe for AccessModeAnalyzer {
@@ -99,35 +116,22 @@ impl BodyCheck for AccessModeAnalyzer {
 
         for (expr_id, expr) in cx.hir.exprs.iter() {
             match expr {
-                HirExpr::Call { callee, args, .. } => {
-                    // Resolve callee entity from typed resolutions
-                    let callee_entity = match &cx.hir.exprs[*callee] {
-                        HirExpr::Def(entity, _, _) => Some(*entity),
-                        _ => cx.typed.resolutions.get(callee).copied(),
-                    };
-                    if let Some(entity) = callee_entity {
-                        check_call_args(cx, entity, args, None, &mut diags);
-                    }
+                HirExpr::Call { callee, .. } => {
+                    check_mutating_kind_call(cx, *callee, &mut diags);
+                    check_mutating_operands(cx, expr_id, "subscript", &mut diags);
                 },
-                HirExpr::MethodCall { receiver, args, .. } => {
-                    // Method resolution stored on the MethodCall expr itself
-                    if let Some(&entity) = cx.typed.resolutions.get(&expr_id) {
-                        check_call_args(cx, entity, args, Some(*receiver), &mut diags);
-                    }
+                HirExpr::MethodCall { .. }
+                | HirExpr::ProtocolCall { .. }
+                | HirExpr::ImplicitMember { .. } => {
+                    check_mutating_operands(cx, expr_id, "", &mut diags);
                 },
-                HirExpr::ProtocolCall {
-                    receiver,
-                    protocol,
-                    method,
-                    args,
-                    ..
-                } => {
-                    // Find the protocol method entity
-                    if let Some(method_entity) =
-                        find_protocol_method(cx, *protocol, method.as_str_or_empty())
-                    {
-                        check_call_args(cx, method_entity, args, Some(*receiver), &mut diags);
-                    }
+                // `self.r = v` that sets a `&mutating` field: like a memberwise
+                // argument for one, `v` is lent to be mutated.
+                HirExpr::Assign { target, value, .. }
+                    if util::ref_place(cx, *target) == Some(true)
+                        && util::sets_ref_field(cx, expr_id, *target) =>
+                {
+                    check_mutating_arg(cx, *value, &mut diags);
                 },
                 HirExpr::Borrow {
                     inner,
@@ -136,23 +140,29 @@ impl BodyCheck for AccessModeAnalyzer {
                 } => {
                     check_borrow_init(cx, *inner, *mutating, span, &mut diags);
                 },
+                // A read of a `modifying` member (`c.next`, `c(i)`) mutates
+                // the receiver. Method-call-shaped reads (`x.items(i)`) are
+                // covered through the Callable's `mutating` receiver.
+                HirExpr::Field { name, .. } => {
+                    check_mutating_operands(cx, expr_id, name.as_str_or_empty(), &mut diags);
+                },
+
                 HirExpr::Match {
                     scrutinee,
                     arms,
+                    source,
                     span,
-                    ..
                 } => {
                     // `&mutating v` patterns need a MUTABLE scrutinee place
                     // (E495's predicate family) — writes through the binding
                     // must land in real storage, not a match-scoped temp.
-                    if arms
-                        .iter()
-                        .any(|arm| pat_has_mutating_ref_binder(cx, arm.pattern))
+                    if cx.hir.arms_borrow_mode(arms) == Some(true)
+                        && !for_item_is_mut_ref(cx, *scrutinee, *source)
                         && !matches!(classify_mutability(cx, *scrutinee), MutClass::Mutable)
                     {
                         diags.push(AnalyzeDiagnostic {
-                            descriptor_id: DESCRIPTORS[5].id,
-                            severity: DESCRIPTORS[5].default_severity,
+                            descriptor_id: descriptor("E210").id,
+                            severity: descriptor("E210").default_severity,
                             message: "`&mutating` pattern bindings need a mutable scrutinee place"
                                 .to_string(),
                             labels: vec![DiagLabel {
@@ -175,6 +185,19 @@ impl BodyCheck for AccessModeAnalyzer {
     }
 }
 
+/// A `for` over `&mutating T` items (`mutableRefs()`): the loop's
+/// `iter.next()` scrutinee is a temp, but each item is a ref into real
+/// storage, so `&mutating` binders inside the item pattern write through it.
+fn for_item_is_mut_ref(cx: &BodyContext<'_>, scrutinee: HirExprId, source: MatchSource) -> bool {
+    if source != MatchSource::ForLoop {
+        return false;
+    }
+    let Some(ResolvedTy::Named { args, .. }) = cx.typed.expr_types.get(&scrutinee) else {
+        return false;
+    };
+    matches!(args.first(), Some(ResolvedTy::Ref { mutating: true, .. }))
+}
+
 /// Borrow-initializer legality (`let r = &expr;`, stage 1.5 item 2): a
 /// borrow needs a PLACE (E499 otherwise); a `&mutating` borrow needs a
 /// MUTABLE place (E210 otherwise). Mutability is `classify_mutability` —
@@ -186,10 +209,11 @@ fn check_borrow_init(
     span: &kestrel_span::Span,
     diags: &mut Vec<AnalyzeDiagnostic>,
 ) {
-    let push = |diags: &mut Vec<AnalyzeDiagnostic>, d: usize, message: String, note: String| {
+    let push = |diags: &mut Vec<AnalyzeDiagnostic>, code: &str, message: String, note: String| {
+        let d = descriptor(code);
         diags.push(AnalyzeDiagnostic {
-            descriptor_id: DESCRIPTORS[d].id,
-            severity: DESCRIPTORS[d].default_severity,
+            descriptor_id: d.id,
+            severity: d.default_severity,
             message,
             labels: vec![DiagLabel {
                 span: span.clone(),
@@ -199,8 +223,6 @@ fn check_borrow_init(
             notes: vec![note],
         });
     };
-    const E210: usize = 5;
-    const E499: usize = 6;
 
     // A get/set-only member has no mutable place to lend — the writeback
     // temp the lowering would borrow strands every later store made
@@ -212,14 +234,26 @@ fn check_borrow_init(
             Some(NodeKind::Subscript | NodeKind::Field)
         )
         && util::accessor_place_mut_base(cx, inner).is_some()
-        && !cx
+        && cx
             .query
             .query(kestrel_hir_lower::PlaceAccessors { entity: member })
-            .is_some_and(|info| info.mutating_ref_accessor.is_some())
+            .is_none_or(|info| info.mutating_ref_accessor.is_none())
     {
+        if kestrel_type_infer::captures::is_observed_field(cx.query, member) {
+            let name = util::entity_name(cx.query, member);
+            push(
+                diags,
+                "E210",
+                format!("cannot take a `&mutating` borrow of observed property '{name}'"),
+                "its `willSet` / `didSet` run on every write, and writes through a borrow \
+                 would skip them; assign to it or call a `mutating` method on it instead"
+                    .to_string(),
+            );
+            return;
+        }
         push(
             diags,
-            E210,
+            "E210",
             "cannot take a `&mutating` borrow of a get/set member".to_string(),
             "writes through this member go get→set; a borrowable place needs a \
              `mutating ref` accessor"
@@ -231,7 +265,7 @@ fn check_borrow_init(
     match classify_mutability(cx, inner) {
         MutClass::Temporary => push(
             diags,
-            E499,
+            "E499",
             "cannot borrow a temporary value".to_string(),
             "a borrow names an existing place; bind the value first (`let x = ...;`) \
              and borrow that"
@@ -239,19 +273,19 @@ fn check_borrow_init(
         ),
         MutClass::SharedRef if mutating => push(
             diags,
-            E210,
+            "E210",
             "cannot take a `&mutating` borrow through a shared reference".to_string(),
             "the place is reached through `&T`, which permits reads only".to_string(),
         ),
         MutClass::ImmutableLocal(name) if mutating => push(
             diags,
-            E210,
+            "E210",
             format!("cannot take a `&mutating` borrow of immutable variable '{name}'"),
             "declare the variable with `var`, or take a shared `&` borrow".to_string(),
         ),
         MutClass::ImmutableField(name) if mutating => push(
             diags,
-            E210,
+            "E210",
             format!("cannot take a `&mutating` borrow of immutable field '{name}'"),
             "the field is declared with `let`".to_string(),
         ),
@@ -259,39 +293,101 @@ fn check_borrow_init(
     }
 }
 
-/// Check arguments against the callee's parameter access modes.
-fn check_call_args(
+/// Check each operand `expr_id` uses mutably (`kestrel_type_infer::mutating_use`,
+/// the same fact closure capture planning reads) is a place it may mutate.
+/// `member` names a `modifying` member for its message.
+fn check_mutating_operands(
     cx: &BodyContext<'_>,
-    callee: kestrel_hecs::Entity,
-    args: &[HirCallArg],
-    receiver: Option<HirExprId>,
+    expr_id: HirExprId,
+    member: &str,
     diags: &mut Vec<AnalyzeDiagnostic>,
 ) {
-    let Some(callable) = cx.query.get::<Callable>(callee) else {
-        return;
-    };
-
-    // Check receiver for mutating methods. Unlike argument position, a
-    // receiver that is a temporary (call result, literal, if-expr, etc.) is
-    // an owned mutable place — the caller owns it for the duration of the
-    // call chain, so mutating it is fine. Only reject when the receiver is a
-    // *named* immutable place (let binding or let field).
-    if let (Some(recv_id), Some(recv_kind)) = (receiver, &callable.receiver)
-        && matches!(recv_kind, ReceiverKind::Mutating)
-    {
-        check_mutating_receiver(cx, recv_id, diags);
-    }
-
-    // Check each argument against its corresponding parameter.
-    // Only check mutating params (is_mut && !is_consuming).
-    // Consuming params accept any argument (they take ownership).
-    for (i, arg) in args.iter().enumerate() {
-        if let Some(param) = callable.params.get(i)
-            && param.is_mut
-            && !param.is_consuming
-        {
-            check_mutating_arg(cx, arg.value, diags);
+    use kestrel_type_infer::mutating_use::{MutatingOperand, mutating_operands};
+    for (op, how) in mutating_operands(cx.query, cx.typed, cx.hir, cx.root, expr_id) {
+        match how {
+            MutatingOperand::Receiver => check_mutating_receiver(cx, op, diags),
+            MutatingOperand::Arg => check_mutating_arg(cx, op, diags),
+            MutatingOperand::ModifyingBase => check_modifying_read(cx, op, member, diags),
         }
+    }
+}
+
+/// Is `expr` a direct reference to one of the function's own parameters?
+fn is_function_param(cx: &BodyContext<'_>, expr: HirExprId) -> bool {
+    matches!(&cx.hir.exprs[expr], HirExpr::Local(local, _) if cx.hir.params.contains(local))
+}
+
+/// Calling a `mutating`-KIND closure is an EXCLUSIVE use of whatever holds it.
+///
+/// docs/design/closures.md, "`mutating`: write-back": "Calling one is an
+/// exclusive use — it must be held in a `var` (or `mutating` parameter)".
+/// Plan D8 deliberately routes this through the EXISTING mutability band
+/// rather than the kind machinery (E624 is the passing table, E625 the
+/// signature-level kind/convention pairing): the callee binding sits in a
+/// mutating position, so the ordinary classification decides — `let`-held is
+/// E203, an immutable field E204, a shared `&` reach E207.
+///
+/// What still passes: an inline literal (a temporary the caller owns for the
+/// duration of the call), a `var` binding, and a `mutating`/MutBorrow
+/// parameter. This is about CALLING, never about PASSING — passing a
+/// closure-typed argument to a `mutating` parameter has its own exemption
+/// (`arg_is_closure_value`).
+fn check_mutating_kind_call(
+    cx: &BodyContext<'_>,
+    callee: HirExprId,
+    diags: &mut Vec<AnalyzeDiagnostic>,
+) {
+    if !matches!(
+        cx.typed.expr_types.get(&callee),
+        Some(ResolvedTy::Function {
+            kind: kestrel_ast::FnTypeKind::Mutating,
+            ..
+        })
+    ) {
+        return;
+    }
+    let span = util::expr_span(cx.hir, callee);
+    let note = "a `mutating` closure writes back through its captures, so calling it needs \
+                exclusive access — hold it in a `var`, or take it as a `mutating` parameter";
+    match classify_mutability(cx, callee) {
+        // Owned temporary (an inline literal) or a mutable place: exclusive.
+        MutClass::Mutable | MutClass::Temporary => {},
+        MutClass::SharedRef => {
+            diags.push(shared_ref_diag(
+                span,
+                "cannot call a `mutating` closure through a shared reference",
+            ));
+        },
+        // A plain (borrowing) parameter of `mutating` closure type already
+        // gets E625 at the signature, which names the fix; an E203 per call
+        // would repeat it and wrongly say the closure is bound with `let`.
+        MutClass::ImmutableLocal(_) if is_function_param(cx, callee) => {},
+        MutClass::ImmutableLocal(name) => {
+            diags.push(AnalyzeDiagnostic {
+                descriptor_id: descriptor("E203").id,
+                severity: descriptor("E203").default_severity,
+                message: format!("cannot call `mutating` closure '{name}': it is bound with 'let'"),
+                labels: vec![DiagLabel {
+                    span,
+                    message: "calling this needs exclusive access".into(),
+                    is_primary: true,
+                }],
+                notes: vec![note.into()],
+            });
+        },
+        MutClass::ImmutableField(name) => {
+            diags.push(AnalyzeDiagnostic {
+                descriptor_id: descriptor("E204").id,
+                severity: descriptor("E204").default_severity,
+                message: format!("cannot call `mutating` closure in immutable field '{name}'"),
+                labels: vec![DiagLabel {
+                    span,
+                    message: "calling this needs exclusive access".into(),
+                    is_primary: true,
+                }],
+                notes: vec![note.into()],
+            });
+        },
     }
 }
 
@@ -303,6 +399,12 @@ fn check_mutating_receiver(
     recv_id: HirExprId,
     diags: &mut Vec<AnalyzeDiagnostic>,
 ) {
+    // A failable member is reported once, by the assignment analyzer (E214)
+    // for compound assignment; a mutating method on one mutates the
+    // optional temporary its read produced.
+    if util::failable_member(cx, recv_id).is_some() {
+        return;
+    }
     let span = util::expr_span(cx.hir, recv_id);
     match classify_mutability(cx, recv_id) {
         MutClass::Mutable | MutClass::Temporary => {}, // ok — owned or mutable place
@@ -314,8 +416,8 @@ fn check_mutating_receiver(
         },
         MutClass::ImmutableLocal(name) => {
             diags.push(AnalyzeDiagnostic {
-                descriptor_id: DESCRIPTORS[0].id,
-                severity: DESCRIPTORS[0].default_severity,
+                descriptor_id: descriptor("E203").id,
+                severity: descriptor("E203").default_severity,
                 message: format!(
                     "cannot pass immutable binding '{}' to 'mutating' parameter",
                     name
@@ -330,8 +432,8 @@ fn check_mutating_receiver(
         },
         MutClass::ImmutableField(name) => {
             diags.push(AnalyzeDiagnostic {
-                descriptor_id: DESCRIPTORS[1].id,
-                severity: DESCRIPTORS[1].default_severity,
+                descriptor_id: descriptor("E204").id,
+                severity: descriptor("E204").default_severity,
                 message: format!(
                     "cannot pass immutable field '{}' to 'mutating' parameter",
                     name
@@ -345,6 +447,41 @@ fn check_mutating_receiver(
             });
         },
     }
+}
+
+/// A read of a member whose read provider is `modifying get` /
+/// `modifying ref` ([`MutatingRead`]) mutates its receiver, so the receiver
+/// must be a mutable place — the same rule as a `mutating` method call
+/// (temporaries are fine: the caller owns them).
+fn check_modifying_read(
+    cx: &BodyContext<'_>,
+    base: HirExprId,
+    member_name: &str,
+    diags: &mut Vec<AnalyzeDiagnostic>,
+) {
+    let span = util::expr_span(cx.hir, base);
+    let (code, what) = match classify_mutability(cx, base) {
+        MutClass::Mutable | MutClass::Temporary => return,
+        MutClass::SharedRef => ("E207", "a shared reference".to_string()),
+        MutClass::ImmutableLocal(name) => ("E203", format!("immutable binding '{name}'")),
+        MutClass::ImmutableField(name) => ("E204", format!("immutable field '{name}'")),
+    };
+    let d = descriptor(code);
+    diags.push(AnalyzeDiagnostic {
+        descriptor_id: d.id,
+        severity: d.default_severity,
+        message: format!("cannot read 'modifying' member '{member_name}' through {what}"),
+        labels: vec![DiagLabel {
+            span,
+            message: "reading this member mutates its receiver".into(),
+            is_primary: true,
+        }],
+        notes: vec![
+            "the member's read accessor is `modifying`; read it through a `var` or a \
+             `mutating` receiver"
+                .into(),
+        ],
+    });
 }
 
 /// Check that an argument to a `mutating` parameter is a mutable lvalue.
@@ -360,8 +497,8 @@ fn check_mutating_arg(cx: &BodyContext<'_>, arg_id: HirExprId, diags: &mut Vec<A
         },
         MutClass::ImmutableLocal(name) => {
             diags.push(AnalyzeDiagnostic {
-                descriptor_id: DESCRIPTORS[0].id,
-                severity: DESCRIPTORS[0].default_severity,
+                descriptor_id: descriptor("E203").id,
+                severity: descriptor("E203").default_severity,
                 message: format!(
                     "cannot pass immutable binding '{}' to 'mutating' parameter",
                     name
@@ -376,8 +513,8 @@ fn check_mutating_arg(cx: &BodyContext<'_>, arg_id: HirExprId, diags: &mut Vec<A
         },
         MutClass::ImmutableField(name) => {
             diags.push(AnalyzeDiagnostic {
-                descriptor_id: DESCRIPTORS[1].id,
-                severity: DESCRIPTORS[1].default_severity,
+                descriptor_id: descriptor("E204").id,
+                severity: descriptor("E204").default_severity,
                 message: format!(
                     "cannot pass immutable field '{}' to 'mutating' parameter",
                     name
@@ -392,8 +529,8 @@ fn check_mutating_arg(cx: &BodyContext<'_>, arg_id: HirExprId, diags: &mut Vec<A
         },
         MutClass::Temporary => {
             diags.push(AnalyzeDiagnostic {
-                descriptor_id: DESCRIPTORS[2].id,
-                severity: DESCRIPTORS[2].default_severity,
+                descriptor_id: descriptor("E205").id,
+                severity: descriptor("E205").default_severity,
                 message: "cannot pass temporary value to 'mutating' parameter".into(),
                 labels: vec![DiagLabel {
                     span,
@@ -409,8 +546,8 @@ fn check_mutating_arg(cx: &BodyContext<'_>, arg_id: HirExprId, diags: &mut Vec<A
 /// E207: mutating use through a shared `&T` — the const-cast guard.
 fn shared_ref_diag(span: kestrel_span::Span, message: &str) -> AnalyzeDiagnostic {
     AnalyzeDiagnostic {
-        descriptor_id: DESCRIPTORS[4].id,
-        severity: DESCRIPTORS[4].default_severity,
+        descriptor_id: descriptor("E207").id,
+        severity: descriptor("E207").default_severity,
         message: message.into(),
         labels: vec![DiagLabel {
             span,
@@ -433,7 +570,41 @@ fn classify_mutability(cx: &BodyContext<'_>, expr_id: HirExprId) -> MutClass {
     // a ref-provider member's READ types `&T`, which would wrongly
     // classify the projection as SharedRef.
     if let Some(base) = util::accessor_place_mut_base(cx, expr_id) {
-        return classify_mutability(cx, base);
+        let class = classify_mutability(cx, base);
+        // A pointer-derived `ref` (`tmp.offset(by: i).value` on a
+        // `Pointer`) lends storage the receiver only points at, so a
+        // temporary receiver doesn't make the place a temporary.
+        if matches!(class, MutClass::Temporary) && pointer_derived_read(cx, expr_id) {
+            return MutClass::SharedRef;
+        }
+        return class;
+    }
+    // A field-subscript (`self.items(at: i)`: a subscript on a stored field,
+    // method-call shaped) with a write provider is a projection of the
+    // field: mutable iff the field is `var` and its base is mutable. Without
+    // this arm its `&T` read type classified it SharedRef, so
+    // `&mutating self.items(at: i)` in a `mutating` method was E210.
+    // Through a stored REF field (`self.base(i)`, `base: &mutating T`) the
+    // place is the referent's: the ref kind decides, not the field's
+    // `let`/`var` — but a `&mutating` one still needs a mutable base.
+    match util::field_subscript_ref(cx, expr_id) {
+        Some(true) => return mutating_ref_class(cx, expr_id),
+        Some(false) => return MutClass::SharedRef,
+        None => {},
+    }
+    if let HirExpr::MethodCall { receiver, .. } = &cx.hir.exprs[expr_id]
+        && let Some(&field) = cx.typed.field_subscripts.get(&expr_id)
+        && util::member_has_write_provider(cx, expr_id)
+    {
+        if !cx.query.has::<Settable>(field) {
+            let name = cx
+                .query
+                .get::<kestrel_ast_builder::Name>(field)
+                .map(|n| n.0.clone())
+                .unwrap_or_default();
+            return MutClass::ImmutableField(name);
+        }
+        return classify_mutability(cx, *receiver);
     }
     // Stage-1 refs next, before the syntactic walk: a `&mutating T` call
     // result is a mutable place (it would fall to Temporary below and
@@ -441,7 +612,7 @@ fn classify_mutability(cx: &BodyContext<'_>, expr_id: HirExprId) -> MutClass {
     // the receiver check ACCEPTS temporaries, so without this consult a
     // mutating method on a shared ref would silently pass (const-cast hole).
     match util::ref_place(cx, expr_id) {
-        Some(true) => return MutClass::Mutable,
+        Some(true) => return mutating_ref_class(cx, expr_id),
         Some(false) => return MutClass::SharedRef,
         None => {},
     }
@@ -476,36 +647,33 @@ fn classify_mutability(cx: &BodyContext<'_>, expr_id: HirExprId) -> MutClass {
     }
 }
 
-/// Does this pattern (recursively) contain a `&mutating name` binder?
-fn pat_has_mutating_ref_binder(cx: &BodyContext<'_>, pat: kestrel_hir::body::HirPatId) -> bool {
-    use kestrel_hir::body::HirPat;
-    match &cx.hir.pats[pat] {
-        HirPat::Binding { by_ref, .. } => *by_ref == Some(true),
-        HirPat::At { subpattern, .. } => pat_has_mutating_ref_binder(cx, *subpattern),
-        HirPat::Tuple { prefix, suffix, .. } | HirPat::Array { prefix, suffix, .. } => prefix
-            .iter()
-            .chain(suffix)
-            .any(|&p| pat_has_mutating_ref_binder(cx, p)),
-        HirPat::Variant { args, .. } | HirPat::ImplicitVariant { args, .. } => args
-            .iter()
-            .any(|a| pat_has_mutating_ref_binder(cx, a.pattern)),
-        HirPat::Struct { fields, .. } => fields
-            .iter()
-            .any(|f| f.pattern.is_some_and(|p| pat_has_mutating_ref_binder(cx, p))),
-        HirPat::Or { alternatives, .. } => alternatives
-            .iter()
-            .any(|&p| pat_has_mutating_ref_binder(cx, p)),
-        _ => false,
-    }
+/// Does member expression `expr_id` read through a `ref` accessor whose
+/// result is pointer-derived (`kestrel_type_infer::RetRefPointerDerived`)?
+fn pointer_derived_read(cx: &BodyContext<'_>, expr_id: HirExprId) -> bool {
+    let Some(&member) = cx.typed.resolutions.get(&expr_id) else {
+        return false;
+    };
+    cx.query
+        .query(kestrel_hir_lower::PlaceAccessors { entity: member })
+        .and_then(|info| info.ref_accessor)
+        .is_some_and(|entity| {
+            cx.query.query(kestrel_type_infer::RetRefPointerDerived {
+                entity,
+                root: cx.root,
+            })
+        })
 }
 
-/// Find a method entity on a protocol by name.
-fn find_protocol_method(
-    cx: &BodyContext<'_>,
-    protocol: kestrel_hecs::Entity,
-    method_name: &str,
-) -> Option<kestrel_hecs::Entity> {
-    util::children_named_of_kind(cx.query, protocol, method_name, NodeKind::Function)
-        .first()
-        .copied()
+/// A `&mutating` place is mutable, unless it is reached through a stored
+/// ref field (`v.p`, `self.base(i)`): no interior mutability, so the field's
+/// base must be mutable (see `util::stored_ref_field_base`). A temporary
+/// holder is owned, so writing through it is fine.
+fn mutating_ref_class(cx: &BodyContext<'_>, expr_id: HirExprId) -> MutClass {
+    let Some(base) = util::stored_ref_field_base(cx, expr_id) else {
+        return MutClass::Mutable;
+    };
+    match classify_mutability(cx, base) {
+        MutClass::Temporary => MutClass::Mutable,
+        class => class,
+    }
 }

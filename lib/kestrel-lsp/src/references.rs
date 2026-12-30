@@ -1,235 +1,310 @@
-//! Inverse of go-to-def: given a target entity (or a local), enumerate every
-//! site in the workspace that resolves to it.
+//! Inverse of go-to-definition: every place in the program that names a
+//! symbol.
 //!
-//! Lives in the LSP crate rather than `kestrel-name-res` because the walk
-//! needs both `LowerBody` (from `kestrel-hir-lower`) and `InferBody` (from
-//! `kestrel-type-infer`), and `kestrel-name-res` sits below both in the
-//! dependency graph. The LSP rebuilds the compiler per request, so cross-call
-//! memoisation isn't load-bearing yet — this is a free function, not a
-//! `QueryFn`.
+//! [`uses`] asks [`FileNames`] what each identifier spelled like the symbol
+//! names, so references and definition can't disagree, and a site is always
+//! exactly the identifier. A file that never spells the name is skipped
+//! unread, and only bodies that spell it are inferred.
 //!
-//! Coverage today:
-//! - Direct entity references in expressions: `HirExpr::Def(target, ...)`,
-//!   `OverloadSet` containing `target`, `ProtocolCall { protocol: target }`.
-//! - Pattern-position references: `HirPat::Variant`, `HirPat::Struct`.
-//! - Inference-resolved member accesses: anything in `TypedBody::resolutions`
-//!   that maps to `target` (covers `Field`, `MethodCall`, `Call`,
-//!   `ImplicitMember`, `ProtocolCall::method`).
-//! - Local-variable uses (within one body).
-//!
-//! Not yet covered:
-//! - Type-position references (`Foo` in `func bar(x: Foo)`). These are
-//!   resolved during AST build via `ResolveTypePath` and the resolved
-//!   entity isn't kept on the AST node. Add a `ResolveTypeRefs { file }`
-//!   query in `kestrel-name-res` when needed.
+//! A few uses spell nothing: `a + b` calls `add`, `for` calls `next`,
+//! `Point(x: 1)` calls an initializer. Those come from inference's
+//! `resolutions` ([`unspelled_uses`]), and only for declarations that can be
+//! used that way.
 
-use kestrel_ast_builder::{Body, FileId};
+use std::collections::HashSet;
+
+use kestrel_ast_builder::{DeclSpan, FilePath, Name, NodeKind, Valued};
+use kestrel_compiler::SourceText;
 use kestrel_hecs::{Entity, World};
-use kestrel_hir::body::{HirExpr, HirPat};
+use kestrel_hir::body::{HirExpr, HirExprId};
 use kestrel_hir::res::LocalId;
-use kestrel_hir_lower::LowerBody;
+use kestrel_hir_lower::LoweredBody;
+use kestrel_name_res::resolve_builtin::BuiltinIndex;
 use kestrel_span::Span;
+use kestrel_syntax_tree::utils::get_name_span;
+use kestrel_syntax_tree::{SyntaxKind, SyntaxNode, SyntaxToken};
 use kestrel_type_infer::InferBody;
 
-use crate::semantic::hir_expr_span;
+use crate::names::{FileNames, Role};
+use crate::semantic::{Target, entity_file, hir_expr_span, local_name_site, lowered_body};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum RefKind {
-    /// Direct entity reference: span IS the identifier (`foo`, `Bar`, etc).
-    Direct,
-    /// Member access resolved by type inference. Span covers the whole
-    /// expression (`obj.field`, `obj.method(...)`); callers clip to the
-    /// trailing identifier when they need just the name.
-    MemberAccess,
-    /// Pattern position (`Variant`, `Struct`). Span covers the whole
-    /// pattern; callers clip to the path identifier when needed.
-    Pattern,
-}
-
+/// One place a symbol is named: the name itself, or the operator or call that
+/// uses it unnamed.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ReferenceSite {
     pub file: Entity,
     pub span: Span,
-    pub kind: RefKind,
 }
 
-/// Find every reference to `target` in the workspace.
-pub fn references_to(world: &World, root: Entity, target: Entity) -> Vec<ReferenceSite> {
-    let ctx = world.query_context();
-    let body_entities: Vec<Entity> = world.iter_component::<Body>().map(|(e, _)| e).collect();
-
-    let mut sites: Vec<ReferenceSite> = Vec::new();
-
-    for body_entity in body_entities {
-        let Some(file) = entity_file(world, body_entity) else {
-            continue;
-        };
-        let Some(hir) = ctx.query(LowerBody {
-            entity: body_entity,
-            root,
-        }) else {
-            continue;
-        };
-
-        for (_, expr) in hir.exprs.iter() {
-            match expr {
-                HirExpr::Def(e, _, span) if *e == target => sites.push(ReferenceSite {
-                    file,
-                    span: span.clone(),
-                    kind: RefKind::Direct,
-                }),
-                HirExpr::OverloadSet {
-                    candidates, span, ..
-                } if candidates.contains(&target) => sites.push(ReferenceSite {
-                    file,
-                    span: span.clone(),
-                    kind: RefKind::Direct,
-                }),
-                HirExpr::ProtocolCall { protocol, span, .. } if *protocol == target => {
-                    sites.push(ReferenceSite {
-                        file,
-                        span: span.clone(),
-                        kind: RefKind::Direct,
-                    })
-                },
-                _ => {},
-            }
-        }
-
-        for (_, pat) in hir.pats.iter() {
-            match pat {
-                HirPat::Variant { entity, span, .. } if *entity == target => {
-                    sites.push(ReferenceSite {
-                        file,
-                        span: span.clone(),
-                        kind: RefKind::Pattern,
-                    })
-                },
-                HirPat::Struct { entity, span, .. } if *entity == target => {
-                    sites.push(ReferenceSite {
-                        file,
-                        span: span.clone(),
-                        kind: RefKind::Pattern,
-                    })
-                },
-                _ => {},
-            }
-        }
-
-        let Some(typed) = ctx.query(InferBody {
-            entity: body_entity,
-            root,
-        }) else {
-            continue;
-        };
-        for (&expr_id, &resolved) in typed.resolutions.iter() {
-            if resolved != target {
-                continue;
-            }
-            let span = hir_expr_span(&hir.exprs[expr_id]);
-            sites.push(ReferenceSite {
-                file,
-                span,
-                kind: RefKind::MemberAccess,
-            });
-        }
+/// Every site that names `target`, and its declaration when asked, in file
+/// and source order: in `only`, or in the whole program.
+pub fn sites(
+    world: &World,
+    root: Entity,
+    target: &Target,
+    include_declaration: bool,
+    only: Option<Entity>,
+) -> Vec<ReferenceSite> {
+    let in_scope = |file: Entity| only.is_none_or(|f| f == file);
+    let mut sites = match target {
+        Target::Entity(e) => references_in(world, root, *e, in_scope),
+        Target::Local { body, id } => local_references(world, *body, root, *id),
+    };
+    if include_declaration {
+        sites.extend(declaration_site(world, root, target).filter(|s| in_scope(s.file)));
     }
+    in_order(sites)
+}
 
-    sites.sort_by_key(sort_key);
+/// Where `target` is declared: its name, or the whole declaration of one
+/// that has none (`init`). `None` for a local the source does not spell.
+pub fn declaration_site(world: &World, root: Entity, target: &Target) -> Option<ReferenceSite> {
+    let (file, span) = match target {
+        Target::Local { body, id } => local_name_site(world, root, *body, *id)?,
+        Target::Entity(e) => {
+            let decl = world.get::<DeclSpan>(*e)?.0.clone();
+            let name = kestrel_ast_builder::syntax::cst_node(world, *e)
+                .and_then(|cst| get_name_span(&cst, decl.file_id));
+            (entity_file(world, *e)?, name.unwrap_or(decl))
+        },
+    };
+    Some(ReferenceSite { file, span })
+}
+
+fn in_order(mut sites: Vec<ReferenceSite>) -> Vec<ReferenceSite> {
+    sites.sort_by_key(|s| (s.file.index(), s.span.start, s.span.end));
     sites.dedup();
     sites
 }
 
-fn sort_key(s: &ReferenceSite) -> (usize, usize, usize, u8) {
-    let kind = match s.kind {
-        RefKind::Direct => 0,
-        RefKind::MemberAccess => 1,
-        RefKind::Pattern => 2,
-    };
-    (s.file.index(), s.span.start, s.span.end, kind)
+/// Find every reference to `target` in the program.
+pub fn references_to(world: &World, root: Entity, target: Entity) -> Vec<ReferenceSite> {
+    references_in(world, root, target, |_| true)
 }
 
-/// Find references to a local within its owning body. Locals don't escape, so
-/// this never crosses body boundaries.
+fn references_in(
+    world: &World,
+    root: Entity,
+    target: Entity,
+    in_scope: impl Fn(Entity) -> bool,
+) -> Vec<ReferenceSite> {
+    let mut sites = Vec::new();
+    if let Some(name) = world.get::<Name>(target) {
+        for (file, source) in world.iter_component::<SourceText>() {
+            if world.has::<FilePath>(file) && in_scope(file) && source.0.contains(&name.0) {
+                sites.extend(spelled_uses(world, root, file, &name.0, target));
+            }
+        }
+    }
+    if can_be_used_unspelled(world, root, target) {
+        sites.extend(unspelled_uses(world, root, target, in_scope));
+    }
+    in_order(sites)
+}
+
+/// The identifiers in `file` that name `target`: those spelled `name`, or
+/// spelled as an alias an import gives it.
+fn spelled_uses(
+    world: &World,
+    root: Entity,
+    file: Entity,
+    name: &str,
+    target: Entity,
+) -> Vec<ReferenceSite> {
+    let Some(names) = FileNames::new(world, root, file) else {
+        return Vec::new();
+    };
+    let own_name = declaration_site(world, root, &Target::Entity(target));
+    let aliases = import_aliases(&names, name);
+    names
+        .identifiers()
+        .filter(|t| t.text() == name || aliases.contains(t.text()))
+        .filter(|t| names.role(t) == Role::Symbol(Target::Entity(target)))
+        .map(|t| token_site(file, &t))
+        .filter(|site| own_name.as_ref() != Some(site))
+        .collect()
+}
+
+/// The names `import … as` gives to something called `name` in this file.
+fn import_aliases(names: &FileNames<'_>, name: &str) -> HashSet<String> {
+    let mut aliases = HashSet::new();
+    let mut last = None::<SyntaxToken>;
+    for token in names.identifiers() {
+        let parent = token.parent();
+        let item = parent.filter(|p| {
+            matches!(
+                p.kind(),
+                SyntaxKind::ImportItem | SyntaxKind::ImportDeclaration
+            )
+        });
+        if item.is_some() && last.as_ref().is_some_and(|l| l.text() == name) {
+            aliases.insert(token.text().to_string());
+        }
+        last = Some(token);
+    }
+    aliases
+}
+
+fn token_site(file: Entity, token: &SyntaxToken) -> ReferenceSite {
+    ReferenceSite {
+        file,
+        span: Span::new(file.index(), token.text_range().into()),
+    }
+}
+
+/// Whether source can use `target` without writing its name: an initializer
+/// or subscript is called through its type or value, and a `@builtin`
+/// requirement (`add`, `next`, …) through the syntax that desugars to it. A
+/// witness shares its requirement's name, which is how conformance matches
+/// them.
+fn can_be_used_unspelled(world: &World, root: Entity, target: Entity) -> bool {
+    match world.get::<NodeKind>(target) {
+        Some(NodeKind::Initializer | NodeKind::Subscript | NodeKind::Setter) => true,
+        Some(NodeKind::Function) => {
+            let builtins = world.query_context().query(BuiltinIndex { root });
+            let name = world.get::<Name>(target);
+            builtins.0.values().any(|b| {
+                world.get::<NodeKind>(*b) == Some(&NodeKind::Function)
+                    && world.get::<Name>(*b) == name
+            })
+        },
+        _ => false,
+    }
+}
+
+/// The calls that inference resolved to `target`.
+fn unspelled_uses(
+    world: &World,
+    root: Entity,
+    target: Entity,
+    in_scope: impl Fn(Entity) -> bool,
+) -> Vec<ReferenceSite> {
+    let ctx = world.query_context();
+    let mut sites = Vec::new();
+    for (body, _) in world.iter_component::<Valued>() {
+        if !entity_file(world, body).is_some_and(&in_scope) {
+            continue;
+        }
+        let Some(typed) = ctx.query(InferBody { entity: body, root }) else {
+            continue;
+        };
+        let calls = typed.resolutions.iter().filter(|(_, e)| **e == target);
+        for (&call, _) in calls {
+            sites.extend(call_site(world, root, body, call));
+        }
+    }
+    sites
+}
+
+/// The part of `call` that stands for what it calls: the last name of the
+/// callee, or the operator.
+fn call_site(world: &World, root: Entity, body: Entity, call: HirExprId) -> Option<ReferenceSite> {
+    let lowered = lowered_body(world, root, body)?;
+    Some(ReferenceSite {
+        file: entity_file(world, body)?,
+        span: callee_span(world, body, &lowered, call),
+    })
+}
+
+/// See [`call_site`]; the whole expression when neither applies.
+pub fn callee_span(world: &World, body: Entity, lowered: &LoweredBody, call: HirExprId) -> Span {
+    let whole = hir_expr_span(&lowered.body.exprs[call]);
+    let node = lowered
+        .source_map
+        .expr_syntax(call)
+        .and_then(|ptr| kestrel_ast_builder::syntax::resolve(world, body, &ptr));
+    node.and_then(|n| callee_token(&n))
+        .map_or(whole.clone(), |t| {
+            Span::new(whole.file_id, t.text_range().into())
+        })
+}
+
+fn callee_token(node: &SyntaxNode) -> Option<SyntaxToken> {
+    let tokens = |n: &SyntaxNode| {
+        n.children_with_tokens()
+            .filter_map(|e| e.into_token())
+            .filter(|t| !t.kind().is_trivia())
+    };
+    match node.kind() {
+        SyntaxKind::Expression | SyntaxKind::ExprCall => callee_token(
+            &node
+                .children()
+                .find(|n| n.kind() != SyntaxKind::ArgumentList)?,
+        ),
+        SyntaxKind::ExprPath => tokens(node)
+            .filter(|t| t.kind() == SyntaxKind::Identifier)
+            .last(),
+        SyntaxKind::ExprImplicitMemberAccess => node
+            .children()
+            .find(|n| n.kind() == SyntaxKind::Name)
+            .and_then(|n| tokens(&n).next()),
+        SyntaxKind::ExprBinary
+        | SyntaxKind::ExprUnary
+        | SyntaxKind::ExprPostfix
+        | SyntaxKind::ExprCompoundAssignment => tokens(node).next(),
+        _ => None,
+    }
+}
+
+/// Find references to a local within its owning body: every identifier the
+/// body's source map records as naming it. Locals don't escape, so this
+/// never crosses body boundaries. The declaration is not a reference (see
+/// [`declaration_site`]).
 pub fn local_references(
     world: &World,
     body_entity: Entity,
     root: Entity,
     local: LocalId,
 ) -> Vec<ReferenceSite> {
-    let ctx = world.query_context();
     let Some(file) = entity_file(world, body_entity) else {
         return Vec::new();
     };
-    let Some(hir) = ctx.query(LowerBody {
-        entity: body_entity,
-        root,
-    }) else {
+    let Some(lowered) = lowered_body(world, root, body_entity) else {
         return Vec::new();
     };
-
-    let mut sites: Vec<ReferenceSite> = Vec::new();
-    for (_, expr) in hir.exprs.iter() {
-        if let HirExpr::Local(id, span) = expr
-            && *id == local
-        {
-            sites.push(ReferenceSite {
+    let names_local =
+        |expr: HirExprId| matches!(lowered.body.exprs[expr], HirExpr::Local(id, _) if id == local);
+    in_order(
+        lowered
+            .source_map
+            .name_refs()
+            .filter(|(_, expr)| names_local(*expr))
+            .map(|(range, _)| ReferenceSite {
                 file,
-                span: span.clone(),
-                kind: RefKind::Direct,
-            });
-        }
-    }
-    sites.sort_by_key(sort_key);
-    sites.dedup();
-    sites
-}
-
-/// For `MemberAccess` and `Pattern` spans, find the trailing identifier
-/// substring and return its sub-span. For `Direct`, the span is already the
-/// identifier.
-pub fn clip_to_identifier(source: &str, span: &Span, kind: RefKind) -> Span {
-    if matches!(kind, RefKind::Direct) {
-        return span.clone();
-    }
-    let text = match source.get(span.start..span.end) {
-        Some(t) => t,
-        None => return span.clone(),
-    };
-    let trailing_start_in_text = text
-        .char_indices()
-        .rev()
-        .take_while(|(_, c)| is_ident_char(*c))
-        .last()
-        .map(|(i, _)| i);
-    match trailing_start_in_text {
-        Some(start) => Span::new(span.file_id, span.start + start..span.end),
-        None => span.clone(),
-    }
+                span: Span::new(file.index(), range.into()),
+            })
+            .collect(),
+    )
 }
 
 pub fn is_ident_char(c: char) -> bool {
     c == '_' || c.is_alphanumeric()
 }
 
-pub fn entity_file(world: &World, entity: Entity) -> Option<Entity> {
-    if let Some(fid) = world.get::<FileId>(entity) {
-        return Some(fid.0);
-    }
-    let mut cur = world.parent_of(entity);
-    while let Some(e) = cur {
-        if let Some(fid) = world.get::<FileId>(e) {
-            return Some(fid.0);
-        }
-        cur = world.parent_of(e);
-    }
-    None
+/// Does `span` literally spell `name` in `source`?
+///
+/// The single fail-closed predicate for "is this span actually the identifier
+/// it claims to name?". Renaming rewrites the bytes under a span, so any span
+/// that does not spell its own name will corrupt source when edited. Rename
+/// takes a local's span from its body's source map (the declaring
+/// identifier), never from `Local::span` — which covers a whole `let`
+/// statement, is `Span::synthetic(0)` for a parameter, and borrows the
+/// construct's span for a desugaring temporary — so this is defence in depth.
+///
+/// Deliberately *not* a `is_synthetic() || name.starts_with('$')` heuristic:
+/// closure-destructure params (`_cparam_N`) get a real, non-synthetic span
+/// (the closure's) and a name with no `$`, so both heuristics wave them
+/// through. Text equality is the property we actually need, and it stays
+/// correct for spans and synthetic names that don't exist yet.
+pub fn span_spells_name(source: &str, span: &Span, name: &str) -> bool {
+    source.get(span.start..span.end) == Some(name)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use kestrel_compiler::Compiler;
+    use kestrel_hir_lower::LowerBody;
 
     /// Find the entity for a top-level decl named `name` in `file`.
     fn find_decl(world: &World, file: Entity, name: &str) -> Entity {

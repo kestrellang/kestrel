@@ -32,10 +32,14 @@ hoist loads (LICM), and vectorize. Consequences:
   solely for those (plus the `main` aggregate-return marshalling).
 - `ScalarTy::Ptr` is neither int nor float; `is_float` is a positive match (NOT
   `!is_int`), and `bytes()` returns 8 (the backend assumes 64-bit — see
-  `TypeCache::new`'s `debug_assert`).
+  the `debug_assert` beside `TypeCache::new` in `CodegenCtx::new`).
 - `Str`/`FuncThick` are `{ ptr@0, <int/ptr>@ptr_size }`: `StrLen` loads the
   length as `I64` (NOT `ptr_scalar`, which is now a `ptr`); the closure fn/env
   slots are both `ptr`.
+- `FuncThick` is always 2 words `{ fn@0, env@ptr }`
+  (`kestrel_mir::FUNC_THICK_WORDS`): every closure kind that reaches MIR as a
+  `FuncThick` is a frame view. Owning closures are existentials or their own
+  nominal env types (lockstep 9 — layout.rs and both backends must agree).
 
 ## Value model
 
@@ -50,7 +54,7 @@ hoist loads (LICM), and vectorize. Consequences:
 Layouts (size/align/field offsets, enum discriminant width, variant layouts)
 come from the MIR layout pass (`type_info.layout`) — the single source of truth.
 **Never recompute layout here.** The single-field newtype collapse in
-`ty::classify_named` must delegate to the field's repr (a `Float64` is `f64`,
+`classify_named` (`kestrel_codegen::repr`, shared with Cranelift) must delegate to the field's repr (a `Float64` is `f64`,
 not `i64`) — see [[per_instantiation_copy_semantics]].
 
 ## ABI (manual)
@@ -59,7 +63,7 @@ No LLVM `sret`/`byval`/`noalias` attributes (a deliberate follow-up — adding
 them is the next provenance tier, but it changes the platform ABI so it's not
 part of the typed-`ptr` base). Aggregates pass by pointer: a leading `ptr` sret
 param + manual `mem::copy_aggregate`. Param/return classification lives in
-`abi.rs` (`param_pass_mode`/`return_mode`); the sret/ByRef/aggregate param type
+`kestrel_codegen::abi` (`param_pass_mode`/`return_mode`, shared with Cranelift); the sret/ByRef/aggregate param type
 is `ptr_scalar.llvm` (now `ptr`), so the bodies are unchanged from the i64 era.
 Callers and callees both derive signatures from `ptr_scalar`, so they stay in
 lockstep; extern "C" pointer params are `ptr` (what C wants), integer params
@@ -95,7 +99,7 @@ the error lists every failing function by name. A codegen failure is a miscompil
 shipping a trap-stubbed binary that SIGILLs at runtime (the old warn-and-continue
 behavior) hid real bugs (#151/#149). `reset_to_trap_stub` is still called in-loop
 but the stubs are never serialized (`finish()` is skipped on the error path).
-`KESTREL_VERBOSE_CODEGEN=1` additionally dumps the full broken LLVM function body
+`KESTREL_DEBUG=llvm-verify` additionally dumps the full broken LLVM function body
 for context.
 
 ## inkwell 0.9 gotchas

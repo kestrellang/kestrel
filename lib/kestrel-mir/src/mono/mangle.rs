@@ -53,7 +53,31 @@ pub fn mangle_function(
         mangle_type(arena, entity_names, st, &mut out);
     }
 
-    out
+    shorten_long_symbol(out)
+}
+
+/// Symbols longer than this keep a readable prefix and a hash of the rest.
+const MAX_SYMBOL_LEN: usize = 256;
+/// Readable prefix kept on a shortened symbol.
+const SHORT_PREFIX_LEN: usize = 200;
+
+/// Deeply nested types spell out in full at every instantiation, so symbol
+/// bytes grow quadratically with nesting (800 levels took 3 GB). A symbol
+/// past `MAX_SYMBOL_LEN` becomes its first `SHORT_PREFIX_LEN` bytes plus
+/// `_H` and a 64-bit FNV-1a hash of the whole name: still unique and stable
+/// across builds, and short names are unchanged.
+fn shorten_long_symbol(name: String) -> String {
+    if name.len() <= MAX_SYMBOL_LEN {
+        return name;
+    }
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in name.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    // The prefix is ASCII (mangled names only use identifier characters),
+    // so the cut is on a char boundary.
+    format!("{}_H{hash:016x}", &name[..SHORT_PREFIX_LEN])
 }
 
 // -- Signature: "Z" param* "E" --
@@ -118,6 +142,17 @@ fn mangle_ident(name: &str, out: &mut String) {
 
 // -- Type encoding --
 
+/// A type's mangled form on its own, for symbol suffixes (table names).
+pub fn mangle_type_suffix(
+    arena: &TyArena,
+    entity_names: &IndexMap<Entity, String>,
+    ty: TyId,
+) -> String {
+    let mut out = String::new();
+    mangle_type(arena, entity_names, ty, &mut out);
+    out
+}
+
 fn mangle_type(
     arena: &TyArena,
     entity_names: &IndexMap<Entity, String>,
@@ -154,6 +189,40 @@ fn mangle_type(
             let inner = *inner;
             out.push('P');
             mangle_type(arena, entity_names, inner, out);
+        },
+
+        MirTy::Slice(elem) => {
+            let elem = *elem;
+            out.push('Q');
+            mangle_type(arena, entity_names, elem, out);
+        },
+
+        // `Z` + each bound (path + args) + `B` + each pinned associated
+        // type (path + type) + `E`.
+        MirTy::RawExistential { bounds, bindings } => {
+            let bounds = bounds.clone();
+            let bindings = bindings.clone();
+            out.push('Z');
+            for (protocol, args) in &bounds {
+                let name = entity_names
+                    .get(protocol)
+                    .map_or("<unknown>", |s| s.as_str());
+                mangle_path(name, out);
+                if !args.is_empty() {
+                    out.push('I');
+                    for &arg in args {
+                        mangle_type(arena, entity_names, arg, out);
+                    }
+                    out.push('E');
+                }
+            }
+            out.push('B');
+            for (assoc, ty) in &bindings {
+                let name = entity_names.get(assoc).map_or("<unknown>", |s| s.as_str());
+                mangle_path(name, out);
+                mangle_type(arena, entity_names, *ty, out);
+            }
+            out.push('E');
         },
 
         // `R`/`Rm` must stay distinct from both `P` (Pointer) and the bare
@@ -197,10 +266,32 @@ fn mangle_type(
             out.push('E');
         },
 
-        MirTy::FuncThick { params, ret } => {
+        // `X` for a C function; conventions matter (value vs pointer).
+        MirTy::FuncC { params, ret, .. } => {
             let params = params.clone();
             let ret = *ret;
+            out.push('X');
+            out.push_str(&params.len().to_string());
+            out.push('_');
+            for (p, conv) in &params {
+                if *conv != ParamConvention::Consuming {
+                    out.push('R');
+                }
+                mangle_type(arena, entity_names, *p, out);
+            }
+            mangle_type(arena, entity_names, ret, out);
+            out.push('E');
+        },
+
+        MirTy::FuncThick { kind, params, ret } => {
+            let params = params.clone();
+            let ret = *ret;
+            let kind = *kind;
             out.push('C');
+            // The closure kind is part of the type's identity (plan lockstep 4):
+            // two instantiations differing only in kind must mangle apart, or
+            // they collide into one symbol with different representations.
+            out.push(kind.tag());
             out.push_str(&params.len().to_string());
             out.push('_');
             for (p, _conv) in &params {
@@ -247,6 +338,20 @@ fn mangle_type(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn long_symbols_are_shortened_with_a_stable_hash() {
+        let short = "_K0N4_Test1_fRN3_lang3_i64E".to_string();
+        assert_eq!(shorten_long_symbol(short.clone()), short);
+        let long_a = format!("_K0{}", "a".repeat(400));
+        let long_b = format!("_K0{}b", "a".repeat(399));
+        let a = shorten_long_symbol(long_a.clone());
+        assert_eq!(a.len(), SHORT_PREFIX_LEN + 2 + 16);
+        assert!(a.starts_with(&long_a[..SHORT_PREFIX_LEN]));
+        // Stable, and distinct names that share the prefix stay distinct.
+        assert_eq!(a, shorten_long_symbol(long_a));
+        assert_ne!(a, shorten_long_symbol(long_b));
+    }
     use super::*;
 
     fn make_arena() -> TyArena {
@@ -407,12 +512,15 @@ mod tests {
         let i64 = a.i64();
         let unit = a.unit();
         let ft = a.intern(MirTy::FuncThick {
+            kind: crate::ty::FnKind::Normal,
             params: vec![(i64, ParamConvention::Consuming)],
             ret: unit,
         });
         let mut out = String::new();
         mangle_type(&a, &n, ft, &mut out);
-        assert_eq!(out, "C1_i8TvEE");
+        // 'n' = the Normal closure-kind tag: the kind is part of the type's
+        // mangled identity (closure-kinds plan, lockstep 4).
+        assert_eq!(out, "Cn1_i8TvEE");
     }
 
     // -- Full function mangling --

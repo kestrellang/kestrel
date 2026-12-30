@@ -1,87 +1,19 @@
-// Registry configuration and naming utilities
+// Registry package names: `org/pkg`.
 
 module flock.registry
 
-import quill.toml.parser.(parseToml)
-import flock.error.(FlockError)
-import flock.source.(joinPath, flockHome)
-
-// ============================================================================
-// REGISTRY CONFIG
-// ============================================================================
-
-/// Configuration for connecting to a package registry.
-public struct RegistryConfig: Cloneable {
-    public var url: String
-
-    public init(url url: String) {
-        self.url = url;
-    }
-
-    public func clone() -> RegistryConfig {
-        RegistryConfig(url: self.url.clone())
-    }
-}
-
-// ============================================================================
-// URL RESOLUTION
-// ============================================================================
-
-/// Resolves the registry URL using three-tier lookup:
-/// 1. Project-level override (from flock.toml [registry] section)
-/// 2. Global config (~/.flock/config.toml)
-/// 3. Hardcoded default
-public func resolveRegistryUrl(projectUrl projectUrl: Optional[String]) -> String {
-    // 1. Project-level override
-    match projectUrl {
-        .Some(url) => return url,
-        .None => {}
-    }
-
-    // 2. Global config (~/.flock/config.toml)
-    let configPath = joinPath(base: flockHome(), rel: "config.toml");
-    if fileExists(configPath) {
-        match readFileString(configPath) {
-            .Ok(source) => {
-                match parseToml(source) {
-                    .Ok(root) => {
-                        match root.value(forKey: "registry") {
-                            .Some(regVal) => {
-                                match regVal.value(forKey: "url") {
-                                    .Some(urlVal) => {
-                                        match urlVal.asString() {
-                                            .Some(url) => return url,
-                                            .None => {}
-                                        }
-                                    },
-                                    .None => {}
-                                }
-                            },
-                            .None => {}
-                        }
-                    },
-                    .Err(_) => {}
-                }
-            },
-            .Err(_) => {}
-        }
-    }
-
-    // 3. Hardcoded default
-    "https://registry.kestrel-lang.com"
-}
 
 // ============================================================================
 // PACKAGE NAMING
 // ============================================================================
 
 /// Splits "org/pkg" into (org, pkg). Returns None if no slash found.
-public func splitPackageName(name name: String) -> Optional[(String, String)] {
+public func splitPackageName(name name: String) -> (String, String)? {
     var i: Int64 = 0;
-    while i < name.byteCount {
-        if name.bytes(unchecked: i) == 47 {
+    while i < name.bytes.count {
+        if unsafe name.bytes(unchecked: i) == 47 {
             let org = name.asSlice().subslice(from: 0, to: i).toOwned();
-            let pkg = name.asSlice().subslice(from: i + 1, to: name.byteCount).toOwned();
+            let pkg = name.asSlice().subslice(from: i + 1, to: name.bytes.count).toOwned();
             return .Some((org, pkg))
         }
         i = i + 1
@@ -91,12 +23,10 @@ public func splitPackageName(name name: String) -> Optional[(String, String)] {
 
 /// Returns true if the name contains a slash (i.e., is an org/pkg name).
 public func isRegistryName(name name: String) -> Bool {
-    var i: Int64 = 0;
-    while i < name.byteCount {
-        if name.bytes(unchecked: i) == 47 {
+    for element in name.bytes {
+        if element == 47 {
             return true
         }
-        i = i + 1
     }
     false
 }

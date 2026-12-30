@@ -9,6 +9,24 @@ use kestrel_hecs::{Entity, QueryContext};
 use crate::extensions::ExtensionsFor;
 use crate::visibility::{IsVisibleFrom, VisibleChildrenByName};
 
+/// Whether `name`, written in `context`, names the enclosing `Self`: the
+/// `Self` keyword, or the param an `extend[R] R: P where R: Q` extension was
+/// written on (`ExtensionSelfAlias`, recorded when the builder retargeted it
+/// at `Q`). THE check for a path head that means `Self`.
+pub fn is_self_name(ctx: &QueryContext<'_>, name: &str, context: Entity) -> bool {
+    if name == "Self" {
+        return true;
+    }
+    let mut current = Some(context);
+    while let Some(entity) = current {
+        if let Some(alias) = ctx.get::<kestrel_ast_builder::ExtensionSelfAlias>(entity) {
+            return alias.0 == name;
+        }
+        current = ctx.parent_of(entity);
+    }
+    false
+}
+
 /// Walk parent_of chain to find the nearest ancestor with NodeKind::Module.
 /// Returns None if no module ancestor exists (e.g. entity is the root).
 pub fn ancestor_module(ctx: &QueryContext<'_>, entity: Entity) -> Option<Entity> {
@@ -36,6 +54,18 @@ pub fn is_ancestor_of(ctx: &QueryContext<'_>, ancestor: Entity, descendant: Enti
     }
 }
 
+/// The standard library's root module (`std`), if a stdlib is loaded: the
+/// root child the stdlib loader marked [`StdRootModule`], never a module
+/// that is merely named `std`.
+///
+/// [`StdRootModule`]: kestrel_ast_builder::StdRootModule
+pub fn std_root_module(ctx: &QueryContext<'_>, root: Entity) -> Option<Entity> {
+    ctx.children_of(root)
+        .iter()
+        .copied()
+        .find(|&c| ctx.get::<kestrel_ast_builder::StdRootModule>(c).is_some())
+}
+
 /// Find direct children of `parent` that have a matching Name component.
 /// Returns all matching children (may be multiple for overloaded functions).
 pub fn find_children_by_name(ctx: &QueryContext<'_>, parent: Entity, name: &str) -> Vec<Entity> {
@@ -46,13 +76,14 @@ pub fn find_children_by_name(ctx: &QueryContext<'_>, parent: Entity, name: &str)
         .collect()
 }
 
-/// Check if an entity is inside a `std.*` module.
-/// Walks ancestors looking for a module named "std".
+/// Check if an entity is inside the standard library's module tree: walks
+/// ancestors looking for the [`StdRootModule`] the stdlib loader marked.
 pub fn is_in_std_module(ctx: &QueryContext<'_>, entity: Entity) -> bool {
     let mut current = entity;
     loop {
-        if ctx.get::<NodeKind>(current) == Some(&NodeKind::Module)
-            && ctx.get::<Name>(current).is_some_and(|n| n.0 == "std")
+        if ctx
+            .get::<kestrel_ast_builder::StdRootModule>(current)
+            .is_some()
         {
             return true;
         }
@@ -69,13 +100,17 @@ pub fn is_in_std_module(ctx: &QueryContext<'_>, entity: Entity) -> bool {
 /// The entity's `Name` component wins; nameless callables fall back to the
 /// keyword sentinels `"init"` (Initializer NodeKind) and `"subscript"`
 /// (Subscript marker). Both sentinels are reserved keywords, so they can't
-/// collide with a user-declared member name. Single source of truth for
-/// member-name matching — `member_name_matches` and the build-time
-/// `MemberMap` name index both derive from it.
-pub(crate) fn member_lookup_name<'a>(
-    ctx: &'a QueryContext<'_>,
-    entity: Entity,
-) -> Option<&'a str> {
+/// collide with a user-declared member name.
+///
+/// **The single source of truth for member-name matching.** Everything that
+/// asks "what is this member called?" comes here — `member_name_matches`, the
+/// build-time `MemberMap` name index, and the conformance analyzers. There
+/// were three implementations and they keyed subscripts on *different
+/// components*: this one on the `Subscript` marker, the analyzers on
+/// `NodeKind::Subscript`. They happen to agree today only because the builder
+/// sets both; nothing enforced it, and `witness_lower.rs` already documents a
+/// place where the analogous `Callable`-vs-`Computed` split did drift.
+pub fn member_lookup_name<'a>(ctx: &'a QueryContext<'_>, entity: Entity) -> Option<&'a str> {
     if let Some(n) = ctx.get::<Name>(entity) {
         return Some(n.0.as_str());
     }
@@ -95,10 +130,14 @@ pub(crate) fn member_name_matches(ctx: &QueryContext<'_>, entity: Entity, query:
 }
 
 /// Search extensions of `target` for visible members named `member_name`,
-/// keeping only those that pass `filter`. Returns the matches from the
-/// first extension that has any (extensions are not merged across), or
-/// empty if none do. Shared by value-path resolution for extension static
-/// methods and associated-type static members.
+/// keeping only those that pass `filter`. Merges across **every** extension
+/// of `target`, in `ExtensionsFor` order — the result is the complete
+/// overload set, matching what `TypeMembers` reports. Truncating to the
+/// first matching extension here is unrecoverable: value-path resolution
+/// hands this straight to `HirExpr::OverloadSet` and inference never
+/// re-widens a single `Def`, so splitting one `extend` block in two would
+/// silently drop overloads. Shared by value-path resolution for extension
+/// static methods and associated-type static members.
 pub(crate) fn find_in_extensions(
     ctx: &QueryContext<'_>,
     target: Entity,
@@ -107,22 +146,17 @@ pub(crate) fn find_in_extensions(
     root: Entity,
     filter: impl Fn(&QueryContext<'_>, Entity) -> bool,
 ) -> Vec<Entity> {
-    let extensions = ctx.query(ExtensionsFor { target, root });
-    for &ext in &extensions {
-        let matches: Vec<Entity> = ctx
-            .query(VisibleChildrenByName {
+    ctx.query(ExtensionsFor { target, root })
+        .iter()
+        .flat_map(|&ext| {
+            ctx.query(VisibleChildrenByName {
                 parent: ext,
                 name: member_name.to_string(),
                 context,
             })
-            .into_iter()
-            .filter(|&e| filter(ctx, e))
-            .collect();
-        if !matches.is_empty() {
-            return matches;
-        }
-    }
-    Vec::new()
+        })
+        .filter(|&e| filter(ctx, e))
+        .collect()
 }
 
 /// Filter discovered members down to those answering to `name` (including
@@ -160,11 +194,12 @@ mod tests {
 
         let root = world.spawn();
         world.set(root, NodeKind::Module);
-        world.set(root, Name("<root>".into()));
+        world.set(root, Name(Name::ROOT.into()));
 
         let std = world.spawn();
         world.set(std, NodeKind::Module);
         world.set(std, Name("std".into()));
+        world.set(std, kestrel_ast_builder::StdRootModule);
         world.set_parent(std, root);
 
         let core = world.spawn();
@@ -240,7 +275,7 @@ mod tests {
 
         let root = world.spawn();
         world.set(root, NodeKind::Module);
-        world.set(root, Name("<root>".into()));
+        world.set(root, Name(Name::ROOT.into()));
 
         let user_mod = world.spawn();
         world.set(user_mod, NodeKind::Module);

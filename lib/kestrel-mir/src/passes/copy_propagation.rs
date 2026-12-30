@@ -11,18 +11,21 @@ use rustc_hash::{FxHashMap, FxHashSet};
 /// before mono expand turns them into clone/drop calls. When the operand's
 /// only remaining use after the copy is its destruction, both are deleted
 /// and the copy result is remapped to the original.
+///
+/// **Boxed (`escaping`) closures are SAFE here** (plan D5's verification item,
+/// re-checked for Phase E2a). The pass runs at `Stage::CopyProp`, strictly
+/// before `expand` turns the pair into `retain(handle)` / `release(handle)`,
+/// and its precondition — the operand's ONLY remaining use is its destruction —
+/// is exactly what makes the elision refcount-neutral: the retain would add one
+/// reference and the matching release would remove it, with no observation in
+/// between (the operand is not borrowed at the copy, is not a terminator
+/// operand, and has no other use). The resulting `MoveValue` transfers the same
+/// handle bits, so the environment's lifetime is unchanged. No exclusion is
+/// needed.
 pub fn eliminate_redundant_copies(mono: &mut MonoModule) {
-    let debug = std::env::var("KESTREL_DEBUG_COPYPROP").is_ok();
-    let limit: usize = std::env::var("KESTREL_COPYPROP_LIMIT")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(usize::MAX);
     let mut total = 0usize;
 
     for func in mono.functions.iter_mut() {
-        if total >= limit {
-            break;
-        }
         let Some(body) = &mut func.body else { continue };
         if body.blocks.is_empty() {
             continue;
@@ -30,22 +33,18 @@ pub fn eliminate_redundant_copies(mono: &mut MonoModule) {
 
         let mut func_total = 0usize;
         for block_idx in 0..body.blocks.len() {
-            if total + func_total >= limit {
-                break;
-            }
             func_total += optimize_block(body, block_idx);
         }
-        if debug && func_total > 0 {
-            eprintln!(
-                "[copy_prop] {}: {func_total} copy+destroy pairs eliminated",
+        if func_total > 0 {
+            kestrel_debug::ktrace!(
+                "copy-prop",
+                "{}: {func_total} copy+destroy pairs eliminated",
                 func.name
             );
         }
         total += func_total;
     }
-    if debug {
-        eprintln!("[copy_prop] total: {total} copy+destroy pairs eliminated (limit: {limit})");
-    }
+    kestrel_debug::ktrace!("copy-prop", "total: {total} copy+destroy pairs eliminated");
 }
 
 fn optimize_block(body: &mut OssaBody, block_idx: usize) -> usize {
@@ -62,7 +61,8 @@ fn optimize_block(body: &mut OssaBody, block_idx: usize) -> usize {
             uses.entry(op).or_default().push(i);
         }
     }
-    let terminator_uses: FxHashSet<ValueId> = block.terminator.kind.operands().into_iter().collect();
+    let terminator_uses: FxHashSet<ValueId> =
+        block.terminator.kind.operands().into_iter().collect();
 
     // Forward scan: track active borrows at each instruction index.
     let mut frozen: FxHashMap<ValueId, u32> = FxHashMap::default();
@@ -70,7 +70,10 @@ fn optimize_block(body: &mut OssaBody, block_idx: usize) -> usize {
     let mut frozen_at: Vec<FxHashSet<ValueId>> = Vec::with_capacity(insts.len());
 
     for inst in insts {
-        frozen_at.push(frozen.keys().filter(|k| frozen[k] > 0).copied().collect());
+        // `frozen` holds only live borrows (zero counts are removed below), so
+        // this snapshot costs the number of active borrows, not every borrow
+        // the block has seen (quadratic in long straight-line bodies).
+        frozen_at.push(frozen.keys().copied().collect());
         match &inst.kind {
             InstKind::BeginBorrow { result, operand }
             | InstKind::BeginMutBorrow { result, operand } => {
@@ -83,6 +86,9 @@ fn optimize_block(body: &mut OssaBody, block_idx: usize) -> usize {
                     && let Some(count) = frozen.get_mut(&src)
                 {
                     *count = count.saturating_sub(1);
+                    if *count == 0 {
+                        frozen.remove(&src);
+                    }
                 }
             },
             _ => {},
@@ -192,7 +198,6 @@ fn optimize_block(body: &mut OssaBody, block_idx: usize) -> usize {
 /// arg, the now-unused param, and the destroy are removed together, keeping
 /// args and params aligned.
 pub fn eliminate_cross_block_copies(mono: &mut MonoModule) {
-    let debug = std::env::var("KESTREL_DEBUG_COPYPROP").is_ok();
     let mut total = 0usize;
     for func in mono.functions.iter_mut() {
         let Some(body) = &mut func.body else { continue };
@@ -201,9 +206,10 @@ pub fn eliminate_cross_block_copies(mono: &mut MonoModule) {
         }
         total += optimize_cross_block(body);
     }
-    if debug && total > 0 {
-        eprintln!("[copy_prop] cross-block: {total} copies converted to moves");
-    }
+    kestrel_debug::ktrace!(
+        "copy-prop",
+        "cross-block: {total} copies converted to moves"
+    );
 }
 
 struct CrossRewrite {
@@ -412,7 +418,6 @@ enum Prov {
 /// Runs at the CopyProp stage (post-mono, pre-expand), so the expand-generated
 /// drop-capture `Take`s are not visited and keep their safe default.
 pub fn mark_independent_takes(mono: &mut MonoModule) {
-    let debug = std::env::var("KESTREL_DEBUG_TAKEALIAS").is_ok();
     let mut total = 0usize;
 
     for func in mono.functions.iter_mut() {
@@ -455,14 +460,16 @@ pub fn mark_independent_takes(mono: &mut MonoModule) {
         for block_idx in 0..body.blocks.len() {
             func_total += mark_block_takes(body, block_idx, &prov);
         }
-        if debug && func_total > 0 {
-            eprintln!("[take_alias] {}: {func_total} Take(s) marked aliasable", func.name);
+        if func_total > 0 {
+            kestrel_debug::ktrace!(
+                "take-alias",
+                "{}: {func_total} Take(s) marked aliasable",
+                func.name
+            );
         }
         total += func_total;
     }
-    if debug {
-        eprintln!("[take_alias] total: {total} Take(s) marked aliasable");
-    }
+    kestrel_debug::ktrace!("take-alias", "total: {total} Take(s) marked aliasable");
 }
 
 /// Is `kind` an alias-SAFE consumer of an @owned aggregate value — one that
@@ -533,8 +540,7 @@ fn mark_block_takes(
             uses.entry(op).or_default().push(i);
         }
     }
-    let term_uses: FxHashSet<ValueId> =
-        block.terminator.kind.operands().into_iter().collect();
+    let term_uses: FxHashSet<ValueId> = block.terminator.kind.operands().into_iter().collect();
 
     // Reinitialization sites in this block: (index, slot the store targets).
     let mut stores: Vec<(usize, Option<ValueId>)> = Vec::new();
@@ -587,9 +593,9 @@ fn mark_block_takes(
         }
         // (3) no reinit of slot `r` while `v` is still live in this block.
         let v_last_use = v_uses.and_then(|u| u.iter().copied().filter(|&k| k > i).max());
-        let conflict = stores.iter().any(|&(j, sr)| {
-            j > i && sr == Some(r) && v_last_use.is_some_and(|k| k >= j)
-        });
+        let conflict = stores
+            .iter()
+            .any(|&(j, sr)| j > i && sr == Some(r) && v_last_use.is_some_and(|k| k >= j));
         if !conflict {
             to_alias.push(i);
         }

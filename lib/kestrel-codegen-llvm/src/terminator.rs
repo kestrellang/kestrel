@@ -14,9 +14,9 @@ use kestrel_mir::{BlockId, MirTy, ValueId};
 use crate::abi::{self, ReturnMode};
 use crate::error::CodegenError;
 use crate::func::FuncCompiler;
-use crate::inst::find_mono_enum;
 use crate::mem;
-use crate::ty::{ScalarTy, int_bits_to_scalar};
+use crate::ty::ScalarTy;
+use kestrel_codegen::layout::find_mono_enum;
 
 /// Emit `llvm.trap` followed by `unreachable` (a real trapping terminator).
 pub fn emit_trap<'ctx>(fc: &FuncCompiler<'_, 'ctx>, builder: &Builder<'ctx>) {
@@ -81,13 +81,12 @@ fn add_block_args<'ctx>(
         // target's @guaranteed (pointer-typed) phi — pass the ADDRESS
         // as-is; `resolve_scalar` would load through it (twin of the
         // Cranelift `resolve_block_arg`).
-        let raw = if fc.body.values[arg.index()].ownership
-            == kestrel_mir::value::Ownership::Guaranteed
-        {
-            fc.get_value(arg)
-        } else {
-            fc.resolve_scalar(builder, arg)
-        };
+        let raw =
+            if fc.body.values[arg.index()].ownership == kestrel_mir::value::Ownership::Guaranteed {
+                fc.get_value(arg)
+            } else {
+                fc.resolve_scalar(builder, arg)
+            };
         let phi = fc.block_phis[target][i];
         let expected = phi.as_basic_value().get_type();
         let coerced = coerce(builder, expected, raw);
@@ -153,7 +152,9 @@ fn compile_return<'ctx>(
     // ret_borrow: return the raw POINTER (a true `ptr`) — `resolve_scalar`
     // would load a scalar pointee through it (the
     // scalar_ret_borrow_not_loaded miscompile). Twin of the Cranelift branch.
-    if fc.func.ret_borrow {
+    // A borrow of an unsized pointee is a fat (data, table) value, returned
+    // like any two-word aggregate (sret). Twin of the Cranelift branch.
+    if fc.func.ret_borrow && !fc.ctx.module.is_fat(fc.func.ret) {
         let val = fc.get_value(value_id);
         builder.build_return(Some(&val)).unwrap();
         return Ok(());
@@ -268,7 +269,7 @@ fn compile_switch<'ctx>(
             let entity = *entity;
             let type_args = type_args.clone();
             match find_mono_enum(&entity, &type_args, fc.ctx.module) {
-                Some(e) => int_bits_to_scalar(e.discriminant_width),
+                Some(e) => ScalarTy::from_int_bits(e.discriminant_width),
                 None => ScalarTy::I64,
             }
         },
@@ -350,25 +351,20 @@ fn compile_switch<'ctx>(
             // Open bounds (`None`) are left untested — filling them with a
             // sentinel truncates under the discriminant width and always fails
             // (#186). Both-open is a vacuous always-true match.
-            SwitchCase::IntRange { start, end } => {
+            SwitchCase::IntRange { start, end, signed } => {
+                let (ge, le) = if *signed {
+                    (IntPredicate::SGE, IntPredicate::SLE)
+                } else {
+                    (IntPredicate::UGE, IntPredicate::ULE)
+                };
                 let lo = start.map(|s| {
                     builder
-                        .build_int_compare(
-                            IntPredicate::SGE,
-                            disc_val,
-                            cmp_ty.const_int(s as u64, true),
-                            "ge",
-                        )
+                        .build_int_compare(ge, disc_val, cmp_ty.const_int(s as u64, true), "ge")
                         .unwrap()
                 });
                 let hi = end.map(|e| {
                     builder
-                        .build_int_compare(
-                            IntPredicate::SLE,
-                            disc_val,
-                            cmp_ty.const_int(e as u64, true),
-                            "le",
-                        )
+                        .build_int_compare(le, disc_val, cmp_ty.const_int(e as u64, true), "le")
                         .unwrap()
                 });
                 combine_range_bounds(builder, cmp_ty, lo, hi)

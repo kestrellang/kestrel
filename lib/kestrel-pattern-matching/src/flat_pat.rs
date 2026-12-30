@@ -122,13 +122,14 @@ impl FlatPat {
     }
 }
 
-/// Handle array decomposition where source and target shapes may differ.
+/// Lay a row's array pattern over the target constructor's element slots.
 ///
-/// Four cases based on whether source/target have rest patterns:
-/// 1. Both have rest → map prefix, rest, suffix
-/// 2. Source has rest, target doesn't → expand rest to wildcards
-/// 3. Source doesn't, target has rest → compress to target arity
-/// 4. Neither has rest → direct mapping
+/// The target is a piece from `split`: an exact length, or an open
+/// `[prefix, .., suffix]` at least as wide as the row on both sides. Each target
+/// slot takes the row's sub-pattern at the same position counted from the
+/// matching end, or a wildcard where the row's rest covers it. Counting the
+/// suffix from the END is what keeps `[x, .., 3]` testing the last element of
+/// every length.
 fn decompose_array(
     children: &[FlatPat],
     src_prefix: usize,
@@ -138,61 +139,53 @@ fn decompose_array(
     tgt_suffix: usize,
     tgt_rest: bool,
 ) -> Vec<FlatPat> {
-    let tgt_arity = tgt_prefix + tgt_suffix + if tgt_rest { 1 } else { 0 };
-    let mut result = Vec::with_capacity(tgt_arity);
+    // The row's element at `i` from the front, and at `k` from the back
+    // (`k == 1` is the last). A rest row knows only its prefix and suffix; its
+    // children are `prefix, rest slot, suffix`.
+    let from_front = |i: usize| -> FlatPat {
+        let known = if src_rest {
+            i < src_prefix
+        } else {
+            i < children.len()
+        };
+        if known {
+            children[i].clone()
+        } else {
+            FlatPat::Wildcard
+        }
+    };
+    let from_back = |k: usize| -> FlatPat {
+        let known = if src_rest {
+            k <= src_suffix
+        } else {
+            k <= children.len()
+        };
+        if known {
+            children[children.len() - k].clone()
+        } else {
+            FlatPat::Wildcard
+        }
+    };
 
-    match (src_rest, tgt_rest) {
-        // Case 1: both have rest — map prefix, rest wildcard, suffix
-        (true, true) => {
-            for i in 0..tgt_prefix {
-                result.push(children.get(i).cloned().unwrap_or(FlatPat::Wildcard));
-            }
-            result.push(FlatPat::Wildcard); // rest slot
-            // Source suffix children are at the END of the source array.
-            let total_src = src_prefix + 1 + src_suffix;
-            for i in 0..tgt_suffix {
-                let src_idx = total_src.saturating_sub(tgt_suffix) + i;
-                result.push(children.get(src_idx).cloned().unwrap_or(FlatPat::Wildcard));
-            }
-        },
-
-        // Case 2: source has rest, target doesn't — expand rest to wildcards
-        (true, false) => {
-            for i in 0..tgt_prefix {
-                result.push(children.get(i).cloned().unwrap_or(FlatPat::Wildcard));
-            }
-            // Source suffix children are after prefix + rest slot.
-            // Total source children: src_prefix + 1 (rest) + src_suffix.
-            let total_src = src_prefix + 1 + src_suffix;
-            for i in 0..tgt_suffix {
-                let src_idx = total_src.saturating_sub(tgt_suffix) + i;
-                result.push(children.get(src_idx).cloned().unwrap_or(FlatPat::Wildcard));
-            }
-        },
-
-        // Case 3: source doesn't have rest, target does — compress
-        (false, true) => {
-            for i in 0..tgt_prefix {
-                result.push(children.get(i).cloned().unwrap_or(FlatPat::Wildcard));
-            }
-            result.push(FlatPat::Wildcard); // rest slot
-            // Suffix children are at the END of the source children array.
-            // Source has src_prefix + src_suffix children total (no rest slot).
-            let total_src = src_prefix + src_suffix;
-            for i in 0..tgt_suffix {
-                let src_idx = total_src.saturating_sub(tgt_suffix) + i;
-                result.push(children.get(src_idx).cloned().unwrap_or(FlatPat::Wildcard));
-            }
-        },
-
-        // Case 4: neither has rest — direct mapping
-        (false, false) => {
-            for child in children {
-                result.push(child.clone());
-            }
-        },
+    if !tgt_rest {
+        // Exact length: every slot has a front index and a back index. Prefer
+        // the front for the row's prefix, the back for its suffix.
+        let len = tgt_prefix + tgt_suffix;
+        return (0..len)
+            .map(|i| {
+                let back = len - i;
+                if src_rest && i >= src_prefix && back <= src_suffix {
+                    from_back(back)
+                } else {
+                    from_front(i)
+                }
+            })
+            .collect();
     }
 
+    let mut result: Vec<FlatPat> = (0..tgt_prefix).map(from_front).collect();
+    result.push(FlatPat::Wildcard); // rest slot
+    result.extend((1..=tgt_suffix).rev().map(from_back));
     result
 }
 
@@ -296,8 +289,13 @@ pub fn flatten(
 
         // Implicit variant — resolve entity from scrutinee type's enum cases
         HirPat::ImplicitVariant { name, args, .. } => {
-            let (entity, field_types) =
-                resolve_implicit_variant(query, root, name.as_str_or_empty(), args.len(), scrutinee_ty);
+            let (entity, field_types) = resolve_implicit_variant(
+                query,
+                root,
+                name.as_str_or_empty(),
+                args.len(),
+                scrutinee_ty,
+            );
             let children: Vec<_> = args
                 .iter()
                 .enumerate()
@@ -379,7 +377,11 @@ pub fn flatten(
             if has_rest {
                 children.push(FlatPat::Wildcard); // rest slot
             }
-            children.extend(suffix.iter().map(|&id| flatten(hir, query, root, id, &elem_ty)));
+            children.extend(
+                suffix
+                    .iter()
+                    .map(|&id| flatten(hir, query, root, id, &elem_ty)),
+            );
 
             FlatPat::Ctor {
                 ctor: Constructor::Array {
@@ -402,6 +404,16 @@ pub fn flatten(
         // At-pattern: the binding is irrelevant to the matrix algorithm,
         // only the subpattern determines constructor structure
         HirPat::At { subpattern, .. } => flatten(hir, query, root, *subpattern, scrutinee_ty),
+
+        // `is T { .. }`: one field, the payload as a `T`.
+        HirPat::TypeTest { target, sub, .. } => {
+            let target = kestrel_type_infer::compare::resolve_hir_type(query, target);
+            let child = flatten(hir, query, root, *sub, &target);
+            FlatPat::Ctor {
+                ctor: Constructor::TypeTest(target),
+                children: vec![child],
+            }
+        },
     }
 }
 
@@ -411,10 +423,12 @@ fn flatten_literal(value: &HirLiteral) -> FlatPat {
     let ctor = match value {
         HirLiteral::Bool(true) => Constructor::True,
         HirLiteral::Bool(false) => Constructor::False,
-        // Pattern matching ranges are computed in `i64`; an out-of-range
-        // pattern literal is itself diagnosed by the range analyzer (E121).
-        HirLiteral::Integer(n) => Constructor::IntLiteral(*n as i64),
-        HirLiteral::Char(c) => Constructor::CharLiteral(char::from_u32(*c).unwrap_or('\0')),
+        // Kept at full `i128` width so `UInt64` values above `Int64.max`
+        // survive; an out-of-range literal is diagnosed by E121.
+        HirLiteral::Integer(n) => Constructor::IntLiteral(*n),
+        HirLiteral::Char { value: c, .. } => {
+            Constructor::CharLiteral(char::from_u32(*c).unwrap_or('\0'))
+        },
         HirLiteral::String { value, .. } => Constructor::StringLiteral(value.clone()),
         HirLiteral::Float(_) => Constructor::NonExhaustive,
         HirLiteral::Null => Constructor::NonExhaustive,
@@ -434,21 +448,21 @@ fn flatten_range(start: &Option<HirLiteral>, end: &Option<HirLiteral>, inclusive
 
     let ctor = if is_int {
         let s = match start {
-            Some(HirLiteral::Integer(v)) => Some(*v as i64),
+            Some(HirLiteral::Integer(v)) => Some(*v),
             _ => None,
         };
         let e = match end {
-            Some(HirLiteral::Integer(v)) => Some(if inclusive { *v as i64 } else { (v - 1) as i64 }),
+            Some(HirLiteral::Integer(v)) => Some(if inclusive { *v } else { v - 1 }),
             _ => None,
         };
         Constructor::IntRange { start: s, end: e }
     } else {
         let s = match start {
-            Some(HirLiteral::Char(v)) => char::from_u32(*v),
+            Some(HirLiteral::Char { value: v, .. }) => char::from_u32(*v),
             _ => None,
         };
         let e = match end {
-            Some(HirLiteral::Char(v)) => {
+            Some(HirLiteral::Char { value: v, .. }) => {
                 let c = char::from_u32(*v).unwrap_or('\0');
                 Some(if inclusive {
                     c
@@ -488,6 +502,53 @@ fn resolve_variant_field_types(
         arity,
     };
     ctor.field_types(query, root, scrutinee_ty)
+}
+
+/// Payload types of a (possibly implicit) variant pattern matched against
+/// `scrutinee_ty`, in declaration order. Empty for any other pattern.
+pub(crate) fn variant_pattern_field_types(
+    query: &QueryContext<'_>,
+    root: Entity,
+    pat: &HirPat,
+    scrutinee_ty: &ResolvedTy,
+) -> Vec<ResolvedTy> {
+    match pat {
+        HirPat::Variant { entity, .. } => {
+            resolve_variant_field_types(query, root, *entity, scrutinee_ty)
+        },
+        HirPat::ImplicitVariant { name, args, .. } => {
+            resolve_implicit_variant(
+                query,
+                root,
+                name.as_str_or_empty(),
+                args.len(),
+                scrutinee_ty,
+            )
+            .1
+        },
+        _ => Vec::new(),
+    }
+}
+
+/// The type of struct `entity`'s field `name` within `scrutinee_ty`.
+pub(crate) fn struct_field_type(
+    query: &QueryContext<'_>,
+    root: Entity,
+    entity: Entity,
+    name: &str,
+    scrutinee_ty: &ResolvedTy,
+) -> ResolvedTy {
+    let all_fields = collect_fields(query, entity);
+    let ctor = Constructor::Struct {
+        entity,
+        arity: all_fields.len(),
+    };
+    let field_types = ctor.field_types(query, root, scrutinee_ty);
+    all_fields
+        .iter()
+        .position(|&f| query.get::<Name>(f).is_some_and(|n| n.0 == name))
+        .and_then(|i| field_types.get(i).cloned())
+        .unwrap_or(ResolvedTy::Error)
 }
 
 /// Resolve an implicit variant name to its entity, searching the scrutinee type's cases.

@@ -135,6 +135,30 @@ impl LspClient {
         }
     }
 
+    /// Block until the server publishes non-empty diagnostics for `uri` that
+    /// satisfy `accept`, and return them. Waits on the actual notification
+    /// instead of a fixed sleep, so a slow compile (e.g. a workspace that
+    /// pulls in the stdlib) can't race the assertion.
+    fn wait_for_diagnostics(&self, uri: &str, accept: impl Fn(&[Value]) -> bool) -> Vec<Value> {
+        let deadline = std::time::Instant::now() + Duration::from_secs(120);
+        let mut seen = Vec::new();
+        loop {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            let msg = match self.rx.recv_timeout(remaining) {
+                Ok(msg) => msg,
+                Err(_) => panic!("timeout waiting for diagnostics on {uri}; saw {seen:#?}"),
+            };
+            let diags = last_non_empty_diagnostics(std::slice::from_ref(&msg), uri);
+            if diags.is_empty() {
+                continue;
+            }
+            if accept(&diags) {
+                return diags;
+            }
+            seen.push(diags);
+        }
+    }
+
     fn initialize(&mut self) -> Value {
         let resp = self.request(
             "initialize",
@@ -142,6 +166,25 @@ impl LspClient {
                 "processId": std::process::id(),
                 "capabilities": {},
                 "rootUri": null,
+            }),
+        );
+        self.notify("initialized", json!({}));
+        resp
+    }
+
+    /// Initialize with a real workspace folder, so `load_workspace` walks the
+    /// tree for `flock.toml` and pulls its `.ks` sources in from disk.
+    ///
+    /// `initializationOptions` is deliberately omitted: the server then falls
+    /// through to `default_std_path()`, which for a repo-built binary resolves
+    /// to the in-repo `lang/std`. That makes the workspace compile for real.
+    fn initialize_with_workspace(&mut self, root_uri: &str) -> Value {
+        let resp = self.request(
+            "initialize",
+            json!({
+                "processId": std::process::id(),
+                "capabilities": {},
+                "workspaceFolders": [{"uri": root_uri, "name": "ws"}],
             }),
         );
         self.notify("initialized", json!({}));
@@ -164,6 +207,13 @@ impl LspClient {
                 "textDocument": {"uri": uri, "version": version},
                 "contentChanges": [{"text": text}]
             }),
+        );
+    }
+
+    fn close(&mut self, uri: &str) {
+        self.notify(
+            "textDocument/didClose",
+            json!({"textDocument": {"uri": uri}}),
         );
     }
 
@@ -233,6 +283,37 @@ fn diagnostics_for(notifications: &[Value], uri: &str) -> Vec<Value> {
                 .unwrap_or_default()
         })
         .collect()
+}
+
+/// The diagnostics array of the last `publishDiagnostics` for `uri` that
+/// carried at least one entry. `didClose` publishes an empty array before the
+/// following refresh republishes the real set, so "the last publish" and "the
+/// last publish that said anything" are different questions.
+fn last_non_empty_diagnostics(notifications: &[Value], uri: &str) -> Vec<Value> {
+    notifications
+        .iter()
+        .filter(|n| {
+            n.get("method").and_then(|m| m.as_str()) == Some("textDocument/publishDiagnostics")
+                && n.pointer("/params/uri").and_then(|u| u.as_str()) == Some(uri)
+        })
+        .filter_map(|n| {
+            n.pointer("/params/diagnostics")
+                .and_then(|d| d.as_array())
+                .filter(|a| !a.is_empty())
+                .cloned()
+        })
+        .next_back()
+        .unwrap_or_default()
+}
+
+/// Start lines of every diagnostic in the list, sorted.
+fn start_lines(diags: &[Value]) -> Vec<u64> {
+    let mut lines: Vec<u64> = diags
+        .iter()
+        .filter_map(|d| d.pointer("/range/start/line").and_then(|v| v.as_u64()))
+        .collect();
+    lines.sort_unstable();
+    lines
 }
 
 // ---------------------------------------------------------------------------
@@ -504,6 +585,128 @@ fn goto_definition_points_to_decl() {
     c.shutdown();
 }
 
+/// F38: after `didClose` on an *edited* buffer, diagnostics must still be
+/// positioned against the text the user last typed — not the text that was on
+/// disk when the workspace was walked.
+///
+/// `did_close` deliberately leaves the edited buffer in `sources` (other files
+/// may still need to resolve it) while dropping the `OpenDoc`. The server used
+/// to keep a parallel path-keyed line-index map written only from disk loads,
+/// so the next refresh compiled the *edited* text and rendered its spans
+/// through the *disk* index. With five lines prepended, every squiggle
+/// slid five lines. It never panicked — F24's clamp turned the out-of-range
+/// offset into a plausible-looking position, which is why it stayed invisible.
+///
+/// This is the first workspace-rooted test in this file, so it is noticeably
+/// slower than its neighbours: `initialize` walks the tree, loads the in-repo
+/// stdlib, and the first refresh compiles it. It is *not* exposed to the
+/// recorded worktree duplicate-symbol hazard — that needs two overlapping
+/// `flock.toml` trees visible in one session, and this is a fresh private
+/// tempdir holding exactly one manifest.
+#[test]
+fn diagnostics_stay_put_after_closing_an_edited_buffer() {
+    let dir = tempfile::tempdir().unwrap();
+    // macOS puts tempdirs behind the /var -> /private/var symlink; the server
+    // keys sources by canonical path and publishes canonical URLs, so the test
+    // has to speak the same dialect.
+    let root = dir.path().canonicalize().unwrap();
+    std::fs::write(
+        root.join("flock.toml"),
+        "[package]\nname = \"f38\"\nversion = \"0.1.0\"\nsource = \"src\"\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    // Error on 0-based line 2: `NotAThingF38` resolves to nothing.
+    let original = "module F38\n\nfunc f() { NotAThingF38(); }\n";
+    let main_ks = root.join("src/main.ks");
+    std::fs::write(&main_ks, original).unwrap();
+    // Tempdir paths are ASCII with no reserved characters, so plain
+    // concatenation is a faithful file URL here.
+    let uri = format!("file://{}", main_ks.display());
+    let root_uri = format!("file://{}", root.display());
+
+    let mut c = LspClient::spawn();
+    c.initialize_with_workspace(&root_uri);
+
+    // 1. Disk load only — nothing open in the editor.
+    let from_disk = c.wait_for_diagnostics(&uri, |_| true);
+    assert_eq!(
+        start_lines(&from_disk),
+        vec![2],
+        "disk-loaded diagnostics should sit on line 2"
+    );
+
+    // 2. Open it unchanged — same answer.
+    c.open(&uri, original);
+    let opened = c.wait_for_diagnostics(&uri, |_| true);
+    assert_eq!(
+        start_lines(&opened),
+        vec![2],
+        "opening the file unchanged must not move the diagnostic"
+    );
+
+    // 3. Prepend five blank lines; the error moves to line 7. Earlier
+    //    publishes may still be in flight, so wait for the one that reflects
+    //    the edit rather than taking the first that arrives.
+    let edited = format!("\n\n\n\n\n{original}");
+    c.change(&uri, 2, &edited);
+    c.wait_for_diagnostics(&uri, |d| start_lines(d) == vec![7]);
+
+    // 4. Close without saving. The buffer stays in `sources`, so the compiler
+    //    still sees the edited text — and so must the position mapping. The
+    //    next publish is the post-close refresh; the bug re-anchored it to 2.
+    c.close(&uri);
+    let closed = c.wait_for_diagnostics(&uri, |_| true);
+    assert_eq!(
+        start_lines(&closed),
+        vec![7],
+        "closing an unsaved buffer must not re-anchor its diagnostics to the \
+         stale on-disk text"
+    );
+
+    c.shutdown();
+}
+
+/// F38, second failure mode: a file the workspace walk never visited had no
+/// disk line index at all, so once its `OpenDoc` went away on `didClose` the
+/// `FileMap` lookup returned `None` and `from_codespan` bailed at its `?` —
+/// the diagnostic vanished with nothing logged.
+///
+/// `rootUri: null` keeps `load_workspace` from ever running, which is exactly
+/// the orphan-file situation.
+#[test]
+fn diagnostics_survive_closing_a_file_the_workspace_never_saw() {
+    let mut c = LspClient::spawn();
+    c.initialize();
+    let uri = "file:///tmp/f38_orphan.ks";
+    let text = "module F38Orphan\n\nfunc f() { NotAThingF38(); }\n";
+    c.open(uri, text);
+
+    let notes = c.flush_notifications();
+    let while_open = last_non_empty_diagnostics(&notes, uri);
+    assert!(
+        !while_open.is_empty(),
+        "expected a diagnostic while the file is open; got {notes:#?}"
+    );
+    let open_lines = start_lines(&while_open);
+    assert_eq!(open_lines, vec![2], "error is on line 2 while open");
+
+    c.close(uri);
+    let notes = c.flush_notifications();
+    let while_closed = last_non_empty_diagnostics(&notes, uri);
+    assert!(
+        !while_closed.is_empty(),
+        "closing the file must not make its diagnostic disappear; got {notes:#?}"
+    );
+    assert_eq!(
+        start_lines(&while_closed),
+        open_lines,
+        "closed-file diagnostics must land where the open-file ones did"
+    );
+
+    c.shutdown();
+}
+
 #[test]
 fn call_hierarchy_prepare_responds() {
     let mut c = LspClient::spawn();
@@ -531,4 +734,184 @@ fn call_hierarchy_prepare_responds() {
         .and_then(|n| n.as_str());
     assert_eq!(name, Some("foo"), "prepare should return foo");
     c.shutdown();
+}
+
+/// A package on disk, opened as a workspace with the real std. The other
+/// tests run without it, where most of the language has no meaning.
+struct Package {
+    client: LspClient,
+    uri: String,
+    text: String,
+    _dir: tempfile::TempDir,
+}
+
+impl Package {
+    /// Open a package whose `main.ks` is `text`, and wait until it is checked:
+    /// `text` must contain an error.
+    fn open(text: &str) -> (Package, Vec<Value>) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\nsource = \"src\"\n";
+        std::fs::write(root.join("flock.toml"), manifest).unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        let main = root.join("src/main.ks");
+        std::fs::write(&main, text).unwrap();
+
+        let uri = format!("file://{}", main.display());
+        let mut client = LspClient::spawn();
+        client.initialize_with_workspace(&format!("file://{}", root.display()));
+        client.open(&uri, text);
+        let problems = client.wait_for_diagnostics(&uri, |_| true);
+        let package = Package {
+            client,
+            uri,
+            text: text.to_string(),
+            _dir: dir,
+        };
+        (package, problems)
+    }
+
+    /// Where `needle` starts, `into` characters further on.
+    fn position(&self, needle: &str, into: usize) -> Value {
+        let at = self.text.find(needle).expect("needle in the text") + into;
+        let before = &self.text[..at];
+        let line_start = before.rfind('\n').map_or(0, |i| i + 1);
+        json!({"line": before.matches('\n').count(), "character": at - line_start})
+    }
+
+    /// The result of a request about the place `into` characters into `needle`.
+    fn ask(&mut self, method: &str, needle: &str, into: usize) -> Value {
+        let position = self.position(needle, into);
+        let params = json!({"textDocument": {"uri": self.uri}, "position": position});
+        self.result(method, params)
+    }
+
+    fn result(&mut self, method: &str, params: Value) -> Value {
+        let response = self.client.request(method, params);
+        assert!(response.get("error").is_none(), "{method}: {response:#}");
+        response["result"].clone()
+    }
+}
+
+fn labels(completion: &Value) -> Vec<&str> {
+    let items = completion.get("items").unwrap_or(completion);
+    let items = items.as_array().into_iter().flatten();
+    items.filter_map(|i| i["label"].as_str()).collect()
+}
+
+#[test]
+fn a_package_that_uses_the_std() {
+    let text = "module App\n\
+                \n\
+                struct Point {\n\
+                \x20   var x: Int64\n\
+                }\n\
+                \n\
+                func total(of items: Array[Int64]) -> Int64 {\n\
+                \x20   let size = items.count;\n\
+                \x20   let point = Point(x: size);\n\
+                \x20   point.x+1\n\
+                }\n\
+                \n\
+                func broken() {\n\
+                \x20   let fixed = 1;\n\
+                \x20   fixed = 2;\n\
+                }\n";
+    let (mut package, problems) = Package::open(text);
+    let codes: Vec<_> = problems.iter().map(|p| p["code"].clone()).collect();
+    assert_eq!(codes, [json!("E200")], "{problems:#?}");
+
+    // A std type reads as it is written, and leads into the std.
+    let hover = package
+        .ask("textDocument/hover", "size = items", 1)
+        .to_string();
+    assert!(hover.contains("Int64"), "{hover}");
+    let definition = package
+        .ask("textDocument/definition", "Array[", 1)
+        .to_string();
+    assert!(definition.contains("/lang/std/"), "{definition}");
+    let kind = package
+        .ask("textDocument/typeDefinition", "point.x", 1)
+        .to_string();
+    assert!(
+        kind.contains("main.ks") && kind.contains("\"line\":2"),
+        "{kind}"
+    );
+
+    let members = package.ask("textDocument/completion", "items.count", 6);
+    let members = labels(&members);
+    assert!(members.contains(&"count"), "{members:?}");
+
+    // The std isn't this package's to rename; its own names are.
+    let std_name = package.ask("textDocument/prepareRename", "Array[", 1);
+    assert_eq!(std_name, Value::Null);
+    let own_name = package.ask("textDocument/prepareRename", "Point {", 1);
+    assert_eq!(own_name["placeholder"], json!("Point"));
+
+    let document = json!({"uri": package.uri});
+    let options = json!({"tabSize": 4, "insertSpaces": true});
+    let edits = package.result(
+        "textDocument/formatting",
+        json!({"textDocument": document, "options": options}),
+    );
+    // `point.x+1` gets its two spaces, and nothing else moves.
+    let line = package.position("point.x+1", 0)["line"].clone();
+    let edits = edits.as_array().expect("a list of edits");
+    assert_eq!(edits.len(), 2, "{edits:#?}");
+    for edit in edits {
+        assert_eq!(edit["newText"], json!(" "));
+        assert_eq!(edit["range"]["start"]["line"], line);
+    }
+    let folds = package.result(
+        "textDocument/foldingRange",
+        json!({"textDocument": document}),
+    );
+    assert_eq!(folds.as_array().map(Vec::len), Some(3), "{folds:#}");
+
+    let problem = &problems[0];
+    let actions = package.result(
+        "textDocument/codeAction",
+        json!({
+            "textDocument": document,
+            "range": problem["range"],
+            "context": {"diagnostics": [problem]},
+        }),
+    );
+    assert!(
+        actions.to_string().contains("Change 'let' to 'var'"),
+        "{actions:#}"
+    );
+    package.client.shutdown();
+}
+
+/// Typing must not queue up behind the checks it makes stale: with the std
+/// loaded and an edit on every keystroke, the answer after the last one comes
+/// in about the time one edit takes. The bound is loose, since this also runs
+/// unoptimised on busy machines; `examples/edit_latency.rs` measures.
+#[test]
+fn an_answer_comes_soon_after_a_burst_of_edits() {
+    let text = "module App\n\nfunc f() -> Int64 {\n    let broken: Int64 = \"\";\n    1\n}\n";
+    let (mut package, _) = Package::open(text);
+    let ask = |package: &mut Package| {
+        let start = std::time::Instant::now();
+        let hover = package.ask("textDocument/hover", "func f", 5);
+        assert!(hover.to_string().contains("func f"), "{hover:#}");
+        start.elapsed()
+    };
+    let uri = package.uri.clone();
+    package.client.change(&uri, 2, &format!("{text}// 0\n"));
+    let one = ask(&mut package);
+
+    const KEYSTROKES: i32 = 20;
+    for i in 0..KEYSTROKES {
+        let edited = format!("{text}// {i}\n");
+        package.client.change(&uri, 3 + i, &edited);
+    }
+    let burst = ask(&mut package);
+    let limit = one * 5 + Duration::from_secs(2);
+    assert!(
+        burst < limit,
+        "one edit: {one:?}, {KEYSTROKES} edits: {burst:?}"
+    );
+    package.client.shutdown();
 }

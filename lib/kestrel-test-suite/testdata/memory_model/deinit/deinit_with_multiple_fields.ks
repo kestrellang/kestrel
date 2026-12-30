@@ -2,7 +2,9 @@
 // stdlib: false
 
 module Test
-import Prelude
+
+@builtin(.Copyable)
+protocol Copyable {}
 
 struct Connection: not Copyable {
     var host: lang.str

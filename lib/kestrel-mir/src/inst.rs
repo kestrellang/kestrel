@@ -5,13 +5,19 @@ use smallvec::SmallVec;
 use crate::callee::Callee;
 use crate::immediate::Immediate;
 use crate::op::Op;
-use crate::ty::ParamConvention;
+use crate::ty::{FnKind, ParamConvention};
 use crate::{FieldIdx, TyId, ValueId, VariantIdx};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CallArg {
     pub value: ValueId,
     pub convention: ParamConvention,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CalleeSite {
+    Call,
+    ApplyPartialTarget,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -33,6 +39,21 @@ impl Instruction {
     }
 }
 
+/// Why a slot is destroyed, which decides what the verifier asks of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DestroyWhy {
+    /// Compiler cleanup of a slot known to be filled.
+    Cleanup,
+    /// Cleanup behind a drop flag. The slot may be empty here on every path
+    /// (`var x: T; loop { if done() { return } x = f(); g(x) }` never returns
+    /// with `x` filled): the flag is then always false and this never runs.
+    Guarded,
+    /// A source-level `deinit x;`. Only these are checked against live refs
+    /// (E498): a scope-exit destroy under a live ref is the escape E494
+    /// already reports.
+    User,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum InstKind {
     // -- Value lifecycle --
@@ -46,6 +67,16 @@ pub enum InstKind {
     },
     DestroyValue {
         operand: ValueId,
+    },
+    /// Relabel a frame-view closure at another view tier (`Normal ->
+    /// Mutating`, or a bare function adopting its destination's tier). Both
+    /// tiers share the 2-word layout; the operand is only read and remains the
+    /// adapted value's backing owner.
+    CoerceFnKind {
+        result: ValueId,
+        operand: ValueId,
+        from: FnKind,
+        to: FnKind,
     },
 
     // -- Borrowing --
@@ -107,6 +138,7 @@ pub enum InstKind {
     DestroyAddr {
         address: ValueId,
         ty: TyId,
+        why: DestroyWhy,
     },
 
     // -- Enum discriminant --
@@ -213,6 +245,8 @@ pub enum InstKind {
         /// instantiation to the first thunk — see the mono `rewrite_callees`
         /// and `compile_apply_partial` handling.
         callee: Callee,
+        /// The values packed into a freshly allocated stack environment
+        /// (codegen owns the packing).
         captures: Vec<ValueId>,
     },
 
@@ -232,11 +266,38 @@ pub enum InstKind {
 }
 
 impl InstKind {
+    /// Returns every callable referenced by this instruction.
+    pub fn callees(&self) -> SmallVec<[(CalleeSite, &Callee); 1]> {
+        let mut callees = SmallVec::new();
+        match self {
+            InstKind::Call { callee, .. } => callees.push((CalleeSite::Call, callee)),
+            InstKind::ApplyPartial { callee, .. } => {
+                callees.push((CalleeSite::ApplyPartialTarget, callee));
+            },
+            _ => {},
+        }
+        callees
+    }
+
+    /// Returns every callable referenced by this instruction for mutation.
+    pub fn callees_mut(&mut self) -> SmallVec<[(CalleeSite, &mut Callee); 1]> {
+        let mut callees = SmallVec::new();
+        match self {
+            InstKind::Call { callee, .. } => callees.push((CalleeSite::Call, callee)),
+            InstKind::ApplyPartial { callee, .. } => {
+                callees.push((CalleeSite::ApplyPartialTarget, callee));
+            },
+            _ => {},
+        }
+        callees
+    }
+
     /// Returns the single result ValueId, if this instruction produces exactly one.
     pub fn result(&self) -> Option<ValueId> {
         match self {
             InstKind::CopyValue { result, .. }
             | InstKind::MoveValue { result, .. }
+            | InstKind::CoerceFnKind { result, .. }
             | InstKind::BeginBorrow { result, .. }
             | InstKind::BeginMutBorrow { result, .. }
             | InstKind::Load { result, .. }
@@ -294,6 +355,7 @@ impl InstKind {
         match self {
             InstKind::CopyValue { operand, .. }
             | InstKind::MoveValue { operand, .. }
+            | InstKind::CoerceFnKind { operand, .. }
             | InstKind::DestroyValue { operand }
             | InstKind::BeginBorrow { operand, .. }
             | InstKind::EndBorrow { operand }
@@ -324,7 +386,13 @@ impl InstKind {
                 elements.iter().copied().collect()
             },
             InstKind::Enum { payload, .. } => payload.iter().copied().collect(),
-            InstKind::Call { args, .. } => args.iter().map(|a| a.value).collect(),
+            // The callee is read too when it is a value (`call @thick %f`):
+            // a pass that misses it can delete the closure the call invokes.
+            InstKind::Call { callee, args, .. } => callee
+                .value()
+                .into_iter()
+                .chain(args.iter().map(|a| a.value))
+                .collect(),
             InstKind::ApplyPartial { captures, .. } => captures.iter().copied().collect(),
             InstKind::FieldAddr { base, .. } => SmallVec::from_elem(*base, 1),
             InstKind::Uninit { .. } => SmallVec::new(),

@@ -20,11 +20,9 @@ use crate::context::CompilationContext;
 use crate::diagnostic::*;
 use crate::traits::{AnalyzerId, CompilationCheck, Describe};
 use crate::util;
-use kestrel_ast::AstType;
-use kestrel_ast_builder::{Callable, ConformanceItem, Conformances, Name, NodeKind, WhereClause};
+use kestrel_ast_builder::{Callable, Name, NodeKind, WhereClause, WhereConstraint};
 use kestrel_hecs::Entity;
 use kestrel_name_res::ExtensionTargetEntity;
-use kestrel_name_res::conformances::{extract_ast_type_args, resolve_conformance_entity};
 
 static DESCRIPTORS: &[DiagnosticDescriptor] = &[
     DiagnosticDescriptor {
@@ -80,10 +78,13 @@ impl CompilationCheck for ExtensionConflictAnalyzer {
             let is_concrete_type = matches!(target_kind, Some(NodeKind::Struct | NodeKind::Enum));
             if is_concrete_type {
                 for (ext_name, ext_method, _ext) in &ext_methods {
-                    if let Some((_, struct_method)) = target_methods
-                        .iter()
-                        .find(|(n, m)| n == ext_name && same_labels(cx, *m, *ext_method))
-                    {
+                    if let Some((_, struct_method)) = target_methods.iter().find(|(n, m)| {
+                        n == ext_name
+                            && same_labels(cx, *m, *ext_method)
+                            && !witnesses_distinct_instantiation(
+                                cx, *target, *target, *_ext, ext_name, *m,
+                            )
+                    }) {
                         diags.push(AnalyzeDiagnostic {
                             descriptor_id: DESCRIPTORS[0].id,
                             severity: DESCRIPTORS[0].default_severity,
@@ -110,8 +111,9 @@ impl CompilationCheck for ExtensionConflictAnalyzer {
             } // is_concrete_type
 
             // Check E412: extension vs extension method (same specificity)
-            // Only for concrete types. Skip if either extension has where clauses
-            // (where clauses may differentiate the extensions, preventing real overlap).
+            // Only for concrete types. Skip if either extension has a requiring
+            // where clause (it may differentiate the extensions, preventing real
+            // overlap); a `T: not P` relaxation never does.
             if !is_concrete_type {
                 continue;
             }
@@ -125,8 +127,8 @@ impl CompilationCheck for ExtensionConflictAnalyzer {
                         continue;
                     }
 
-                    // Skip if either extension has where clauses (may not overlap)
-                    if has_where_clause(cx, *ext_i) || has_where_clause(cx, *ext_j) {
+                    // Skip if either extension's clauses may narrow it (may not overlap)
+                    if has_requirement_clause(cx, *ext_i) || has_requirement_clause(cx, *ext_j) {
                         continue;
                     }
 
@@ -155,7 +157,9 @@ impl CompilationCheck for ExtensionConflictAnalyzer {
                     // protocol by argument type, not an ambiguous direct call,
                     // so this is legal — and mirrors multi-conformance declared
                     // on the type body, which this analyzer never flags.
-                    if witnesses_distinct_instantiation(cx, *ext_i, *ext_j, name_i) {
+                    if witnesses_distinct_instantiation(
+                        cx, *target, *ext_i, *ext_j, name_i, *method_i,
+                    ) {
                         continue;
                     }
 
@@ -241,11 +245,14 @@ fn same_labels(cx: &CompilationContext<'_>, a: Entity, b: Entity) -> bool {
     labels_a == labels_b
 }
 
-/// Check if an extension has any where clause constraints.
-fn has_where_clause(cx: &CompilationContext<'_>, extension: Entity) -> bool {
-    cx.query
-        .get::<WhereClause>(extension)
-        .is_some_and(|wc| !wc.0.is_empty())
+/// Does an extension have a where clause that narrows which types it applies
+/// to? `T: not P` only relaxes an implicit marker bound ("T may lack P"), so
+/// an extension whose clauses are all relaxations covers every `T`.
+fn has_requirement_clause(cx: &CompilationContext<'_>, extension: Entity) -> bool {
+    cx.query.get::<WhereClause>(extension).is_some_and(|wc| {
+        wc.0.iter()
+            .any(|c| !matches!(c, WhereConstraint::NegativeBound { .. }))
+    })
 }
 
 /// Count concrete (non-type-parameter) type args on an extension target.
@@ -271,11 +278,7 @@ fn extension_specificity(cx: &CompilationContext<'_>, extension: Entity) -> usiz
 /// spans), with type parameters treated as wildcards so two fully-generic
 /// targets (`Box[T]` / `Box[U]`) match while concrete instantiations
 /// (`Box[Int64]` / `Box[String]`) do not.
-fn same_target_instantiation(
-    cx: &CompilationContext<'_>,
-    ext_i: Entity,
-    ext_j: Entity,
-) -> bool {
+fn same_target_instantiation(cx: &CompilationContext<'_>, ext_i: Entity, ext_j: Entity) -> bool {
     use kestrel_hir_lower::LowerExtensionTargetTypeArgs;
 
     let args = |ext| {
@@ -335,34 +338,36 @@ fn hir_ty_eq(a: &kestrel_hir::ty::HirTy, b: &kestrel_hir::ty::HirTy) -> bool {
                 args: ab,
                 ..
             },
-        )
-        | (
-            HirTy::AliasUse {
-                entity: ea,
-                args: aa,
-                ..
-            },
-            HirTy::AliasUse {
-                entity: eb,
-                args: ab,
-                ..
-            },
         ) => ea == eb && list_eq(aa, ab),
+        (HirTy::Alias { expanded, .. }, other) | (other, HirTy::Alias { expanded, .. }) => {
+            hir_ty_eq(expanded, other)
+        },
+        (HirTy::AbstractAssoc { entity: ea, .. }, HirTy::AbstractAssoc { entity: eb, .. }) => {
+            ea == eb
+        },
         (HirTy::Tuple(xa, _), HirTy::Tuple(xb, _)) => list_eq(xa, xb),
         (
             HirTy::Function {
-                params: pa, ret: ra, ..
+                params: pa,
+                ret: ra,
+                ..
             },
             HirTy::Function {
-                params: pb, ret: rb, ..
+                params: pb,
+                ret: rb,
+                ..
             },
         ) => list_eq(pa, pb) && hir_ty_eq(ra, rb),
         (
             HirTy::AssocProjection {
-                base: ba, assoc: sa, ..
+                base: ba,
+                assoc: sa,
+                ..
             },
             HirTy::AssocProjection {
-                base: bb, assoc: sb, ..
+                base: bb,
+                assoc: sb,
+                ..
             },
         ) => sa == sb && hir_ty_eq(ba, bb),
         (HirTy::Opaque { bounds: ba, .. }, HirTy::Opaque { bounds: bb, .. }) => list_eq(ba, bb),
@@ -381,101 +386,35 @@ fn hir_ty_eq(a: &kestrel_hir::ty::HirTy, b: &kestrel_hir::ty::HirTy) -> bool {
         (HirTy::SelfType(ea, _), HirTy::SelfType(eb, _)) => ea == eb,
         // Type parameters / inferred slots are wildcards: equal to one another,
         // never to a concrete type.
-        (
-            HirTy::Param(..) | HirTy::Infer(..),
-            HirTy::Param(..) | HirTy::Infer(..),
-        ) => true,
+        (HirTy::Param(..) | HirTy::Infer(..), HirTy::Param(..) | HirTy::Infer(..)) => true,
         (HirTy::Never(_), HirTy::Never(_)) => true,
         (HirTy::Error(_), HirTy::Error(_)) => true,
         _ => false,
     }
 }
 
-/// True when `ext_i` and `ext_j` both declare conformance to the *same*
-/// protocol with *different* type arguments, and `method` is a requirement of
-/// that protocol. In that case the two same-named methods are witnesses to
-/// distinct protocol instantiations (e.g. `Subtractable[Duration]` and
-/// `Subtractable[Instant]`), dispatched by the protocol — not a true duplicate.
+/// `method` (in `owner_a`) and its same-label namesake (in `owner_b`) witness
+/// different instantiations of one parameterized protocol — the label-only
+/// overloading exception, judged by the shared rule in `util`.
 fn witnesses_distinct_instantiation(
     cx: &CompilationContext<'_>,
-    ext_i: Entity,
-    ext_j: Entity,
-    method: &str,
+    target: Entity,
+    owner_a: Entity,
+    owner_b: Entity,
+    name: &str,
+    method: Entity,
 ) -> bool {
-    let confs_i = extension_conformance_instantiations(cx, ext_i);
-    let confs_j = extension_conformance_instantiations(cx, ext_j);
-    for (proto_i, args_i) in &confs_i {
-        for (proto_j, args_j) in &confs_j {
-            // Same protocol entity, different instantiation arguments.
-            if proto_i == proto_j && args_i != args_j {
-                // Only a non-conflict if `method` is actually a requirement of
-                // that protocol — unrelated inherent helpers still conflict.
-                if collect_named_children(cx, *proto_i)
-                    .iter()
-                    .any(|(name, _)| name == method)
-                {
-                    return true;
-                }
-            }
-        }
-    }
-    false
-}
-
-/// The protocol instantiations an extension declares conformance to, as
-/// `(protocol_entity, args_key)` pairs. `args_key` is a structural string of
-/// the conformance's type arguments so distinct instantiations compare unequal.
-fn extension_conformance_instantiations(
-    cx: &CompilationContext<'_>,
-    ext: Entity,
-) -> Vec<(Entity, String)> {
-    let Some(conformances) = cx.query.get::<Conformances>(ext) else {
-        return Vec::new();
-    };
-    conformances
-        .0
-        .iter()
-        .filter_map(|item| {
-            let ConformanceItem::Positive(ast_ty, _) = item else {
-                return None;
-            };
-            let proto = resolve_conformance_entity(cx.query, ast_ty, ext, cx.root)?;
-            if cx.query.get::<NodeKind>(proto) != Some(&NodeKind::Protocol) {
-                return None;
-            }
-            let args_key = extract_ast_type_args(ast_ty)
-                .iter()
-                .map(ast_type_key)
-                .collect::<Vec<_>>()
-                .join(",");
-            Some((proto, args_key))
-        })
-        .collect()
-}
-
-/// A structural string key for an `AstType`, ignoring spans, so two type
-/// arguments compare equal iff they name the same (possibly generic) type.
-fn ast_type_key(ty: &AstType) -> String {
-    match ty {
-        AstType::Named { segments, .. } => {
-            let path = segments
-                .iter()
-                .map(|s| s.name.as_str())
-                .collect::<Vec<_>>()
-                .join(".");
-            match segments.last() {
-                Some(seg) if !seg.type_args.is_empty() => {
-                    let inner = seg
-                        .type_args
-                        .iter()
-                        .map(ast_type_key)
-                        .collect::<Vec<_>>()
-                        .join(",");
-                    format!("{path}[{inner}]")
-                },
-                _ => path,
-            }
-        },
-        other => format!("{other:?}"),
-    }
+    let labels: Vec<Option<String>> = cx
+        .query
+        .get::<Callable>(method)
+        .map(|c| c.params.iter().map(|p| p.label.clone()).collect())
+        .unwrap_or_default();
+    util::same_label_witnesses_allowed(
+        cx.query,
+        cx.root,
+        target,
+        &[owner_a, owner_b],
+        name,
+        &labels,
+    )
 }

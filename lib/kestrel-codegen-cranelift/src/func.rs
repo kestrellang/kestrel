@@ -7,10 +7,12 @@ use cranelift_module::{FuncId, Module};
 use kestrel_mir::ValueId;
 use kestrel_mir::body::OssaBody;
 use kestrel_mir::mono::MonoFunction;
+use kestrel_mir::value::Ownership;
 
 use crate::abi::{self, PassMode, ReturnMode};
 use crate::context::CodegenCtx;
 use crate::error::CodegenError;
+use crate::mem;
 use crate::ty::TypeRepr;
 use crate::{inst, terminator};
 
@@ -80,17 +82,42 @@ impl<'a, 'm> FuncCompiler<'a, 'm> {
     /// Debug-only check: the Cranelift value type must match the MIR ownership.
     ///
     /// @guaranteed scalars are pointers (ptr_ty). @owned scalars are the scalar
-    /// type itself. A mismatch means a pointer leaked through without deref
-    /// (or a deref happened where a pointer was expected).
+    /// type itself. Aggregates are always carried by address, so their IR type is
+    /// ptr_ty regardless of ownership. A mismatch means a pointer leaked through
+    /// without deref (or a deref happened where a pointer was expected).
+    ///
+    /// LIMITATION — self-consistency only. This checks a value against
+    /// `classify_named`'s own answer, so it inherits any error that function
+    /// makes: if classification says a type is `Scalar(I64)` when it should be
+    /// `Aggregate`, an address smuggled as an I64 satisfies every test here. On a
+    /// 64-bit target `expected_scalar != ptr_ty` cannot distinguish a real I64
+    /// from a pointer at all. Do NOT extend this into a general pointer-leak
+    /// detector — classification bugs (F40) are out of its reach by construction;
+    /// they are caught by cross-backend execution tests instead.
     fn verify_value_repr(&self, builder: &FunctionBuilder, id: ValueId, val: Value) {
         let vd = &self.body.values[id.index()];
         let repr = self.ctx.tc.cached_repr(vd.ty);
+        let ptr_ty = self.ctx.ptr_ty;
+
+        // The one honest check available: an aggregate is carried by address.
+        if let Some(TypeRepr::Aggregate { .. }) = repr {
+            let cl_ty = builder.func.dfg.value_type(val);
+            if cl_ty != ptr_ty {
+                eprintln!(
+                    "VERIFY: aggregate value {} mapped to {:?} (expected ptr_ty) in {}",
+                    id.index(),
+                    cl_ty,
+                    self.func.name,
+                );
+            }
+            return;
+        }
+
         let Some(TypeRepr::Scalar(expected_scalar)) = repr else {
             return;
         };
 
         let cl_ty = builder.func.dfg.value_type(val);
-        let ptr_ty = self.ctx.ptr_ty;
 
         match vd.ownership {
             kestrel_mir::value::Ownership::Owned => {
@@ -130,23 +157,13 @@ pub fn compile_function(
 
     let call_conv = ctx.isa.default_call_conv();
 
-    let sig = if func.extern_info.is_some() {
-        crate::abi::build_extern_signature(
-            func,
-            &mut ctx.tc,
-            &ctx.module.ty_arena,
-            ctx.module,
-            call_conv,
-        )
-    } else {
-        crate::abi::build_signature(
-            func,
-            &mut ctx.tc,
-            &ctx.module.ty_arena,
-            ctx.module,
-            call_conv,
-        )
-    };
+    let sig = crate::abi::build_signature(
+        func,
+        &mut ctx.tc,
+        &ctx.module.ty_arena,
+        ctx.module,
+        call_conv,
+    );
 
     let ptr_ty = ctx.ptr_ty;
 
@@ -209,11 +226,22 @@ pub fn compile_function(
         let value_id = ValueId::new(i);
         let param_ty = body.values[i].ty;
         let repr = ctx.tc.repr(param_ty, &ctx.module.ty_arena, ctx.module);
-        let pass = abi::param_pass_mode(func.params[i].convention, repr, ptr_ty);
+        let pass = abi::param_pass_mode(func.params[i].convention, repr);
         match pass {
             PassMode::ByVal(_) => {
-                value_map.insert(value_id, block_params_entry[param_idx]);
+                let val = block_params_entry[param_idx];
                 param_idx += 1;
+                // A @guaranteed value is its address: a scalar a function
+                // value only lends (`passes/thunk.rs`) is spilled to get one.
+                let val = if body.values[i].ownership == Ownership::Guaranteed {
+                    let slot =
+                        mem::alloc_stack_slot(&mut builder, repr.size(), repr.align(), ptr_ty);
+                    mem::store_to_repr(&mut builder, repr, slot, val);
+                    slot
+                } else {
+                    val
+                };
+                value_map.insert(value_id, val);
             },
             PassMode::ByRef => {
                 let ptr_val = block_params_entry[param_idx];

@@ -7,22 +7,23 @@
 
 use std::collections::HashMap;
 
-use kestrel_ast_builder::{Callable, DeclSpan, FileId, FilePath, Name, NodeKind};
+use kestrel_ast_builder::{Callable, DeclSpan, FileId, Name, NodeKind};
 use kestrel_hecs::{Entity, World};
 use kestrel_hir::body::HirExpr;
-use kestrel_hir_lower::LowerBody;
 use kestrel_type_infer::InferBody;
-use tower_lsp::lsp_types::{
+use tower_lsp_server::ls_types::{
     CallHierarchyIncomingCall, CallHierarchyIncomingCallsParams, CallHierarchyItem,
     CallHierarchyOutgoingCall, CallHierarchyOutgoingCallsParams, CallHierarchyPrepareParams, Range,
     SymbolKind,
 };
 
 use crate::handlers::document_symbols::node_kind_to_symbol_kind;
-use crate::position::LineIndex;
-use crate::references::{self, entity_file};
-use crate::semantic;
-use crate::server::{SharedState, path_to_url, url_to_path};
+use crate::references;
+use crate::request::{DocumentCx, document_of, in_document};
+use crate::semantic::entity_file;
+use crate::semantic::{self, Target};
+use crate::server::SharedState;
+use crate::sources::Sources;
 
 // ===== prepare =====
 
@@ -32,39 +33,23 @@ pub async fn prepare(
 ) -> Option<Vec<CallHierarchyItem>> {
     let uri = params.text_document_position_params.text_document.uri;
     let pos = params.text_document_position_params.position;
-    let path = url_to_path(&uri);
 
-    let (handle, stdlib, user, sources, line_index) = {
-        let s = state.lock().await;
-        let li = s.docs.get(&uri).map(|d| d.line_index.clone())?;
-        let (stdlib, user) = s.partition_sources();
-        (
-            s.compiler_handle.clone(),
-            stdlib,
-            user,
-            s.sources.clone(),
-            li,
-        )
-    };
-    let offset = line_index.position_to_offset(pos);
+    in_document(&state, &uri, move |cx| {
+        let DocumentCx {
+            world,
+            root,
+            sources,
+            file: file_entity,
+            ..
+        } = cx;
+        let offset = cx.offset(pos);
 
-    handle
-        .with_compiler(
-            stdlib,
-            user,
-            move |compiler, _by_path| -> Option<Vec<CallHierarchyItem>> {
-                let file_entity = semantic::file_entity_for_path(compiler, &path)?;
-                let world = compiler.world();
-                let root = compiler.root();
-
-                // Find the entity at cursor.
-                let entity = resolve_callable_at(world, file_entity, offset, root)?;
-                let item = entity_to_item(world, &sources, entity)?;
-                Some(vec![item])
-            },
-        )
-        .await
-        .flatten()
+        // Find the entity at cursor.
+        let entity = resolve_callable_at(world, file_entity, offset, root)?;
+        let item = entity_to_item(world, sources, entity)?;
+        Some(vec![item])
+    })
+    .await
 }
 
 // ===== incoming calls =====
@@ -76,61 +61,51 @@ pub async fn incoming(
     let item_uri = params.item.uri.clone();
     let item_range = params.item.selection_range;
 
-    let (handle, stdlib, user, sources) = {
-        let s = state.lock().await;
-        let (stdlib, user) = s.partition_sources();
-        (s.compiler_handle.clone(), stdlib, user, s.sources.clone())
-    };
-    let item_path = url_to_path(&item_uri);
+    in_document(&state, &item_uri, move |cx| {
+        let DocumentCx {
+            world,
+            root,
+            sources,
+            line_index,
+            file: file_entity,
+            ..
+        } = cx;
 
-    handle
-        .with_compiler(
-            stdlib,
-            user,
-            move |compiler, _by_path| -> Option<Vec<CallHierarchyIncomingCall>> {
-                let file_entity = semantic::file_entity_for_path(compiler, &item_path)?;
-                let world = compiler.world();
-                let root = compiler.root();
+        let li = line_index;
+        let offset = li.position_to_offset(item_range.start);
+        let target = resolve_callable_at(world, file_entity, offset, root)?;
 
-                let li = LineIndex::new(sources.get(&item_path)?.clone());
-                let offset = li.position_to_offset(item_range.start);
-                let target = resolve_callable_at(world, file_entity, offset, root)?;
+        let refs = references::references_to(world, root, target);
 
-                let refs = references::references_to(world, root, target);
+        // Group call sites by their enclosing callable.
+        let mut by_caller: HashMap<Entity, Vec<Range>> = HashMap::new();
+        for site in &refs {
+            let Some(body) = enclosing_callable(world, site.file, site.span.start) else {
+                continue;
+            };
+            let Some((_, site_li)) = document_of(world, sources, site.file) else {
+                continue;
+            };
+            let range = site_li.range_for(site.span.start, site.span.end);
+            by_caller.entry(body).or_default().push(range);
+        }
 
-                // Group call sites by their enclosing callable.
-                let mut by_caller: HashMap<Entity, Vec<Range>> = HashMap::new();
-                for site in &refs {
-                    let Some(body) = enclosing_callable(world, site.file, site.span.start) else {
-                        continue;
-                    };
-                    let Some(source) = file_source(world, site.file, &sources) else {
-                        continue;
-                    };
-                    let site_li = LineIndex::new(source.clone());
-                    let clipped = references::clip_to_identifier(source, &site.span, site.kind);
-                    let range = site_li.range_for(clipped.start, clipped.end);
-                    by_caller.entry(body).or_default().push(range);
-                }
-
-                let mut results = Vec::new();
-                for (caller, ranges) in by_caller {
-                    if let Some(item) = entity_to_item(world, &sources, caller) {
-                        results.push(CallHierarchyIncomingCall {
-                            from: item,
-                            from_ranges: ranges,
-                        });
-                    }
-                }
-                if results.is_empty() {
-                    None
-                } else {
-                    Some(results)
-                }
-            },
-        )
-        .await
-        .flatten()
+        let mut results = Vec::new();
+        for (caller, ranges) in by_caller {
+            if let Some(item) = entity_to_item(world, sources, caller) {
+                results.push(CallHierarchyIncomingCall {
+                    from: item,
+                    from_ranges: ranges,
+                });
+            }
+        }
+        if results.is_empty() {
+            None
+        } else {
+            Some(results)
+        }
+    })
+    .await
 }
 
 // ===== outgoing calls =====
@@ -142,140 +117,83 @@ pub async fn outgoing(
     let item_uri = params.item.uri.clone();
     let item_range = params.item.selection_range;
 
-    let (handle, stdlib, user, sources) = {
-        let s = state.lock().await;
-        let (stdlib, user) = s.partition_sources();
-        (s.compiler_handle.clone(), stdlib, user, s.sources.clone())
-    };
-    let item_path = url_to_path(&item_uri);
+    in_document(&state, &item_uri, move |cx| {
+        let DocumentCx {
+            world,
+            root,
+            sources,
+            line_index,
+            file: file_entity,
+            ..
+        } = cx;
 
-    handle
-        .with_compiler(
-            stdlib,
-            user,
-            move |compiler, _by_path| -> Option<Vec<CallHierarchyOutgoingCall>> {
-                let file_entity = semantic::file_entity_for_path(compiler, &item_path)?;
-                let world = compiler.world();
-                let root = compiler.root();
+        let li = line_index;
+        let offset = li.position_to_offset(item_range.start);
+        let body_entity = resolve_callable_at(world, file_entity, offset, root)?;
 
-                let li = LineIndex::new(sources.get(&item_path)?.clone());
-                let offset = li.position_to_offset(item_range.start);
-                let body_entity = resolve_callable_at(world, file_entity, offset, root)?;
+        let ctx = world.query_context();
+        let lowered = semantic::lowered_body(world, root, body_entity)?;
+        let hir = &lowered.body;
+        let typed = ctx.query(InferBody {
+            entity: body_entity,
+            root,
+        });
 
-                let ctx = world.query_context();
-                let hir = ctx.query(LowerBody {
-                    entity: body_entity,
-                    root,
-                })?;
-                let typed = ctx.query(InferBody {
-                    entity: body_entity,
-                    root,
+        // Walk body expressions, collect calls grouped by callee entity.
+        let mut by_callee: HashMap<Entity, Vec<Range>> = HashMap::new();
+        for (id, expr) in hir.exprs.iter() {
+            let callee = match expr {
+                HirExpr::Def(entity, _, _) => {
+                    if world.get::<Callable>(*entity).is_some()
+                        || matches!(
+                            world.get::<NodeKind>(*entity),
+                            Some(NodeKind::Function | NodeKind::Initializer)
+                        )
+                    {
+                        Some(*entity)
+                    } else {
+                        None
+                    }
+                },
+                HirExpr::Call { .. }
+                | HirExpr::MethodCall { .. }
+                | HirExpr::ProtocolCall { .. } => {
+                    typed.as_ref().and_then(|t| t.resolutions.get(&id).copied())
+                },
+                _ => None,
+            };
+            if let Some(callee_entity) = callee {
+                let span = references::callee_span(world, body_entity, &lowered, id);
+                let range = li.range_for(span.start, span.end);
+                by_callee.entry(callee_entity).or_default().push(range);
+            }
+        }
+
+        let mut results = Vec::new();
+        for (callee, ranges) in by_callee {
+            if let Some(item) = entity_to_item(world, sources, callee) {
+                results.push(CallHierarchyOutgoingCall {
+                    to: item,
+                    from_ranges: ranges,
                 });
-
-                let source = sources.get(&item_path)?;
-
-                // Walk body expressions, collect calls grouped by callee entity.
-                let mut by_callee: HashMap<Entity, Vec<Range>> = HashMap::new();
-                for (id, expr) in hir.exprs.iter() {
-                    let callee = match expr {
-                        HirExpr::Def(entity, _, _) => {
-                            if world.get::<Callable>(*entity).is_some()
-                                || matches!(
-                                    world.get::<NodeKind>(*entity),
-                                    Some(NodeKind::Function | NodeKind::Initializer)
-                                )
-                            {
-                                Some(*entity)
-                            } else {
-                                None
-                            }
-                        },
-                        HirExpr::Call { .. }
-                        | HirExpr::MethodCall { .. }
-                        | HirExpr::ProtocolCall { .. } => {
-                            typed.as_ref().and_then(|t| t.resolutions.get(&id).copied())
-                        },
-                        _ => None,
-                    };
-                    if let Some(callee_entity) = callee {
-                        let span = semantic::hir_expr_span(expr);
-                        let clipped_span = references::clip_to_identifier(
-                            source,
-                            &span,
-                            references::RefKind::MemberAccess,
-                        );
-                        let range = li.range_for(clipped_span.start, clipped_span.end);
-                        by_callee.entry(callee_entity).or_default().push(range);
-                    }
-                }
-
-                let mut results = Vec::new();
-                for (callee, ranges) in by_callee {
-                    if let Some(item) = entity_to_item(world, &sources, callee) {
-                        results.push(CallHierarchyOutgoingCall {
-                            to: item,
-                            from_ranges: ranges,
-                        });
-                    }
-                }
-                if results.is_empty() {
-                    None
-                } else {
-                    Some(results)
-                }
-            },
-        )
-        .await
-        .flatten()
+            }
+        }
+        if results.is_empty() {
+            None
+        } else {
+            Some(results)
+        }
+    })
+    .await
 }
 
 // ===== helpers =====
 
-/// Resolve the callable entity at the cursor. First tries body expression
-/// resolution (Def), then falls back to the enclosing declaration.
-fn resolve_callable_at(
-    world: &World,
-    file_entity: Entity,
-    offset: usize,
-    root: Entity,
-) -> Option<Entity> {
-    if let Some(body_entity) = semantic::body_entity_at(world, file_entity, offset) {
-        let ctx = world.query_context();
-        if let Some(hir) = ctx.query(LowerBody {
-            entity: body_entity,
-            root,
-        }) && let Some(expr_id) = semantic::hir_expr_at(&hir, offset)
-        {
-            match &hir.exprs[expr_id] {
-                HirExpr::Def(entity, _, _) => {
-                    if is_callable(world, *entity) {
-                        return Some(*entity);
-                    }
-                },
-                HirExpr::MethodCall { .. }
-                | HirExpr::Call { .. }
-                | HirExpr::ProtocolCall { .. } => {
-                    let typed = ctx.query(InferBody {
-                        entity: body_entity,
-                        root,
-                    });
-                    if let Some(typed) = typed
-                        && let Some(&resolved) = typed.resolutions.get(&expr_id)
-                        && is_callable(world, resolved)
-                    {
-                        return Some(resolved);
-                    }
-                },
-                _ => {},
-            }
-        }
-    }
-    // Fallback: cursor on a declaration name.
-    let decl = semantic::enclosing_decl_at(world, file_entity, offset)?;
-    if is_callable(world, decl) {
-        Some(decl)
-    } else {
-        None
+/// The callable the cursor names, if it names one.
+fn resolve_callable_at(world: &World, file: Entity, offset: usize, root: Entity) -> Option<Entity> {
+    match semantic::target_at(world, root, file, offset)? {
+        Target::Entity(e) if is_callable(world, e) => Some(e),
+        _ => None,
     }
 }
 
@@ -310,28 +228,22 @@ fn enclosing_callable(world: &World, file_entity: Entity, offset: usize) -> Opti
     best.map(|(e, _)| e)
 }
 
-fn entity_to_item(
-    world: &World,
-    sources: &HashMap<String, String>,
-    entity: Entity,
-) -> Option<CallHierarchyItem> {
+fn entity_to_item(world: &World, sources: &Sources, entity: Entity) -> Option<CallHierarchyItem> {
     let name = world.get::<Name>(entity)?.0.clone();
     let kind = world
         .get::<NodeKind>(entity)
         .and_then(node_kind_to_symbol_kind)
         .unwrap_or(SymbolKind::FUNCTION);
     let file = entity_file(world, entity)?;
-    let file_path = world.get::<FilePath>(file)?.0.clone();
-    let url = path_to_url(&file_path)?;
-    let source = sources.get(&file_path)?;
-    let li = LineIndex::new(source.clone());
+    let (url, li) = document_of(world, sources, file)?;
 
     let decl_span = world.get::<DeclSpan>(entity)?.0.clone();
     let range = li.range_for(decl_span.start, decl_span.end);
 
     let selection_range = world
         .get::<kestrel_ast_builder::CstNode>(entity)
-        .and_then(|cst| kestrel_syntax_tree::utils::get_name_span(&cst.0, decl_span.file_id))
+        .and(kestrel_ast_builder::syntax::cst_node(world, entity))
+        .and_then(|cst| kestrel_syntax_tree::utils::get_name_span(&cst, decl_span.file_id))
         .map(|s| li.range_for(s.start, s.end))
         .unwrap_or(range);
 
@@ -345,15 +257,6 @@ fn entity_to_item(
         selection_range,
         data: None,
     })
-}
-
-fn file_source<'a>(
-    world: &World,
-    file_entity: Entity,
-    sources: &'a HashMap<String, String>,
-) -> Option<&'a String> {
-    let path = world.get::<FilePath>(file_entity)?.0.clone();
-    sources.get(&path)
 }
 
 #[cfg(test)]

@@ -42,8 +42,9 @@ pub fn default_analyzers() -> AnalyzerRegistry {
     r.add_body_check(body::exhaustive_return::ExhaustiveReturnAnalyzer);
     r.add_body_check(body::dead_code::DeadCodeAnalyzer);
     r.add_body_check(body::guard::GuardDivergenceAnalyzer);
-    r.add_body_check(body::type_check::TypeCheckAnalyzer);
     r.add_body_check(body::condition_check::ConditionCheckAnalyzer);
+    r.add_body_check(body::type_test::TypeTestAnalyzer);
+    r.add_body_check(body::c_function::CFunctionAnalyzer);
     r.add_body_check(body::param_pattern::ParamPatternAnalyzer);
     r.add_body_check(body::assignment::AssignmentAnalyzer);
 
@@ -52,6 +53,8 @@ pub fn default_analyzers() -> AnalyzerRegistry {
     r.add_body_check(body::initializer::InitializerAnalyzer);
     r.add_body_check(body::closure::ClosureAnalyzer);
     r.add_body_check(body::access_mode::AccessModeAnalyzer);
+    r.add_body_check(body::exclusive_args::ExclusiveArgsAnalyzer);
+    r.add_body_check(body::optional_chain::OptionalChainAnalyzer);
     // TODO(move-checker): retire in favor of a MIR/OSSA-level move check.
     r.add_body_check(body::move_tracking::MoveTrackingAnalyzer);
     r.add_body_check(body::dangle_ref::DangleRefAnalyzer);
@@ -65,13 +68,23 @@ pub fn default_analyzers() -> AnalyzerRegistry {
     // Literal/lexing checks (E700-E799)
     r.add_body_check(body::string_escape::StringEscapeAnalyzer);
     r.add_body_check(body::integer_literal_range::IntegerLiteralRangeAnalyzer);
+    r.add_body_check(body::restricted_use::RestrictedUseAnalyzer);
+    r.add_body_check(body::unsafe_use::UnsafeUseAnalyzer);
+    r.add_body_check(body::packed_field_borrow::PackedFieldBorrowAnalyzer);
+    r.add_body_check(body::view_conversion::ViewConversionAnalyzer);
 
     // Declaration checks
     r.add_decl_check(decl::function_body::FunctionBodyAnalyzer);
     r.add_decl_check(decl::protocol_method::ProtocolMethodAnalyzer);
     r.add_decl_check(decl::static_context::StaticContextAnalyzer);
     r.add_decl_check(decl::static_value_type::StaticValueTypeAnalyzer);
+    r.add_decl_check(decl::closure_field::ClosureFieldAnalyzer);
+    r.add_decl_check(decl::unsized_param::UnsizedParamAnalyzer);
+    r.add_decl_check(decl::existential_box::ExistentialBoxAnalyzer);
+    r.add_body_check(decl::existential_box::ExistentialBoxBodyAnalyzer);
     r.add_decl_check(decl::builtin_marker_protocol::BuiltinMarkerProtocolAnalyzer);
+    r.add_decl_check(decl::box_binding::BoxBindingAnalyzer);
+    r.add_decl_check(decl::duplicate_builtin::DuplicateBuiltinAnalyzer);
     r.add_decl_check(decl::conformance_rules::ConformanceRulesAnalyzer);
     r.add_decl_check(decl::duplicate_deinit::DuplicateDeinitAnalyzer);
     r.add_decl_check(decl::copyable_deinit::CopyableDeinitAnalyzer);
@@ -80,25 +93,36 @@ pub fn default_analyzers() -> AnalyzerRegistry {
     r.add_decl_check(decl::field::FieldAnalyzer);
     r.add_decl_check(decl::subscript::SubscriptAnalyzer);
     r.add_decl_check(decl::place_accessor::PlaceAccessorAnalyzer);
+    r.add_decl_check(decl::observer::ObserverAnalyzer);
+    r.add_decl_check(decl::lazy::LazyAnalyzer);
+    r.add_body_check(decl::lazy::LazyBodyAnalyzer);
     r.add_decl_check(decl::ref_return::RefReturnAnalyzer);
     r.add_decl_check(decl::extern_ffi_safe::ExternFfiSafeAnalyzer);
     r.add_decl_check(decl::default_param_ordering::DefaultParamOrderingAnalyzer);
     r.add_decl_check(decl::cloneable_field::CloneableFieldAnalyzer);
+    r.add_decl_check(decl::closure_kind_convention::ClosureKindConventionAnalyzer);
     r.add_decl_check(decl::duplicate_symbol::DuplicateSymbolAnalyzer);
     r.add_decl_check(decl::duplicate_callable::DuplicateCallableAnalyzer);
+    r.add_decl_check(decl::field_method_collision::FieldMethodCollisionAnalyzer);
     r.add_decl_check(decl::extension_conflict::ExtensionConflictAnalyzer);
     r.add_decl_check(decl::extension_validation::ExtensionValidationAnalyzer);
+    r.add_decl_check(decl::conformance_target::ConformanceTargetAnalyzer);
+    r.add_decl_check(decl::import_target::ImportTargetAnalyzer);
     r.add_decl_check(decl::recursive_enum::RecursiveEnumAnalyzer);
-    r.add_decl_check(decl::indirect_enum::IndirectEnumAnalyzer);
-    r.add_decl_check(decl::parent_protocol_conformance::ParentProtocolConformanceAnalyzer);
+    r.add_decl_check(decl::opaque_cycle::OpaqueCycleAnalyzer);
+    r.add_decl_check(decl::unsafe_field::UnsafeFieldAnalyzer);
     r.add_decl_check(decl::protocol_field_conformance::ProtocolFieldConformanceAnalyzer);
     r.add_decl_check(decl::generics::GenericsAnalyzer);
     r.add_decl_check(decl::generics::TypeArgArityAnalyzer);
     r.add_decl_check(decl::visibility::VisibilityAnalyzer);
     r.add_decl_check(decl::type_alias_validation::TypeAliasValidationAnalyzer);
+    r.add_decl_check(decl::restricted_signature::RestrictedSignatureAnalyzer);
+    r.add_decl_check(decl::attribute_semantics::AttributeSemanticsAnalyzer);
+    r.add_decl_check(decl::derive_site::DeriveSiteAnalyzer);
 
     // Compilation checks
     r.add_compilation_check(compilation::type_alias_cycles::TypeAliasCycleAnalyzer);
+    r.add_compilation_check(compilation::global_init_cycles::GlobalInitCycleAnalyzer);
     r.add_compilation_check(compilation::struct_cycles::StructCycleAnalyzer);
     r.add_compilation_check(compilation::protocol_cycles::ProtocolCycleAnalyzer);
     r.add_compilation_check(compilation::constraint_cycles::ConstraintCycleAnalyzer);
@@ -107,8 +131,9 @@ pub fn default_analyzers() -> AnalyzerRegistry {
     r.add_compilation_check(
         compilation::type_annotation_resolution::TypeAnnotationResolutionAnalyzer,
     );
-    r.add_compilation_check(compilation::unknown_attribute::UnknownAttributeAnalyzer);
+    r.add_compilation_check(compilation::attribute_validation::AttributeValidationAnalyzer);
     r.add_compilation_check(compilation::entry_point::EntryPointAnalyzer);
+    r.add_compilation_check(compilation::module_declaration::ModuleDeclarationAnalyzer);
 
     r
 }
@@ -117,6 +142,52 @@ pub fn default_analyzers() -> AnalyzerRegistry {
 
 /// Run a single analyzer on a single entity.
 ///
+/// Assert every diagnostic an analyzer produced carries a code that analyzer
+/// declares — owned (`descriptors()`) or explicitly borrowed
+/// (`borrowed_descriptors()`).
+///
+/// The registry's docs promised "each code maps to exactly one diagnostic" but
+/// only *uniqueness across descriptor arrays* was checked, so a code could be
+/// declared by one analyzer and hand-written into an unrelated emit site: E436
+/// was allocated `non_protocol_bound` and also emitted with E476's message and
+/// E476's meaning (F16). This is the check that makes the promise true, and it
+/// runs on every analyzer result — the suite's 3700 files are the corpus.
+fn assert_owned(analyzer: &dyn Describe, diags: &[AnalyzeDiagnostic]) {
+    if diags.is_empty() {
+        return;
+    }
+    for d in diags {
+        let owned = analyzer
+            .descriptors()
+            .iter()
+            .any(|x| x.id == d.descriptor_id);
+        let borrowed = analyzer
+            .borrowed_descriptors()
+            .iter()
+            .any(|x| x.id == d.descriptor_id);
+        assert!(
+            owned || borrowed,
+            "analyzer {:?} emitted {} but declares neither — allocate it in this \
+             analyzer's DESCRIPTORS, or list the owner's descriptor in \
+             `borrowed_descriptors()` (see kestrel-analyze/AGENTS.md)",
+            analyzer.id(),
+            d.descriptor_id,
+        );
+        // The other direction: a code parked in RESERVED_UNEMITTED is one the
+        // docs describe as not-yet-live. If it fires, the reservation is stale
+        // and the docs are lying in the opposite direction.
+        assert!(
+            !crate::registry::RESERVED_UNEMITTED
+                .iter()
+                .any(|(id, _)| *id == d.descriptor_id),
+            "{} is listed in RESERVED_UNEMITTED but {:?} just emitted it — \
+             drop the reservation",
+            d.descriptor_id,
+            analyzer.id(),
+        );
+    }
+}
+
 /// The query key is `(analyzer_id, entity)`, so results are memoized
 /// per analyzer per entity. Changing a body only re-runs that body's
 /// analyzer queries.
@@ -158,7 +229,9 @@ impl QueryFn for Analyze {
                 hir: &hir,
                 typed: &typed,
             };
-            return analyzer.check(&cx);
+            let diags = analyzer.check(&cx);
+            assert_owned(analyzer.as_ref(), &diags);
+            return diags;
         }
 
         // Try decl check
@@ -176,7 +249,9 @@ impl QueryFn for Analyze {
                 root: self.root,
                 kind: kind.clone(),
             };
-            return analyzer.check(&cx);
+            let diags = analyzer.check(&cx);
+            assert_owned(analyzer.as_ref(), &diags);
+            return diags;
         }
 
         // Compilation checks run via `analyze_compilation`, never this query;
@@ -226,8 +301,8 @@ pub fn analyze_bodies(
 ///
 /// Called from the compiler with entities gathered from `World::iter_component::<NodeKind>()`.
 /// Each (analyzer, entity) pair dispatches to `Analyze` sub-queries for memoization.
-/// The `Analyze` query filters by target_kinds, so entities that don't match an
-/// analyzer's targets are skipped cheaply.
+/// Pairs whose kind the analyzer doesn't target are skipped here: they are most
+/// of them, and a memo per skipped pair is one more to check on every edit.
 pub fn analyze_decls(
     ctx: &QueryContext<'_>,
     root: Entity,
@@ -237,13 +312,18 @@ pub fn analyze_decls(
         return vec![];
     };
 
-    let decl_ids: Vec<AnalyzerId> = registry.0.decl_checks.iter().map(|a| a.id()).collect();
     let mut all_diags = Vec::new();
 
     for &entity in decl_entities {
-        for &analyzer in &decl_ids {
+        let Some(kind) = ctx.get::<NodeKind>(entity) else {
+            continue;
+        };
+        for analyzer in &registry.0.decl_checks {
+            if !analyzer.target_kinds().contains(kind) {
+                continue;
+            }
             let diags = ctx.query(Analyze {
-                analyzer,
+                analyzer: analyzer.id(),
                 entity,
                 root,
             });
@@ -277,7 +357,9 @@ pub fn analyze_compilation(
 
     let mut all_diags = Vec::new();
     for analyzer in &registry.0.compilation_checks {
-        all_diags.extend(analyzer.check(&cx));
+        let diags = analyzer.check(&cx);
+        assert_owned(analyzer.as_ref(), &diags);
+        all_diags.extend(diags);
     }
 
     all_diags

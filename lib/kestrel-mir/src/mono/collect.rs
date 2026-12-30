@@ -7,15 +7,14 @@ use crate::TyId;
 use crate::callee::Callee;
 use crate::immediate::ImmediateKind;
 use crate::inst::InstKind;
-use crate::item::enum_def::EnumDef;
 use crate::item::function::{FunctionDef, FunctionKind, WhereConstraint};
 use crate::item::protocol::ProtocolDef;
-use crate::item::struct_def::StructDef;
 use crate::item::witness::WitnessDef;
 use crate::mono::types::InstantiationKey;
 use crate::mono::witness::{self, MonoError};
 use crate::substitute::{SubstMap, substitute};
 use crate::ty::{MirTy, TyArena};
+use crate::ty_query::TypeEnv;
 
 // -- Collection result --
 
@@ -63,22 +62,16 @@ impl WitnessCache {
 
 pub fn collect_all(
     functions: &IndexMap<Entity, FunctionDef>,
-    structs: &IndexMap<Entity, StructDef>,
-    enums: &IndexMap<Entity, EnumDef>,
-    protocols: &IndexMap<Entity, ProtocolDef>,
+    env: TypeEnv<'_>,
     witnesses: &[WitnessDef],
     arena: &mut TyArena,
     entity_names: &IndexMap<Entity, String>,
+    vtable_templates: &IndexMap<Entity, crate::item::VTableTemplate>,
+    clone_thunk: Option<Entity>,
 ) -> Result<CollectionResult, Vec<MonoError>> {
-    let mut ctx = CollectionContext::new(
-        functions,
-        structs,
-        enums,
-        protocols,
-        witnesses,
-        arena,
-        entity_names,
-    );
+    let mut ctx = CollectionContext::new(functions, env, witnesses, arena, entity_names);
+    ctx.vtable_templates = Some(vtable_templates);
+    ctx.clone_thunk = clone_thunk;
     ctx.collect();
 
     if ctx.errors.is_empty() {
@@ -93,9 +86,9 @@ pub fn collect_all(
 
 struct CollectionContext<'a> {
     functions: &'a IndexMap<Entity, FunctionDef>,
-    structs: &'a IndexMap<Entity, StructDef>,
-    enums: &'a IndexMap<Entity, EnumDef>,
-    protocols: &'a IndexMap<Entity, ProtocolDef>,
+    /// Nominal / protocol defs and builtin protocol ids: what the copy
+    /// classifier and witness selection read.
+    env: TypeEnv<'a>,
     witnesses: &'a [WitnessDef],
     arena: &'a mut TyArena,
     entity_names: &'a IndexMap<Entity, String>,
@@ -103,23 +96,27 @@ struct CollectionContext<'a> {
     seen: IndexSet<InstantiationKey>,
     witness_cache: WitnessCache,
     errors: Vec<MonoError>,
+    /// Whether runaway polymorphic recursion was already reported.
+    too_deep_reported: bool,
+    /// Table shapes; a table literal instantiates its entries' functions.
+    vtable_templates: Option<&'a IndexMap<Entity, crate::item::VTableTemplate>>,
+    /// Tables already scanned, by (template, payload).
+    seen_vtables: IndexSet<(Entity, TyId)>,
+    /// `MirModule::existential_clone_thunk`.
+    clone_thunk: Option<Entity>,
 }
 
 impl<'a> CollectionContext<'a> {
     fn new(
         functions: &'a IndexMap<Entity, FunctionDef>,
-        structs: &'a IndexMap<Entity, StructDef>,
-        enums: &'a IndexMap<Entity, EnumDef>,
-        protocols: &'a IndexMap<Entity, ProtocolDef>,
+        env: TypeEnv<'a>,
         witnesses: &'a [WitnessDef],
         arena: &'a mut TyArena,
         entity_names: &'a IndexMap<Entity, String>,
     ) -> Self {
         Self {
             functions,
-            structs,
-            enums,
-            protocols,
+            env,
             witnesses,
             arena,
             entity_names,
@@ -127,6 +124,10 @@ impl<'a> CollectionContext<'a> {
             seen: IndexSet::new(),
             witness_cache: WitnessCache::new(),
             errors: Vec::new(),
+            too_deep_reported: false,
+            vtable_templates: None,
+            seen_vtables: IndexSet::new(),
+            clone_thunk: None,
         }
     }
 
@@ -166,10 +167,12 @@ impl<'a> CollectionContext<'a> {
 
             if let Some(parent_entity) = parent {
                 let is_concrete_nongeneric = self
+                    .env
                     .structs
                     .get(&parent_entity)
                     .is_some_and(|s| s.type_params.is_empty())
                     || self
+                        .env
                         .enums
                         .get(&parent_entity)
                         .is_some_and(|e| e.type_params.is_empty());
@@ -206,6 +209,27 @@ impl<'a> CollectionContext<'a> {
             return;
         };
 
+        // Polymorphic recursion: refuse instantiations whose type args have
+        // grown past any real program's nesting, rather than queue the next
+        // larger one forever.
+        let too_deep =
+            key.type_args.iter().chain(key.self_type.iter()).any(|&t| {
+                ty_depth(self.arena, t, MAX_INSTANTIATION_DEPTH) > MAX_INSTANTIATION_DEPTH
+            });
+        if too_deep {
+            // One report: the first runaway function is the user's; the
+            // stdlib functions it drags along would only repeat it.
+            if !self.too_deep_reported {
+                self.too_deep_reported = true;
+                self.errors.push(MonoError::InstantiationTooDeep {
+                    function: func.name.clone(),
+                    source_entity: key.func_entity,
+                    span: None,
+                });
+            }
+            return;
+        }
+
         // Arity check
         if func.type_params.len() != key.type_args.len() {
             self.errors.push(MonoError::TypeArgArityMismatch {
@@ -224,7 +248,7 @@ impl<'a> CollectionContext<'a> {
             &key.type_args,
             key.self_type,
             self.arena,
-            self.protocols,
+            self.env.protocols,
             self.witnesses,
         );
         let parent_self = key.self_type;
@@ -234,32 +258,18 @@ impl<'a> CollectionContext<'a> {
 
         for block in &body.blocks {
             for inst in &block.insts {
+                for (_, callee) in inst.kind.callees() {
+                    self.scan_callee(
+                        callee,
+                        &subst,
+                        parent_self,
+                        caller_entity,
+                        inst.span.as_ref(),
+                    );
+                }
                 match &inst.kind {
-                    InstKind::Call { callee, .. } => {
-                        self.scan_callee(
-                            callee,
-                            &subst,
-                            parent_self,
-                            caller_entity,
-                            inst.span.as_ref(),
-                        );
-                    },
                     InstKind::Literal { value, .. } => {
                         self.scan_immediate(&value.kind, &subst, parent_self);
-                    },
-                    InstKind::ApplyPartial { callee, .. } => {
-                        // The partial-applied closure/thunk is referenced exactly
-                        // like a Call callee (a `Callee::Direct` after the thunk
-                        // pass), so discover its instantiation the same way — this
-                        // is what binds each `read[T]` to its own thunk instead of
-                        // collapsing to the first.
-                        self.scan_callee(
-                            callee,
-                            &subst,
-                            parent_self,
-                            caller_entity,
-                            inst.span.as_ref(),
-                        );
                     },
                     InstKind::DestroyValue { operand } => {
                         let operand_ty = body.values[operand.index()].ty;
@@ -286,6 +296,14 @@ impl<'a> CollectionContext<'a> {
                         let concrete_ty =
                             substitute_and_resolve(self.arena, self.witnesses, operand_ty, &subst);
                         self.discover_clone_shim(concrete_ty, parent_self);
+                    },
+                    InstKind::Op2 {
+                        op: crate::Op::CloneIntoVal(ty),
+                        ..
+                    } => {
+                        let concrete_ty =
+                            substitute_and_resolve(self.arena, self.witnesses, *ty, &subst);
+                        self.discover_clone_into(concrete_ty);
                     },
                     _ => {},
                 }
@@ -387,7 +405,7 @@ impl<'a> CollectionContext<'a> {
                 match witness::resolve_witness_call(
                     self.arena,
                     self.witnesses,
-                    self.protocols,
+                    &self.env,
                     self.functions,
                     self.entity_names,
                     *protocol,
@@ -400,7 +418,7 @@ impl<'a> CollectionContext<'a> {
                         if let Ok((widx, bindings)) = witness::find_witness_with_method(
                             self.arena,
                             self.witnesses,
-                            self.protocols,
+                            &self.env,
                             *protocol,
                             method,
                             concrete_self,
@@ -442,17 +460,28 @@ impl<'a> CollectionContext<'a> {
                 }
             },
 
-            Callee::Thin(_) | Callee::Thick(_) | Callee::Resolved(_) => {},
+            Callee::Thin(_) | Callee::Thick(_) | Callee::C(_) | Callee::Resolved(_) => {},
         }
     }
 
     /// Scan an ImmediateKind for FunctionRef — discovers function references
     /// used as values (closures, first-class function pointers).
     fn scan_immediate(&mut self, imm: &ImmediateKind, subst: &SubstMap, parent_self: Option<TyId>) {
+        if let ImmediateKind::VTable { template, payload } = imm {
+            let payload = substitute_and_resolve(self.arena, self.witnesses, *payload, subst);
+            self.scan_vtable(*template, payload);
+            return;
+        }
         if let ImmediateKind::FunctionRef {
             func,
             type_args,
             self_type,
+        }
+        | ImmediateKind::CFunctionRef {
+            func,
+            type_args,
+            self_type,
+            ..
         } = imm
         {
             if !self.functions.contains_key(func) {
@@ -488,16 +517,91 @@ impl<'a> CollectionContext<'a> {
         false
     }
 
+    /// The function that clones `nominal`, as decided once by the clone-shim
+    /// pass. A struct or enum, never both — one lookup, no fallback chain.
+    /// A table at a concrete payload: instantiate every function entry at the
+    /// payload, and every sub-table (ancestors, composition bounds) the same
+    /// way. Tables are roots, like function refs.
+    fn scan_vtable(&mut self, template: Entity, payload: TyId) {
+        if !self.seen_vtables.insert((template, payload)) {
+            return;
+        }
+        let Some(tpl) = self.vtable_templates.and_then(|t| t.get(&template)) else {
+            return;
+        };
+        kestrel_debug::ktrace!("vtable", "collect {} at {:?}", tpl.name, payload);
+        for entry in tpl.entries.clone() {
+            match entry {
+                crate::item::VTableEntry::Func(func) => {
+                    let key = InstantiationKey::new(func, vec![payload], None);
+                    if self.seen.insert(key.clone()) {
+                        self.queue.push_back(key);
+                    }
+                },
+                crate::item::VTableEntry::Table(sub) => self.scan_vtable(sub, payload),
+                _ => {},
+            }
+        }
+    }
+
+    /// A sized `Op::CloneIntoVal` calls the clone thunk at the type (mono
+    /// `fat::legalize`); an unsized one goes through the payload's table,
+    /// whose clone word the table literal already instantiated.
+    fn discover_clone_into(&mut self, ty: TyId) {
+        let Some(thunk) = self.clone_thunk else {
+            return;
+        };
+        if has_type_param(self.arena, ty) {
+            return;
+        }
+        let mut tails = super::GenericTails {
+            arena: self.arena,
+            structs: self.env.structs,
+            witnesses: self.witnesses,
+        };
+        if crate::ty::is_unsized(&mut tails, ty) {
+            return;
+        }
+        let key = InstantiationKey::new(thunk, vec![ty], None);
+        if self.seen.insert(key.clone()) {
+            self.queue.push_back(key);
+        }
+    }
+
+    /// Is the concrete type `ty` duplicated by a clone (or bit-copy), rather
+    /// than move-only? Same classifier as the rest of MIR.
+    fn instance_may_clone(&self, ty: TyId) -> bool {
+        !matches!(
+            crate::ty_query::copy_behavior_in(self.arena, &self.env, ty, None),
+            crate::CopyBehavior::None
+        )
+    }
+
+    fn clone_impl_of(&self, nominal: Entity) -> Option<Entity> {
+        self.type_info_of(nominal).and_then(|ti| ti.clone_impl)
+    }
+
+    /// The `__drop$T` for `nominal`, as decided once by the drop-shim pass.
+    fn drop_impl_of(&self, nominal: Entity) -> Option<Entity> {
+        self.type_info_of(nominal).and_then(|ti| ti.drop_impl)
+    }
+
+    fn type_info_of(&self, nominal: Entity) -> Option<&crate::item::TypeInfo> {
+        self.env
+            .structs
+            .get(&nominal)
+            .map(|s| &s.type_info)
+            .or_else(|| self.env.enums.get(&nominal).map(|e| &e.type_info))
+    }
+
     /// If `ty` is a Named type with a drop shim, enqueue the shim instantiation.
     fn discover_drop_shim(&mut self, ty: TyId, parent_self: Option<TyId>) {
         match self.arena.get(ty) {
             MirTy::Named { entity, type_args } => {
                 let entity = *entity;
                 let type_args = type_args.clone();
-                if let Some(shim) = self.functions.values().find(
-                    |f| matches!(f.kind, FunctionKind::DropShim { nominal } if nominal == entity),
-                ) {
-                    let key = InstantiationKey::new(shim.entity, type_args, parent_self);
+                if let Some(shim) = self.drop_impl_of(entity) {
+                    let key = InstantiationKey::new(shim, type_args, parent_self);
                     if self.seen.insert(key.clone()) {
                         self.queue.push_back(key);
                     }
@@ -523,24 +627,16 @@ impl<'a> CollectionContext<'a> {
             MirTy::Named { entity, type_args } => {
                 let entity = *entity;
                 let type_args = type_args.clone();
-                // Find clone shim or user clone method
-                let clone_func = self
-                    .functions
-                    .values()
-                    .find(
-                        |f| matches!(f.kind, FunctionKind::CloneShim { nominal } if nominal == entity),
-                    )
-                    .or_else(|| {
-                        // Match a user `clone()` by its self-param nominal: an
-                        // `extend`-defined clone doesn't reliably set `parent` to
-                        // the extended type, so `parent == entity` would miss it
-                        // (leaving the clone uncollected and the value bit-copied).
-                        self.functions
-                            .values()
-                            .find(|f| f.clone_method_self_nominal(self.arena) == Some(entity))
-                    });
-                if let Some(func) = clone_func {
-                    let key = InstantiationKey::new(func.entity, type_args, parent_self);
+                // A conditionally Cloneable type (`extend X[T]: Cloneable
+                // where T: Cloneable`) has a clone impl that is only valid at
+                // instances meeting the bound. Instantiating it elsewhere
+                // (`X[File]`) fails post-mono verification, so ask the shared
+                // per-instance classifier first.
+                if !self.instance_may_clone(ty) {
+                    return;
+                }
+                if let Some(func) = self.clone_impl_of(entity) {
+                    let key = InstantiationKey::new(func, type_args, parent_self);
                     if self.seen.insert(key.clone()) {
                         self.queue.push_back(key);
                     }
@@ -628,32 +724,43 @@ pub fn build_subst(
 
                 subst.type_params.entry(*protocol).or_insert(concrete_ty);
 
-                for wit in witnesses.iter() {
+                // The bound's args, concrete at this instantiation, pick the
+                // conformance it names (`Int64: P[A]` vs `Int64: P[B]`) and
+                // bind the free params of `extend X: P[W]` to them.
+                let bound_args: Vec<TyId> = protocol_type_args
+                    .iter()
+                    .map(|&arg| substitute(arena, arg, &subst))
+                    .collect();
+                let selected = witnesses.iter().enumerate().find_map(|(i, wit)| {
                     if wit.protocol != *protocol {
-                        continue;
+                        return None;
                     }
                     let mut bindings = HashMap::new();
-                    if !witness::match_pattern(
+                    (witness::match_pattern(
                         arena,
                         wit.implementing_type,
                         concrete_ty,
                         &mut bindings,
-                    ) {
-                        continue;
-                    }
-                    for (pi, &wc_arg_entity) in protocol_type_args.iter().enumerate() {
-                        if let Some(&proto_expr) = wit.proto_type_args.get(pi)
-                            && let MirTy::TypeParam(ext_entity) = arena.get(proto_expr)
-                            && !subst.type_params.contains_key(ext_entity)
-                            && let Some(&cv) = subst.type_params.get(&wc_arg_entity)
-                        {
-                            subst.type_params.insert(*ext_entity, cv);
-                        }
-                    }
-                    for (entity, ty) in &bindings {
+                    ) && witness::witness_proto_args_match(arena, wit, &bound_args, &mut bindings))
+                    .then_some((i, bindings))
+                });
+                if let Some((_, bindings)) = &selected {
+                    for (entity, ty) in bindings {
                         subst.type_params.entry(*entity).or_insert(*ty);
                     }
-                    break;
+                }
+                if let Some((wit_idx, _)) = selected
+                    && !bound_args.is_empty()
+                {
+                    // Project through the selected conformance only.
+                    populate_assoc_types_from(
+                        arena,
+                        witnesses,
+                        &witnesses[wit_idx],
+                        concrete_ty,
+                        &mut subst,
+                    );
+                    continue;
                 }
 
                 populate_assoc_types(
@@ -690,12 +797,7 @@ pub fn detect_implicit_protocol(
     // Closures inside protocol default methods inherit self_type but their
     // first param is env pointer, not Self. Scan their types for protocol
     // TypeParams, gated by function kind to avoid scanning every method.
-    if !matches!(
-        func.kind,
-        FunctionKind::Closure { .. }
-            | FunctionKind::ClosureCall { .. }
-            | FunctionKind::Thunk { .. }
-    ) {
+    if !func.kind.takes_env_param() {
         return None;
     }
     for proto in protocols.values() {
@@ -742,6 +844,24 @@ pub fn populate_assoc_types(
             let final_ty = deep_resolve(arena, witnesses, resolved, 0);
             subst.assoc_types.insert(assoc_key, final_ty);
         }
+    }
+}
+
+/// [`populate_assoc_types`] through one chosen conformance: its bindings,
+/// with its pattern and protocol-arg params already in `subst`.
+fn populate_assoc_types_from(
+    arena: &mut TyArena,
+    witnesses: &[WitnessDef],
+    witness: &WitnessDef,
+    concrete_ty: TyId,
+    subst: &mut SubstMap,
+) {
+    for &(assoc, bound_ty) in &witness.type_bindings {
+        let resolved = substitute(arena, bound_ty, subst);
+        let final_ty = deep_resolve(arena, witnesses, resolved, 0);
+        subst
+            .assoc_types
+            .insert((concrete_ty, witness.protocol, assoc), final_ty);
     }
 }
 
@@ -810,7 +930,11 @@ fn deep_resolve(arena: &mut TyArena, witnesses: &[WitnessDef], ty: TyId, depth: 
         },
         MirTy::Ref { pointee, mutating } => {
             let r = deep_resolve(arena, witnesses, pointee, depth + 1);
-            if r != pointee { arena.ref_ty(r, mutating) } else { ty }
+            if r != pointee {
+                arena.ref_ty(r, mutating)
+            } else {
+                ty
+            }
         },
         MirTy::Tuple(elems) => {
             let new: Vec<TyId> = elems
@@ -819,8 +943,64 @@ fn deep_resolve(arena: &mut TyArena, witnesses: &[WitnessDef], ty: TyId, depth: 
                 .collect();
             if new != elems { arena.tuple(new) } else { ty }
         },
-        MirTy::FuncThin { params, ret } | MirTy::FuncThick { params, ret } => {
-            let is_thin = matches!(arena.get(ty), MirTy::FuncThin { .. });
+        // An erased closure's `Args` / `Result` pins (`any () -> I.Item`)
+        // carry projections too.
+        MirTy::RawExistential { bounds, bindings } => {
+            let new_bounds: Vec<(Entity, Vec<TyId>)> = bounds
+                .iter()
+                .map(|(p, args)| {
+                    let args = args
+                        .iter()
+                        .map(|&a| deep_resolve(arena, witnesses, a, depth + 1))
+                        .collect();
+                    (*p, args)
+                })
+                .collect();
+            let new_bindings: Vec<(Entity, TyId)> = bindings
+                .iter()
+                .map(|&(a, t)| (a, deep_resolve(arena, witnesses, t, depth + 1)))
+                .collect();
+            if new_bounds != bounds || new_bindings != bindings {
+                arena.intern(MirTy::RawExistential {
+                    bounds: new_bounds,
+                    bindings: new_bindings,
+                })
+            } else {
+                ty
+            }
+        },
+        MirTy::FuncC {
+            params,
+            ret,
+            unsigned,
+        } => {
+            let new_params: Vec<(TyId, crate::ty::ParamConvention)> = params
+                .iter()
+                .map(|&(p, c)| (deep_resolve(arena, witnesses, p, depth + 1), c))
+                .collect();
+            let new_ret = deep_resolve(arena, witnesses, ret, depth + 1);
+            if new_params != params || new_ret != ret {
+                arena.intern(MirTy::FuncC {
+                    params: new_params,
+                    ret: new_ret,
+                    unsigned,
+                })
+            } else {
+                ty
+            }
+        },
+        MirTy::FuncThin { params, ret }
+        | MirTy::FuncThick {
+            params,
+            ret,
+            kind: _,
+        } => {
+            // The kind is preserved verbatim — deep_resolve only rewrites
+            // component types, never the closure tier.
+            let fn_kind = match arena.get(ty) {
+                MirTy::FuncThick { kind, .. } => Some(*kind),
+                _ => None,
+            };
             let new_params: Vec<(TyId, crate::ty::ParamConvention)> = params
                 .iter()
                 .map(|&(p, c)| (deep_resolve(arena, witnesses, p, depth + 1), c))
@@ -832,16 +1012,16 @@ fn deep_resolve(arena: &mut TyArena, witnesses: &[WitnessDef], ty: TyId, depth: 
                 .any(|((np, _), (op, _))| np != op)
                 || new_ret != ret;
             if changed {
-                if is_thin {
-                    arena.intern(MirTy::FuncThin {
+                match fn_kind {
+                    None => arena.intern(MirTy::FuncThin {
                         params: new_params,
                         ret: new_ret,
-                    })
-                } else {
-                    arena.intern(MirTy::FuncThick {
+                    }),
+                    Some(kind) => arena.intern(MirTy::FuncThick {
+                        kind,
                         params: new_params,
                         ret: new_ret,
-                    })
+                    }),
                 }
             } else {
                 ty
@@ -863,7 +1043,13 @@ fn references_type_param(arena: &TyArena, ty: TyId, entity: Entity) -> bool {
         MirTy::Named { type_args, .. } => type_args
             .iter()
             .any(|&a| references_type_param(arena, a, entity)),
-        MirTy::FuncThin { params, ret } | MirTy::FuncThick { params, ret } => {
+        MirTy::FuncThin { params, ret }
+        | MirTy::FuncC { params, ret, .. }
+        | MirTy::FuncThick {
+            params,
+            ret,
+            kind: _,
+        } => {
             params
                 .iter()
                 .any(|(p, _)| references_type_param(arena, *p, entity))
@@ -882,9 +1068,13 @@ pub fn has_type_param(arena: &TyArena, ty: TyId) -> bool {
         MirTy::Ref { pointee, .. } => has_type_param(arena, *pointee),
         MirTy::Tuple(elems) => elems.iter().any(|&e| has_type_param(arena, e)),
         MirTy::Named { type_args, .. } => type_args.iter().any(|&a| has_type_param(arena, a)),
-        MirTy::FuncThin { params, ret } | MirTy::FuncThick { params, ret } => {
-            params.iter().any(|(p, _)| has_type_param(arena, *p)) || has_type_param(arena, *ret)
-        },
+        MirTy::FuncThin { params, ret }
+        | MirTy::FuncC { params, ret, .. }
+        | MirTy::FuncThick {
+            params,
+            ret,
+            kind: _,
+        } => params.iter().any(|(p, _)| has_type_param(arena, *p)) || has_type_param(arena, *ret),
         MirTy::AssociatedProjection { base, .. } => has_type_param(arena, *base),
         _ => false,
     }
@@ -910,6 +1100,38 @@ pub(crate) fn normalize_direct_arity(type_args: &mut Vec<TyId>, type_param_count
     }
 }
 
+/// Instantiation type args nested deeper than this are treated as runaway
+/// polymorphic recursion. It must stay above any type a program writes out
+/// (a 300-deep `Array[Array[...]]` instantiates `Array.init` at that depth),
+/// so it is generous; long symbol names are hashed, so reaching it is cheap.
+const MAX_INSTANTIATION_DEPTH: usize = 512;
+
+/// Nesting depth of `ty`, counting only up to `cap + 1` (enough to know it
+/// is over the limit without walking a huge type).
+fn ty_depth(arena: &TyArena, ty: TyId, cap: usize) -> usize {
+    if cap == 0 {
+        return 1;
+    }
+    let children: Vec<TyId> = match arena.get(ty) {
+        MirTy::Named { type_args, .. } => type_args.clone(),
+        MirTy::Tuple(elems) => elems.clone(),
+        MirTy::Pointer(inner) => vec![*inner],
+        MirTy::FuncThin { params, ret }
+        | MirTy::FuncC { params, ret, .. }
+        | MirTy::FuncThick { params, ret, .. } => params
+            .iter()
+            .map(|(t, _)| *t)
+            .chain(std::iter::once(*ret))
+            .collect(),
+        _ => return 1,
+    };
+    1 + children
+        .into_iter()
+        .map(|c| ty_depth(arena, c, cap - 1))
+        .max()
+        .unwrap_or(0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -931,6 +1153,22 @@ mod tests {
     fn struct_map(structs: Vec<StructDef>) -> IndexMap<Entity, StructDef> {
         structs.into_iter().map(|s| (s.entity, s)).collect()
     }
+    fn test_env<'a>(
+        structs: &'a IndexMap<Entity, StructDef>,
+        enums: &'a IndexMap<Entity, crate::item::enum_def::EnumDef>,
+        protocols: &'a IndexMap<Entity, ProtocolDef>,
+    ) -> TypeEnv<'a> {
+        TypeEnv {
+            structs,
+            enums,
+            protocols,
+            cloneable_protocol: None,
+            copyable_protocol: None,
+            static_protocol: None,
+            sized_protocol: None,
+        }
+    }
+
     fn proto_map(protos: Vec<ProtocolDef>) -> IndexMap<Entity, ProtocolDef> {
         protos.into_iter().map(|p| (p.entity, p)).collect()
     }
@@ -1006,16 +1244,18 @@ mod tests {
             body: Some(make_body(vec![], ret_val, vec![ValueDef::owned(unit)])),
             extern_info: None,
             is_main: false,
+            provides_protocol_default: false,
+            inline: None,
         };
 
         let result = collect_all(
             &func_map(vec![func]),
-            &struct_map(vec![]),
-            &IndexMap::new(),
-            &proto_map(vec![]),
+            test_env(&struct_map(vec![]), &IndexMap::new(), &proto_map(vec![])),
             &[],
             &mut arena,
             &IndexMap::new(),
+            &IndexMap::new(),
+            None,
         )
         .unwrap();
 
@@ -1044,16 +1284,18 @@ mod tests {
             body: Some(make_body(vec![], ret_val, vec![ValueDef::owned(unit)])),
             extern_info: None,
             is_main: false,
+            provides_protocol_default: false,
+            inline: None,
         };
 
         let result = collect_all(
             &func_map(vec![func]),
-            &struct_map(vec![]),
-            &IndexMap::new(),
-            &proto_map(vec![]),
+            test_env(&struct_map(vec![]), &IndexMap::new(), &proto_map(vec![])),
             &[],
             &mut arena,
             &IndexMap::new(),
+            &IndexMap::new(),
+            None,
         )
         .unwrap();
 
@@ -1079,6 +1321,8 @@ mod tests {
             body: Some(make_body(vec![], gen_ret_val, vec![ValueDef::owned(unit)])),
             extern_info: None,
             is_main: false,
+            provides_protocol_default: false,
+            inline: None,
         };
 
         // main() calls generic_fn[Int64]
@@ -1108,16 +1352,18 @@ mod tests {
             )),
             extern_info: None,
             is_main: false,
+            provides_protocol_default: false,
+            inline: None,
         };
 
         let result = collect_all(
             &func_map(vec![main_fn, generic_fn]),
-            &struct_map(vec![]),
-            &IndexMap::new(),
-            &proto_map(vec![]),
+            test_env(&struct_map(vec![]), &IndexMap::new(), &proto_map(vec![])),
             &[],
             &mut arena,
             &IndexMap::new(),
+            &IndexMap::new(),
+            None,
         )
         .unwrap();
 
@@ -1133,6 +1379,91 @@ mod tests {
                 .instantiations
                 .contains(&InstantiationKey::new(entity(2), vec![i64], None,))
         );
+    }
+
+    /// `recur[T]` calls `recur[Pointer[T]]`: every instantiation asks for a
+    /// larger one. Collection must stop with `InstantiationTooDeep` (it used
+    /// to loop forever).
+    #[test]
+    fn collect_rejects_polymorphic_recursion() {
+        let mut arena = TyArena::new();
+        let unit = arena.unit();
+        let i64 = arena.i64();
+        let t = arena.intern(MirTy::TypeParam(entity(3)));
+        let ptr_t = arena.pointer(t);
+
+        let self_call = Instruction::new(InstKind::Call {
+            result: None,
+            callee: Callee::Direct {
+                func: entity(2),
+                type_args: vec![ptr_t],
+                self_type: None,
+            },
+            args: vec![],
+        });
+        let recur = FunctionDef {
+            entity: entity(2),
+            name: "recur".into(),
+            kind: FunctionKind::Free,
+            type_params: vec![TypeParamDef::new(entity(3), "T")],
+            params: vec![],
+            ret: unit,
+            where_clause: None,
+            body: Some(make_body(
+                vec![self_call],
+                ValueId::new(0),
+                vec![ValueDef::owned(unit)],
+            )),
+            extern_info: None,
+            is_main: false,
+            provides_protocol_default: false,
+            inline: None,
+        };
+        let entry_call = Instruction::new(InstKind::Call {
+            result: None,
+            callee: Callee::Direct {
+                func: entity(2),
+                type_args: vec![i64],
+                self_type: None,
+            },
+            args: vec![],
+        });
+        let main_fn = FunctionDef {
+            entity: entity(1),
+            name: "main".into(),
+            kind: FunctionKind::Free,
+            type_params: vec![],
+            params: vec![],
+            ret: unit,
+            where_clause: None,
+            body: Some(make_body(
+                vec![entry_call],
+                ValueId::new(0),
+                vec![ValueDef::owned(unit)],
+            )),
+            extern_info: None,
+            is_main: false,
+            provides_protocol_default: false,
+            inline: None,
+        };
+
+        let result = collect_all(
+            &func_map(vec![main_fn, recur]),
+            test_env(&struct_map(vec![]), &IndexMap::new(), &proto_map(vec![])),
+            &[],
+            &mut arena,
+            &IndexMap::new(),
+            &IndexMap::new(),
+            None,
+        );
+        let Err(errors) = result else {
+            panic!("polymorphic recursion must be rejected");
+        };
+        assert_eq!(errors.len(), 1);
+        assert!(matches!(
+            &errors[0],
+            MonoError::InstantiationTooDeep { function, .. } if function == "recur"
+        ));
     }
 
     #[test]
@@ -1154,6 +1485,8 @@ mod tests {
             body: Some(make_body(vec![], ret_val, vec![ValueDef::owned(unit)])),
             extern_info: None,
             is_main: false,
+            provides_protocol_default: false,
+            inline: None,
         };
 
         let thunk = FunctionDef {
@@ -1169,16 +1502,18 @@ mod tests {
             body: Some(make_body(vec![], ret_val, vec![ValueDef::owned(unit)])),
             extern_info: None,
             is_main: false,
+            provides_protocol_default: false,
+            inline: None,
         };
 
         let result = collect_all(
             &func_map(vec![closure, thunk]),
-            &struct_map(vec![]),
-            &IndexMap::new(),
-            &proto_map(vec![]),
+            test_env(&struct_map(vec![]), &IndexMap::new(), &proto_map(vec![])),
             &[],
             &mut arena,
             &IndexMap::new(),
+            &IndexMap::new(),
+            None,
         )
         .unwrap();
 
@@ -1207,16 +1542,22 @@ mod tests {
             body: Some(make_body(vec![], ret_val, vec![ValueDef::owned(unit)])),
             extern_info: None,
             is_main: false,
+            provides_protocol_default: false,
+            inline: None,
         };
 
         let result = collect_all(
             &func_map(vec![method]),
-            &struct_map(vec![struct_def]),
-            &IndexMap::new(),
-            &proto_map(vec![]),
+            test_env(
+                &struct_map(vec![struct_def]),
+                &IndexMap::new(),
+                &proto_map(vec![]),
+            ),
             &[],
             &mut arena,
             &IndexMap::new(),
+            &IndexMap::new(),
+            None,
         )
         .unwrap();
 
@@ -1257,6 +1598,8 @@ mod tests {
             body: Some(make_body(vec![], impl_ret_val, vec![ValueDef::owned(unit)])),
             extern_info: None,
             is_main: false,
+            provides_protocol_default: false,
+            inline: None,
         };
 
         // main() has a witness call
@@ -1287,6 +1630,8 @@ mod tests {
             )),
             extern_info: None,
             is_main: false,
+            provides_protocol_default: false,
+            inline: None,
         };
 
         let mut names = IndexMap::new();
@@ -1294,12 +1639,16 @@ mod tests {
 
         let result = collect_all(
             &func_map(vec![main_fn, impl_func]),
-            &struct_map(vec![]),
-            &IndexMap::new(),
-            &proto_map(vec![protocol]),
+            test_env(
+                &struct_map(vec![]),
+                &IndexMap::new(),
+                &proto_map(vec![protocol]),
+            ),
             &[witness],
             &mut arena,
             &names,
+            &IndexMap::new(),
+            None,
         )
         .unwrap();
 

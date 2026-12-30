@@ -18,7 +18,9 @@ lower_to_ossa        Emit OSSA with copy_value, destroy_value, block args
  v
 monomorphize          Generic → concrete, substitute types, resolve witnesses
  |
- ├─ mono_verify       No TypeParam/Witness remaining
+ ├─ expand            CopyValue/DestroyValue → clone/drop calls, erased
+ |                    closure retain/release dispatch
+ ├─ mono_verify       No TypeParam/Witness remaining; containment invariants
  |
  v
 codegen               Emit native code
@@ -118,6 +120,34 @@ Operates on the OSSA IR. Key points:
   concrete type's `CopyBehavior`. A generic `T` that was Affine may
   become `Int64` (Bitwise → @none). The mono_verify pass catches
   any ownership annotation inconsistencies.
+- A `FuncThick`'s closure kind is part of the type's identity, so it is
+  **kind-exact** in both places identity matters: `mangle.rs` emits a
+  one-char kind tag (`n`/`m`/`c`/`e`), and `witness.rs match_pattern`
+  requires `k1 == k2` — a `mutating (T) -> U` witness does not satisfy a
+  normal `(T) -> U` requirement, because the two differ in environment
+  ownership and copy class.
+
+## Post-Mono Elaboration
+
+Unlike the structural passes above, these run on the `MonoModule` and turn
+the abstract ownership instructions into concrete calls.
+
+### expand
+
+`mono::expand::expand_destroy_copy` rewrites the abstract `CopyValue` /
+`DestroyValue` instructions into real work: a clone-shim call, a drop-shim
+call, or an inline tuple walk. A `FuncThick` needs neither: it is a 2-word
+frame view that owns nothing. Owning closures are existentials or their own
+nominal env types, so they take the ordinary paths.
+
+## Closure resource class
+
+A `FuncThick` is a frame view of either kind (`Normal` / `Mutating`): its
+copy behavior is `Bitwise` and it needs no drop. Every resource predicate
+(`ty_query::copy_behavior`, `ty_query::needs_drop`, `expand::ty_needs_drop`,
+`audit::mono_needs_drop`, `clone_shim::DeepCloneQuery::ty_need`,
+`mono::concrete_copy`) gives that one answer, so there is no per-kind row to
+keep in sync.
 
 ## Verification
 
@@ -215,6 +245,12 @@ sub-field tracking. It only needs the field count from `StructDef`,
 which is available before the layout pass runs. This is why `FieldAddr`
 exists as a separate instruction rather than using raw `Op2 PtrOffset` —
 it carries typed field identity that the verifier can reason about.
+
+### mono_verify
+
+Post-mono checks: no `TypeParam`/`Witness` survives, plus containment
+invariants. **Invariant 3b** (defense-in-depth) is that no `Bitwise` or
+`Clone` type may contain a non-Copyable child.
 
 ## Optional Optimizations
 

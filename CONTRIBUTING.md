@@ -5,17 +5,31 @@ Thanks for your interest in contributing to Kestrel!
 ## Quick Start
 
 ```bash
-# Clone and setup
+# Clone and setup (development happens on `nightly`; `main` holds releases)
 git clone https://github.com/kestrellang/kestrel.git
 cd kestrel
+git checkout nightly
 
-# Run tests
-cargo test
+# Build the compiler. Needs LLVM 18 development files; if the build can't
+# find them, set LLVM_SYS_181_PREFIX (e.g. /usr/lib/llvm-18).
+cargo build --release --bin kestrel
+
+# Build flock (written in Kestrel) with that compiler
+lang/flock/bootstrap.sh
+
+# Run the .ks test suite via the triage CLI — do NOT use `cargo test` for it
+triage                 # full suite
+triage <pattern>       # targeted subset
+
+# Unit tests for an individual crate are still plain cargo
+cargo test -p kestrel-type-infer
 
 # Check formatting and lints
 cargo fmt --check
 cargo clippy
 ```
+
+The `.ks` test suite (`kestrel-test-suite`) must be run through the `triage` CLI, not `cargo test` — triage records results in `.triage/triage.db`, supports background runs (`triage --async`), and is safe alongside other agents working in the same tree. See `.claude/skills/triage/SKILL.md` and [`docs/contributing/index.md`](docs/contributing/index.md) for details.
 
 ## Documentation
 
@@ -41,5 +55,5 @@ Detailed contributing guides are in [`docs/contributing/`](docs/contributing/):
 ```bash
 cargo fmt
 cargo clippy
-cargo test
+triage          # full .ks suite — required before commits, not after every edit
 ```
