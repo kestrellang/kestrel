@@ -55,6 +55,8 @@ enum TypePrefix {
     Named,
     /// `Self` inside a struct or enum.
     SelfType,
+    /// A free alias of a struct or enum (`Entry` for `type Entry = Pair[A, B]`).
+    Alias,
 }
 
 /// The type path a member call's base names, when the base is a plain
@@ -1482,6 +1484,9 @@ impl LowerCtx<'_> {
             )
         };
         match resolution {
+            ValueResolution::Def(e) if is_nominal(e) && self.names_alias(prefix) => {
+                Some(TypePrefix::Alias)
+            },
             ValueResolution::Def(e) if is_nominal(e) => Some(TypePrefix::Named),
             ValueResolution::SelfValue(e) if is_nominal(e) && prefix.len() == 1 => {
                 Some(TypePrefix::SelfType)
@@ -1490,12 +1495,30 @@ impl LowerCtx<'_> {
         }
     }
 
+    /// Whether `prefix`, read as a type, names an alias. Name resolution
+    /// answers a value path through the alias's target entity, which drops
+    /// the alias's type arguments.
+    fn names_alias(&self, prefix: &[PathSeg]) -> bool {
+        use kestrel_ast_builder::NodeKind;
+
+        matches!(
+            self.ctx.query(kestrel_name_res::ResolveTypePath {
+                segments: prefix.iter().map(|s| s.name.clone()).collect(),
+                context: self.owner,
+                root: self.root,
+            }),
+            kestrel_name_res::TypeResolution::Found(e)
+                if self.ctx.get::<NodeKind>(e) == Some(&NodeKind::TypeAlias)
+        )
+    }
+
     /// Lower a type prefix as a type-level receiver. `Type[Args]` / bare
     /// `Type` is a `Def` of the type, whose args are the TYPE's own (missing
-    /// ones inferred, so bare `Type` is `Type[_]`); `Self` is the `Self` type,
-    /// the enclosing instantiation.
+    /// ones inferred, so bare `Type` is `Type[_]`). `Self` is the `Self` type,
+    /// the enclosing instantiation, and an alias is the type it expands to
+    /// (`Def` has room for an entity only, so it would lose the alias's args).
     fn lower_type_prefix(&mut self, prefix: &[PathSeg], kind: TypePrefix) -> HirExprId {
-        if kind == TypePrefix::SelfType {
+        if matches!(kind, TypePrefix::SelfType | TypePrefix::Alias) {
             return self.lower_type_receiver_path(prefix);
         }
         let first = &prefix[0];
