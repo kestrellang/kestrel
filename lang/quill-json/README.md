@@ -6,8 +6,8 @@ JSON support for the quill serialization framework.
 
 ```toml
 [dependencies]
-kestrel/quill = "0.1.0"
-kestrel/quill-json = "0.1.0"
+"kestrel/quill" = "^0.3.0"
+"kestrel/quill-json" = "^0.3.0"
 ```
 
 ## Usage

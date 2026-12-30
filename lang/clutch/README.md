@@ -6,7 +6,7 @@ CLI argument parsing for Kestrel.
 
 ```toml
 [dependencies]
-kestrel/clutch = "0.3.0"
+"kestrel/clutch" = "^0.4.0"
 ```
 
 ## Usage

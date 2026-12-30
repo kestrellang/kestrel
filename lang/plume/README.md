@@ -6,7 +6,7 @@ Lightweight string templating for Kestrel.
 
 ```toml
 [dependencies]
-kestrel/plume = "0.1.0"
+"kestrel/plume" = "^0.3.0"
 ```
 
 ## Usage

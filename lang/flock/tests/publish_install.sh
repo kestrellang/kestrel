@@ -1,7 +1,8 @@
 #!/bin/sh
 # Publishes a package to a local fake registry (tests/fake_registry.py) and
 # builds a project that depends on it, with no tar or gzip binary on PATH:
-# flock must pack and unpack .tar.gz archives itself.
+# flock must pack and unpack .tar.gz archives itself. The package depends on
+# a sibling by path, which must go out as a registry dependency.
 #
 # Usage: lang/flock/tests/publish_install.sh [path/to/flock]
 # Needs python3, curl and a built compiler at target/release/kestrel.
@@ -39,6 +40,20 @@ registry="http://127.0.0.1:$(cat "$out/port")"
 printf '[registry]\nurl = "%s"\n' "$registry" > "$HOME/.flock/config.toml"
 echo "test-token" > "$HOME/.flock/credentials"
 
+# A sibling the library depends on by path, as packages in lang/ do.
+base="$out/base"
+mkdir -p "$base/src"
+cat > "$base/flock.toml" <<TOML
+[package]
+name = "base"
+version = "0.2.0"
+org = "testers"
+TOML
+cat > "$base/src/base.ks" <<KS
+module base
+public func registry() -> String { "the registry" }
+KS
+
 # The published library, with a nested source file and a long path.
 lib="$out/greet"
 mkdir -p "$lib/src/nested/a-rather-long-directory-name-to-push-past-one-hundred-bytes-of-path"
@@ -47,16 +62,27 @@ cat > "$lib/flock.toml" <<TOML
 name = "greet"
 version = "0.1.0"
 org = "testers"
+
+[dependencies]
+base = { path = "../base" }
 TOML
 cat > "$lib/src/greet.ks" <<KS
 module greet
-public func greeting() -> String { "hello from the registry" }
+import base.(registry)
+public func greeting() -> String { "hello from \\(registry())" }
 KS
 cat > "$lib/src/nested/a-rather-long-directory-name-to-push-past-one-hundred-bytes-of-path/extra.ks" <<KS
 module greet
 public func extra() -> Int64 { 42 }
 KS
-(cd "$lib" && "$flock" publish) > "$out/publish.log" 2>&1 || { cat "$out/publish.log"; echo "FAIL publish"; exit 1; }
+# Publishing before the sibling is in the registry is refused.
+if (cd "$lib" && "$flock" publish -y) > "$out/early.log" 2>&1; then
+    cat "$out/early.log"; echo "FAIL published before its path dependency"; exit 1
+fi
+grep -q "testers/base ^0.2.0 isn't in store" "$out/early.log" || { cat "$out/early.log"; echo "FAIL wrong error publishing early"; exit 1; }
+(cd "$base" && "$flock" publish -y) > "$out/publish-base.log" 2>&1 || { cat "$out/publish-base.log"; echo "FAIL publish base"; exit 1; }
+(cd "$lib" && "$flock" publish -y) > "$out/publish.log" 2>&1 || { cat "$out/publish.log"; echo "FAIL publish"; exit 1; }
+grep -q 'path = "../base"' "$lib/flock.toml" || { echo "FAIL publishing changed the flock.toml on disk"; exit 1; }
 
 # A project that depends on it through the registry.
 app="$out/app"
@@ -83,6 +109,10 @@ KS
 # The package must have come through the registry: archive unpacked in the cache.
 cached=$(find "$HOME" -path '*greet*' -name extra.ks | head -1)
 if [ -z "$cached" ]; then echo "FAIL package not unpacked into the cache"; exit 1; fi
+# Its manifest names the sibling in the registry, not by path.
+manifest=$(find "$HOME" -path '*greet*' -name flock.toml | head -1)
+grep -q '"testers/base" = "^0.2.0"' "$manifest" || { cat "$manifest"; echo "FAIL path dependency not rewritten"; exit 1; }
+if grep -q 'path =' "$manifest"; then cat "$manifest"; echo "FAIL path dependency published"; exit 1; fi
 result="$("$app/app")"
 expected="hello from the registry
 42"

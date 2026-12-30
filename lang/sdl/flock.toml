@@ -1,6 +1,7 @@
 [package]
 name = "sdl"
 version = "0.1.0"
+kestrel = ">=0.20"
 description = "SDL2 bindings for Kestrel"
 author = "jkpdino"
 license = "MIT"

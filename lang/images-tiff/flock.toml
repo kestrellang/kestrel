@@ -1,6 +1,7 @@
 [package]
 name = "images-tiff"
 version = "0.1.0"
+kestrel = ">=0.20"
 description = "TIFF decoding and encoding for the images package"
 author = "jkpdino"
 license = "MIT"

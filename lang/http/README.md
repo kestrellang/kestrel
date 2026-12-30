@@ -6,7 +6,7 @@ Shared HTTP types for Kestrel. Provides foundational types used by both client (
 
 ```toml
 [dependencies]
-kestrel/http = "0.1.0"
+"kestrel/http" = "^0.3.0"
 ```
 
 ## Key Types

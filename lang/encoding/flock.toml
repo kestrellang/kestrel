@@ -1,6 +1,7 @@
 [package]
 name = "encoding"
 version = "0.1.0"
+kestrel = ">=0.20"
 description = "Base64, base32, hex, percent-encoding and WHATWG charset decoding as stream transforms"
 author = "jkpdino"
 license = "MIT"
