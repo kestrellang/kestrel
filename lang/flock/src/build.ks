@@ -10,8 +10,9 @@ import flock.context.(Project)
 import flock.graph.(DepNode, Resolution, ResolveOptions, resolve)
 import flock.discover.(discoverSources, discoverBins, BinTarget)
 import flock.compiler.(CompileUnit)
-import flock.process.(runProgram, shellOutput)
+import flock.process.(runProgram, programOutput)
 import flock.lock.(LockFile)
+import flock.grants.(checkGrants)
 import crypto.digest.(SHA256)
 import clutch.output.(status)
 
@@ -75,6 +76,8 @@ public func plan(project: Project, options options: ResolveOptions) -> BuildPlan
         try newLock.write(project.lockPath);
     }
 
+    // Before any dependency's build step runs.
+    try checkGrants(resolution.nodes, grants: project.manifest.grants);
     var plan = BuildPlan(project: project.clone(), resolution: resolution.clone());
     for node in resolution.nodes {
         try addNode(plan, node);
@@ -119,36 +122,81 @@ func addNode(mutating plan: BuildPlan, node: DepNode) -> () throws FlockError {
 
     let build = node.build.clone();
     var cFlags = build.cFlags.clone();
-    if let some script = build.cFlagsCmd {
-        for flag in splitWhitespace(try shellOutput(script, node.rootDir)) { cFlags.append(flag); }
+    var libs: Array[String] = [];
+    for lib in build.link { libs.append(try expandEnv(lib)); }
+    var paths: Array[String] = [];
+    for path in build.linkPaths { paths.append(joinPath(base: node.rootDir, rel: try expandEnv(path))); }
+    var frameworks = build.frameworks.clone();
+
+    // pkg-config's flags, keeping only those that name headers, macros,
+    // libraries and frameworks.
+    if not build.pkgConfig.isEmpty {
+        for flag in try pkgConfigFlags("--cflags", build.pkgConfig) {
+            if flag.starts(with: "-I") or flag.starts(with: "-D") { cFlags.append(flag); }
+        }
+        let flags = try pkgConfigFlags("--libs", build.pkgConfig);
+        var i: Int64 = 0;
+        while i < flags.count {
+            let flag = flags(i).clone();
+            i = i + 1;
+            if flag == "-framework" and i < flags.count {
+                frameworks.append(flags(i).clone());
+                i = i + 1;
+            } else if flag.starts(with: "-l") {
+                libs.append(flag.asSlice().subslice(from: 2, to: flag.bytes.count).toOwned());
+            } else if flag.starts(with: "-L") {
+                paths.append(flag.asSlice().subslice(from: 2, to: flag.bytes.count).toOwned());
+            }
+        }
     }
+
     let objectDir = joinPath(base: plan.project.targetDir, rel: "c/\(sanitize(node.key))");
     for cSource in build.cSources {
         let object = try compileC(joinPath(base: node.rootDir, rel: cSource), objectDir: objectDir, flags: cFlags);
         // A leading ':' tells the compiler this is an object file, not a library name.
         plan.linkLibs.append(":\(object)");
     }
-
-    if let some script = build.linkCmd {
-        let flags = splitWhitespace(try shellOutput(script, node.rootDir));
-        var i: Int64 = 0;
-        while i < flags.count {
-            let flag = flags(i).clone();
-            i = i + 1;
-            if flag == "-framework" and i < flags.count {
-                plan.frameworks.append(flags(i).clone());
-                i = i + 1;
-            } else if flag.starts(with: "-l") {
-                plan.linkLibs.append(flag.asSlice().subslice(from: 2, to: flag.bytes.count).toOwned());
-            } else if flag.starts(with: "-L") {
-                plan.linkPaths.append(flag.asSlice().subslice(from: 2, to: flag.bytes.count).toOwned());
-            }
-        }
-    }
-    for lib in build.link { plan.linkLibs.append(lib.clone()); }
-    for path in build.linkPaths { plan.linkPaths.append(joinPath(base: node.rootDir, rel: path)); }
-    for fw in build.frameworks { plan.frameworks.append(fw.clone()); }
+    for lib in libs { plan.linkLibs.append(lib); }
+    for path in paths { plan.linkPaths.append(path); }
+    for fw in frameworks { plan.frameworks.append(fw); }
     .Ok(())
+}
+
+/// `pkg-config <mode> <names…>`, split into flags. Run directly, not
+/// through a shell, so a name can't smuggle in a command.
+func pkgConfigFlags(mode: String, names: Array[String]) -> Array[String] throws FlockError {
+    var args = [mode];
+    for n in names { args.append(n.clone()); }
+    .Ok(splitWhitespace(try programOutput("pkg-config", args)))
+}
+
+/// Replaces `${NAME}` and `${NAME:-default}` in `text` with the environment
+/// variable, or the default when it's unset or empty. An unset variable with
+/// no default is an error, so a path never silently becomes "/lib".
+func expandEnv(text: String) -> String throws FlockError {
+    var out = String();
+    var rest = text.clone();
+    while let .Some((before, after)) = rest.asSlice().split(once: "${") {
+        guard let .Some((inner, tail)) = after.split(once: "}") else {
+            throw FlockError.ManifestParse("unclosed ${ in '\(text)'")
+        }
+        out.append(before.toOwned());
+        var name = inner.toOwned();
+        var fallback: String? = .None;
+        if let .Some((n, d)) = inner.split(once: ":-") {
+            name = n.toOwned();
+            fallback = .Some(d.toOwned());
+        }
+        var value = Environment.variable(name).filter { not it.isEmpty };
+        if value.isNone { value = fallback; }
+        guard let some v = value else {
+            throw FlockError.ManifestParse("'\(text)' needs the environment variable \(name)")
+        }
+        out.append(v);
+        rest = tail.toOwned();
+    }
+    out.append(rest);
+    .Ok(out)
 }
 
 /// Compiles one C file into `objectDir` and returns the object's path. The

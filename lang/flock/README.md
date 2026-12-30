@@ -154,6 +154,55 @@ A registry dependency's version is a requirement, parsed by the
 work as in Cargo and npm. Pre-releases are only picked when the requirement
 names that release with a pre-release, such as `">=2.0.0-rc.1"`.
 
+## Native code: `[build]`
+
+`[build]` says how to compile a package's C and what to link. Every key is
+declarative: flock never runs a command a manifest names.
+
+```toml
+[build]
+c-sources = ["helpers.c"]          # compiled with cc and linked in
+c-flags = ["-O2"]                  # passed to cc
+pkg-config = ["sdl2"]              # adds pkg-config's -I/-D and -L/-l/-framework flags
+link = ["sqlite3"]                 # -l flags; ":path" links that file
+link-paths = ["${OPENSSL_DIR:-/usr/local}/lib"]
+frameworks = ["Metal"]             # macOS --framework flags
+
+[build.macos]                      # added on macOS ([build.linux] on Linux)
+link-paths = ["/opt/homebrew/opt/openssl@3/lib"]
+```
+
+`link` and `link-paths` entries can read environment variables as `${NAME}`
+or `${NAME:-default}`. An unset variable with no default is an error.
+flock runs `pkg-config` itself, giving it each name as its own argument, and
+keeps only the flags listed above from its output. `link-cmd` and
+`c-flags-cmd`, which ran shell commands, are no longer supported.
+
+### Grants
+
+A registry dependency's `[build]` does nothing unless the root package grants
+it:
+
+| Capability | `[build]` keys | What it allows |
+| --- | --- | --- |
+| `build-c` | `c-sources`, `c-flags` | compiling C with `cc` and linking it in |
+| `link` | `pkg-config`, `link`, `link-paths`, `frameworks` | linking system libraries |
+
+```toml
+[grants]
+"kestrel/sdl" = ["build-c", "link"]
+"kestrel/talon-sqlite" = ["link"]
+```
+
+A missing grant fails the build before any step runs, and the error lists
+every package that needs one with a `[grants]` block to paste. Grants work for
+transitive dependencies too: name the package by its `org/pkg` key.
+
+Only the manifest of the package being built is read for grants, so a
+dependency can't grant itself or its own dependencies. The root package and
+path dependencies aren't checked, because they're source you already have on
+disk. An unknown capability name in `[grants]` is an error.
+
 ## Minimum Kestrel version
 
 `kestrel = ">=0.17"` under `[package]` says which compilers a package builds

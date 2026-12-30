@@ -13,4 +13,7 @@ quill-json = { path = "../quill-json" }
 
 [build]
 link = ["ssl", "crypto"]
-link-cmd = "brew --prefix openssl@3 | xargs -I{} echo -L{}/lib"
+
+[build.macos]
+# Homebrew's openssl@3 is keg-only, so it isn't on the default search path.
+link-paths = ["/opt/homebrew/opt/openssl@3/lib", "/usr/local/opt/openssl@3/lib"]
