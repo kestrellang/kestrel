@@ -1,6 +1,8 @@
 // test: execution
 // stdlib: true
 // expect-stdout: true\ntrue\n�a\nfalse\n2\n
+// host: linux
+// macOS rejects non-UTF-8 file names, so this runs on Linux only (#341).
 
 module Test
 
