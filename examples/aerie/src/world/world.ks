@@ -1,6 +1,6 @@
 module Aerie
 
-import linalg.(Vec3, Vec4)
+import vecmath.(Vec3, Vec4)
 
 /// How far a glowing block's light reaches, in blocks.
 let lightRadius: Float32 = 10.0;

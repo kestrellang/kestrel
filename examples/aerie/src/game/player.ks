@@ -1,6 +1,6 @@
 module Aerie
 
-import linalg.(Vec3, Mat4)
+import vecmath.(Vec3, Mat4)
 
 /// Half the player's width, their height, and their eyes' height, in blocks.
 let playerHalfWidth: Float32 = 0.3;

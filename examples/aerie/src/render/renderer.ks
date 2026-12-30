@@ -2,7 +2,7 @@ module Aerie
 
 import wgpu.(RenderPassDescriptor, Feature, Instance, Device, Surface, PresentMode, Buffer, BindGroup, RenderPipeline, Texture, TextureView, TextureFormat, WgpuError, ColorTarget, ColorAttachment, Color, DepthTest, BindingLayout, ViewRange, PipelineLayout)
 import sdl.(NativeWindow)
-import linalg.(Vec3, Vec4, Mat4, radians)
+import vecmath.(Vec3, Vec4, Mat4, radians)
 
 let depthFormat: TextureFormat = .Depth24Plus;
 let shadowFormat: TextureFormat = .Depth32Float;

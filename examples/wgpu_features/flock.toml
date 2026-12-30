@@ -5,4 +5,4 @@ description = "Checks multisampling, mipmaps, stencil, blending, layouts, indire
 
 [dependencies]
 wgpu = { path = "../../lang/wgpu" }
-linalg = { path = "../../lang/linalg" }
+vecmath = { path = "../../lang/vecmath" }

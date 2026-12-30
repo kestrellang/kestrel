@@ -6,4 +6,4 @@ description = "A lit 3D scene in an SDL window: a textured floor, instanced cube
 [dependencies]
 wgpu = { path = "../../lang/wgpu" }
 sdl = { path = "../../lang/sdl" }
-linalg = { path = "../../lang/linalg" }
+vecmath = { path = "../../lang/vecmath" }

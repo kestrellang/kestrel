@@ -1,5 +1,5 @@
 // A spinning cube in a window: an SDL window, a wgpu surface on it, a depth
-// buffer, and a model-view-projection matrix from `linalg` in a uniform
+// buffer, and a model-view-projection matrix from `vecmath` in a uniform
 // buffer. Close the window or press Escape to quit. `CUBE_FRAMES=n` quits
 // after n frames.
 
@@ -7,7 +7,7 @@ module Main
 
 import wgpu.(Instance, Adapter, Device, Surface, SurfaceSource, Texture, TextureFormat, TextureUsage, WgpuError, ColorTarget, VertexBufferLayout, VertexFormat, BufferUsage, Color, DepthTest, CullMode, IndexFormat)
 import sdl.(SDLWindow, NativeWindow, Event, Key, monotonicMs)
-import linalg.(Vec3, Mat4, radians)
+import vecmath.(Vec3, Mat4, radians)
 
 let shader: String = "
 struct Uniforms {

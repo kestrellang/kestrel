@@ -1,7 +1,7 @@
 module Aerie
 
 import wgpu.(Device, Buffer, BindGroup, RenderPipeline, RenderPass, ShaderModule, PipelineLayout, ColorTarget, VertexBufferLayout, DepthTest)
-import linalg.(Vec3, Vec4)
+import vecmath.(Vec3, Vec4)
 
 // Every chunk's faces share one big vertex buffer, and every chunk's data
 // (where it sits, the lights that reach it) one storage buffer, indexed by
