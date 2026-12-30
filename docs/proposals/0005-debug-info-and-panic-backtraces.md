@@ -3,7 +3,7 @@
 - **Status:** Draft
 - **Target release:** 0.21 (beta), 0.22 (stable)
 - **Author:** jkpdino
-- **Tracking issue / PR:** [#322](https://github.com/kestrellang/kestrel/pull/322)
+- **Tracking issue / PR:** [#325](https://github.com/kestrellang/kestrel/pull/325)
 - **Related:** [0002: Assert](0002-assert.md)
 
 ## Summary
