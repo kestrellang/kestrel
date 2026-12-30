@@ -152,7 +152,7 @@ The first Preview 3 release, before the concurrency work starts:
 - **Stack walking** — frame pointers in every build, plus unwind tables (`.eh_frame`) for debuggers.
 - **Backtraces on panic** — a panic prints its message, then a backtrace with function names and lines, then traps. Panics still abort and nothing unwinds, so every frame stays in place for a debugger or core dump.
 
-See the [debug info and panic backtraces proposal](docs/proposals/0005-debug-info-and-panic-backtraces.md).
+See the [debug info](docs/proposals/0005-debug-info.md) and [panic backtraces](docs/proposals/0006-panic-backtraces.md) proposals.
 
 ---
 
