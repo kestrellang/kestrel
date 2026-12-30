@@ -47,7 +47,7 @@ impl Ctx {
             K::Module | K::Import | K::Struct | K::Enum => matches!(self, Top | Struct | Enum),
             K::Protocol | K::Extend => self == Top,
             K::Init => matches!(self, Struct | Enum | Protocol | Extension),
-            K::Deinit => self == Struct,
+            K::Deinit => matches!(self, Struct | Enum),
             K::Case => self == Enum,
             _ => false,
         }

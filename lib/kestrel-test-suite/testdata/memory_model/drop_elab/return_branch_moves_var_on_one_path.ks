@@ -6,8 +6,9 @@ module Test
 
 // A `var` returned from one branch of a return-position `if`/`match` is
 // moved out on that path and must still be dropped on the others. It gets a
-// drop flag for that, even when the type is Copyable.
-struct Owner {
+// drop flag for that. (`Owner` used to be plain Copyable; a Copyable type can
+// no longer declare `deinit`, E514.)
+struct Owner: not Copyable {
     var n: Int64
     deinit { println("drop \(self.n)") }
 }

@@ -377,6 +377,7 @@ These apply to non-`Copyable` types, which move instead of copy.
 | E511 | cannot move a field out of '{type}', which has a deinit | Moving a non-Copyable field out of a value would take it apart without running its type's `deinit`. Borrow or copy the field instead. |
 | E512 | passing a '{view}' to a borrowed '{owned}' parameter copies it | Warning. A borrowed parameter that names an owned type (`x: String`) converts a view argument (`&StringSlice`) through `DecaysFrom`, copying it. The callee only reads, so a `&StringSlice` parameter would borrow the view in place. |
 | E513 | cannot store a reference to '{place}' inside '{name}' itself | A reference (or a `normal`/`mutating` closure viewing a place) into a value is stored in a field of that same value (`self.r = .Some(&self.n)`). It points at the value's current storage, so moving or copying the value leaves it dangling. Store an index, or a `Pointer` into heap storage the value owns. |
+| E514 | Copyable type '{type_name}' cannot have a deinit | A plain Copyable struct or enum is copied bitwise at every use, so its `deinit` would run once per copy (double-close, double-free). Mark the type `: not Copyable` (move-only) or `: Cloneable` (copies go through `clone()`). A type already non-Copyable through a field may declare `deinit`. |
 
 ### Example — E500 / E501 (use after move)
 

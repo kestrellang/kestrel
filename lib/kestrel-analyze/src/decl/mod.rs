@@ -16,6 +16,7 @@ pub mod derive_site;
 pub mod duplicate_builtin;
 pub mod duplicate_callable;
 pub mod duplicate_case;
+pub mod copyable_deinit;
 pub mod duplicate_deinit;
 pub mod duplicate_label;
 pub mod duplicate_symbol;

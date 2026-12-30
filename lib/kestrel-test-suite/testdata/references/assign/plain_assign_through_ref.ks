@@ -11,9 +11,12 @@ module Test
 import std.memory.(Pointer, Layout, SystemAllocator)
 import std.numeric.(Int64)
 
-struct Tracked {
+// Cloneable, not plain Copyable: a Copyable type can't declare `deinit`
+// (E514), and `Array` needs Copyable elements.
+struct Tracked: Cloneable {
     var tag: Int64
     var drops: Pointer[Int64]
+    func clone() -> Tracked { Tracked(tag: self.tag, drops: self.drops) }
     deinit { unsafe self.drops.write(self.drops.read() + 1); }
 }
 
