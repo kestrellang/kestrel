@@ -6,7 +6,7 @@ Format-agnostic serialization for Kestrel. Quill provides an intermediate Value 
 
 ```toml
 [dependencies]
-kestrel/quill = "0.1.0"
+"kestrel/quill" = "^0.3.0"
 ```
 
 ## Overview

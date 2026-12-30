@@ -1,6 +1,6 @@
 [package]
 name = "plume"
-version = "0.2.2"
+version = "0.3.0"
 kestrel = ">=0.20"
 description = "Lightweight string templating"
 author = "jkpdino"
