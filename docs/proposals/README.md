@@ -12,6 +12,8 @@ it is always clear whether a proposal describes the language as it ships.
 | 0004 | [Test Traits and Cases](0004-test-traits-and-cases.md) | Sketch |
 | 0005 | [Debug Info](0005-debug-info.md) | Draft (0.21) |
 | 0006 | [Panic Backtraces](0006-panic-backtraces.md) | Draft (0.21) |
+| 0007 | [Sealed Protocols](0007-sealed-protocols.md) | Draft (0.21) |
+| 0008 | [TypeId](0008-typeid.md) | Draft (0.21) |
 
 A **Sketch** is a short proposal that records an idea and its shape before it
 is scheduled: Summary, Motivation, Sketch and Open questions, with **Target

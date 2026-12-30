@@ -141,8 +141,8 @@ The shape of the work: generators (`generator` / `yield`, CPS / state-machine lo
 The first Preview 3 release, before the concurrency work starts:
 
 - **Basic testing** — a first built-in way to write and run tests. See the [basic tests proposal](docs/proposals/0001-basic-tests.md).
-- **`sealed` protocols** — a protocol with a closed set of conformers, so a `match` over them can be exhaustive.
-- **`TypeId`** — a value exposing the type identity that `as?` / `is` already compare, e.g. for dictionaries keyed by type.
+- **`sealed` protocols** — a protocol with a closed set of conformers, so a `match` over them can be exhaustive. See the [sealed protocols proposal](docs/proposals/0007-sealed-protocols.md).
+- **`TypeId`** — a value exposing the type identity that `as?` / `is` already compare, e.g. for dictionaries keyed by type. See the [TypeId proposal](docs/proposals/0008-typeid.md).
 
 `sealed` and `TypeId` are independent of the rest and can move if 0.21 runs long.
 
