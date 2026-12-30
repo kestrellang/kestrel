@@ -154,23 +154,43 @@ A registry dependency's version is a requirement, parsed by the
 work as in Cargo and npm. Pre-releases are only picked when the requirement
 names that release with a pre-release, such as `">=2.0.0-rc.1"`.
 
-## Build steps and grants
+## Native code: `[build]`
 
-A package's `[build]` section can do things on your machine during
-`flock build`, before any of its code runs:
+`[build]` says how to compile a package's C and what to link. Every key is
+declarative: flock never runs a command a manifest names.
+
+```toml
+[build]
+c-sources = ["helpers.c"]          # compiled with cc and linked in
+c-flags = ["-O2"]                  # passed to cc
+pkg-config = ["sdl2"]              # adds pkg-config's -I/-D and -L/-l/-framework flags
+link = ["sqlite3"]                 # -l flags; ":path" links that file
+link-paths = ["${OPENSSL_DIR:-/usr/local}/lib"]
+frameworks = ["Metal"]             # macOS --framework flags
+
+[build.macos]                      # added on macOS ([build.linux] on Linux)
+link-paths = ["/opt/homebrew/opt/openssl@3/lib"]
+```
+
+`link` and `link-paths` entries can read environment variables as `${NAME}`
+or `${NAME:-default}`. An unset variable with no default is an error.
+flock runs `pkg-config` itself, giving it each name as its own argument, and
+keeps only the flags listed above from its output. `link-cmd` and
+`c-flags-cmd`, which ran shell commands, are no longer supported.
+
+### Grants
+
+A registry dependency's `[build]` does nothing unless the root package grants
+it:
 
 | Capability | `[build]` keys | What it allows |
 | --- | --- | --- |
-| `build-exec` | `link-cmd`, `c-flags-cmd` | running a shell command |
 | `build-c` | `c-sources`, `c-flags` | compiling C with `cc` and linking it in |
-| `link` | `link`, `link-paths`, `frameworks` | linking system libraries |
-
-flock does none of this for a registry dependency unless the root package
-grants it:
+| `link` | `pkg-config`, `link`, `link-paths`, `frameworks` | linking system libraries |
 
 ```toml
 [grants]
-"kestrel/swoop" = ["build-exec", "link"]
+"kestrel/sdl" = ["build-c", "link"]
 "kestrel/talon-sqlite" = ["link"]
 ```
 

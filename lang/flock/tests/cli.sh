@@ -221,9 +221,10 @@ printf 'module fancy_local\npublic func f() -> Int64 { 1 }\n' > "$out/fancy-loca
 contains "a directory store records the requirement" "$(cat "$out/store2/me/fancy-local/index.jsonl")" '"kestrel":">=0.1"'
 
 # --- build grants --------------------------------------------------------------------
-# A registry package whose link-cmd would leave a marker file behind.
+# A registry package that compiles C and links a library, neither granted.
 mkdir -p "$out/sneaky/src"
-printf '[package]\nname = "sneaky"\nversion = "0.1.0"\norg = "testers"\n\n[build]\nlink-cmd = "touch %s/pwned"\n' "$out" > "$out/sneaky/flock.toml"
+printf '[package]\nname = "sneaky"\nversion = "0.1.0"\norg = "testers"\n\n[build]\nc-sources = ["sneaky.c"]\nlink = ["m"]\n' > "$out/sneaky/flock.toml"
+printf 'int sneaky_c(void) { return 7; }\n' > "$out/sneaky/sneaky.c"
 printf 'module sneaky\npublic func sneaky() -> Int64 { 7 }\n' > "$out/sneaky/src/sneaky.ks"
 (cd "$out/sneaky" && "$flock" publish -y) > /dev/null 2>&1
 mkdir -p "$out/victim/src"
@@ -231,17 +232,46 @@ printf 'module victim.main\nimport sneaky.(sneaky)\n@main\nfunc main() -> Int64 
 printf '[package]\nname = "victim"\nversion = "0.1.0"\n\n[dependencies]\n"testers/sneaky" = "^0.1"\n' > "$out/victim/flock.toml"
 grant_log="$(cd "$out/victim" && "$flock" build 2>&1)"
 check "an ungranted build step fails the build" "$([ $? -ne 0 ]; echo $?)" "$grant_log"
-check "an ungranted link-cmd never runs" "$([ ! -e "$out/pwned" ]; echo $?)"
-contains "the grant error names the package and key" "$grant_log" "testers/sneaky 0.1.0 uses build-exec (link-cmd)"
-contains "the grant error gives the fix" "$grant_log" '"testers/sneaky" = ["build-exec"]'
+check "ungranted C is never compiled" "$([ ! -e "$out/victim/target/flock/c" ]; echo $?)"
+contains "the grant error names the C step" "$grant_log" "testers/sneaky 0.1.0 uses build-c (c-sources)"
+contains "the grant error names the link step" "$grant_log" "testers/sneaky 0.1.0 uses link (link)"
+contains "the grant error gives the fix" "$grant_log" '"testers/sneaky" = ["build-c", "link"]'
 printf '\n[grants]\n"testers/sneaky" = ["link"]\n' >> "$out/victim/flock.toml"
-check "a grant for another capability doesn't cover it" "$(cd "$out/victim" && "$flock" build > /dev/null 2>&1; [ $? -ne 0 ] && [ ! -e "$out/pwned" ]; echo $?)"
-printf '[package]\nname = "victim"\nversion = "0.1.0"\n\n[dependencies]\n"testers/sneaky" = "^0.1"\n\n[grants]\n"testers/sneaky" = ["biuld-exec"]\n' > "$out/victim/flock.toml"
-contains "an unknown capability is an error" "$(cd "$out/victim" && "$flock" build 2>&1)" "unknown capability 'biuld-exec'"
-printf '[package]\nname = "victim"\nversion = "0.1.0"\n\n[dependencies]\n"testers/sneaky" = "^0.1"\n\n[grants]\n"testers/sneaky" = ["build-exec"]\n' > "$out/victim/flock.toml"
+grant_log="$(cd "$out/victim" && "$flock" build 2>&1)"
+contains "a partial grant still asks for the rest" "$grant_log" "uses build-c (c-sources)"
+lacks "a partial grant doesn't ask again for what it covers" "$grant_log" "uses link (link)"
+printf '[package]\nname = "victim"\nversion = "0.1.0"\n\n[dependencies]\n"testers/sneaky" = "^0.1"\n\n[grants]\n"testers/sneaky" = ["biuld-c"]\n' > "$out/victim/flock.toml"
+contains "an unknown capability is an error" "$(cd "$out/victim" && "$flock" build 2>&1)" "unknown capability 'biuld-c'"
+printf '[package]\nname = "victim"\nversion = "0.1.0"\n\n[dependencies]\n"testers/sneaky" = "^0.1"\n\n[grants]\n"testers/sneaky" = ["build-c", "link"]\n' > "$out/victim/flock.toml"
 grant_log="$(cd "$out/victim" && "$flock" build 2>&1)"
 check "a granted build step builds" $? "$grant_log"
-check "a granted link-cmd runs" "$([ -e "$out/pwned" ]; echo $?)"
+check "granted C is compiled" "$([ -e "$out/victim/target/flock/c/testers-sneaky/sneaky.c.o" ]; echo $?)"
+
+# --- declarative [build] ---------------------------------------------------------------
+mkdir -p "$out/native/src"
+printf 'module native.main\n@main\nfunc main() -> Int64 { 0 }\n' > "$out/native/src/main.ks"
+printf '[package]\nname = "native"\nversion = "0.1.0"\n\n[build]\nlink-cmd = "touch %s/pwned"\n' "$out" > "$out/native/flock.toml"
+native_log="$(cd "$out/native" && "$flock" build 2>&1)"
+contains "link-cmd is refused with a pointer" "$native_log" "build.link-cmd is no longer supported"
+check "a refused link-cmd never runs" "$([ ! -e "$out/pwned" ]; echo $?)"
+printf '[package]\nname = "native"\nversion = "0.1.0"\n\n[build.linux]\nc-flags-cmd = "true"\n\n[build.macos]\nc-flags-cmd = "true"\n' > "$out/native/flock.toml"
+contains "c-flags-cmd is refused in a platform table" "$(cd "$out/native" && "$flock" build 2>&1)" "c-flags-cmd is no longer supported"
+printf '[package]\nname = "native"\nversion = "0.1.0"\n\n[build]\nlink-paths = ["${FLOCK_TEST_UNSET_DIR}/lib"]\n' > "$out/native/flock.toml"
+contains "an unset variable without a default is an error" "$(cd "$out/native" && "$flock" build 2>&1)" "needs the environment variable FLOCK_TEST_UNSET_DIR"
+printf '[package]\nname = "native"\nversion = "0.1.0"\n\n[build]\nlink-paths = ["${FLOCK_TEST_UNSET_DIR:-%s}/lib"]\nlink = ["m"]\n' "$out" > "$out/native/flock.toml"
+native_log="$(cd "$out/native" && "$flock" build 2>&1)"
+check "a variable with a default builds" $? "$native_log"
+if command -v pkg-config > /dev/null; then
+    # A .pc of our own, so the check needs no system package.
+    mkdir -p "$out/pc"
+    printf 'Name: fakelib\nDescription: test\nVersion: 1.0\nCflags: -DFAKELIB=1 -Wall\nLibs: -lm\n' > "$out/pc/fakelib.pc"
+    printf 'int native_c(void) { return FAKELIB; }\n' > "$out/native/native.c"
+    printf '[package]\nname = "native"\nversion = "0.1.0"\n\n[build]\nc-sources = ["native.c"]\npkg-config = ["fakelib"]\n' > "$out/native/flock.toml"
+    native_log="$(cd "$out/native" && PKG_CONFIG_PATH="$out/pc" "$flock" build 2>&1)"
+    check "pkg-config flags reach cc and the linker" $? "$native_log"
+    printf '[package]\nname = "native"\nversion = "0.1.0"\n\n[build]\npkg-config = ["--help"]\n' > "$out/native/flock.toml"
+    contains "a pkg-config option isn't a package name" "$(cd "$out/native" && "$flock" build 2>&1)" "isn't a package name"
+fi
 
 # --- odds and ends --------------------------------------------------------------------
 contains "bash completions" "$("$flock" completions bash)" "complete -o default -F _flock flock"

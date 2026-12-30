@@ -68,18 +68,22 @@ public struct PackageInfo: Cloneable {
 // BUILD CONFIG
 // ============================================================================
 
-/// Build configuration from the [build] section of flock.toml.
+/// Build configuration from the [build] section of flock.toml, with the
+/// `[build.macos]` or `[build.linux]` table for this platform added on.
+///
+/// Every key is declarative: flock never runs a command a manifest names.
+/// `link` and `link-paths` entries may read environment variables as
+/// `${NAME}` or `${NAME:-default}` (see flock.build).
 public struct BuildConfig: Cloneable {
     /// C source files to compile (relative to package root).
     public var cSources: Array[String]
     /// Flags passed to cc when compiling C sources.
     public var cFlags: Array[String]
-    /// Shell command whose stdout provides additional C flags.
-    public var cFlagsCmd: String?
-    /// Library names to link (become -l flags).
+    /// pkg-config package names; flock runs `pkg-config` for their C and
+    /// link flags.
+    public var pkgConfig: Array[String]
+    /// Library names to link (become -l flags); `:path` links that file.
     public var link: Array[String]
-    /// Shell command whose stdout provides additional link flags.
-    public var linkCmd: String?
     /// Library search paths (become -L flags).
     public var linkPaths: Array[String]
     /// macOS frameworks (become --framework flags).
@@ -88,9 +92,8 @@ public struct BuildConfig: Cloneable {
     public init() {
         self.cSources = [];
         self.cFlags = [];
-        self.cFlagsCmd = .None;
+        self.pkgConfig = [];
         self.link = [];
-        self.linkCmd = .None;
         self.linkPaths = [];
         self.frameworks = [];
     }
@@ -99,12 +102,21 @@ public struct BuildConfig: Cloneable {
         var cfg = BuildConfig();
         cfg.cSources = self.cSources.clone();
         cfg.cFlags = self.cFlags.clone();
-        cfg.cFlagsCmd = self.cFlagsCmd.clone();
+        cfg.pkgConfig = self.pkgConfig.clone();
         cfg.link = self.link.clone();
-        cfg.linkCmd = self.linkCmd.clone();
         cfg.linkPaths = self.linkPaths.clone();
         cfg.frameworks = self.frameworks.clone();
         cfg
+    }
+
+    /// Adds `other`'s entries after this config's own.
+    public mutating func append(other: BuildConfig) {
+        for x in other.cSources { self.cSources.append(x.clone()); }
+        for x in other.cFlags { self.cFlags.append(x.clone()); }
+        for x in other.pkgConfig { self.pkgConfig.append(x.clone()); }
+        for x in other.link { self.link.append(x.clone()); }
+        for x in other.linkPaths { self.linkPaths.append(x.clone()); }
+        for x in other.frameworks { self.frameworks.append(x.clone()); }
     }
 }
 
@@ -281,13 +293,11 @@ func parseManifestText(source: String) -> Manifest throws FlockError {
     // [build]
     var buildCfg = BuildConfig();
     if let some buildVal = root.value(for: "build") {
-        buildCfg.cSources = parseStringArray(buildVal, "c-sources");
-        buildCfg.cFlags = parseStringArray(buildVal, "c-flags");
-        buildCfg.cFlagsCmd = parseOptionalString(buildVal, "c-flags-cmd");
-        buildCfg.link = parseStringArray(buildVal, "link");
-        buildCfg.linkCmd = parseOptionalString(buildVal, "link-cmd");
-        buildCfg.linkPaths = parseStringArray(buildVal, "link-paths");
-        buildCfg.frameworks = parseStringArray(buildVal, "frameworks");
+        buildCfg = try parseBuildTable(buildVal, path: "build");
+        let os = if Platform.current.operatingSystem == .Darwin { "macos" } else { "linux" };
+        if let some platformVal = buildVal.value(for: os) {
+            buildCfg.append(try parseBuildTable(platformVal, path: "build.\(os)"));
+        }
     }
 
     // [registry]
@@ -358,6 +368,31 @@ func parseStringArray(parent: Value, key: String) -> [String] {
     }
 
     result
+}
+
+/// Parses one `[build]` table (or a platform table under it). Rejects the
+/// removed command keys with a pointer to what replaces them.
+func parseBuildTable(value: Value, path path: String) -> BuildConfig throws FlockError {
+    for removed in ["link-cmd", "c-flags-cmd"] {
+        if value.value(for: removed).isSome {
+            throw FlockError.ManifestParse("\(path).\(removed) is no longer supported: flock doesn't run commands from a manifest. Use pkg-config, link, link-paths, frameworks or c-flags, in [build] or [build.macos] / [build.linux]")
+        }
+    }
+    var cfg = BuildConfig();
+    cfg.cSources = parseStringArray(value, "c-sources");
+    cfg.cFlags = parseStringArray(value, "c-flags");
+    cfg.pkgConfig = parseStringArray(value, "pkg-config");
+    cfg.link = parseStringArray(value, "link");
+    cfg.linkPaths = parseStringArray(value, "link-paths");
+    cfg.frameworks = parseStringArray(value, "frameworks");
+    // pkg-config gets each name as its own argument, but a name starting
+    // with '-' would still read as an option.
+    for name in cfg.pkgConfig {
+        if name.isEmpty or name.starts(with: "-") {
+            throw FlockError.ManifestParse("\(path).pkg-config: '\(name)' isn't a package name")
+        }
+    }
+    .Ok(cfg)
 }
 
 /// Parses `[grants]`: `"org/pkg" = ["build-exec", "link"]` per entry.

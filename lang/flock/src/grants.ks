@@ -1,12 +1,12 @@
 // Build-time grants: what a fetched dependency's [build] section may do.
 //
-// A registry package's flock.toml can run shell commands (`link-cmd`,
-// `c-flags-cmd`), compile C (`c-sources`) and link system libraries
-// (`link`), all on the developer's machine during `flock build`. None of
-// that runs unless the root package grants it in `[grants]`:
+// A registry package's flock.toml can compile C (`c-sources`) and link
+// system libraries (`link`, `pkg-config`), on the developer's machine during
+// `flock build` and into the binary. Neither happens unless the root package
+// grants it in `[grants]`:
 //
 //   [grants]
-//   "kestrel/swoop" = ["build-exec", "link"]
+//   "kestrel/swoop" = ["link"]
 //
 // Only the root's manifest grants. A dependency's own `[grants]` is
 // ignored, so a compromised update can't grant itself. Path dependencies
@@ -20,19 +20,17 @@ import flock.graph.(DepNode)
 
 /// Every build-time capability, as spelled in `[grants]`.
 public func buildCapabilities() -> Array[String] {
-    ["build-exec", "build-c", "link"]
+    ["build-c", "link"]
 }
 
 /// The `[build]` keys in `build` that need `capability`; empty when none do.
 func keysUsing(build: BuildConfig, capability: String) -> Array[String] {
     var keys: Array[String] = [];
-    if capability == "build-exec" {
-        if build.linkCmd.isSome { keys.append("link-cmd"); }
-        if build.cFlagsCmd.isSome { keys.append("c-flags-cmd"); }
-    } else if capability == "build-c" {
+    if capability == "build-c" {
         if not build.cSources.isEmpty { keys.append("c-sources"); }
         if not build.cFlags.isEmpty { keys.append("c-flags"); }
     } else if capability == "link" {
+        if not build.pkgConfig.isEmpty { keys.append("pkg-config"); }
         if not build.link.isEmpty { keys.append("link"); }
         if not build.linkPaths.isEmpty { keys.append("link-paths"); }
         if not build.frameworks.isEmpty { keys.append("frameworks"); }
