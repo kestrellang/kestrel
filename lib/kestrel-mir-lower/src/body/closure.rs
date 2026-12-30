@@ -92,6 +92,8 @@ struct SavedState {
     /// Derived-address anchors are per-body value ids — same swap rationale
     /// as `value_forwarding`.
     addr_anchors: HashMap<ValueId, ValueId>,
+    slot_homes: HashMap<ValueId, kestrel_mir::value::RootProvenance>,
+    addr_borrow_homes: HashMap<ValueId, kestrel_mir::value::RootProvenance>,
 }
 
 impl OssaBodyCtx<'_, '_> {
@@ -506,6 +508,8 @@ impl OssaBodyCtx<'_, '_> {
             ref_binding_vals: mem::take(&mut self.ref_binding_vals),
             ref_binding_remaining: mem::take(&mut self.ref_binding_remaining),
             addr_anchors: mem::take(&mut self.addr_anchors),
+            slot_homes: mem::take(&mut self.slot_homes),
+            addr_borrow_homes: mem::take(&mut self.addr_borrow_homes),
         };
         self.current_block = Some(entry_block);
         self.temp_counter = 0;
@@ -673,6 +677,8 @@ impl OssaBodyCtx<'_, '_> {
         self.ref_binding_vals = saved.ref_binding_vals;
         self.ref_binding_remaining = saved.ref_binding_remaining;
         self.addr_anchors = saved.addr_anchors;
+        self.slot_homes = saved.slot_homes;
+        self.addr_borrow_homes = saved.addr_borrow_homes;
 
         // Attach body and register function
         func_def.body = Some(completed_body);

@@ -494,6 +494,15 @@ pub(crate) struct OssaBodyCtx<'a, 'w> {
     /// returned borrow still chains to it is a verify consume-while-borrowed
     /// ICE (and E498 would blame the temp instead of the real storage).
     pub(crate) addr_anchors: HashMap<ValueId, ValueId>,
+    /// Storage anchor → its own root from before a store stamped the
+    /// contents' escape taint onto it (`taint_slot_from_store`). The stamped
+    /// root says what the slot HOLDS; this says where the slot LIVES, which
+    /// is what a reference to the slot (or a field of it) borrows.
+    pub(crate) slot_homes: HashMap<ValueId, RootProvenance>,
+    /// A borrow of an address → where that storage lives (see `slot_homes`).
+    /// Its `root` stays the contents' taint, which copies and call results
+    /// read; this is the root it has when used as a reference itself.
+    pub(crate) addr_borrow_homes: HashMap<ValueId, RootProvenance>,
     /// Borrowed arguments that peeled through `Indirection`: the final view
     /// → the wrapper receiver it was lent from, its type, and the read
     /// chain. `snapshot_overlapping_borrows` re-peels from a copy of the
@@ -614,6 +623,8 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
             ref_binding_reads: std::collections::HashSet::new(),
             pending_writebacks: Vec::new(),
             addr_anchors: HashMap::new(),
+            slot_homes: HashMap::new(),
+            addr_borrow_homes: HashMap::new(),
             peeled_arg_views: HashMap::new(),
             default_arg_subst: None,
         }
@@ -2756,6 +2767,7 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
     pub fn emit_begin_borrow_addr(&mut self, address: ValueId, ty: TyId) -> ValueId {
         let anchor = self.addr_anchors.get(&address).copied().unwrap_or(address);
         let result = self.alloc_guaranteed(ty, anchor);
+        self.record_addr_borrow_home(result, anchor);
         self.push_inst(InstKind::BeginBorrowAddr {
             result,
             address,
@@ -2790,6 +2802,10 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
             };
             self.deferred_end_borrows.retain(|&x| x != v);
             self.untrack_borrow(v);
+            // The returned borrow is checked as a reference: a borrow of a
+            // local slot roots at the slot, not at what the slot holds.
+            let root = self.reference_root(v);
+            self.stamp_root(v, root);
             return v;
         }
         if guaranteed {
@@ -2861,6 +2877,7 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
         // Anchored like `emit_begin_borrow_addr` — see that doc comment.
         let anchor = self.addr_anchors.get(&address).copied().unwrap_or(address);
         let result = self.alloc_guaranteed(ty, anchor);
+        self.record_addr_borrow_home(result, anchor);
         self.push_inst(InstKind::BeginMutBorrowAddr {
             result,
             address,
@@ -2868,6 +2885,24 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
         });
         self.track_borrow(result);
         result
+    }
+
+    /// Remember where the storage behind `borrow` lives, when a store has
+    /// since stamped the anchor with what it holds (see `slot_homes`).
+    fn record_addr_borrow_home(&mut self, borrow: ValueId, anchor: ValueId) {
+        if let Some(&home) = self.slot_homes.get(&anchor) {
+            self.addr_borrow_homes.insert(borrow, home);
+        }
+    }
+
+    /// The root `v` has when used as a reference: a borrow of a slot borrows
+    /// the slot, whatever the slot holds (`View(r: w.n)` borrows `w` even
+    /// when `w` also holds a parameter's reference).
+    pub(crate) fn reference_root(&self, v: ValueId) -> RootProvenance {
+        self.addr_borrow_homes
+            .get(&v)
+            .copied()
+            .unwrap_or(self.body.value(v).root)
     }
 
     pub fn emit_end_mut_borrow(&mut self, operand: ValueId) {
@@ -2958,10 +2993,8 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
         end_after: &mut Vec<ValueId>,
     ) -> ValueId {
         let v = self.resolve_value(v);
-        let (root, guaranteed) = {
-            let d = self.body.value(v);
-            (d.root, d.ownership == Ownership::Guaranteed)
-        };
+        let root = self.reference_root(v);
+        let guaranteed = self.body.value(v).ownership == Ownership::Guaranteed;
         let convs = self.current_param_convs();
         *taint = Some(match taint.take() {
             None => root,
@@ -3482,14 +3515,20 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
         if v_root == RootProvenance::Local(value) {
             return;
         }
-        let slot_root = self.body.value(address).root;
-        let new_root = if slot_root == RootProvenance::Local(address) {
-            v_root
-        } else {
-            let convs = self.current_param_convs();
-            slot_root.join(v_root, &convs)
-        };
-        self.stamp_root(address, new_root);
+        // A store into a field taints the whole slot: a later `w.v` reads
+        // through a fresh field address that inherits the anchor's root.
+        let anchor = self.addr_anchors.get(&address).copied().unwrap_or(address);
+        for slot in [address, anchor] {
+            let slot_root = self.body.value(slot).root;
+            self.slot_homes.entry(slot).or_insert(slot_root);
+            let new_root = if slot_root == RootProvenance::Local(slot) {
+                v_root
+            } else {
+                let convs = self.current_param_convs();
+                slot_root.join(v_root, &convs)
+            };
+            self.stamp_root(slot, new_root);
+        }
     }
 
     /// Value semantics for a borrowed argument that overlaps a `mutating`
