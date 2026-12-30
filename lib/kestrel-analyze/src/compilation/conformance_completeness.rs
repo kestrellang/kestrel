@@ -690,8 +690,33 @@ fn check_protocol_requirements(
             .is_some();
         // Skip if the type has a type alias with this name but no binding
         // (E442 already reports "requires a type definition")
-        let has_incomplete_alias = has_type_alias_by_name(cx, type_entity, &name);
-        if !has_default && !has_incomplete_alias && !provided.type_aliases.contains(name.as_str()) {
+        let has_incomplete_alias = has_incomplete_type_alias(cx, type_entity, &name);
+        // Bound for THIS conformance, by the one rule code generation also
+        // reads: an unqualified alias binds only in a block that writes the
+        // protocol; elsewhere it must be qualified (`type P.Name = …`).
+        let bound = cx
+            .query
+            .query(kestrel_name_res::AssociatedTypeBinding {
+                type_entity,
+                assoc: child,
+                conformance_source: Some(decl_entity),
+                root: cx.root,
+            })
+            .is_some();
+        // A `type P.Name` whose `P` has no `Name` is reported where it is
+        // written; it is the binding the author meant, so no E455 too.
+        let has_misqualified_alias = has_misqualified_type_alias(cx, type_entity, &name);
+        if !has_default && !has_incomplete_alias && !has_misqualified_alias && !bound {
+            // An alias of that name elsewhere on the type binds nothing here.
+            let notes = if provided.type_aliases.contains(name.as_str()) {
+                vec![format!(
+                    "'{type_name}' declares '{name}' in a block that does not conform to \
+                     '{proto_name}'; move it into the block that declares the conformance, \
+                     or write 'type {proto_name}.{name} = …'"
+                )]
+            } else {
+                vec![]
+            };
             diags.push(AnalyzeDiagnostic {
                 descriptor_id: DESCRIPTORS[1].id,
                 severity: DESCRIPTORS[1].default_severity,
@@ -704,7 +729,7 @@ fn check_protocol_requirements(
                     message: format!("missing associated type '{}'", name),
                     is_primary: true,
                 }],
-                notes: vec![],
+                notes,
             });
         }
     }
@@ -1971,8 +1996,29 @@ fn member_lookup_name(cx: &CompilationContext<'_>, entity: Entity) -> Option<Str
 }
 
 /// Check if an entity has a TypeAlias child with the given name (regardless of binding).
-fn has_type_alias_by_name(cx: &CompilationContext<'_>, entity: Entity, name: &str) -> bool {
-    !util::children_named_of_kind(cx.query, entity, name, NodeKind::TypeAlias).is_empty()
+/// A `type P.Name = …` on `entity` (or its extensions) whose `P` declares no
+/// `Name`: the qualified-binding check already reports it.
+fn has_misqualified_type_alias(cx: &CompilationContext<'_>, entity: Entity, name: &str) -> bool {
+    let mut owners = vec![entity];
+    owners.extend(cx.query.query(ExtensionsFor {
+        target: entity,
+        root: cx.root,
+    }));
+    owners.into_iter().any(|owner| {
+        util::children_named_of_kind(cx.query, owner, name, NodeKind::TypeAlias)
+            .into_iter()
+            .filter_map(|alias| resolve_qualified_target(cx, alias))
+            .any(|proto| {
+                util::children_named_of_kind(cx.query, proto, name, NodeKind::TypeAlias).is_empty()
+            })
+    })
+}
+
+/// A `type Name` with no `= …` on `entity`: E442 already reports it.
+fn has_incomplete_type_alias(cx: &CompilationContext<'_>, entity: Entity, name: &str) -> bool {
+    util::children_named_of_kind(cx.query, entity, name, NodeKind::TypeAlias)
+        .into_iter()
+        .any(|alias| cx.query.get::<TypeAnnotation>(alias).is_none())
 }
 
 struct ProvidedMembers {
