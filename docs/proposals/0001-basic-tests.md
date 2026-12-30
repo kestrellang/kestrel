@@ -1,18 +1,19 @@
-# 0001: Basic tests
+# 0001: Basic Tests
 
 - **Status:** Draft
 - **Target release:** 0.21
 - **Author:** jkpdino
-- **Tracking issue / PR:** _none yet_
+- **Tracking issue / PR:** [#324](https://github.com/kestrellang/kestrel/pull/324)
+- **Depends on:** [0002: Assert](0002-assert.md)
 
 ## Summary
 
-Kestrel gets a `test` block in the language, an `assert` statement that
-shows the values it compared, and a `kestrel test` command that runs each
-test in its own process and prints results for people (human format) or
-tools (JSON lines). This is the first step of a larger testing design.
-Traits, fixtures, case lists, property tests and fuzzing come later and are
-listed under [Future directions](#future-directions); this proposal fixes the
+Kestrel gets a `test` block in the language and a `kestrel test` command
+that runs each test in its own process. Results print for people, or as JSON
+lines for tools. Tests check their results with `assert`, described in
+[0002](0002-assert.md). This is the first step of a larger testing design:
+traits, fixtures, case lists, property tests and fuzzing come later and are
+listed under [Future directions](#future-directions). This proposal fixes the
 pieces they will build on.
 
 ## Motivation
@@ -20,27 +21,27 @@ pieces they will build on.
 Kestrel has no way to write a test in the language today. Packages work
 around it by hand:
 
-- 37 packages under `lang/` have a `tests/` folder, and 54 of their 93 test
-  files define their own `check` helper that prints `PASS name` or
-  `FAIL name` lines. `flock test` builds each `tests/*.ks` as a program with
-  an `@main` and counts those lines in stdout.
-- 33 of those folders also carry a `run.sh` script.
-- Compiler execution tests report a failed check through the exit code:
-  `if eaten != 8 { return 1; }` then `if f() != 8 { return 2; }`. A failure
-  prints "exit 2", and you look up which line that was.
+- Over half of the test files in the standard distribution define their own
+  `check` helper that prints `PASS name` or `FAIL name`, and `flock test`
+  builds each file in `tests/` as a program and counts those lines.
+- Most packages with tests also carry a `run.sh` script.
+- The compiler's own execution tests report a failure through the exit code,
+  so a failure prints "exit 2" and you look up which check that was.
 
 ```kestrel
-// lang/semver/tests/checks.ks today
+// A typical hand-written helper today
 func check(name: String, got: String, want: String) {
-    if got == want { print("PASS \(name)\n"); } else { print("FAIL \(name)\n  got  \(got)\n  want \(want)\n"); }
+    if got == want {
+        print("PASS \(name)\n");
+    } else {
+        print("FAIL \(name)\n  got  \(got)\n  want \(want)\n");
+    }
 }
 ```
 
 Every package reinvents reporting, a crash in one check hides every check
-after it, and nothing can run a single check, filter by name, or give tools
-such as triage a stable result format.
-
-(Counts taken at `nightly` `89c18910`.)
+after it, and nothing can run a single check, filter by name, or give tools a
+stable result format.
 
 ## Design
 
@@ -82,51 +83,36 @@ Tests sit next to the code they test and can see its private declarations.
 
 - **Syntax:** the contextual keyword `test`, a non-empty string literal, and
   a block. The body is checked like the body of a function returning `()`.
-- **Keyword:** `test` is recognized only when a string literal follows it,
-  so `test` stays usable as an identifier, label or method name.
+- **Keyword:** `test` is a keyword only when a string literal follows it, so
+  it stays usable as a name everywhere else.
 - **Placement:** module level only, in any source file. A `test` inside a
-  type, an extension or a function body is an error, as `@main` must be a
-  free function.
+  type, an extension or a function is an error.
 - **Visibility:** the body can use anything its module can see, including
   private declarations.
 - **Names:** two tests with the same name in one module are an error. A
-  name may not end in `]` (reserved for case IDs, see
+  name may not end in `]`, which is reserved for test cases (see
   [Compatibility](#compatibility)).
 - **ID:** the module path, a dot, then the name, such as `cart.adds an item`.
-  `--run`, `-k` filters and triage all use it, so it changes only when the
-  module or the name does.
+  Filters and tools use it, so it changes only when the module or the name
+  does.
 
 | Build | Test blocks are |
 | --- | --- |
-| `kestrel build` | Type-checked, then dropped before MIR lowering. They don't rot, and the LSP reports their errors, but they add no code. |
+| `kestrel build` | Type-checked, then dropped. Their errors still show up in the editor, but they add no code. |
 | `kestrel test` | Compiled into a test binary whose generated entry point replaces the program's `@main`. |
 
-#### `assert`
+#### How a test ends
 
-`assert` is a statement the compiler lowers itself, because Kestrel has no
-macros.
+A test passes when its body returns. A failing `assert` writes its report to
+the report channel (below), then stops the process. Kestrel has no
+unwinding, so nothing runs after a failure, and 0.21 doesn't need it to:
 
-- **Form:** `assert <Bool expression>` with an optional `, <String>` message.
-  A non-`Bool` operand is a type error.
-- **Values:** when the top-level operator is `==`, `!=`, `<`, `<=`, `>` or
-  `>=`, both sides are shown. Each side is evaluated once, before the
-  comparison, so side effects happen exactly as written.
-- **Formatting:** a value whose type conforms to `Formattable` prints through
-  it. Any other value prints as its type name, such as `<Cart value>`,
-  instead of failing to compile.
-- **Location:** file, line, column and the expression's source text are fixed
-  at compile time.
-- **Outside tests:** `assert` is allowed in any function. In a non-test build
-  a failure prints the same report to stderr and traps, like `fatalError`.
-
-**How a failure stops the test.** Kestrel has no unwinding: `panic` is an
-unconditional trap, so no `deinit` or cleanup runs after it. 0.21 doesn't
-need any:
-
-1. A failing `assert` writes its report to the report channel (below).
-2. It then traps. The process dies, and the runner marks the test **failed**.
-3. A trap with no report (`unwrap()` on `.Err`, an index out of range,
-   `fatalError`) is a **crash**.
+| Outcome | Cause |
+| --- | --- |
+| Passed | The body returned. |
+| Failed | An `assert` failed and wrote a report. |
+| Crashed | The process stopped with no report, for example `unwrap()` on an error, an index out of range, or `fatalError`. |
+| Timed out | The test ran past its time limit. |
 
 The first failed `assert` ends the test.
 
@@ -139,7 +125,7 @@ nothing about processes, parallelism or timeouts.
 - **The table:** one row per test with its ID, file, line, and the body
   compiled as a function. Rows are sorted by ID so listing is stable.
 - **The entry point** replaces any `@main`. A library with no `@main` can be
-  tested, and E618 ("exactly one `@main`") doesn't apply to test builds.
+  tested, and the "exactly one `@main`" rule doesn't apply to test builds.
 
 | Command | Effect |
 | --- | --- |
@@ -147,11 +133,10 @@ nothing about processes, parallelism or timeouts.
 | `<binary> --run <id>` | Runs that test and exits 0 if it passes. An unknown ID exits 2. |
 
 **The report channel.** The runner passes a file path in the
-`KESTREL_TEST_REPORT` environment variable. A failing `assert` writes its
-report there as one JSON object before trapping. A file keeps the test's own
-`print` output from mixing with reports. Without the variable, the report
-goes to stderr in the human format, so running the binary by hand still
-works.
+`KESTREL_TEST_REPORT` environment variable, and a failing `assert` writes its
+report there as one JSON object. Using a file keeps the test's own `print`
+output from mixing with reports. Without the variable, the report goes to
+stderr, so running the binary by hand still works.
 
 #### The runner: `kestrel test`
 
@@ -166,36 +151,28 @@ kestrel test Sources/*.ks --list            # IDs only; nothing runs
 
 1. Build the test binary with the same backend rules as `kestrel build`.
 2. Run `<binary> --list` and keep the IDs matching `-k`. `*` matches any
-   text, dots included, as in triage.
+   text, dots included.
 3. Start up to `-j` processes at once (default: the number of CPUs), each
-   `<binary> --run <id>` with its own report file and captured stdout and
-   stderr.
-4. Classify each process when it ends.
+   `<binary> --run <id>` with its own report file and captured output.
+4. Classify each process when it ends, using the outcomes above.
 5. Print the summary and exit.
-
-| Outcome | How the runner knows |
-| --- | --- |
-| Passed | Exit 0 and an empty report file |
-| Failed | A report in the file; the process trapped after writing it |
-| Crashed | Killed by a signal or a nonzero exit, with no report |
-| Timed out | Still running after the limit, so the runner killed it |
 
 - **Timeout:** 60 seconds per test by default, `--timeout <seconds>` for the
   whole run.
-- **Output:** a passing test's stdout and stderr are dropped unless
-  `--show-output` is given; a failing or crashed test always shows them.
+- **Output:** a passing test's output is hidden unless `--show-output` is
+  given; a failing or crashed test always shows it.
 - **Order:** results print as tests finish; the summary is sorted by ID.
 
 | Exit code | Meaning |
 | --- | --- |
-| 0 | Every selected test passed |
-| 1 | At least one test failed, crashed or timed out |
-| 2 | The build failed, or `-k` matched nothing (a mistyped pattern can't pass silently) |
+| 0 | Every selected test passed. |
+| 1 | At least one test failed, crashed or timed out. |
+| 2 | The build failed, or `-k` matched nothing, so a mistyped pattern can't pass silently. |
 
 #### JSON output
 
-`kestrel test --json` prints one JSON object per line to stdout. Every line
-carries `"v": 1`; new fields can be added without changing it.
+`kestrel test --json` prints one JSON object per line. Every line carries
+`"v": 1`, and new fields can be added without changing it.
 
 ```json
 {"v":1,"event":"run","tests":42,"compiler":"0.21.0","backend":"cranelift"}
@@ -204,27 +181,20 @@ carries `"v": 1`; new fields can be added without changing it.
 {"v":1,"event":"done","passed":40,"failed":1,"crashed":1,"timed_out":0}
 ```
 
-- `outcome` is `passed`, `failed`, `crashed` or `timed_out`; `crashed` adds
+- `outcome` is `passed`, `failed`, `crashed` or `timed_out`. A crash adds
   `signal` or `exit_code`.
 - `--list --json` prints `{"v":1,"event":"test","id":…,"file":…,"line":…}`
-  per test.
-- The `failed` fields are exactly what the report channel holds, so the
+  for each test.
+- A `failed` result carries exactly the fields of the `assert` report, so the
   binary and the runner share one schema.
-
-Triage can treat `kestrel test` as it treats `kestrel-test-suite` today:
-list IDs, run a pattern, and store each result line.
 
 #### `flock test`
 
 `flock test` runs `kestrel test` over the package's sources and `tests/*.ks`
 with `[dev-dependencies]` available, passing `[filter]` as `-k`. Existing
-`tests/*.ks` programs with an `@main` keep working the current way until
-they are converted.
+test programs with an `@main` keep working until they are converted.
 
 ### Errors
-
-Each needs a code in [error-codes.md](../error-codes.md); the range isn't
-chosen yet.
 
 | Condition | Message |
 | --- | --- |
@@ -233,100 +203,73 @@ chosen yet.
 | Empty name | a test name cannot be empty |
 | Name ends in `]` | a test name cannot end in ']' (reserved for test cases) |
 | A list after the name | test parameters are not supported yet (planned: traits, fixtures and cases) |
-| Non-`Bool` `assert` | `assert` needs a Bool, found '{type}' |
 
 ## Implementation notes
 
-| Stage | Change |
-| --- | --- |
-| Lexer / parser | Contextual `test` at item level; `assert` statement with optional message. |
-| Decls (ECS) | A test declaration entity per block, so editing one test invalidates only its queries. |
-| Name res | Test bodies resolve in their module's scope, private items included. |
-| HIR | `assert` lowers to a comparison whose operands are bound once, plus a cold failure path carrying location, source text and formatted operands. |
-| Analyzers | Placement, duplicate-name and name-shape checks. |
-| MIR / codegen | Test bodies lowered only in test builds; a generated table and entry point replace `@main`. |
-| CLI | New `test` subcommand in `src/main.rs`; process pool, timeouts, report files, JSON writer. |
-| flock | `testCommand` calls `kestrel test` instead of building one program per file. |
+Each `test` block is its own declaration, so editing one test recompiles
+only that test. Test bodies are lowered to code only in test builds.
 
 ## Compatibility
 
-Nothing that compiles today changes meaning; `test` and `assert` are
-contextual. Five choices are fixed now so later features add to tests
-without changing them:
+Nothing that compiles today changes meaning, since `test` is contextual.
+Five choices are fixed now so later features add to tests without changing
+them:
 
 1. **The parenthesised list after the name is reserved.**
-   `test "x" (Timeout(5), dir = TempDir(), src in Files("t")) { }` is an
-   error in 0.21 that says it is planned.
-2. **Case IDs extend test IDs with brackets:** `cart.parses[empty]`. No test
-   name ends in `]`, so the forms can't collide.
+   `test "x" (Timeout(5), dir = TempDir()) { }` is an error in 0.21 that says
+   it is planned.
+2. **Case IDs extend test IDs with brackets**, as in `cart.parses[empty]`. No
+   test name ends in `]`, so the two can't collide.
 3. **A process only ever runs one ID.** Cases add rows to the table, and
-   fixtures and generators run inside `--run`, so the runner keeps its shape.
-4. **The JSON schema only grows** under `v: 1`: new outcomes such as
-   `setup_failed` and `skipped`, and fields such as `seed`, `replay` and
-   `hash`.
-5. **The report channel is the only way a test reports.** Non-fatal failures
-   and fixture cleanup later write more records to the same file.
+   fixtures run inside `--run`, so the runner keeps its shape.
+4. **The JSON schema only grows** under `v: 1`, with new outcomes such as
+   `skipped` and fields such as `seed`.
+5. **The report channel is the only way a test reports.** Later features
+   write more records to the same file.
 
 ## Alternatives considered
 
-- **Keep tests as programs with `@main` (today's `flock test`).** No compiler
-  work, but every package keeps its own reporting, one crash hides every
-  later check, and nothing can run or filter a single check.
-- **`@test func name()` instead of a block.** Reuses attribute machinery and
-  makes names identifiers, but names can't be sentences, and attributes would
-  need to take arbitrary values before traits could attach.
-- **`assert` as a library function.** Needs no compiler work, but can only
-  report "assertion failed" and a line, which is Zig's `expect` problem.
-  Showing both values needs the compiler.
+- **Keep tests as programs with `@main`, as `flock test` does today.** No
+  compiler work, but every package keeps its own reporting, one crash hides
+  every later check, and nothing can run or filter a single check.
+- **`@test func name()` instead of a block.** Reuses attributes, but names
+  can't be sentences, and attributes would need to take arbitrary values
+  before traits could attach.
 - **Run every test in one process.** Faster to start, but one crash or hang
   ends the run, global state leaks between tests, and a test can't be timed
-  out without threads and preemption.
-- **Report failures on stdout with a marker line.** Simpler, but test output
-  can forge or break the marker; Zig hit this with its build runner.
-- **Keep going after a failed `assert`.** Shows more failures per run, but
-  needs a way to return from nested helpers without unwinding. Deferred to
-  when fixtures need cleanup anyway.
+  out.
+- **Report failures on stdout with a marker line.** Simpler, but a test's own
+  output can forge or break the marker.
 
 ## Prior art
 
 | Tool | What we take | What we avoid |
 | --- | --- | --- |
-| [Zig](https://ziglang.org/documentation/master/#Zig-Test) | `test "name" { }` beside the code, left out of normal builds; filtered tests aren't compiled | Lazy analysis that skips tests in files nobody imports; `expect` that doesn't show values; no way to test that code fails to compile |
-| [Blood](https://github.com/anomalyco/blood/blob/dev/docs/guide/testing.md) | Built-in `test` and `assert` that shows both sides; exit 2 when a filter matches nothing | A large, interacting flag surface |
-| Swift Testing | `#expect` capturing subexpressions; traits as values (planned for later) | Macros and their compile cost |
-| Rust `cargo test` / nextest | `#[test]` beside code; nextest's process per test | Two runners with different behaviour; shared-process output interleaving |
-| Go `testing` | Built into the toolchain; one command | Boilerplate `if got != want { t.Errorf(…) }` |
-| pytest | Plain `assert` with rich failure output | Hidden fixture wiring and import-time rewriting |
+| [Zig](https://ziglang.org/documentation/master/#Zig-Test) | `test "name" { }` beside the code, left out of normal builds | Skipping tests in files nothing imports |
+| Rust `cargo test` and nextest | Tests beside the code; nextest's process per test | Two runners that behave differently |
+| Go `testing` | Built into the toolchain, one command | — |
+| Swift Testing | Traits as values, planned for later | Relying on macros |
 
 ## Open questions
 
-- **May a test body use `try`?** Option one keeps 0.21 bodies `()`-only.
-  Option two is `test "x" -> () throws ParseError { … }`, where an `.Err`
-  result fails the test and prints the error. Option two is cheap and matches
-  Kestrel's error style, but adds syntax that traits and fixtures must fit
-  around.
-- **Keep `assert` in non-test builds at `-O2`?** This draft keeps it
-  everywhere: safer, but it costs time in release code.
+- **May a test body use `try`?** Either 0.21 bodies return only `()`, or
+  `test "x" -> () throws ParseError { … }` fails the test on an error and
+  prints it. The second is cheap and fits Kestrel's error style, but adds
+  syntax that traits and fixtures must fit around.
 - **Where do tests usually live?** In the same file as the code, in
   `tests/*.ks`, or both? `flock` already has a `tests/` convention.
 - **Is 60 seconds the right default timeout?**
-- **Which error-code range?**
-- **How does triage pick up `kestrel test`?** By a mode in
-  `.triage/config.toml`, or by `kestrel-test-suite` running stdlib tests
-  through `kestrel test` so triage sees one suite.
 
 ## Future directions
 
 In rough order, each without changing tests written against this proposal:
 
-1. **Traits** in the reserved list: `Timeout(5)`, tags, skip.
+1. **Traits** in the reserved list, such as `Timeout(5)`, tags and skip.
 2. **Fixtures** that supply a value and clean up, such as `dir = TempDir()`.
-   Once `given` exists, a fixture like `clock = FixedClock(0)` provides
-   `given Clock` to the code under test.
-3. **Cases:** `src in Files("tests/programs")`, one test ID per case.
-4. **Generators and a recording `Source`:** property tests with seeded
-   inputs, replay, and shrinking by editing the recorded choices.
-5. **Fuzz builds** on the LLVM backend with SanitizerCoverage, reading
-   choices from fuzzer bytes.
-6. **Snapshots** with an update flag, doctests from `///` examples, and
-   per-test content hashes so unchanged tests are skipped.
+   Once `given` exists, a fixture like `clock = FixedClock(0)` provides the
+   clock to the code under test.
+3. **Cases**, such as `src in Files("tests/programs")`, with one test ID per
+   case.
+4. **Property tests** with seeded generated inputs, replay and shrinking.
+5. **Fuzz builds** on the LLVM backend.
+6. **Snapshots**, doctests from `///` examples, and skipping unchanged tests.

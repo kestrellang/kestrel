@@ -6,7 +6,8 @@ it is always clear whether a proposal describes the language as it ships.
 
 | # | Proposal | Status |
 | --- | --- | --- |
-| 0001 | [Basic tests](0001-basic-tests.md) | Draft (0.21) |
+| 0001 | [Basic Tests](0001-basic-tests.md) | Draft (0.21) |
+| 0002 | [Assert](0002-assert.md) | Draft (0.21) |
 
 ## Template
 
