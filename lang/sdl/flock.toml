@@ -8,5 +8,4 @@ repository = "https://github.com/kestrellang/kestrel"
 
 [build]
 c-sources = ["sdl_helpers.c"]
-c-flags-cmd = "sdl2-config --cflags"
-link-cmd = "sdl2-config --libs"
+pkg-config = ["sdl2"]

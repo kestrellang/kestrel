@@ -136,15 +136,21 @@ The shape of the work: generators (`generator` / `yield`, CPS / state-machine lo
 
 **Class runtime** (moved from Preview 2). Class declarations with reference semantics, `===` identity, and weak references. Classes are designed alongside atomics and the `send` / `sync` rules, because both decide how shared objects behave across threads, and actors build on them. Open questions: inheritance (current direction: classes are always final, with shared state coming from protocols with stored fields built on embedding), how references into class storage stay sound, and weak-reference layout (inline count vs side table).
 
-## 0.21 — Testing & small features
+## 0.21 — Testing, debug info & small features
 
 The first Preview 3 release, before the concurrency work starts:
 
-- **Basic testing** — a first built-in way to write and run tests. Design doc to come.
+- **Basic testing** — a first built-in way to write and run tests. See the [basic tests proposal](docs/proposals/0001-basic-tests.md).
 - **`sealed` protocols** — a protocol with a closed set of conformers, so a `match` over them can be exhaustive.
 - **`TypeId`** — a value exposing the type identity that `as?` / `is` already compare, e.g. for dictionaries keyed by type.
 
 `sealed` and `TypeId` are independent of the rest and can move if 0.21 runs long.
+
+**Debug info and panic backtraces.** Neither backend emits debug info today, so a debugger or crash report shows raw addresses. This release adds:
+
+- **DWARF from both backends** — line tables, function names, and local variables and their types, from LLVM's `DIBuilder` and Cranelift's value labels (written out with `gimli`). `kestrel build -g` turns it on; `-O0` builds get it by default.
+- **Stack-walk support** — frame pointers or unwind tables (`.eh_frame`), so a running program can walk its own stack.
+- **Backtraces on panic** — `fatalError` prints the message, then a symbolized backtrace, then traps. Panics still abort; this needs no unwinding. The trap keeps every frame live for a debugger or core dump. See the [panic unwinding exploration](https://claude.ai/artifact/5C5wVCXbRU2tdMieyMGSRy) for why Kestrel keeps abort.
 
 ---
 

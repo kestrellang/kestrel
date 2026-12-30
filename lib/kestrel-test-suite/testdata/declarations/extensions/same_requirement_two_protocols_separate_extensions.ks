@@ -7,10 +7,8 @@
 // block. That is what this does, and it should compile, with each call
 // through a protocol reaching that protocol's implementation.
 //
-// Known gap: the compiler reports the two extension methods as duplicates
-// (E412) and still as ambiguous (E463). std.system hit this while std.io
-// and std.streams coexisted: its pipes couldn't conform to both libraries'
-// `Readable`.
+// std.system hit this while std.io and std.streams coexisted: its pipes
+// couldn't conform to both libraries' `Readable`.
 
 module Test
 

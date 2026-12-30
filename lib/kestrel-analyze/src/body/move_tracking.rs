@@ -3413,17 +3413,21 @@ fn is_unowned_param(cx: &BodyContext<'_>, local: LocalId) -> bool {
     cx.hir.params.contains(&local) && !local_is_owned_place(cx, local)
 }
 
-/// A local of `consuming` closure type. Calling it consumes it; a borrowed
+/// A local of `consuming` closure type, plain or erased (`any consuming`,
+/// which lowers to `ConsumingClosureBox`). Calling it consumes it; a borrowed
 /// parameter of that type is already rejected at the signature (E625), so its
 /// call is not reported again as a move out of a borrow.
 fn is_consuming_closure_local(mcx: &MoveCtx<'_>, local: LocalId) -> bool {
-    matches!(
-        mcx.cx.typed.local_types.get(&local),
-        Some(ResolvedTy::Function {
-            kind: kestrel_ast::FnTypeKind::Consuming,
-            ..
-        })
-    )
+    match mcx.cx.typed.local_types.get(&local) {
+        Some(ResolvedTy::Function { kind, .. }) => *kind == kestrel_ast::FnTypeKind::Consuming,
+        Some(ResolvedTy::Named { entity, .. }) => {
+            mcx.cx.query.query(ResolveBuiltin {
+                builtin: Builtin::ConsumingClosureBox,
+                root: mcx.cx.root,
+            }) == Some(*entity)
+        },
+        _ => false,
+    }
 }
 
 /// A `mutating` parameter (or `mutating self`): the body may move its value

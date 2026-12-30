@@ -456,6 +456,39 @@ pub(crate) fn apply_type_param_defaults(ctx: &mut InferCtx<'_>) -> bool {
     progress
 }
 
+/// Stall breaker: an arm value nothing else typed takes the type its
+/// position pinned. `EqualDecayed` waits on an open value (it might yet turn
+/// out a ref to decay), but when every other rule is done the value can only
+/// be what the position holds: `let x: Int64 = try build(7)` types `try`'s
+/// `Tryable.Output`, which is `build`'s open `T`, from the annotation.
+pub(crate) fn apply_arm_value_from_target(ctx: &mut InferCtx<'_>) -> bool {
+    let pairs: Vec<(TyVar, TyVar)> = ctx
+        .constraints
+        .iter()
+        .filter_map(|c| match c {
+            Constraint::EqualDecayed { value, target, .. } => {
+                Some((ctx.resolve(*value), ctx.resolve(*target)))
+            },
+            _ => None,
+        })
+        .filter(|&(v, t)| {
+            matches!(ctx.slot(v), TySlot::Unresolved { literal: None })
+                && matches!(ctx.slot(t), TySlot::Resolved(k) if !matches!(k, TyKind::Ref { .. }))
+        })
+        .collect();
+    let mut progress = false;
+    for (value, target) in pairs {
+        if matches!(
+            ctx.slot(ctx.resolve(value)),
+            TySlot::Unresolved { literal: None }
+        ) {
+            kestrel_debug::ktrace!("lit-default", "arm value {value:?} from target {target:?}");
+            progress |= unify::unify(ctx, value, target).is_ok();
+        }
+    }
+    progress
+}
+
 /// Apply default types for unconstrained literal TyVars.
 ///
 /// Before applying the default (Int64/Float64), check if context already
@@ -708,6 +741,20 @@ pub(crate) fn apply_literal_defaults_from(
         let mut set = crate::collections::HashSet::default();
 
         for constraint in ctx.constraints.iter().filter(|_| hold_back) {
+            // A literal stored into a place whose type is still open waits
+            // for it: `a(0) = 239` on `[UInt8]` types the value from the
+            // subscript's `I.SliceOutput`, known once the index defaults.
+            if let Constraint::AssignTarget { value, target, .. } = constraint {
+                let value = ctx.resolve(*value);
+                if matches!(
+                    ctx.slot(ctx.resolve(*target)),
+                    TySlot::Unresolved { literal: None }
+                ) && matches!(ctx.slot(value), TySlot::Unresolved { literal: Some(_) })
+                {
+                    set.insert(value);
+                }
+                continue;
+            }
             let (receiver, args) = match constraint {
                 Constraint::Member { receiver, args, .. } => (*receiver, args),
                 Constraint::Call { callee, args, .. } => (*callee, args),

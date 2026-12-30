@@ -33,6 +33,9 @@ public enum FlockError: Cloneable {
     case AmbiguousBinary(String)
     /// Two binary targets resolved to the same name; payload is that name.
     case DuplicateBinary(String)
+    /// Registry dependencies use build capabilities the root hasn't put in
+    /// `[grants]`; payload lists them and the fix.
+    case NotGranted(String)
 
     public func clone() -> FlockError {
         match self {
@@ -52,7 +55,8 @@ public enum FlockError: Cloneable {
             .BinaryExists(s) => .BinaryExists(s.clone()),
             .BinNotFound(s) => .BinNotFound(s.clone()),
             .AmbiguousBinary(s) => .AmbiguousBinary(s.clone()),
-            .DuplicateBinary(s) => .DuplicateBinary(s.clone())
+            .DuplicateBinary(s) => .DuplicateBinary(s.clone()),
+            .NotGranted(s) => .NotGranted(s.clone())
         }
     }
 
@@ -75,7 +79,8 @@ public enum FlockError: Cloneable {
             .BinaryExists(name) => "'\(name)' is already installed in ~/.flock/bin (pass --force to overwrite)",
             .BinNotFound(name) => "no binary target named '\(name)' in this package",
             .AmbiguousBinary(names) => "multiple binary targets (\(names)); pass --bin <name> to choose one",
-            .DuplicateBinary(name) => "duplicate binary target name '\(name)' (each binary must have a unique name)"
+            .DuplicateBinary(name) => "duplicate binary target name '\(name)' (each binary must have a unique name)",
+            .NotGranted(msg) => "dependencies need build capabilities that flock.toml doesn't grant:\n\(msg)"
         }
     }
 }

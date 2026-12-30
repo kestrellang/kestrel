@@ -9,7 +9,7 @@ SDL2 bindings for Kestrel. A thin binding layer over SDL2 plus small high-level 
 sdl = { path = "../../lang/sdl" }
 ```
 
-**Requires system SDL2.** The build shells out to `sdl2-config` for compile and link flags (see `[build] c-flags-cmd` / `link-cmd` in `flock.toml`), so `sdl2-config` must be on your `PATH`. On macOS: `brew install sdl2`. A bundled C helper (`sdl_helpers.c`) is compiled automatically.
+**Requires system SDL2.** flock gets its compile and link flags from `pkg-config` (`[build] pkg-config = ["sdl2"]` in `flock.toml`), so `pkg-config` must be on your `PATH` and able to find `sdl2`. On macOS: `brew install sdl2`. A bundled C helper (`sdl_helpers.c`) is compiled automatically.
 
 ## Key Types
 

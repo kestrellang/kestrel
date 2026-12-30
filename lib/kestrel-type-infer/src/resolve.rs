@@ -776,28 +776,30 @@ impl TypeResolver for WorldResolver<'_> {
         let Some(protocols) = self.abstract_container_bounds(container) else {
             // `entity_and_args`, not `entity()`: a tuple's bindings live on its
             // synthetic `lang.(,)` entity's extensions.
-            if let Some((entity, _)) = self.entity_and_args(container)
-                && let Some((alias, owner)) =
-                    self.ctx.query(kestrel_name_res::AssociatedTypeBinding {
-                        type_entity: entity,
-                        assoc,
-                        conformance_source: None,
-                        root: self.root,
-                    })
-                && let Some(resolved) = self.ctx.query(LowerTypeAnnotation {
-                    entity: alias,
-                    root: self.root,
-                })
-            {
-                let source_extension = (owner != entity
-                    && self.ctx.get::<NodeKind>(owner) == Some(&NodeKind::Extension))
-                .then_some(owner);
-                return Some(AssociatedTypeResolution {
-                    resolved,
-                    source_extension,
-                });
-            }
-            return self.resolve_associated_type(container, name);
+            // A nominal conformer answers by the one binding rule alone (an
+            // unqualified alias binds only where its block writes the
+            // protocol); a by-name search would accept an alias the
+            // conformance never bound, which code generation then can't find.
+            let Some((entity, _)) = self.entity_and_args(container) else {
+                return self.resolve_associated_type(container, name);
+            };
+            let (alias, owner) = self.ctx.query(kestrel_name_res::AssociatedTypeBinding {
+                type_entity: entity,
+                assoc,
+                conformance_source: None,
+                root: self.root,
+            })?;
+            let resolved = self.ctx.query(LowerTypeAnnotation {
+                entity: alias,
+                root: self.root,
+            })?;
+            let source_extension = (owner != entity
+                && self.ctx.get::<NodeKind>(owner) == Some(&NodeKind::Extension))
+            .then_some(owner);
+            return Some(AssociatedTypeResolution {
+                resolved,
+                source_extension,
+            });
         };
         self.find_associated_type_in_protocols_where(&protocols, |e| e == assoc)
     }

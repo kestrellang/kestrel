@@ -1,10 +1,9 @@
-// Running other programs: the compiler, cc, kestrel-doc and the binaries
+// Running other programs: the compiler, cc, pkg-config, kestrel-doc and the binaries
 // flock builds.
 //
 // Programs run from an argument list with std's `Command`, never through a
 // shell, so a path with spaces, quotes or `$` reaches the program as one
-// argument. Only `c-flags-cmd` and `link-cmd` from a manifest are shell
-// scripts by design, and they go through `shellOutput`.
+// argument. Nothing a manifest says is ever run as a command.
 
 module flock.process
 
@@ -34,23 +33,6 @@ public func programOutput(program: String, args: Array[String]) -> String throws
     if not output.status.isSuccess {
         let stderr = output.standardErrorText() ?? "";
         throw FlockError.IoError("\(program) failed: \(stderr.trimmed())")
-    }
-    var text = output.standardOutputText() ?? "";
-    text.trimEnd();
-    .Ok(text)
-}
-
-/// Runs a manifest's `c-flags-cmd` or `link-cmd` script with `/bin/sh` from
-/// the package root and returns its trimmed standard output.
-public func shellOutput(script: String, directory: String) -> String throws FlockError {
-    var command = Command.shell(script);
-    command.directory(Path(directory));
-    let output = match command.output() {
-        .Ok(o) => o,
-        .Err(e) => throw FlockError.IoError("cannot run `\(script)`: \(e)")
-    };
-    if not output.status.isSuccess {
-        throw FlockError.IoError("`\(script)` failed: \((output.standardErrorText() ?? "").trimmed())")
     }
     var text = output.standardOutputText() ?? "";
     text.trimEnd();
