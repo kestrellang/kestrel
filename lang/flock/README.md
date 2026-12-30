@@ -154,6 +154,35 @@ A registry dependency's version is a requirement, parsed by the
 work as in Cargo and npm. Pre-releases are only picked when the requirement
 names that release with a pre-release, such as `">=2.0.0-rc.1"`.
 
+## Build steps and grants
+
+A package's `[build]` section can do things on your machine during
+`flock build`, before any of its code runs:
+
+| Capability | `[build]` keys | What it allows |
+| --- | --- | --- |
+| `build-exec` | `link-cmd`, `c-flags-cmd` | running a shell command |
+| `build-c` | `c-sources`, `c-flags` | compiling C with `cc` and linking it in |
+| `link` | `link`, `link-paths`, `frameworks` | linking system libraries |
+
+flock does none of this for a registry dependency unless the root package
+grants it:
+
+```toml
+[grants]
+"kestrel/swoop" = ["build-exec", "link"]
+"kestrel/talon-sqlite" = ["link"]
+```
+
+A missing grant fails the build before any step runs, and the error lists
+every package that needs one with a `[grants]` block to paste. Grants work for
+transitive dependencies too: name the package by its `org/pkg` key.
+
+Only the manifest of the package being built is read for grants, so a
+dependency can't grant itself or its own dependencies. The root package and
+path dependencies aren't checked, because they're source you already have on
+disk. An unknown capability name in `[grants]` is an error.
+
 ## Minimum Kestrel version
 
 `kestrel = ">=0.17"` under `[package]` says which compilers a package builds

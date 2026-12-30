@@ -109,6 +109,27 @@ public struct BuildConfig: Cloneable {
 }
 
 // ============================================================================
+// GRANTS
+// ============================================================================
+
+/// One `[grants]` entry: the build-time capabilities the root package lets
+/// a registry dependency use (see flock.grants).
+public struct Grant: Cloneable {
+    /// The dependency's key, as `[dependencies]` names it (`org/pkg`).
+    public var package: String
+    public var capabilities: Array[String]
+
+    public init(package package: String, capabilities capabilities: Array[String]) {
+        self.package = package;
+        self.capabilities = capabilities;
+    }
+
+    public func clone() -> Grant {
+        Grant(package: self.package.clone(), capabilities: self.capabilities.clone())
+    }
+}
+
+// ============================================================================
 // BINARY TARGET DECLARATION
 // ============================================================================
 
@@ -149,6 +170,9 @@ public struct Manifest: Cloneable {
     public var workspaceMembers: Array[String]
     /// True for a workspace root with no `[package]` of its own.
     public var isVirtual: Bool
+    /// `[grants]`: build capabilities given to registry dependencies. Only
+    /// the root package's grants are read.
+    public var grants: Array[Grant]
 
     public init(package package: PackageInfo, dependencies dependencies: Array[Dependency]) {
         self.package = package;
@@ -159,6 +183,7 @@ public struct Manifest: Cloneable {
         self.devDependencies = [];
         self.workspaceMembers = [];
         self.isVirtual = false;
+        self.grants = [];
     }
 
     public init(package package: PackageInfo, dependencies dependencies: Array[Dependency], build build: BuildConfig, registryUrl registryUrl: String?) {
@@ -170,6 +195,7 @@ public struct Manifest: Cloneable {
         self.devDependencies = [];
         self.workspaceMembers = [];
         self.isVirtual = false;
+        self.grants = [];
     }
 
     public func clone() -> Manifest {
@@ -178,6 +204,7 @@ public struct Manifest: Cloneable {
         m.devDependencies = self.devDependencies.clone();
         m.workspaceMembers = self.workspaceMembers.clone();
         m.isVirtual = self.isVirtual;
+        m.grants = self.grants.clone();
         m
     }
 }
@@ -272,6 +299,9 @@ func parseManifestText(source: String) -> Manifest throws FlockError {
     var manifest = Manifest(package: packageInfo, dependencies: deps, build: buildCfg, registryUrl: registryUrl);
     manifest.bins = parseBinDecls(root);
     manifest.workspaceMembers = members;
+    if let some grantsVal = root.value(for: "grants") {
+        manifest.grants = try parseGrants(grantsVal)
+    }
     if let some devVal = root.value(for: "dev-dependencies") {
         manifest.devDependencies = try parseDependencies(depsValue: devVal)
     }
@@ -328,6 +358,29 @@ func parseStringArray(parent: Value, key: String) -> [String] {
     }
 
     result
+}
+
+/// Parses `[grants]`: `"org/pkg" = ["build-exec", "link"]` per entry.
+/// flock.grants checks the capability names when it applies them.
+func parseGrants(value: Value) -> Array[Grant] throws FlockError {
+    guard let some obj = value.asObject() else {
+        throw FlockError.ManifestParse("[grants] must be a table")
+    }
+    var grants: Array[Grant] = [];
+    for (key, val) in obj.iter() {
+        guard let some entries = val.asArray() else {
+            throw FlockError.ManifestParse("grants.\"\(key)\" must be an array of capability names")
+        }
+        var capabilities: Array[String] = [];
+        for entry in entries {
+            guard let some name = entry.asString() else {
+                throw FlockError.ManifestParse("grants.\"\(key)\" must be an array of capability names")
+            }
+            capabilities.append(name)
+        }
+        grants.append(Grant(package: key, capabilities: capabilities))
+    }
+    .Ok(grants)
 }
 
 /// Parses an optional string field from a TOML value.

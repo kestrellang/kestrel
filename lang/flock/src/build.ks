@@ -12,6 +12,7 @@ import flock.discover.(discoverSources, discoverBins, BinTarget)
 import flock.compiler.(CompileUnit)
 import flock.process.(runProgram, shellOutput)
 import flock.lock.(LockFile)
+import flock.grants.(checkGrants)
 import crypto.digest.(SHA256)
 import clutch.output.(status)
 
@@ -75,6 +76,8 @@ public func plan(project: Project, options options: ResolveOptions) -> BuildPlan
         try newLock.write(project.lockPath);
     }
 
+    // Before any dependency's build step runs.
+    try checkGrants(resolution.nodes, grants: project.manifest.grants);
     var plan = BuildPlan(project: project.clone(), resolution: resolution.clone());
     for node in resolution.nodes {
         try addNode(plan, node);

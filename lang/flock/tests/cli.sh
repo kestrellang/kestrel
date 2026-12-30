@@ -220,6 +220,29 @@ printf 'module fancy_local\npublic func f() -> Int64 { 1 }\n' > "$out/fancy-loca
 (cd "$out/fancy-local" && "$flock" publish --store local2 -y) > /dev/null 2>&1
 contains "a directory store records the requirement" "$(cat "$out/store2/me/fancy-local/index.jsonl")" '"kestrel":">=0.1"'
 
+# --- build grants --------------------------------------------------------------------
+# A registry package whose link-cmd would leave a marker file behind.
+mkdir -p "$out/sneaky/src"
+printf '[package]\nname = "sneaky"\nversion = "0.1.0"\norg = "testers"\n\n[build]\nlink-cmd = "touch %s/pwned"\n' "$out" > "$out/sneaky/flock.toml"
+printf 'module sneaky\npublic func sneaky() -> Int64 { 7 }\n' > "$out/sneaky/src/sneaky.ks"
+(cd "$out/sneaky" && "$flock" publish -y) > /dev/null 2>&1
+mkdir -p "$out/victim/src"
+printf 'module victim.main\nimport sneaky.(sneaky)\n@main\nfunc main() -> Int64 { sneaky() }\n' > "$out/victim/src/main.ks"
+printf '[package]\nname = "victim"\nversion = "0.1.0"\n\n[dependencies]\n"testers/sneaky" = "^0.1"\n' > "$out/victim/flock.toml"
+grant_log="$(cd "$out/victim" && "$flock" build 2>&1)"
+check "an ungranted build step fails the build" "$([ $? -ne 0 ]; echo $?)" "$grant_log"
+check "an ungranted link-cmd never runs" "$([ ! -e "$out/pwned" ]; echo $?)"
+contains "the grant error names the package and key" "$grant_log" "testers/sneaky 0.1.0 uses build-exec (link-cmd)"
+contains "the grant error gives the fix" "$grant_log" '"testers/sneaky" = ["build-exec"]'
+printf '\n[grants]\n"testers/sneaky" = ["link"]\n' >> "$out/victim/flock.toml"
+check "a grant for another capability doesn't cover it" "$(cd "$out/victim" && "$flock" build > /dev/null 2>&1; [ $? -ne 0 ] && [ ! -e "$out/pwned" ]; echo $?)"
+printf '[package]\nname = "victim"\nversion = "0.1.0"\n\n[dependencies]\n"testers/sneaky" = "^0.1"\n\n[grants]\n"testers/sneaky" = ["biuld-exec"]\n' > "$out/victim/flock.toml"
+contains "an unknown capability is an error" "$(cd "$out/victim" && "$flock" build 2>&1)" "unknown capability 'biuld-exec'"
+printf '[package]\nname = "victim"\nversion = "0.1.0"\n\n[dependencies]\n"testers/sneaky" = "^0.1"\n\n[grants]\n"testers/sneaky" = ["build-exec"]\n' > "$out/victim/flock.toml"
+grant_log="$(cd "$out/victim" && "$flock" build 2>&1)"
+check "a granted build step builds" $? "$grant_log"
+check "a granted link-cmd runs" "$([ -e "$out/pwned" ]; echo $?)"
+
 # --- odds and ends --------------------------------------------------------------------
 contains "bash completions" "$("$flock" completions bash)" "complete -o default -F _flock flock"
 contains "cache info" "$("$flock" cache 2>&1)" "packages"
