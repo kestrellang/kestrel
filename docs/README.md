@@ -27,6 +27,7 @@ Point-in-time documents: design explorations, implementation plans, audits and
 notes that informed the compiler as it was built. They are **not**
 current-behavior references and may contradict what the compiler does today.
 
+- **[Proposals](proposals/)** — numbered design proposals with a kept-current status (start with [0001: Basic tests](proposals/0001-basic-tests.md))
 - **[Design](design/)** — design documents the code cites (bidirectional typing, API sketches)
 - **[Plans](plans/)** — per-feature implementation plans (see the [index](plans/index.md) for shipped/unshipped status)
 - **[Fragility audit](fragility/audit.md)** — the fragility findings tracker, with per-finding folders under [fragility/](fragility/)
