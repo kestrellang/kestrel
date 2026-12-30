@@ -131,6 +131,12 @@ Class declarations with reference semantics, reference counting with control blo
 
 Bug fixes and rough edges from 0.16 → 0.21 usage. Class runtime hardening informed by real-world adoption. Documentation and stdlib polish. Stabilization of the Preview 2 surface area.
 
+**Debug info and panic backtraces.** Neither backend emits debug info today, so a debugger or crash report shows raw addresses. This release adds:
+
+- **DWARF from both backends** — line tables, function names, and local variables and their types, from LLVM's `DIBuilder` and Cranelift's value labels (written out with `gimli`). `kestrel build -g` turns it on; `-O0` builds get it by default.
+- **Stack-walk support** — frame pointers or unwind tables (`.eh_frame`), so a running program can walk its own stack.
+- **Backtraces on panic** — `fatalError` prints the message, then a symbolized backtrace, then traps. Panics still abort; this needs no unwinding. The trap keeps every frame live for a debugger or core dump. See the [panic unwinding exploration](https://claude.ai/artifact/5C5wVCXbRU2tdMieyMGSRy) for why Kestrel keeps abort.
+
 ---
 
 # Preview 3: Concurrency
