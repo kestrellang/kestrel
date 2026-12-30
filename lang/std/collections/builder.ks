@@ -35,8 +35,11 @@ import std.iter.(Iterable)
 /// Owns its buffer directly — no reference counting during
 /// construction. `build()` donates the buffer to an `Array[T]` and
 /// leaves the builder empty. `deinit` frees the buffer if `build()`
-/// was never called.
-public struct ArrayBuilder[T, A = GlobalAllocator]: not Copyable where A: Allocator {
+/// was never called. The builder is `not Copyable`, since a copy would
+/// free the buffer twice.
+// `not Copyable` on the type relaxes its params' implicit Copyable bound;
+// the `where` clause restores it, since the element and allocator are copied.
+public struct ArrayBuilder[T, A = GlobalAllocator]: not Copyable where A: Allocator, T: Copyable, A: Copyable {
     fileprivate var ptr: Pointer[T]
     fileprivate var len: Int64
     fileprivate var cap: Int64

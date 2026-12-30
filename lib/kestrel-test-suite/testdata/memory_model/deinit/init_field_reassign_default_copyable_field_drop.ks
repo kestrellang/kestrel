@@ -15,6 +15,9 @@
 // The real fix is ordering: `lower_items` runs `fix_drop_behaviors` between the
 // types pass and the functions pass, so `needs_drop` — the primary disjunct —
 // already answers `true` by the time any init body is lowered.
+//
+// A plain Copyable type can no longer declare `deinit` (E514), so `Res` is
+// now `not Copyable`; `Wrap` is still non-Copyable only through its field.
 
 module Test
 
@@ -22,9 +25,8 @@ import std.numeric.Int64
 
 var dc: Int64 = 0;
 
-// No conformance clause: default copy semantics (Bitwise). A `deinit` does not
-// change that, so this type is copyable AND droppable at the same time.
-struct Res {
+// Was default-Copyable here (copyable AND droppable); that is now E514.
+struct Res: not Copyable {
     var id: Int64
     deinit { dc = dc + 1; }
 }

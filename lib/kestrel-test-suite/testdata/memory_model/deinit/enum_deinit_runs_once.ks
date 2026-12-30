@@ -6,7 +6,7 @@
 module Test
 
 import std.numeric.Int64
-import std.io.stdio.println
+import std.streams.println
 
 struct Fd: not Copyable {
     var n: Int64;

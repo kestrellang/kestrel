@@ -11,6 +11,9 @@
 // fallback nor a `copy_behavior != Bitwise` widening of it sees this field; the
 // only thing that does is running `fix_drop_behaviors` BEFORE bodies are
 // lowered, which `lower_items` now does.
+//
+// A plain Copyable type can no longer declare `deinit` (E514), so `Res` is
+// now `not Copyable`; `Wrap` is still non-Copyable only through its field.
 
 module Test
 
@@ -18,7 +21,7 @@ import std.numeric.Int64
 
 var dc: Int64 = 0;
 
-struct Res {
+struct Res: not Copyable {
     var id: Int64
     deinit { dc = dc + 1; }
 }

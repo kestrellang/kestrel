@@ -6,7 +6,7 @@
 module Test
 
 import std.numeric.Int64
-import std.io.stdio.println
+import std.streams.println
 
 // With `not Copyable`, `let b = a` is a move, so the deinit runs exactly once.
 struct L: not Copyable {
