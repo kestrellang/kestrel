@@ -74,7 +74,7 @@ Parser rewrite, symbol-mangling refactor, the deferred-resolution inference engi
 
 ---
 
-# Preview 2: Types & Expressiveness (0.16 → 0.21)
+# Preview 2: Types & Expressiveness (0.16 → 0.20)
 
 This preview rounds out the type system surface — opaque and existential types, attribute-driven derives, expression sugar that's been deferred, the property model (lazy / observed / `mutating get`), and conditional conformance. The class runtime, first planned here, moved to Preview 3 (see below). Each version is a 3-week train cycle. 0.17 is the latest release (`v0.17.0`); 0.18 and 0.19 are implemented on nightly, and nightly is at 0.20.
 
@@ -111,9 +111,12 @@ Designs: [attributes](docs/plans/attributes/attributes-design.md) · [existentia
 
 > **The self-modifying getter is spelled `modifying get`** (and `modifying ref`), settled in the stdlib API review; this roadmap first called it `mutating get`. It lets a getter modify `self` (value types only); the call site requires a `var` receiver (E203). See [computed properties](docs/language/computed-properties.md). It unblocks insert-on-read APIs like `Dictionary.subscript(key:inserting:)`, which was removed in 0.13's stdlib and hasn't been added back yet.
 
-## 0.20 — Standard library & polish
+## 0.20 — Standard library & polish (Preview 2 milestone)
 
-Standard-library expansion and depth, compiler-speed work, stdlib speedups, and language refinements informed by 0.16 → 0.19 usage.
+Standard-library expansion and depth, compiler-speed work, stdlib speedups, and language refinements informed by 0.16 → 0.19 usage. As the last Preview 2 release, it also stabilizes the Preview 2 surface area:
+
+- **A written stability list** — which Preview 2 features can be relied on and which may still change.
+- **Issue triage** — the open-issue backlog sorted into Preview 2 blockers and later work.
 
 Landed on nightly so far:
 
@@ -122,18 +125,6 @@ Landed on nightly so far:
 - **A reorganized std** — `std.io`, `std.net` and `std.os` are replaced by `std.files` (paths, directories, `walk`, globs), `std.streams` (readable / writable streams, buffering, `Transform` adapters), `std.network` (TCP, UDP, Unix sockets, lookup), `std.system` (processes, environment, platform) and `std.time` (`Duration`, clocks). New collections: `OrderedDictionary`, `OrderedSet`, `SortedDictionary`, `SortedSet`. An `Error` protocol with causes.
 - **Packages** — compression (`deflate`, `brotli`, `zstd`, `tar`), serialization formats (`quill-yaml`, `quill-csv`, `quill-msgpack`, `quill-cbor`, `quill-form`, `quill-env`, JSON5 and JSON Lines), image codecs (`images` plus JPEG, WebP, GIF, TIFF, EXR, HDR, DDS, TGA, PNM, PSD, and HEIF/JXL metadata), terminal tools (`ansi`, `tui`, `ignore`), security (`jwt`, `jwks`, `x509`, `otp`), and `bignum`, `containers`, `encoding`, `regex`, `semver`, `linalg`, `wgpu`.
 - **Tooling** — flock gains stores, a checksummed lockfile, `add` / `remove` / `test` / `tree` / `outdated` / `search` / `browse` and minimum Kestrel versions; jessup gains verified installs, per-project toolchains, `which` / `run` / `doctor`.
-
-## 0.21 — Refinements (Preview 2 milestone)
-
-Bug fixes and rough edges from 0.16 → 0.20 usage, documentation and stdlib polish, and stabilization of the Preview 2 surface area:
-
-- **A written stability list** — which Preview 2 features can be relied on and which may still change.
-- **Issue triage** — the open-issue backlog sorted into Preview 2 blockers and later work.
-- **Basic testing** — a first built-in way to write and run tests. Design doc to come.
-- **`sealed` protocols** — a protocol with a closed set of conformers, so a `match` over them can be exhaustive.
-- **`TypeId`** — a value exposing the type identity that `as?` / `is` already compare, e.g. for dictionaries keyed by type.
-
-`sealed` and `TypeId` don't depend on anything else in 0.21 and can move to a later release if 0.21 runs long.
 
 ---
 
@@ -145,13 +136,23 @@ The shape of the work: generators (`generator` / `yield`, CPS / state-machine lo
 
 **Class runtime** (moved from Preview 2). Class declarations with reference semantics, `===` identity, and weak references. Classes are designed alongside atomics and the `send` / `sync` rules, because both decide how shared objects behave across threads, and actors build on them. Open questions: inheritance (current direction: classes are always final, with shared state coming from protocols with stored fields built on embedding), how references into class storage stay sound, and weak-reference layout (inline count vs side table).
 
+## 0.21 — Testing & small features
+
+The first Preview 3 release, before the concurrency work starts:
+
+- **Basic testing** — a first built-in way to write and run tests. Design doc to come.
+- **`sealed` protocols** — a protocol with a closed set of conformers, so a `match` over them can be exhaustive.
+- **`TypeId`** — a value exposing the type identity that `as?` / `is` already compare, e.g. for dictionaries keyed by type.
+
+`sealed` and `TypeId` are independent of the rest and can move if 0.21 runs long.
+
 ---
 
 # Preview 4: Expressiveness & Ecosystem
 
 Implicits land here: `using` / `given` implicit parameters, with `GlobalAllocator` migrating to `given Allocator`, and async context (executors, cancellation tokens) migrating to `using`. The effect-lite generalization carries implicit propagation, handler blocks, and effect inference — a stepping-stone to 3.0's algebraic effects.
 
-The rest of the preview is shaped by real-world usage: language features informed by what 0.16 → 0.21 made awkward, the standard library's final shape and depth, and ecosystem tooling.
+The rest of the preview is shaped by real-world usage: language features informed by what 0.16 → 0.20 made awkward, the standard library's final shape and depth, and ecosystem tooling.
 
 ---
 
