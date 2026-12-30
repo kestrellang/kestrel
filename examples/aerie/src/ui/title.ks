@@ -1,6 +1,6 @@
 module Aerie
 
-import linalg.(Vec4)
+import vecmath.(Vec4)
 
 /// Where twinkles sit around the logo, as fractions of its width and of
 /// the text's height, and each one's phase in its beat.

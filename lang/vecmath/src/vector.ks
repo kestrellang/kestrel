@@ -1,6 +1,6 @@
 // Float32 vectors with the layout WGSL's `vec2f`/`vec3f`/`vec4f` read.
 
-module linalg
+module vecmath
 
 // ===== Vec2 =====
 

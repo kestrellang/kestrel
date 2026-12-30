@@ -1,6 +1,6 @@
 module Aerie
 
-import linalg.(Vec4)
+import vecmath.(Vec4)
 
 /// Hotbar slots are a whole multiple of the sprites' 24 pixels, so the
 /// pixel art stays crisp.

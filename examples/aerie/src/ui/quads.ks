@@ -1,6 +1,6 @@
 module Aerie
 
-import linalg.(Vec4)
+import vecmath.(Vec4)
 
 // The overlay is a list of `OverlayQuad`s, drawn over the world in one
 // instanced draw. Sprites, block icons and glyphs come from the interface

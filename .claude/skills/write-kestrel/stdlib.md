@@ -42,7 +42,7 @@ docs; check it for what's published). Add one with `flock add kestrel/<name>`.
 | Text and encoding | `regex`, `encoding` (base64, hex, percent, charsets), `semver`, `uuid` |
 | Compression and archives | `deflate` (zlib, gzip), `brotli`, `zstd`, `tar` |
 | Security | `crypto` (hashes, HMAC, KDFs, AEAD, signatures, key agreement), `jwt`, `otp` |
-| Numbers and collections | `bignum` (BigInt, Decimal), `containers` (SlotMap, LruCache, BitSet, …), `linalg` |
+| Numbers and collections | `bignum` (BigInt, Decimal), `containers` (SlotMap, LruCache, BitSet, …), `vecmath` |
 | Time | `datetime` (dates, times, time zones) |
 | Storage | `talon-sqlite` |
 | Images | `images` (PNG, QOI, BMP, ICO) plus `images-jpeg`, `-webp`, `-gif`, `-tiff`, `-psd`, `-exr`, `-hdr`, `-tga`, `-pnm`, `-dds`; `-heif` and `-jxl` read headers only |

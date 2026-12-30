@@ -1,6 +1,6 @@
 module Aerie
 
-import linalg.(Vec3, Mat4)
+import vecmath.(Vec3, Mat4)
 
 /// Half the width of the square around the player the shadow map covers,
 /// in blocks.

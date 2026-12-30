@@ -46,7 +46,7 @@ Every package in [`lang/`](../lang/), by area. Each links to its README.
 | [datetime](../lang/datetime) | Dates, times and time zones |
 | [semver](../lang/semver) | Semantic versions and version requirements |
 | [uuid](../lang/uuid) | UUID generation and parsing |
-| [linalg](../lang/linalg) | Float32 vectors and matrices for graphics |
+| [vecmath](../lang/vecmath) | Float32 vectors and matrices for graphics |
 
 ## Images
 

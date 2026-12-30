@@ -2,7 +2,7 @@
 
 WebGPU for Kestrel, over [wgpu-native](https://github.com/gfx-rs/wgpu-native). There's no C shim: the bindings call `webgpu.h` directly, passing its structs by value and its callbacks as C function types (`@extern(.C) (…) -> …`).
 
-It covers compute and rendering: adapters, devices, features and limits, buffers, WGSL shaders, compute and render pipelines, explicit bind group and pipeline layouts, push constants, textures (2D, 3D, array layers, cube maps, mip chains, multisampling), mipmap generation, samplers (comparison and anisotropic), blending, write masks, depth and stencil, indexed, instanced and indirect draws, dynamic offsets, render bundles, occlusion and timestamp queries, texture and buffer readback, error scopes, and window surfaces (from any windowing library that gives native handles, such as `lang/sdl`'s `SDLWindow`). Vector and matrix math lives in `lang/linalg`.
+It covers compute and rendering: adapters, devices, features and limits, buffers, WGSL shaders, compute and render pipelines, explicit bind group and pipeline layouts, push constants, textures (2D, 3D, array layers, cube maps, mip chains, multisampling), mipmap generation, samplers (comparison and anisotropic), blending, write masks, depth and stencil, indexed, instanced and indirect draws, dynamic offsets, render bundles, occlusion and timestamp queries, texture and buffer readback, error scopes, and window surfaces (from any windowing library that gives native handles, such as `lang/sdl`'s `SDLWindow`). Vector and matrix math lives in `lang/vecmath`.
 
 Examples:
 

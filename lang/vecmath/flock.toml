@@ -1,5 +1,5 @@
 [package]
-name = "linalg"
+name = "vecmath"
 version = "0.1.0"
 description = "Float32 vectors and matrices for graphics, laid out for GPUs"
 author = "jkpdino"

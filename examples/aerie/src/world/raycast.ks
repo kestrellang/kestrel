@@ -1,6 +1,6 @@
 module Aerie
 
-import linalg.(Vec3)
+import vecmath.(Vec3)
 
 /// What a ray hit: the block, and the empty cell it passed through just
 /// before (where a placed block goes).

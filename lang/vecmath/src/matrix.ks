@@ -2,7 +2,7 @@
 // and the transforms a 3D renderer needs. Conventions: right-handed, camera
 // looking down -Z, clip-space depth 0 to 1 (WebGPU, Metal, Vulkan, D3D).
 
-module linalg
+module vecmath
 
 /// The angle `degrees` in radians.
 public func radians(degrees: Float32) -> Float32 { degrees * Float32.pi / 180.0 }
@@ -143,8 +143,12 @@ public struct Mat4: FFISafe, Equatable {
         )
     }
 
-    /// Row `row`, column `column`, both 0 to 3.
+    /// Row `row`, column `column`, both 0 to 3. Traps when either is out
+    /// of range.
     public func at(row row: Int64, column column: Int64) -> Float32 {
+        if row < 0 or row > 3 or column < 0 or column > 3 {
+            fatalError("Mat4.at(row:column:): index (\(row), \(column)) is out of range 0...3");
+        }
         let c = match column {
             0 => self.c0,
             1 => self.c1,

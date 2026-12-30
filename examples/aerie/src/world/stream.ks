@@ -1,7 +1,7 @@
 module Aerie
 
 import sdl.(monotonicUs)
-import linalg.(Vec3)
+import vecmath.(Vec3)
 
 // Chunk columns generate and mesh around the player a few milliseconds
 // a frame, nearest first, and are dropped once far away.

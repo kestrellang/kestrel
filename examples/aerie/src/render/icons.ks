@@ -1,7 +1,7 @@
 module Aerie
 
 import wgpu.(Device, Buffer, BindGroup, RenderPipeline, RenderPass, ShaderModule, ColorTarget, VertexBufferLayout, DepthTest, BindingLayout)
-import linalg.(Vec4)
+import vecmath.(Vec4)
 
 /// At most this many icon boxes at once: two per block on the hotbar is
 /// plenty.

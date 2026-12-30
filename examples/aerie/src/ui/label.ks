@@ -1,6 +1,6 @@
 module Aerie
 
-import linalg.(Vec4)
+import vecmath.(Vec4)
 
 /// A line of text in our pixel font, at `size` pixels (best a
 /// `Label.crisp` size) in `color`.

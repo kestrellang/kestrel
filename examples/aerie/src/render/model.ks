@@ -1,7 +1,7 @@
 module Aerie
 
 import wgpu.(Device, Buffer, BindGroup, RenderPipeline, RenderPass, ShaderModule, PipelineLayout, ColorTarget, VertexBufferLayout, DepthTest, BindingLayout)
-import linalg.(Vec3, Vec4)
+import vecmath.(Vec3, Vec4)
 
 /// One textured box anywhere in the world, at any angle: the model
 /// pipeline draws it as 36 vertices from its center and three half-axes.

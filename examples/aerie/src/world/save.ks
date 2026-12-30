@@ -1,6 +1,6 @@
 module Aerie
 
-import linalg.(Vec3)
+import vecmath.(Vec3)
 
 // Save files: everything the player changed, so the generator can rebuild
 // the rest from the seed. The layout is a flat little-endian stream, which

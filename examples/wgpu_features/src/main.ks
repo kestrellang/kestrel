@@ -7,7 +7,7 @@
 module Main
 
 import wgpu.(Instance, Adapter, Device, Buffer, Texture, TextureFormat, TextureUsage, ShaderModule, WgpuError, ColorTarget, VertexBufferLayout, VertexAttribute, VertexFormat, Color, DepthTest, StencilTest, StencilFace, BlendMode, BlendComponent, ColorChannel, CompareFunction, Feature, BindingLayout, PushConstantRange, ShaderStage, RenderPipeline, RenderPassDescriptor, ViewRange, DrawIndirectArgs, BundleTargets, QueryType, RenderPass)
-import linalg.(Vec4)
+import vecmath.(Vec4)
 
 let size: Int64 = 16;
 let colorFormat: TextureFormat = .RGBA8Unorm;

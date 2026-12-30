@@ -7,6 +7,6 @@ source = "src"
 [dependencies]
 wgpu = { path = "../../lang/wgpu" }
 sdl = { path = "../../lang/sdl" }
-linalg = { path = "../../lang/linalg" }
+vecmath = { path = "../../lang/vecmath" }
 images = { path = "../../lang/images" }
 deflate = { path = "../../lang/deflate" }

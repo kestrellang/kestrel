@@ -1,6 +1,6 @@
 module Aerie
 
-import linalg.(Vec3, Vec4)
+import vecmath.(Vec3, Vec4)
 
 /// The tilt of every hotbar icon, in radians: looking down on the block,
 /// so its top shows.
