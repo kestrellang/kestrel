@@ -2264,14 +2264,46 @@ fn gen_struct_init(
             // arg TyVars stay unresolved (no coerce constraint is emitted)
             // and downstream MIR lowering happily picks the first init
             // anyway, silently miscompiling primitive args as `ref`.
+            //
+            // With a single init, a label that is really the parameter's name
+            // (`R(id: 7)` for `init(id: Int64)`) gets the same "it's the
+            // parameter's name" error a function call does.
+            let lone_param_name_label = match inits.as_slice() {
+                [init] => qctx.get::<Callable>(*init).and_then(|callable| {
+                    let params: Vec<BindParam> = callable.params.iter().map(BindParam::of).collect();
+                    match bind_arguments(&params, &arg_labels) {
+                        Err(BindError::LabelMismatch {
+                            arg_label,
+                            expected,
+                            ..
+                        }) if names_unlabeled_param(
+                            callable
+                                .params
+                                .iter()
+                                .map(|p| (p.label.as_deref(), p.name.as_str())),
+                            arg_label.as_deref(),
+                        ) =>
+                        {
+                            Some(InferError::LabelMismatch {
+                                expected,
+                                got: arg_label,
+                                got_is_param_name: true,
+                                span: span.clone(),
+                            })
+                        },
+                        _ => None,
+                    }
+                }),
+                _ => None,
+            };
             let name = qctx
                 .get::<Name>(struct_entity)
                 .map(|n| n.0.clone())
                 .unwrap_or_else(|| "<struct>".into());
-            ctx.report_error(InferError::NoMatchingOverload {
+            ctx.report_error(lone_param_name_label.unwrap_or(InferError::NoMatchingOverload {
                 name,
                 span: span.clone(),
-            });
+            }));
         } else {
             // Multiple label matches — emit Member constraint.
             // resolve_member will detect the ambiguity and try protocol-based

@@ -97,11 +97,12 @@ Mixing types under `try` is allowed exactly when the enclosing return type can a
 
 ### Defaults Instead of Propagation
 
-`try f() ?? default` is **not supported** — `??` is the `Optional`-coalescing operator, and `Result` does not conform to `Coalesce`. To fall back to a default instead of propagating:
+`??` works on a `Result` as it does on an `Optional`: `f() ?? default` yields the `.Ok` payload, or the default (evaluated only on `.Err`). Don't write `try` in front: in `try f() ?? default`, `try` unwraps `f()` first (passing its error up), so `??` gets a plain value and there is nothing left to coalesce. Other ways to fall back:
 
 ```kestrel
-let a = checked(200).unwrap(or: -1);   // default on Err
-let b = checked(200).ok() ?? -1;       // convert to Optional, then coalesce
+let a = checked(200) ?? -1;            // default on Err
+let b = checked(200).unwrap(or: -1);   // same, eager default
+let c = checked(200).ok() ?? -1;       // convert to Optional, then coalesce
 ```
 
 ## The Tryable Protocol
@@ -206,7 +207,7 @@ For protocol conformance, effects widen one way: a plain `init` satisfies a fail
 
 ## Optional and Result Interplay
 
-- `??` — coalescing, via the `Coalesce` protocol. `opt ?? fallback` yields the payload or the fallback; the fallback is **lazy** (evaluated only on `.None`).
+- `??` — coalescing, via the `Coalesce` protocol. `opt ?? fallback` and `res ?? fallback` yield the payload or the fallback; the fallback is **lazy** (evaluated only on `.None` / `.Err`).
 - `value!` — force-unwrap; traps on `.None`.
 - `opt.okOr(e)` — `Optional[T]` → `Result[T, E]` (with `okOrElse` for a lazy error).
 - `res.ok()` / `res.err()` — `Result` → `Optional` in either direction.
@@ -216,7 +217,7 @@ A throwing `main` is also supported — see [Entry Points](entry-points.md).
 
 ## Not Yet Supported
 
-- `try expr ?? throw OtherError` and `Result ?? default` — `Result` has no `Coalesce` conformance; use `.unwrap(or:)` or `.ok() ?? d`.
+- `try expr ?? throw OtherError` — use `match` or `.mapErr` to change the error.
 - `catch { }` blocks and `try await` — listed as future extensions in the design; not implemented.
 
 ## Diagnostics You May Hit

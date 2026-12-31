@@ -23,5 +23,5 @@ struct Box {
 }
 
 func test() -> Box {
-    Box(v0: 30) // ERROR: no matching overload
+    Box(v0: 30) // ERROR: 'v0' is the parameter's name, not an argument label
 }
