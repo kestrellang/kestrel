@@ -712,12 +712,13 @@ public struct Int8:
         if Bool(boolLiteral: lang.overflow_checks()) and self == Int8.minValue and other == -1 {
             fatalError("arithmetic overflow: Int8.minValue / -1")
         }
+        if other == 0 { fatalError("division by zero: Int8 /") }
         Int8(raw: lang.i8_signed_div(self.raw, other.raw))
     }
 
     /// `self / other`, with `minValue / -1` wrapping to `minValue`.
     /// Still traps on division by zero.
-    public func divideWrapping(other: Int8) -> Int8 { Int8(raw: lang.i8_signed_div(self.raw, other.raw)) }
+    public func divideWrapping(other: Int8) -> Int8 { if other == 0 { fatalError("division by zero: Int8 /") } Int8(raw: lang.i8_signed_div(self.raw, other.raw)) }
 
     /// `self % other` — truncated remainder; the result has the sign of
     /// `self` for signed types.
@@ -725,7 +726,7 @@ public struct Int8:
     /// # Errors
     ///
     /// Traps on division by zero, like `divide`.
-    public consuming func remainder(consuming other: Int8) -> Int8 { Int8(raw: lang.i8_signed_rem(self.raw, other.raw)) }
+    public consuming func remainder(consuming other: Int8) -> Int8 { if other == 0 { fatalError("division by zero: Int8 %") } Int8(raw: lang.i8_signed_rem(self.raw, other.raw)) }
 
     /// Euclidean modulo: the result is always in `0..<|other|`, whatever
     /// the signs. Differs from `%` (`remainder`) only when `self` is
