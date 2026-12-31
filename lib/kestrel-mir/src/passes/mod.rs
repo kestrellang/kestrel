@@ -5,6 +5,7 @@ pub mod copy_propagation;
 pub mod drop_fix;
 pub mod drop_shim;
 pub mod layout;
+pub mod ref_consume_check;
 pub mod thunk;
 
 use crate::MirModule;
@@ -170,5 +171,15 @@ pub fn run_pipeline_until(
     // borrows must root at Param/Static/PointerDerived (user diagnostics
     // E494-E496, not ICEs).
     errors.extend(crate::verify::check_escapes(module));
+    // E498 for a reference a call returned and a pattern bound. A consume
+    // `verify_ossa` already reported is not reported twice.
+    for error in ref_consume_check::check_ref_consumes(module) {
+        if !errors
+            .iter()
+            .any(|e| e.diag.is_some() && e.entity == error.entity && e.span == error.span)
+        {
+            errors.push(error);
+        }
+    }
     errors
 }

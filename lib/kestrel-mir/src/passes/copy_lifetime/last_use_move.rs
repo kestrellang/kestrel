@@ -238,6 +238,47 @@ fn move_in_function(mono: &MonoModule, body: &mut OssaBody, facts: &mut TypeFact
         }
     }
 
+    // The same through a call: `xs.first` borrows `xs` and returns an
+    // `Optional[&T]` pointing into its buffer. A guaranteed result (a ref, or
+    // a projection of a borrow) is itself a borrow of the slot; an owned
+    // result that can hold a reference carries the borrow past its
+    // `end_borrow`, like a packed aggregate. A binding read out of it
+    // (`if let some v = xs.first`) stays live with no further mention of the
+    // slot, so the slot's last read is unknowable (#348).
+    // A value may borrow from several slots (`pick(a, b)`), so this keeps a
+    // set per value rather than extending `borrow_slot`.
+    let mut views: FxHashMap<usize, FxHashSet<usize>> = borrow_slot
+        .iter()
+        .map(|(&v, &s)| (v, FxHashSet::from_iter([s])))
+        .collect();
+    let mut changed = !views.is_empty();
+    while changed {
+        changed = false;
+        for inst in body.blocks.iter().flat_map(|b| &b.insts) {
+            let Some(result) = inst.kind.result() else {
+                continue;
+            };
+            let mut from: FxHashSet<usize> = FxHashSet::default();
+            for op in inst.kind.operands() {
+                if let Some(s) = views.get(&names.find(op)) {
+                    from.extend(s);
+                }
+            }
+            if from.is_empty() {
+                continue;
+            }
+            let def = body.value(result);
+            if def.ownership == Ownership::Guaranteed {
+                let known = views.entry(names.find(result)).or_default();
+                let before = known.len();
+                known.extend(from);
+                changed |= known.len() > before;
+            } else if matches!(inst.kind, InstKind::Call { .. }) && facts.holds_ref(mono, def.ty) {
+                packed.extend(from);
+            }
+        }
+    }
+
     let mut uses = vec![0u32; n_values];
     for block in &body.blocks {
         for inst in &block.insts {
