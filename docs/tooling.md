@@ -23,14 +23,14 @@ kestrel <COMMAND> [OPTIONS]
 
 Commands:
   build  Build an executable from source files
+  check  Report errors and warnings without building
   fmt    Format source files in place
-  dump   Dump a compiler-internal representation to stdout
 ```
 
-There is no `kestrel run` or `kestrel check` — those are `flock` commands
-(see [flock](#flock--package-manager)). To type-check without producing a
-binary, use `kestrel dump diagnostics` or `flock check` (neither runs the
-ownership and escape checks, which need `kestrel build`).
+`kestrel dump`, for working on the compiler itself, is
+[documented below](#kestrel-dump--inspecting-compiler-stages) but hidden from
+`--help`. There is no `kestrel run`; that is a `flock` command (see
+[flock](#flock--package-manager)).
 
 ### Global options
 
@@ -93,6 +93,18 @@ passing flags:
 KESTREL_OPT=2 kestrel build main.ks -o app
 ```
 
+### `kestrel check` — check without building
+
+```
+kestrel check <FILES>...
+```
+
+Reports errors and warnings on stderr without writing a binary, and exits
+nonzero if there are any errors. It runs everything `kestrel build` does up to
+monomorphization, including the ownership and escape checks (E494, E503). It
+doesn't need an `@main`, so it works on a library. Only errors from
+monomorphization, the backend or the linker are left for `kestrel build`.
+
 ### `kestrel fmt`
 
 ```
@@ -121,6 +133,10 @@ Prints a compiler-internal representation to **stdout**; diagnostics always
 go to **stderr**, so `kestrel dump mir f.ks > out.txt` captures the dump
 while errors still show in the terminal.
 
+It's for working on the compiler: `kestrel --help` doesn't list it, and its
+output can change at any time. To see a program's errors, use
+[`kestrel check`](#kestrel-check--check-without-building).
+
 The available dump kinds (these are the exact names — there are no separate
 AST/HIR/type dumps in the current CLI):
 
@@ -131,7 +147,6 @@ AST/HIR/type dumps in the current CLI):
 | `mir` | The MIR (OSSA) module, at a selectable pipeline stage. |
 | `cranelift` | Cranelift IR produced from the monomorphized MIR. |
 | `llvm` | Optimized LLVM IR for the whole module (honours `-O`, default `-O2`). |
-| `diagnostics` | Diagnostics from lexing, parsing, type inference and analysis — nothing on stdout. It does not run the MIR checks, so ownership and escape errors (E494, E503 and other E5xx move errors) only show up in `kestrel build`. |
 
 | Flag | Meaning |
 |---|---|
@@ -157,7 +172,6 @@ kestrel dump mir -s mono main.ks         # after monomorphization
 kestrel dump mir -s all -f myFunc main.ks  # every stage, one function
 kestrel dump cranelift main.ks           # backend IR
 kestrel dump llvm main.ks               # optimized LLVM IR (-O0/-O1/-O2, default -O2)
-kestrel dump diagnostics main.ks         # errors/warnings only
 ```
 
 ---
@@ -180,7 +194,7 @@ full table with every flag):
 |---|---|
 | `flock new <name>` / `flock init` | Make a package (`--lib` for a library). |
 | `flock build` / `flock run` | Build the package's binaries / build and run one (`--release`, `--bin <name>`). |
-| `flock check` | Type-check without building (runs `kestrel dump diagnostics`, so it misses the build-only ownership and escape errors). |
+| `flock check` | Report errors and warnings without building (runs [`kestrel check`](#kestrel-check--check-without-building)). |
 | `flock test [filter]` | Build and run each `tests/*.ks` that has an `@main`. |
 | `flock add` / `flock remove` | Edit `[dependencies]` (`org/pkg`, `org/pkg@^1.2`, `org/images/jpeg`, a bare name looked up in the stores, or a directory). |
 | `flock update` / `flock tree` / `flock outdated` | Move locked versions forward / show the dependency tree / show newer versions. |
