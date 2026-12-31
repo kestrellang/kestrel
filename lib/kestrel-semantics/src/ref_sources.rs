@@ -12,9 +12,11 @@
 
 use std::collections::HashSet;
 
-use kestrel_ast_builder::TypeParams;
+use kestrel_ast_builder::{LangType, TypeParams};
 use kestrel_hecs::{Entity, QueryContext};
 use kestrel_hir::HirTy;
+use kestrel_name_res::extensions::resolve_lang_type;
+use kestrel_span::Span;
 
 use crate::collect_child_types;
 
@@ -218,6 +220,11 @@ impl RefSourceLayer for HirRefSources<'_, '_> {
         match ty {
             HirTy::Ref { inner, .. } => RefShape::Ref((**inner).clone()),
             HirTy::Struct { entity, args, .. } | HirTy::Enum { entity, args, .. } => {
+                match (self.ctx.get::<LangType>(*entity), args.first()) {
+                    (Some(LangType::Ptr), Some(elem)) => return RefShape::Pointer(elem.clone()),
+                    (Some(LangType::Slice), Some(elem)) => return RefShape::Elements(elem.clone()),
+                    _ => {},
+                }
                 let params = self
                     .ctx
                     .get::<TypeParams>(*entity)
@@ -244,5 +251,13 @@ impl RefSourceLayer for HirRefSources<'_, '_> {
 
     fn same(&self, a: &HirTy, b: &HirTy) -> bool {
         a.same_type(b)
+    }
+
+    fn pointer_to(&mut self, elem: &HirTy) -> Option<HirTy> {
+        Some(HirTy::Struct {
+            entity: resolve_lang_type(self.ctx, self.root, LangType::Ptr)?,
+            args: vec![elem.clone()],
+            span: Span::new(0, 0..0),
+        })
     }
 }

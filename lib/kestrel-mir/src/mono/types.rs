@@ -74,6 +74,11 @@ impl MonoModule {
         crate::ty::is_fat(&mut MonoTails(self), ty)
     }
 
+    /// Has `ty` no size of its own? See [`crate::ty::is_unsized`].
+    pub fn is_unsized(&self, ty: crate::TyId) -> bool {
+        crate::ty::is_unsized(&mut MonoTails(self), ty)
+    }
+
     /// The element type when `ty`'s unsized tail is a `lang.slice[T]`.
     pub fn slice_tail_elem(&self, ty: crate::TyId) -> Option<crate::TyId> {
         let tail = crate::ty::unsized_tail(&mut MonoTails(self), ty)?;

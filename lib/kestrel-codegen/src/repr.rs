@@ -113,7 +113,11 @@ impl<M: ScalarModel> TypeCache<M> {
 
         // A pointer/ref to an unsized type, or a borrowed raw-existential
         // value: (data, table), two words.
-        if module.is_fat(ty) {
+        //
+        // A lent value of an unsized struct (`Slice[T]`, `StringSlice`) is
+        // carried by the address of those same two words. Its own layout only
+        // covers the sized part, so it says nothing about the value.
+        if module.is_fat(ty) || module.is_unsized(ty) {
             return two_words;
         }
         match arena.get(ty) {

@@ -367,7 +367,7 @@ extend Iterator {
     /// names.iter().zip(ages.iter()).collect();
     /// // [("Alice", 30), ("Bob", 25), ("Charlie", 35)]
     /// ```
-    public consuming func zip[Other](consuming other: Other) -> ZipIterator[Self, Other] where Other: Iterator {
+    public consuming func zip[Other](consuming other: Other) -> ZipIterator[Self, Other] where Other: Iterator, Other: not Copyable, Other: not Static {
         ZipIterator(first: self, second: other)
     }
 
@@ -379,7 +379,7 @@ extend Iterator {
     /// ```
     /// [1, 2].iter().chain([3, 4].iter()).collect();   // [1, 2, 3, 4]
     /// ```
-    public consuming func chain[Other](consuming other: Other) -> ChainIterator[Self, Other] where Other: Iterator, Other.Item = Item {
+    public consuming func chain[Other](consuming other: Other) -> ChainIterator[Self, Other] where Other: Iterator, Other.Item = Item, Other: not Copyable, Other: not Static {
         ChainIterator(first: self, second: other)
     }
 }

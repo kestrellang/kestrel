@@ -831,7 +831,9 @@ fn collect_bound_locals_expr(
                 collect_bound_locals_expr(hir, arg.value, out);
             }
         },
-        HirExpr::Sugar { inner, .. } => collect_bound_locals_expr(hir, *inner, out),
+        HirExpr::Sugar { inner, .. } | HirExpr::Borrow { inner, .. } => {
+            collect_bound_locals_expr(hir, *inner, out)
+        },
         _ => {},
     }
 }
