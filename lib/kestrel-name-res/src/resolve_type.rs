@@ -148,6 +148,11 @@ fn resolve_path_steps(
             {
                 return result;
             }
+            // Inside a protocol's own body, `Self.Item` names what the bare
+            // `Item` does: the protocol's associated type.
+            if in_protocol_body(ctx, context) {
+                return resolve_path_steps(ctx, &segments[1..], context, root, steps);
+            }
         }
         // Bare "Self" — return SelfType for contextual resolution by caller
         if segments.len() == 1 {
@@ -283,6 +288,20 @@ fn find_type_entity(ctx: &QueryContext<'_>, entities: &[Entity]) -> Option<Entit
         .iter()
         .find(|&&e| ctx.has::<Typed>(e) || ctx.get::<NodeKind>(e) == Some(&NodeKind::TypeParameter))
         .copied()
+}
+
+/// Whether `context` sits in a protocol declaration (not an extension of
+/// one, which the callers above handle).
+fn in_protocol_body(ctx: &QueryContext<'_>, context: Entity) -> bool {
+    let mut current = Some(context);
+    while let Some(entity) = current {
+        match ctx.get::<NodeKind>(entity) {
+            Some(NodeKind::Protocol) => return true,
+            Some(NodeKind::Extension | NodeKind::Struct | NodeKind::Enum) => return false,
+            _ => current = ctx.parent_of(entity),
+        }
+    }
+    false
 }
 
 /// Try to resolve "Self" as a synthetic type parameter in protocol extensions.
