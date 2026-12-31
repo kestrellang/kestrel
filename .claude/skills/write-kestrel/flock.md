@@ -23,7 +23,7 @@ one with `toolchain = "nightly"` in its `[package]` table.
 | Command | Does |
 |---|---|
 | `flock init` / `flock new <dir>` | Scaffold a binary package (`flock.toml` + `src/main.ks`) here or in a new directory; `--lib` for a library (`src/lib.ks`) |
-| `flock add kestrel/quill-json` | Add a dependency to `flock.toml` (`org/pkg@^1.2`, a local directory, `--dev` for `[dev-dependencies]`) |
+| `flock add kestrel/quill/json` | Add a dependency to `flock.toml` (`org/pkg@^1.2`, a local directory, `--dev` for `[dev-dependencies]`) |
 | `flock remove <name>` | Remove a dependency |
 | `flock check` | Type-check without building |
 | `flock build` | Build; the binary lands in the package root, named after the package |
@@ -45,7 +45,7 @@ description = "Says hello"
 license = "MIT"
 
 [dependencies]
-"kestrel/quill-json" = "^0.1.0"  # registry: "org/name" = version (quoted: `/` isn't a bare TOML key)
+"kestrel/quill/json" = "^0.1.0"  # registry: "org/name" = version (quoted: `/` isn't a bare TOML key)
 util = { path = "../util" }      # local path
 
 [build]                          # only for packages that wrap C

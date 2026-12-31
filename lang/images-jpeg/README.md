@@ -1,4 +1,4 @@
-# images-jpeg
+# images/jpeg
 
 JPEG decoding and encoding for [`images`](../images), in pure Kestrel. Register it with a `Formats` value:
 

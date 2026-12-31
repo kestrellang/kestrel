@@ -1,4 +1,4 @@
-# images-dds
+# images/dds
 
 DirectDraw Surface (DDS) texture decoding and encoding for [`images`](../images), in pure Kestrel, including every block-compressed format from BC1 to BC7.
 

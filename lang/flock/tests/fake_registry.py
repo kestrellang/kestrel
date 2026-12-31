@@ -9,6 +9,11 @@
   GET /api/v1/packages?q=<text>                        {"packages": [{org, name, description, latest_version}]}
   POST /test/tamper/<org>/<pkg>/<version>              flip a byte of the stored archive
 
+<pkg> may be two segments (images/jpeg), as in flock-registry: a version starts
+with a digit, so a second segment that starts with a letter is part of the name.
+A manifest's `renamed-from` hides the old name from search and gives its details
+a `renamed_to`.
+
 Publishing needs `Authorization: Bearer test-token`. Prints its port, then
 serves until killed.
 """
@@ -20,6 +25,7 @@ import tarfile
 import urllib.parse
 
 archives = {}
+renamed = {}  # (org, old name) -> new name
 
 
 def manifest_field(archive, key):
@@ -46,7 +52,10 @@ def version_key(v):
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def parts(self):
-        return urllib.parse.urlparse(self.path).path.strip("/").split("/")[3:]
+        p = urllib.parse.urlparse(self.path).path.strip("/").split("/")[3:]
+        if len(p) > 2 and p[2][:1].isalpha():
+            p[1:3] = [p[1] + "/" + p[2]]
+        return p
 
     def reply(self, code, body, kind="application/json"):
         self.send_response(code)
@@ -64,6 +73,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if tuple(p) in archives:
                 return self.reply(409, b'{"error": "version exists"}')
             archives[tuple(p)] = body
+            old = manifest_field(body, "renamed-from")
+            if old:
+                renamed[(p[0], old)] = p[1]
         self.reply(200, b'{"ok": true}')
 
     def do_POST(self):
@@ -87,7 +99,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     newest[name] = v
             found = []
             for name, v in sorted(newest.items()):
-                o, n = name.split("/")
+                o, n = name.split("/", 1)
+                if (o, n) in renamed:
+                    continue
                 d = description(archives[(o, n, v)])
                 # Like the real registry: package name (not org) or description.
                 if q in n.lower() or q in d.lower():
@@ -106,6 +120,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if k:
                     reqs[v] = k
             body = {"versions": versions, "description": d, "license": "MIT", "kestrel_requirements": reqs}
+            if tuple(p) in renamed:
+                body["renamed_to"] = renamed[tuple(p)]
             return self.reply(200, json.dumps(body).encode())
         key = tuple(p[:3])
         if key not in archives:

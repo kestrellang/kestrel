@@ -11,6 +11,7 @@ import flock.graph.(DepNode, Resolution, ResolveOptions, resolve)
 import flock.discover.(discoverSources, discoverBins, BinTarget)
 import flock.compiler.(CompileUnit)
 import flock.process.(runProgram, programOutput)
+import flock.registry.(directoryName)
 import flock.lock.(LockFile)
 import flock.grants.(checkGrants)
 import crypto.digest.(SHA256)
@@ -150,7 +151,7 @@ func addNode(mutating plan: BuildPlan, node: DepNode) -> () throws FlockError {
         }
     }
 
-    let objectDir = joinPath(base: plan.project.targetDir, rel: "c/\(sanitize(node.key))");
+    let objectDir = joinPath(base: plan.project.targetDir, rel: "c/\(directoryName(node.key))");
     for cSource in build.cSources {
         let object = try compileC(joinPath(base: node.rootDir, rel: cSource), objectDir: objectDir, flags: cFlags);
         // A leading ':' tells the compiler this is an object file, not a library name.
@@ -232,11 +233,6 @@ func compileC(source: String, objectDir objectDir: String, flags flags: Array[St
     if code != 0 { throw FlockError.CompilerFailed(code) }
     let _ = File.writeText(Path(stampPath), stamp);
     .Ok(object)
-}
-
-/// `key` usable as one directory name: `kestrel/swoop` becomes `kestrel-swoop`.
-func sanitize(key: String) -> String {
-    key.replaced("/", with: "-")
 }
 
 /// Splits on spaces, tabs and newlines.

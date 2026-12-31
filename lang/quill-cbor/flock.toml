@@ -1,6 +1,7 @@
 [package]
-name = "quill-cbor"
+name = "quill/cbor"
 version = "0.1.0"
+renamed-from = "quill-cbor"
 kestrel = ">=0.20"
 description = "CBOR (RFC 8949) support for quill"
 author = "jkpdino"

@@ -73,5 +73,5 @@ What is refused, besides a wrong signature:
 
 ## Tests
 
-Build `tests/checks.ks` with the sources of `jwt`, `quill`, `quill-json` and
+Build `tests/checks.ks` with the sources of `jwt`, `quill`, `quill/json` and
 `crypto`.

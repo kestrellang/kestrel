@@ -158,6 +158,45 @@ check "installed binary runs" "$([ "$("$HOME/.flock/bin/tool")" = "tool ran" ]; 
 "$flock" store remove local > /dev/null 2>&1
 lacks "store remove" "$("$flock" store list 2>&1)" "$out/store"
 
+# --- names with a slash: images/jpeg --------------------------------------------
+publish_shape() { # name, version, what it returns, extra manifest line
+    local dir="$out/shape-$2"
+    mkdir -p "$dir/src"
+    printf '[package]\nname = "%s"\nversion = "%s"\norg = "testers"\ndescription = "Shapes"\n%s\n' "$1" "$2" "$4" > "$dir/flock.toml"
+    printf 'module shapes.round\npublic func shape() -> String { "%s" }\n' "$3" > "$dir/src/round.ks"
+    printf 'module shapes.round.main\n@main\nfunc main() -> Int64 { println("%s tool"); 0 }\n' "$3" > "$dir/src/main.ks"
+    (cd "$dir" && "$flock" publish -y ${5:-} 2>&1)
+}
+publish_shape shapes-round 0.1.0 old "" > /dev/null
+slash_log="$(publish_shape shapes/round 0.2.0 new 'renamed-from = "shapes-round"')"
+check "publish a name with a slash" $? "$slash_log"
+search="$("$flock" search shapes 2>&1)"
+contains "search finds a name with a slash" "$search" "testers/shapes/round"
+lacks "search hides the old name" "$search" "testers/shapes-round"
+contains "info on an old name gives the new one" "$("$flock" info testers/shapes-round 2>&1)" "renamed to: testers/shapes/round"
+contains "add suggests the org for a name with a slash" "$("$flock" add shapes/round 2>&1)" "did you mean testers/shapes/round"
+mkdir -p "$out/draw/src"
+printf '[package]\nname = "draw"\nversion = "0.1.0"\n\n[dependencies]\n' > "$out/draw/flock.toml"
+printf 'module draw.main\nimport shapes.round.(shape)\n@main\nfunc main() -> Int64 { println(shape()); 0 }\n' > "$out/draw/src/main.ks"
+cd "$out/draw"
+old_log="$("$flock" add testers/shapes-round 2>&1)"
+contains "add still takes the old name" "$(cat flock.toml)" '"testers/shapes-round" = "^0.1.0"'
+contains "add points an old name to the new one" "$old_log" "testers/shapes-round is now testers/shapes/round"
+contains "the old name still builds" "$("$flock" run 2>/dev/null)" "old"
+"$flock" add testers/shapes/round > /dev/null 2>&1
+contains "the old and new name in one build is an error" "$("$flock" build 2>&1)" "testers/shapes-round is now testers/shapes/round"
+"$flock" remove testers/shapes-round > /dev/null 2>&1
+contains "add takes a name with a slash" "$(cat flock.toml)" '"testers/shapes/round" = "^0.2.0"'
+contains "a name with a slash builds" "$("$flock" run 2>/dev/null)" "new"
+"$flock" install testers/shapes/round > "$out/install-slash.log" 2>&1
+check "install a name with a slash" $? "$(cat "$out/install-slash.log")"
+check "its binary has the last part of the name" "$([ "$("$HOME/.flock/bin/round")" = "new tool" ]; echo $?)"
+"$flock" store add shelf "$out/shelf" > /dev/null 2>&1
+publish_shape shapes/round 0.3.0 shelf "" "--store shelf" > /dev/null
+contains "a directory store finds a name with a slash" "$("$flock" search shapes 2>&1 | grep shelf)" "testers/shapes/round"
+"$flock" store remove shelf > /dev/null 2>&1
+cd "$out/app"
+
 # --- test -------------------------------------------------------------------------
 mkdir -p "$out/lib/src" "$out/lib/tests"
 printf '[package]\nname = "lib"\nversion = "0.1.0"\n' > "$out/lib/flock.toml"
@@ -171,6 +210,15 @@ printf 'module lib_tests.bad\nimport lib.(double)\nimport lib_tests.(expect)\n@m
 test_log="$(cd "$out/lib" && "$flock" test 2>&1)"
 check "a FAIL line fails the run" "$([ $? -ne 0 ]; echo $?)" "$test_log"
 contains "test names the failure" "$test_log" "bad failed"
+
+# --- one directory under two keys ------------------------------------------------------
+mkdir -p "$out/twice/src" "$out/user/src"
+printf '[package]\nname = "user"\nversion = "0.1.0"\n\n[dependencies]\nlib = { path = "../lib" }\n' > "$out/user/flock.toml"
+printf 'module user\nimport lib.(double)\npublic func four() -> Int64 { double(2) }\n' > "$out/user/src/user.ks"
+printf '[package]\nname = "twice"\nversion = "0.1.0"\n\n[dependencies]\nuser = { path = "../user" }\n"my/lib" = { path = "../lib" }\n' > "$out/twice/flock.toml"
+printf 'module twice.main\nimport lib.(double)\nimport user.(four)\n@main\nfunc main() -> Int64 { println("eight \\(double(four()))"); 0 }\n' > "$out/twice/src/main.ks"
+twice_log="$(cd "$out/twice" && "$flock" run 2>&1)"
+contains "one directory under two keys is compiled once" "$twice_log" "eight 8"
 
 # --- workspaces ---------------------------------------------------------------------
 mkdir -p "$out/ws/a/src" "$out/ws/b/src"

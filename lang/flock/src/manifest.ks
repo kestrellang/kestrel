@@ -34,6 +34,9 @@ public struct PackageInfo: Cloneable {
     /// like Cargo's `rust-version`. flock checks it before building and
     /// skips dependency versions that need a newer compiler.
     public var kestrel: VersionReq?
+    /// The name this package was published under before a rename, in the same
+    /// org. Publishing it points the old name to this one.
+    public var renamedFrom: String?
 
     public init(name name: String, version version: Version, description description: String?, source source: String) {
         self.name = name;
@@ -48,6 +51,7 @@ public struct PackageInfo: Cloneable {
         self.source = source;
         self.toolchain = null;
         self.kestrel = null;
+        self.renamedFrom = null;
     }
 
     public func clone() -> PackageInfo {
@@ -60,6 +64,7 @@ public struct PackageInfo: Cloneable {
         info.org = self.org.clone();
         info.toolchain = self.toolchain.clone();
         info.kestrel = self.kestrel.clone();
+        info.renamedFrom = self.renamedFrom.clone();
         info
     }
 }
@@ -277,6 +282,7 @@ func parseManifestText(source: String) -> Manifest throws FlockError {
     packageInfo.documentation = parseOptionalString(pkg, "documentation");
     packageInfo.org = parseOptionalString(pkg, "org");
     packageInfo.toolchain = parseOptionalString(pkg, "toolchain");
+    packageInfo.renamedFrom = parseOptionalString(pkg, "renamed-from");
     if let some text = parseOptionalString(pkg, "kestrel") {
         packageInfo.kestrel = match VersionReq.parse(text) {
             .Ok(r) => .Some(r),

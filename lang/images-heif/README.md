@@ -1,4 +1,4 @@
-# images-heif
+# images/heif
 
 AVIF and HEIC for [`images`](../images), in pure Kestrel: what the file says about its image, without the pixels. Both are HEIF files (an ISOBMFF `meta` box listing coded items and their properties), with AV1 or HEVC inside. Decoding AV1 and HEVC pixels isn't supported yet, so `RawImage.decode` and `Image.load` fail with `.unsupported`; `ImageInfo.probe` describes the image.
 

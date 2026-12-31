@@ -1,4 +1,4 @@
-# images-hdr
+# images/hdr
 
 Radiance HDR (RGBE) decoding and encoding for [`images`](../images), in pure Kestrel.
 

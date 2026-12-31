@@ -1,4 +1,4 @@
-# images-jxl
+# images/jxl
 
 JPEG XL for [`images`](../images), in pure Kestrel: what the file's headers say about its image, without the pixels. Decoding JPEG XL frames isn't supported yet, so `RawImage.decode` and `Image.load` fail with `.unsupported`; `ImageInfo.probe` describes the image.
 
