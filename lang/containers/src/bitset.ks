@@ -142,7 +142,7 @@ public struct BitSet: Iterable, Cloneable, Equatable, Hashable, Formattable {
     public mutating func remove(member: Int64) -> Bool {
         if not self.contains(member) { return false; }
         let w = member / wordBits();
-        self.words(w) = self.words(w) & !bitMask(member);
+        self.words(w) = self.words(w) &!bitMask(member);
         self.size = self.size - 1;
         true
     }
@@ -199,7 +199,7 @@ public struct BitSet: Iterable, Cloneable, Equatable, Hashable, Formattable {
             let old = self.words(w);
             let new: UInt64 = match operation {
                 .Set => old | mask,
-                .Clear => old & !mask,
+                .Clear => old &!mask,
                 .Flip => old ^ mask,
             };
             self.words(w) = new;
@@ -242,7 +242,7 @@ public struct BitSet: Iterable, Cloneable, Equatable, Hashable, Formattable {
     public mutating func formDifference(other: BitSet) {
         let shared = minInt(self.words.count, other.words.count);
         for w in 0..<shared {
-            self.words(w) = self.words(w) & !other.words(w);
+            self.words(w) = self.words(w) &!other.words(w);
         }
         self.recount();
     }
@@ -296,7 +296,7 @@ public struct BitSet: Iterable, Cloneable, Equatable, Hashable, Formattable {
     public func isSubset(of other: BitSet) -> Bool {
         for w in 0..<self.words.count {
             let theirs: UInt64 = if w < other.words.count { other.words(w) } else { 0 };
-            if (self.words(w) & !theirs) != 0 { return false; }
+            if (self.words(w) &!theirs) != 0 { return false; }
         }
         true
     }
@@ -433,7 +433,7 @@ public struct BitSetIterator: Iterator {
     /// Starts at member `start`, which is not negative.
     init(words words: Array[UInt64], from start: Int64) {
         let w = start / wordBits();
-        let all: UInt64 = !0;
+        let all: UInt64 =!0;
         self.words = words;
         self.wordIndex = w;
         self.remaining = if w < words.count { words(w) & (all << (start % wordBits())) } else { 0 };
@@ -468,7 +468,7 @@ func rangeMask(word w: Int64, range: Range[Int64]) -> UInt64 {
     let base = w * wordBits();
     let low = maxInt(range.start - base, 0);
     let high = minInt(range.end - base, wordBits());
-    let all: UInt64 = !0;
+    let all: UInt64 =!0;
     if high - low >= wordBits() { return all; }
     let one: UInt64 = 1;
     ((one << (high - low)) - 1) << low

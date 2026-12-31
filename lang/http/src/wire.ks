@@ -15,7 +15,6 @@
 
 module http.wire
 
-
 /// Scans a byte buffer for the HTTP header terminator `\r\n\r\n`.
 ///
 /// Returns the byte offset of the first `\r` in the `\r\n\r\n`

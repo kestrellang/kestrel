@@ -530,13 +530,12 @@ public enum Optional[T]: not Copyable where T: not Static {
 /// non-Copyable payload (e.g. `File?`). It regains copy semantics only when the
 /// wrapped type is itself Copyable — so `Int64?` is Copyable while `Array?`
 /// stays move-only.
-extend Optional[T]: Copyable where T: Copyable { }
+extend Optional[T]: Copyable where T: Copyable {}
 
 /// Equatable when the inner type is — `None == None` is true, `Some(a) ==
 /// Some(b)` defers to `T.isEqual`, and a present value is never equal to
 /// `None`.
 extend Optional[T]: Equatable where T: Equatable {
-
     /// Structural equality on the optional. Backs `==`.
     ///
     /// # Examples
@@ -586,7 +585,6 @@ extend Optional[T]: Equatable where T: Equatable {
 /// less than every `Some`, so sorting `[Some(2), None, Some(1)]` gives
 /// `[None, Some(1), Some(2)]`.
 extend Optional[T]: Comparable where T: Comparable {
-
     /// Three-way compare. `None < Some(_)`; two `Some`s defer to the
     /// inner `compare`.
     ///
@@ -616,7 +614,6 @@ extend Optional[T]: Comparable where T: Comparable {
 /// Hashable when the inner type is. The discriminant is mixed in first so
 /// `None` and `Some(0)` hash to different values.
 extend Optional[T]: Hashable where T: Hashable {
-
     /// Mixes a one-byte tag (`0` for `None`, `1` for `Some`) into the
     /// hasher, then defers to `T.hash` for the payload.
     public func hash[H](mutating into hasher: H) where H: Hasher {
@@ -648,7 +645,6 @@ extend Optional[T]: Hashable where T: Hashable {
 /// The conformance must be *declared*: a method merely named `clone()` does not
 /// make a type Cloneable, and the compiler no longer treats it as if it did.
 extend Optional[T]: Cloneable where T: Copyable {
-
     /// Returns an independent copy. For value types this is a shallow
     /// copy of the payload; for COW types, the underlying buffer is
     /// shared until first mutation.
@@ -742,7 +738,6 @@ extend Optional[T]: FromValue[T] {
 /// "\(Some(42):?)";   // "Optional.Some(42)"
 /// ```
 extend Optional[T]: Formattable where T: Formattable {
-
     /// Renders `Some(...)` or `None`, forwarding `options` to the inner
     /// `format` for the payload.
     public func format(mutating into writer: some Formatter, options: FormatOptions = FormatOptions.default()) {

@@ -210,10 +210,10 @@ struct AES {
             out(i) = inverse(i) ^ inverse((i + 4) % 8) ^ inverse((i + 5) % 8)
                 ^ inverse((i + 6) % 8) ^ inverse((i + 7) % 8);
         }
-        out(0) = !out(0);
-        out(1) = !out(1);
-        out(5) = !out(5);
-        out(6) = !out(6);
+        out(0) =!out(0);
+        out(1) =!out(1);
+        out(5) =!out(5);
+        out(6) =!out(6);
         out
     }
 
@@ -224,8 +224,8 @@ struct AES {
         for i in 0..<8 {
             out(i) = x((i + 2) % 8) ^ x((i + 5) % 8) ^ x((i + 7) % 8);
         }
-        out(0) = !out(0);
-        out(2) = !out(2);
+        out(0) =!out(0);
+        out(2) =!out(2);
         AES.inverted(out)
     }
 

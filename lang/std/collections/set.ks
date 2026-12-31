@@ -350,7 +350,7 @@ public struct Set[T, H = DefaultHasher, A = GlobalAllocator]: Iterable, Cloneabl
     public mutating func insert[I](contentsOf elements: I) where I: Iterable, I: not Static, I.Item = T {
         var iter = elements.iter();
         while let .Some(elem) = iter.next() {
-             self.insert(elem);
+            self.insert(elem);
         }
     }
 
@@ -369,7 +369,7 @@ public struct Set[T, H = DefaultHasher, A = GlobalAllocator]: Iterable, Cloneabl
     public mutating func formUnion(other: Set[T, H, A]) {
         var otherIter = other.iter();
         while let .Some(elem) = otherIter.next() {
-             self.insert(elem);
+            self.insert(elem);
         }
     }
 
@@ -438,7 +438,7 @@ public struct Set[T, H = DefaultHasher, A = GlobalAllocator]: Iterable, Cloneabl
             }
         }
         for elem in toRemove {
-             self.remove( elem);
+            self.remove(elem);
         }
     }
 
@@ -461,7 +461,7 @@ public struct Set[T, H = DefaultHasher, A = GlobalAllocator]: Iterable, Cloneabl
             }
         }
         for elem in toRemove {
-             self.remove( elem);
+            self.remove(elem);
         }
     }
 
@@ -483,12 +483,12 @@ public struct Set[T, H = DefaultHasher, A = GlobalAllocator]: Iterable, Cloneabl
         var toRemove: Array[T] = [];
         var selfIter = self.iter();
         while let .Some(elem) = selfIter.next() {
-            if not other.contains( elem) {
+            if not other.contains(elem) {
                 toRemove.append(elem);
             }
         }
         for elem in toRemove {
-             self.remove( elem);
+            self.remove(elem);
         }
     }
 
@@ -509,12 +509,12 @@ public struct Set[T, H = DefaultHasher, A = GlobalAllocator]: Iterable, Cloneabl
         var toRemove: Array[T] = [];
         var selfIter = self.iter();
         while let .Some(elem) = selfIter.next() {
-            if other.contains( elem) {
+            if other.contains(elem) {
                 toRemove.append(elem);
             }
         }
         for elem in toRemove {
-             self.remove( elem);
+            self.remove(elem);
         }
     }
 
@@ -535,26 +535,26 @@ public struct Set[T, H = DefaultHasher, A = GlobalAllocator]: Iterable, Cloneabl
     public mutating func formSymmetricDifference(other: Set[T, H, A]) {
         var toRemove: Array[T] = [];
         var toAdd: Array[T] = [];
-        
+
         var selfIter = self.iter();
         while let .Some(elem) = selfIter.next() {
-            if other.contains( elem) {
+            if other.contains(elem) {
                 toRemove.append(elem);
             }
         }
-        
+
         var otherIter = other.iter();
         while let .Some(elem) = otherIter.next() {
-            if not self.contains( elem) {
+            if not self.contains(elem) {
                 toAdd.append(elem);
             }
         }
-        
+
         for elem in toRemove {
-             self.remove( elem);
+            self.remove(elem);
         }
         for elem in toAdd {
-             self.insert(elem);
+            self.insert(elem);
         }
     }
 
@@ -577,7 +577,7 @@ public struct Set[T, H = DefaultHasher, A = GlobalAllocator]: Iterable, Cloneabl
     /// ```
     public func union(other: Set[T, H, A]) -> Set[T, H, A] {
         var result = self.clone();
-        result.formUnion( other);
+        result.formUnion(other);
         result
     }
 
@@ -600,8 +600,8 @@ public struct Set[T, H = DefaultHasher, A = GlobalAllocator]: Iterable, Cloneabl
         var result = Set[T, H, A](capacity: selfCount, allocator: self.allocator);
         var selfIter = self.iter();
         while let .Some(elem) = selfIter.next() {
-            if other.contains( elem) {
-                 result.insert( elem);
+            if other.contains(elem) {
+                result.insert(elem);
             }
         }
         result
@@ -627,8 +627,8 @@ public struct Set[T, H = DefaultHasher, A = GlobalAllocator]: Iterable, Cloneabl
         var result = Set[T, H, A](capacity: selfCount, allocator: self.allocator);
         var selfIter = self.iter();
         while let .Some(elem) = selfIter.next() {
-            if not other.contains( elem) {
-                 result.insert( elem);
+            if not other.contains(elem) {
+                result.insert(elem);
             }
         }
         result
@@ -653,23 +653,23 @@ public struct Set[T, H = DefaultHasher, A = GlobalAllocator]: Iterable, Cloneabl
         let selfCount = self.count;
         let otherCount = other.count;
         var result = Set[T, H, A](capacity: selfCount + otherCount, allocator: self.allocator);
-        
+
         // Add elements in self but not other
         var selfIter = self.iter();
         while let .Some(elem) = selfIter.next() {
-            if not other.contains( elem) {
-                 result.insert( elem);
+            if not other.contains(elem) {
+                result.insert(elem);
             }
         }
-        
+
         // Add elements in other but not self
         var otherIter = other.iter();
         while let .Some(elem) = otherIter.next() {
-            if not self.contains( elem) {
-                 result.insert( elem);
+            if not self.contains(elem) {
+                result.insert(elem);
             }
         }
-        
+
         result
     }
 
@@ -699,7 +699,7 @@ public struct Set[T, H = DefaultHasher, A = GlobalAllocator]: Iterable, Cloneabl
         }
         var selfIter = self.iter();
         while let .Some(elem) = selfIter.next() {
-            if not other.contains( elem) {
+            if not other.contains(elem) {
                 return false
             }
         }
@@ -780,7 +780,7 @@ public struct Set[T, H = DefaultHasher, A = GlobalAllocator]: Iterable, Cloneabl
         }
         var selfIter = self.iter();
         while let .Some(elem) = selfIter.next() {
-            if other.contains( elem) {
+            if other.contains(elem) {
                 return false
             }
         }
@@ -919,7 +919,7 @@ public struct Set[T, H = DefaultHasher, A = GlobalAllocator]: Iterable, Cloneabl
         var iter = self.iter();
         while let .Some(elem) = iter.next() {
             if predicate(elem) {
-                 result.insert( elem);
+                result.insert(elem);
             }
         }
         result
@@ -948,7 +948,7 @@ public struct Set[T, H = DefaultHasher, A = GlobalAllocator]: Iterable, Cloneabl
         var iter = self.iter();
         while let .Some(elem) = iter.next() {
             let transformed = transform(elem);
-             result.insert( transformed);
+            result.insert(transformed);
         }
         result
     }
@@ -972,7 +972,7 @@ public struct Set[T, H = DefaultHasher, A = GlobalAllocator]: Iterable, Cloneabl
         var iter = self.iter();
         while let .Some(elem) = iter.next() {
             if let .Some(transformed) = transform(elem) {
-                 result.insert( transformed);
+                result.insert(transformed);
             }
         }
         result
@@ -997,7 +997,7 @@ public struct Set[T, H = DefaultHasher, A = GlobalAllocator]: Iterable, Cloneabl
         var iter = self.iter();
         while let .Some(elem) = iter.next() {
             let transformedSet = transform(elem);
-            result.formUnion( transformedSet);
+            result.formUnion(transformedSet);
         }
         result
     }
@@ -1027,7 +1027,7 @@ public struct Set[T, H = DefaultHasher, A = GlobalAllocator]: Iterable, Cloneabl
             var newDict = Dictionary[T, Unit, H, A](capacity: minimumCapacity, allocator: self.allocator);
             var iter = self.iter();
             while let .Some(elem) = iter.next() {
-                 newDict.insert(elem, Unit());
+                newDict.insert(elem, Unit());
             }
             self.dict = newDict;
         }
@@ -1051,7 +1051,7 @@ public struct Set[T, H = DefaultHasher, A = GlobalAllocator]: Iterable, Cloneabl
             var newDict = Dictionary[T, Unit, H, A](capacity: self.count, allocator: self.allocator);
             var iter = self.iter();
             while let .Some(elem) = iter.next() {
-                 newDict.insert(elem, Unit());
+                newDict.insert(elem, Unit());
             }
             self.dict = newDict;
         }
@@ -1076,7 +1076,7 @@ public struct Set[T, H = DefaultHasher, A = GlobalAllocator]: Iterable, Cloneabl
     /// ```
     public func toArray() -> Array[T] {
         var result = Array[T]();
-        result.reserveCapacity( self.count);
+        result.reserveCapacity(self.count);
         var iter = self.iter();
         while let .Some(elem) = iter.next() {
             result.append(elem);
@@ -1179,7 +1179,7 @@ extend Set[T, H, A] where A: Defaultable {
         self.init(allocator: A());
         var iter = elements.iter();
         while let .Some(elem) = iter.next() {
-             self.insert(elem);
+            self.insert(elem);
         }
     }
 
@@ -1201,7 +1201,7 @@ extend Set[T, H, A] where A: Defaultable {
         self.init(capacity: elements.count, allocator: A());
         var iter = elements.iter();
         while let .Some(elem) = iter.next() {
-             self.insert(elem);
+            self.insert(elem);
         }
     }
 }
@@ -1213,7 +1213,6 @@ extend Set[T, H, A] where A: Defaultable {
 /// `Equatable` conformance — every `Set[T, H, A]` is equatable because
 /// `T: Hashable` already implies `T: Equatable`.
 extend Set[T, H, A]: Equatable where T: Hashable, H: Hasher, H: Defaultable {
-
     /// `true` when `self` and `other` contain exactly the same
     /// elements.
     ///
@@ -1242,7 +1241,6 @@ extend Set[T, H, A]: Equatable where T: Hashable, H: Hasher, H: Defaultable {
 /// `Hashable` conformance — order-independent, so two sets with the
 /// same elements hash equal regardless of insertion order.
 extend Set[T, H, A]: Hashable where T: Hashable, H: Hasher, H: Defaultable {
-
     /// Order-independent hash: hashes each element with a fresh hasher
     /// and combines the per-element digests with a commutative
     /// (wrapping) sum, then feeds the count and combined sum into
@@ -1315,7 +1313,6 @@ extend Set[T, H, A]: Formattable where T: Formattable, T: Hashable, H: Hasher, H
 /// inherit the COW share with the source. Available when `T` itself
 /// is `Cloneable`.
 extend Set[T, H, A] where T: Hashable, T: Cloneable, H: Hasher, H: Defaultable {
-
     /// Returns a fully-detached copy of the set with no shared
     /// storage; every element is also `clone()`-d.
     ///
@@ -1334,7 +1331,7 @@ extend Set[T, H, A] where T: Hashable, T: Cloneable, H: Hasher, H: Defaultable {
         var result = Set[T, H, A](capacity: self.count, allocator: self.allocator);
         var iter = self.iter();
         while let .Some(elem) = iter.next() {
-             result.insert( elem.clone());
+            result.insert(elem.clone());
         }
         result
     }
@@ -1346,7 +1343,6 @@ extend Set[T, H, A] where T: Hashable, T: Cloneable, H: Hasher, H: Defaultable {
 
 /// Ordering-aware operations available when `T: Comparable`.
 extend Set[T, H, A] where T: Hashable, T: Comparable, H: Hasher, H: Defaultable {
-
     /// Lends the smallest element, or `None` for an empty set.
     ///
     /// Single linear pass; ties go to the first occurrence in
@@ -1417,7 +1413,6 @@ extend Set[T, H, A] where T: Hashable, T: Comparable, H: Hasher, H: Defaultable 
 /// Aggregation available when `T` forms an `Addable` monoid (`T + T = T`
 /// with a `Defaultable` zero).
 extend Set[T, H, A] where T: Hashable, T: Addable, T.Output = T, T: Defaultable, H: Hasher, H: Defaultable {
-
     /// Returns the sum of every element, starting from `T()` (the
     /// default-constructed zero).
     ///

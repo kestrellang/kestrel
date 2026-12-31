@@ -24,7 +24,7 @@ public enum ControlFlow[C, B]: not Copyable where C: not Static {
 
 /// Move-only by default so `tryExtract()` can carry a non-Copyable success or
 /// residual payload; bit-copyable only when both payloads are Copyable.
-extend ControlFlow[C, B]: Copyable where C: Copyable, B: Copyable { }
+extend ControlFlow[C, B]: Copyable where C: Copyable, B: Copyable {}
 
 /// Protocol enabling the `try expr` operator.
 ///

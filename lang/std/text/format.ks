@@ -593,7 +593,6 @@ public protocol Interpolatable {
     /// that case.
     @builtin(.InterpolatableAppendLiteral)
     mutating func appendLiteral(literal: String)
-
 }
 
 /// Marker protocol for types constructible from a completed string interpolation.

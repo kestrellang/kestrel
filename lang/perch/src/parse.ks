@@ -115,4 +115,3 @@ public func parseHttpRequest[S](mutating stream: S) -> Request throws IoError wh
 
     .Ok(Request(method, url: rawPathSlice.toOwned(), headers: headers, body: body))
 }
-

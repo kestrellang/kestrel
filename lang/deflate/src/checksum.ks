@@ -20,7 +20,7 @@ public struct Crc32 {
     }
 
     /// The CRC of every byte passed to `update` so far.
-    public var value: UInt32 { !self.state }
+    public var value: UInt32 {!self.state }
 
     /// Feeds more bytes into the checksum, four at a time ("slicing by 4").
     public mutating func update(bytes: &Slice[UInt8]) {

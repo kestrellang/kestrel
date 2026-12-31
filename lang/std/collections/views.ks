@@ -27,7 +27,6 @@ public struct ChunksView[T]: Iterable {
     fileprivate let slice: &Slice[T]
     fileprivate var chunkSize: Int64
 
-
     public var count: Int64 {
         (self.slice.count + self.chunkSize - 1) / self.chunkSize
     }
@@ -84,7 +83,6 @@ public struct ChunksIterator[T]: Iterator {
     fileprivate var offset: Int64
     fileprivate var chunkSize: Int64
 
-
     public mutating func next() -> Optional[&Slice[T]] {
         let n = self.slice.count;
         if self.offset >= n {
@@ -111,7 +109,6 @@ public struct WindowsView[T]: Iterable {
 
     fileprivate let slice: &Slice[T]
     fileprivate var windowSize: Int64
-
 
     public var count: Int64 {
         if self.slice.count < self.windowSize {
@@ -167,7 +164,6 @@ public struct WindowsIterator[T]: Iterator {
     fileprivate var offset: Int64
     fileprivate var windowSize: Int64
 
-
     public mutating func next() -> Optional[&Slice[T]] {
         let end = self.offset + self.windowSize;
         if end > self.slice.count {
@@ -189,7 +185,6 @@ public struct ReversedView[T]: Iterable {
     type TargetIterator = ReversedSliceIterator[T]
 
     fileprivate let slice: &Slice[T]
-
 
     public var count: Int64 { self.slice.count }
 
@@ -235,7 +230,6 @@ public struct ReversedSliceIterator[T]: Iterator {
     fileprivate let slice: &Slice[T]
     fileprivate var remaining: Int64
 
-
     public mutating func next() -> Optional[T] {
         if self.remaining <= 0 {
             return .None
@@ -258,7 +252,6 @@ public struct ArraySplitView[T]: Iterable where T: Equatable {
 
     fileprivate let slice: &Slice[T]
     fileprivate var separator: T
-
 
     public var count: Int64 {
         var n: Int64 = 1;
@@ -293,7 +286,6 @@ public struct ArraySplitIterator[T]: Iterator where T: Equatable {
     fileprivate var offset: Int64
     fileprivate var separator: T
     fileprivate var done: Bool
-
 
     public mutating func next() -> Optional[&Slice[T]] {
         if self.done {
@@ -330,7 +322,6 @@ public struct ArraySplitWhereView[T]: Iterable {
     fileprivate let slice: &Slice[T]
     fileprivate var predicate: any (T) -> Bool
 
-
     public var count: Int64 {
         var n: Int64 = 1;
         for i in 0..<self.slice.count {
@@ -364,7 +355,6 @@ public struct ArraySplitWhereIterator[T]: Iterator {
     fileprivate var offset: Int64
     fileprivate var predicate: any (T) -> Bool
     fileprivate var done: Bool
-
 
     public mutating func next() -> Optional[&Slice[T]] {
         if self.done {

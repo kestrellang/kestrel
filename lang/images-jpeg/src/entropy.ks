@@ -456,7 +456,7 @@ func runProgressiveScan(mutating w: EntropyWriter, components: Array[EncoderComp
                 let size = magnitudeBits(magnitude);
                 w.symbol(slot, (run << 4) + size);
                 var value = magnitude;
-                if coefficient < 0 { value = !magnitude; }
+                if coefficient < 0 { value =!magnitude; }
                 w.bits(value, size);
                 run = 0;
             }

@@ -64,7 +64,7 @@ public struct UInt64:
     Multipliable,
     Divisible,
     Remainder,
-    
+
     BitwiseAnd,
     BitwiseOr,
     BitwiseXor,
@@ -375,23 +375,23 @@ public struct UInt64:
     public var sign: UInt64 { get {
         if Bool(boolLiteral: lang.i64_eq(self.raw, 0)) { UInt64.zero }
         else { UInt64.one }
-    }}
+    } }
 
     /// True when `self > 0`.
     public var isPositive: Bool { get {
         Bool(boolLiteral: lang.i64_unsigned_gt(self.raw, 0))
-    }}
+    } }
 
     /// Always `false` — unsigned types cannot be negative.
     public var isNegative: Bool { get {
         // Unsigned types are never negative
         false
-    }}
+    } }
 
     /// True when `self == 0`.
     public var isZero: Bool { get {
         Bool(boolLiteral: lang.i64_eq(self.raw, 0))
-    }}
+    } }
 
     // ========================================================================
     // BIT INSPECTION (Properties)
@@ -413,7 +413,7 @@ public struct UInt64:
     public var isPowerOfTwo: Bool { get {
         if Bool(boolLiteral: lang.i64_eq(self.raw, 0)) { false }
         else { Bool(boolLiteral: lang.i64_eq(lang.i64_and(self.raw, lang.i64_sub(self.raw, 1)), 0)) }
-    }}
+    } }
 
     /// Population count — the number of `1` bits in the binary representation.
     ///
@@ -428,12 +428,12 @@ public struct UInt64:
     /// ```
     public var countOnes: Int64 { get {
         Int64(raw: lang.i64_popcount(self.raw))
-    }}
+    } }
 
     /// Complement of `countOnes`: equal to `bitWidth - countOnes`.
     public var countZeros: Int64 { get {
         64 - self.countOnes
-    }}
+    } }
 
     /// Number of leading zero bits, counting from the most-significant end.
     ///
@@ -447,20 +447,20 @@ public struct UInt64:
     /// ```
     public var leadingZeros: Int64 { get {
         Int64(raw: lang.i64_clz(self.raw))
-    }}
+    } }
 
     /// Number of trailing zero bits. Equal to `log2(self & -self)` for non-zero
     /// values; returns `bitWidth` for zero. Useful for finding the largest
     /// power of two dividing the value.
     public var trailingZeros: Int64 { get {
         Int64(raw: lang.i64_ctz(self.raw))
-    }}
+    } }
 
     /// Value with its byte order reversed. Use to convert between big- and
     /// little-endian; lowered to a `bswap` intrinsic.
     public var byteSwapped: UInt64 { get {
         UInt64(raw: lang.i64_bswap(self.raw))
-    }}
+    } }
 
     // ========================================================================
     // COMPARISON
@@ -567,7 +567,7 @@ public struct UInt64:
     type Multipliable.Output = UInt64
     type Divisible.Output = UInt64
     type Remainder.Output = UInt64
-    
+
     type BitwiseAnd.Output = UInt64
     type BitwiseOr.Output = UInt64
     type BitwiseXor.Output = UInt64
@@ -708,9 +708,6 @@ public struct UInt64:
     ///
     /// UB when `other == 0`, or signed `minValue % -1`.
     public consuming func remainderUnchecked(consuming other: UInt64) -> UInt64 { UInt64(raw: lang.i64_unsigned_rem_unchecked(self.raw, other.raw)) }
-
-    
-    
 
     // ========================================================================
     // ARITHMETIC (Checked - Returns Optional)
@@ -1284,21 +1281,21 @@ public struct UInt64:
         if n == UInt64.zero {
             digits.appendByte(48)
         } else {
-        let radixVal: UInt64 = UInt64(truncating: radix);
-        var m = n;
-        while m != UInt64.zero {
-            let digit: UInt64 = m % radixVal;
-            let digitVal: Int64 = Int64(truncating: digit);
-            let charCode: Int64 = if digitVal < 10 {
-                digitVal + 48
-            } else if options.uppercase {
-                digitVal - 10 + 65
-            } else {
-                digitVal - 10 + 97
-            };
-            digits.appendByte(UInt8(truncating: charCode));
-            m = m / radixVal
-        }
+            let radixVal: UInt64 = UInt64(truncating: radix);
+            var m = n;
+            while m != UInt64.zero {
+                let digit: UInt64 = m % radixVal;
+                let digitVal: Int64 = Int64(truncating: digit);
+                let charCode: Int64 = if digitVal < 10 {
+                    digitVal + 48
+                } else if options.uppercase {
+                    digitVal - 10 + 65
+                } else {
+                    digitVal - 10 + 97
+                };
+                digits.appendByte(UInt8(truncating: charCode));
+                m = m / radixVal
+            }
         }
 
         // The radix prefix shows only under `alternate` (`0xff`).
@@ -1322,7 +1319,7 @@ public struct UInt64:
         }
 
         writer.padIntegral(nonNegative: isNegative == false, prefix: prefix, digits: result, options)
-    }}
+    } }
 
 /// Platform-sized unsigned integer — currently always `UInt64`.
 public type UInt = UInt64

@@ -425,7 +425,7 @@ public enum Result[T, E]: Tryable, not Copyable where T: not Static {
 /// semantics only when *both* payloads are themselves Copyable — so
 /// `Result[Int64, Error]` is Copyable while `Result[Array[Int64], E]` stays
 /// move-only.
-extend Result[T, E]: Copyable where T: Copyable, E: Copyable { }
+extend Result[T, E]: Copyable where T: Copyable, E: Copyable {}
 
 /// `FromResidual[E]` — converts a `try`-propagated error back into
 /// `.Err`, so chains of `try` returning results compose.

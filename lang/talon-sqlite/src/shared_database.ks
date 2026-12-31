@@ -50,7 +50,7 @@ public struct SharedDatabase: Cloneable, SqliteExecutor {
 
         if result != ffi.SQLITE_OK() {
             if not dbRaw.isNull {
-                 unsafe ffi.sqlite3_close(dbRaw);
+                unsafe ffi.sqlite3_close(dbRaw);
             }
             throw SqliteError.Error("failed to open database: " + path);
         }
@@ -63,7 +63,7 @@ public struct SharedDatabase: Cloneable, SqliteExecutor {
             unsafe self.ptr.write(SharedDbStorage(refCount: 1, db: dbRaw));
             self.cache = RcBox([:]);
         } else {
-             unsafe ffi.sqlite3_close(dbRaw);
+            unsafe ffi.sqlite3_close(dbRaw);
             fatalError("SharedDatabase allocation failed")
         }
     }
@@ -101,7 +101,7 @@ public struct SharedDatabase: Cloneable, SqliteExecutor {
         match body(tx) {
             .Ok(_) => execRawOnDb(dbRaw, "COMMIT"),
             .Err(e) => {
-                 execRawOnDb(dbRaw, "ROLLBACK");
+                execRawOnDb(dbRaw, "ROLLBACK");
                 throw e;
             }
         }
@@ -116,7 +116,7 @@ public struct SharedDatabase: Cloneable, SqliteExecutor {
             // the cache is still alive (its RcBox field drops after this body).
             finalizeCachedStmts(self.cache);
             if not storage.db.isNull {
-                 unsafe ffi.sqlite3_close(storage.db);
+                unsafe ffi.sqlite3_close(storage.db);
             }
             let layout = Layout.of[SharedDbStorage]();
             var allocator = SystemAllocator();

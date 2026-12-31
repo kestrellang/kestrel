@@ -232,8 +232,6 @@ public struct Duration: Equatable, Comparable, Hashable, Formattable, Cloneable 
     }
 }
 
-
-
 /// Appends `nanos` (0 < nanos < 1e9) as a fraction of a second, without
 /// trailing zeros: 500_000_000 is "5", 1_000 is "000001".
 func appendDurationFraction(mutating into b: StringBuilder, nanos: Int64) {

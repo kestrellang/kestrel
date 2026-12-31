@@ -27,11 +27,11 @@ module clutch.matches
 ///
 /// match cmd.parse(from: ["-v", "--output", "out.txt"]) {
 ///     .Ok(matches) => {
-    ///         matches.value(of: "output");   // .Some("out.txt")
-    ///         matches.hasFlag("verbose");     // true
-    ///     },
-    ///     .Err(e) => eprintln(e.description())
-    /// }
+///         matches.value(of: "output");   // .Some("out.txt")
+///         matches.hasFlag("verbose");     // true
+///     },
+///     .Err(e) => eprintln(e.description())
+/// }
 /// ```
 public struct ArgumentMatches: Cloneable {
     /// Named option keys, parallel with `values`.

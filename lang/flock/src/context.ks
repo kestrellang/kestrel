@@ -143,4 +143,3 @@ func workspaceRootOf(dir: String) -> String? {
     }
     null
 }
-

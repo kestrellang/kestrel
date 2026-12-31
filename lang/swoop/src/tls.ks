@@ -162,11 +162,11 @@ public struct TlsStream: Readable, Writable, Cloneable {
         if self.conn.isUnique {
             let h = &self.conn.value;
             // SSL_free and SSL_CTX_free are no-ops on null in LibreSSL
-             unsafe libc_SSL_shutdown(h.ssl);
+            unsafe libc_SSL_shutdown(h.ssl);
             unsafe libc_SSL_free(h.ssl);
             unsafe libc_SSL_CTX_free(h.ctx);
             if h.fd >= 0 {
-                 unsafe posix_close(h.fd.raw);
+                unsafe posix_close(h.fd.raw);
             }
         }
     }
@@ -186,7 +186,7 @@ extend TlsStream {
         // One-time init (safe to call multiple times)
         // OPENSSL_INIT_LOAD_SSL_STRINGS (0x00200000) | OPENSSL_INIT_LOAD_CRYPTO_STRINGS (0x00000002)
         let initOpts: Int64 = 2097154;
-         unsafe libc_OPENSSL_init_ssl(initOpts.raw, lang.ptr_null[lang.i8]());
+        unsafe libc_OPENSSL_init_ssl(initOpts.raw, lang.ptr_null[lang.i8]());
 
         // TCP connect, then take ownership of the fd
         let tcpStream = try connectTcp(host, port, timeout);
@@ -196,12 +196,12 @@ extend TlsStream {
         let method = unsafe libc_TLS_client_method();
         let ctx = unsafe libc_SSL_CTX_new(method);
         if lang.ptr_is_null(ctx) {
-             unsafe posix_close(fd.raw);
+            unsafe posix_close(fd.raw);
             throw IoError(kind: .OutOfMemory)
         }
 
         // Load system CA certificates and enable peer verification
-         unsafe libc_SSL_CTX_set_default_verify_paths(ctx);
+        unsafe libc_SSL_CTX_set_default_verify_paths(ctx);
         let verifyMode = SSL_VERIFY_PEER();
         unsafe libc_SSL_CTX_set_verify(ctx, verifyMode.raw, lang.ptr_null[lang.i8]());
 
@@ -209,17 +209,17 @@ extend TlsStream {
         let ssl = unsafe libc_SSL_new(ctx);
         if lang.ptr_is_null(ssl) {
             unsafe libc_SSL_CTX_free(ctx);
-             unsafe posix_close(fd.raw);
+            unsafe posix_close(fd.raw);
             throw IoError(kind: .OutOfMemory)
         }
 
         // Attach socket fd
-         unsafe libc_SSL_set_fd(ssl, fd.raw);
+        unsafe libc_SSL_set_fd(ssl, fd.raw);
 
         // Set SNI hostname (null-terminated)
         var hostBuf = stringToBytes(host);
         hostBuf.append(0);
-         unsafe libc_SSL_ctrl(
+        unsafe libc_SSL_ctrl(
             ssl,
             SSL_CTRL_SET_TLSEXT_HOSTNAME().raw,
             0,
@@ -241,7 +241,7 @@ extend TlsStream {
         if connectResult != 1 {
             unsafe libc_SSL_free(ssl);
             unsafe libc_SSL_CTX_free(ctx);
-             unsafe posix_close(fd.raw);
+            unsafe posix_close(fd.raw);
             // Handshake or certificate verification failed.
             throw IoError.invalidData
         }

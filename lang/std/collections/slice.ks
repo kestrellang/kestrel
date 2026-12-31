@@ -254,10 +254,10 @@ extend Array[T, A] {
 
 /// Element-wise equality (`isEqual` is in `extend Slice[T] where
 /// T: Equatable`).
-extend Slice[T]: Equatable where T: Equatable { }
+extend Slice[T]: Equatable where T: Equatable {}
 
 /// Prints as `[e1, e2, ...]`, like `Array`.
-extend Slice[T]: Formattable where T: Formattable { }
+extend Slice[T]: Formattable where T: Formattable {}
 
 /// `ArrayMatchable` conformance so a slice can appear in array patterns.
 /// `..rest` binds a narrower slice of the same elements.

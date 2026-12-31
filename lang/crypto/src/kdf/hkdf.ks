@@ -22,7 +22,6 @@ import crypto.mac.(HMAC)
 /// let key = try HKDF[SHA256].expand(prk, length: 32, info: context);
 /// ```
 public struct HKDF[H] where H: Digest {
-
     /// Extract: derives a fixed-length pseudorandom key from input key material.
     ///
     /// If salt is empty (the default), a string of zeros equal to the hash

@@ -20,7 +20,6 @@ import crypto.mac.(HMAC)
 /// );
 /// ```
 public struct PBKDF2[H] where H: Digest {
-
     /// Derives a key from a password using iterated HMAC.
     ///
     /// Higher iteration counts are slower but more resistant to brute-force.

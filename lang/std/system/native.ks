@@ -86,7 +86,6 @@ internal func native_poll_two(fd0: Int32, fd1: Int32, timeoutMs: Int32, ready: R
 @extern(.C, mangleName: "kestrel_sleep_ms")
 internal func native_sleep_ms(ms: Int32)
 
-
 @extern(.C, mangleName: "kestrel_monotonic_ms")
 internal func native_monotonic_ms() -> Int64
 
