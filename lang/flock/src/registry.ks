@@ -1,85 +1,19 @@
-// Registry configuration and naming utilities
+// Registry package names: `org/pkg`, or `org/family/pkg` for a package that
+// belongs with another (`kestrel/images/jpeg`). A `[package] name` is the
+// part after the org.
 
 module flock.registry
-
-import quill.toml.parser.(parseToml)
-import flock.error.(FlockError)
-import flock.source.(joinPath, flockHome)
-
-// ============================================================================
-// REGISTRY CONFIG
-// ============================================================================
-
-/// Configuration for connecting to a package registry.
-public struct RegistryConfig: Cloneable {
-    public var url: String
-
-    public init(url url: String) {
-        self.url = url;
-    }
-
-    public func clone() -> RegistryConfig {
-        RegistryConfig(url: self.url.clone())
-    }
-}
-
-// ============================================================================
-// URL RESOLUTION
-// ============================================================================
-
-/// Resolves the registry URL using three-tier lookup:
-/// 1. Project-level override (from flock.toml [registry] section)
-/// 2. Global config (~/.flock/config.toml)
-/// 3. Hardcoded default
-public func resolveRegistryUrl(projectUrl projectUrl: String?) -> String {
-    // 1. Project-level override
-    match projectUrl {
-        .Some(url) => return url,
-        .None => {}
-    }
-
-    // 2. Global config (~/.flock/config.toml)
-    let configPath = joinPath(base: flockHome(), rel: "config.toml");
-    if fileExists(configPath) {
-        match readFileString(configPath) {
-            .Ok(source) => {
-                match parseToml(source) {
-                    .Ok(root) => {
-                        match root.value(for: "registry") {
-                            .Some(regVal) => {
-                                match regVal.value(for: "url") {
-                                    .Some(urlVal) => {
-                                        match urlVal.asString() {
-                                            .Some(url) => return url,
-                                            .None => {}
-                                        }
-                                    },
-                                    .None => {}
-                                }
-                            },
-                            .None => {}
-                        }
-                    },
-                    .Err(_) => {}
-                }
-            },
-            .Err(_) => {}
-        }
-    }
-
-    // 3. Hardcoded default
-    "https://registry.kestrel-lang.com"
-}
 
 // ============================================================================
 // PACKAGE NAMING
 // ============================================================================
 
-/// Splits "org/pkg" into (org, pkg). Returns None if no slash found.
+/// Splits "org/pkg" into (org, pkg) at the first slash, so the pkg of
+/// "kestrel/images/jpeg" is "images/jpeg". Returns None if no slash found.
 public func splitPackageName(name name: String) -> (String, String)? {
     var i: Int64 = 0;
     while i < name.bytes.count {
-        if name.bytes(unchecked: i) == 47 {
+        if unsafe name.bytes(unchecked: i) == 47 {
             let org = name.asSlice().subslice(from: 0, to: i).toOwned();
             let pkg = name.asSlice().subslice(from: i + 1, to: name.bytes.count).toOwned();
             return .Some((org, pkg))
@@ -97,4 +31,18 @@ public func isRegistryName(name name: String) -> Bool {
         }
     }
     false
+}
+
+/// The part of a name after its last slash: "jpeg" for "images/jpeg". A
+/// package's default binary is named after it.
+public func shortName(name: String) -> String {
+    name.split(by: "/").collect().last.map({ it.toOwned() }) ?? name.clone()
+}
+
+/// `org/pkg` as one directory name: "kestrel-swoop". A slash inside the pkg
+/// becomes `+` ("kestrel-images+jpeg"), which no package name has, so
+/// "images/jpeg" and "images-jpeg" stay apart.
+public func directoryName(name: String) -> String {
+    guard let some (org, pkg) = splitPackageName(name: name) else { return name.clone() }
+    "\(org)-\(pkg.replaced("/", with: "+"))"
 }

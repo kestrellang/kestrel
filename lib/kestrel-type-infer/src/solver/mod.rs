@@ -21,28 +21,31 @@ use crate::generate::SubjectRoot;
 use crate::resolve::EqualityLhs;
 use crate::ty::{LiteralKind, TyKind, TySlot, TyVar};
 use crate::unify::{self, UnifyError};
-use kestrel_ast_builder::arg_binding::{BindError, BindParam, Binding, bind_arguments};
+use kestrel_ast_builder::arg_binding::{
+    BindArg, BindError, BindParam, Binding, bind_arguments, names_unlabeled_param,
+};
 use kestrel_ast_builder::{Callable, InitEffect, Intrinsic, Name, NodeKind, TypeParams};
-use kestrel_copy_fold::{CopyLayer, fold_members, instance_semantics};
+use kestrel_copy_fold::CopyLayer;
 use kestrel_hecs::Entity;
 use kestrel_hir::Builtin;
 use kestrel_hir::body::{HirBody, HirExpr};
 use kestrel_hir_lower::{LowerCallableTypes, LowerTypeAnnotation};
 use kestrel_name_res::ResolveBuiltin;
 use kestrel_semantics::{
-    ConditionalCopyableParams, CopySemantics, NominalCopySemantics, NominalStaticness, StaticLayer,
-    StaticRequirement, Staticness, TypeParamCopyRequirement, TypeParamStaticRequirement,
-    instance_is_static,
+    ConditionalCopyableParams, CopySemantics, NominalCopySemantics, NominalStaticness, SizedShape,
+    StaticLayer, StaticRequirement, StaticShape, Staticness, TypeParamStaticRequirement,
+    ty_is_static,
 };
 use kestrel_span::Span;
 
 pub(crate) mod assoc;
-mod call;
+pub(crate) mod call;
 mod conformance;
 mod defaults;
 mod equality;
-mod lower;
+pub(crate) mod lower;
 mod member;
+pub(crate) use assoc::solve_associated;
 use assoc::*;
 use call::*;
 pub(crate) use conformance::*;
@@ -50,6 +53,7 @@ pub(crate) use defaults::*;
 pub(crate) use equality::*;
 use lower::*;
 use member::*;
+pub(crate) use member::{extension_applies, requirement_call, try_indirection_peel};
 
 /// Diagnose type parameters at generic call sites that inference couldn't
 /// pin down. Lib1 silently defaulted these to `Never` (RFC 1216-style
@@ -69,18 +73,21 @@ pub(crate) fn report_unresolved_type_params(ctx: &mut InferCtx<'_>) {
         .collect();
 
     for (expr, tvs, span) in entries {
-        // Map each TyVar back to its originating TypeParameter entity
-        // via the resolved callee's `TypeParams` component. Without a
-        // resolution (e.g. the call errored upstream) we can't name
-        // the param, so skip — the upstream error already covers it.
-        let Some(&callee) = ctx.resolutions.get(&expr) else {
-            continue;
+        // The param each slot stands for: recorded with the slots, or the
+        // resolved callee's own `TypeParams`. Neither (the call errored
+        // upstream): skip — the upstream error already covers it.
+        let params: Vec<Option<Entity>> = match ctx.type_arg_params.get(&expr) {
+            Some(slots) => slots.clone(),
+            None => {
+                let Some(&callee) = ctx.resolutions.get(&expr) else {
+                    continue;
+                };
+                ctx.query_ctx
+                    .get::<TypeParams>(callee)
+                    .map(|tp| tp.0.iter().map(|&p| Some(p)).collect())
+                    .unwrap_or_default()
+            },
         };
-        let params: Vec<Entity> = ctx
-            .query_ctx
-            .get::<TypeParams>(callee)
-            .map(|tp| tp.0.clone())
-            .unwrap_or_default();
 
         for (i, &tv) in tvs.iter().enumerate() {
             let resolved = ctx.resolve(tv);
@@ -92,9 +99,13 @@ pub(crate) fn report_unresolved_type_params(ctx: &mut InferCtx<'_>) {
             ) {
                 continue;
             }
-            let Some(&param) = params.get(i) else {
-                continue;
-            };
+            // A slot the callee's params can't name is still reported:
+            // skipping it let the hole reach monomorphization as `Error`.
+            let param = params.get(i).copied().flatten();
+            kestrel_debug::ktrace!(
+                "infer",
+                "unresolved type arg {i} of {expr:?}: param {param:?}"
+            );
             ctx.report_error(InferError::UnresolvedTypeParam {
                 param,
                 span: span.clone(),
@@ -286,15 +297,27 @@ pub(super) fn contains_unresolved_type_args(ctx: &InferCtx<'_>, tv: TyVar) -> bo
             },
             TySlot::Resolved(TyKind::Ref { pointee, .. }) => walk(ctx, *pointee, seen),
             TySlot::Resolved(TyKind::AssocProjection { base, .. }) => walk(ctx, *base, seen),
+            TySlot::Resolved(closure @ TyKind::Closure { .. }) => {
+                let (params, ret) = closure.fn_parts().expect("closure sig is a function");
+                params.iter().any(|&param| walk(ctx, param, seen)) || walk(ctx, ret, seen)
+            },
             TySlot::Resolved(TyKind::Opaque {
                 bounds,
+                bindings,
                 origin_args,
                 ..
             }) => {
                 bounds
                     .iter()
                     .any(|(_, args)| args.iter().any(|&a| walk(ctx, a, seen)))
+                    || bindings.iter().any(|&(_, t)| walk(ctx, t, seen))
                     || origin_args.iter().any(|&a| walk(ctx, a, seen))
+            },
+            TySlot::Resolved(TyKind::RawExistential { bounds, bindings }) => {
+                bounds
+                    .iter()
+                    .any(|(_, args)| args.iter().any(|&a| walk(ctx, a, seen)))
+                    || bindings.iter().any(|&(_, t)| walk(ctx, t, seen))
             },
             TySlot::Resolved(
                 TyKind::Param { .. } | TyKind::SelfType { .. } | TyKind::Never | TyKind::Error,
@@ -337,6 +360,7 @@ pub(super) fn expr_span(expr: &HirExpr) -> &Span {
         | HirExpr::Assign { span, .. }
         | HirExpr::Block { span, .. }
         | HirExpr::Error { span }
+        | HirExpr::TakePayload { span, .. }
         | HirExpr::Sugar { span, .. } => span,
     }
 }
@@ -360,8 +384,8 @@ pub(super) enum RefPos {
 /// Returns the violating position, or None. Legal positions (stage 2b): the
 /// top level (a ref-returning call result) and aggregate slots (nominal
 /// type args, tuple elements — the HIR formation walk checks annotations;
-/// inference can't mint them elsewhere). Still-illegal backstops: function
-/// types (E491), protocol args / opaque bounds / assoc-projection bases
+/// inference can't mint them elsewhere), and function-type params.
+/// Still-illegal backstops: function-type returns (E491), protocol args / opaque bounds / assoc-projection bases
 /// (E492 — positions the formation walk also still rejects).
 pub(super) fn find_ref_violation(
     ctx: &InferCtx<'_>,
@@ -393,10 +417,14 @@ pub(super) fn find_ref_violation(
         TyKind::Tuple(elems) => elems
             .iter()
             .find_map(|&e| find_ref_violation(ctx, e, RefPos::Slot, seen)),
+        // A closure may TAKE a ref (`xs.refs().map { r in r.n }`): a param
+        // borrows for the call, like a borrowing param. Only a ref-returning
+        // function type is illegal (E491): the ret_borrow ABI isn't
+        // expressible in function types.
         TyKind::Function { params, ret, .. } => params
             .iter()
-            .chain(std::iter::once(&ret))
-            .find_map(|&p| find_ref_violation(ctx, p, RefPos::InFn, seen)),
+            .find_map(|&p| find_ref_violation(ctx, p, RefPos::Top, seen))
+            .or_else(|| find_ref_violation(ctx, ret, RefPos::InFn, seen)),
         TyKind::AssocProjection { base, .. } => find_ref_violation(ctx, base, RefPos::Nested, seen),
         TyKind::Opaque {
             bounds,
@@ -504,6 +532,13 @@ pub(super) fn solve_round(ctx: &mut InferCtx<'_>) -> bool {
 /// poisoned with `TyKind::Error` (meaning an earlier error already covers it).
 pub(crate) fn report_unsolved(ctx: &mut InferCtx<'_>) {
     let constraints = std::mem::take(&mut ctx.constraints);
+    // Every conformance that failed or is about to be reported as failing:
+    // a projection off one of them is covered by that diagnostic.
+    let mut failed = ctx.failed_conformances.clone();
+    failed.extend(constraints.iter().filter_map(|c| match c {
+        Constraint::Conforms { ty, protocol, .. } => Some((*ty, *protocol)),
+        _ => None,
+    }));
 
     for constraint in constraints {
         // `poison_tv` is the TyVar to mark as Error after reporting so the
@@ -552,6 +587,30 @@ pub(crate) fn report_unsolved(ctx: &mut InferCtx<'_>) {
                 }
                 let err = mismatch_error(ctx, to, from, span).with_reason(&reason);
                 ctx.errored_coerce_exprs.insert(expr);
+                report_and_poison(ctx, err, from, to);
+                continue;
+            },
+            // The `Args` slot never resolved: report like the Coerce it
+            // stands for (poison-propagation included).
+            Constraint::CallableArg {
+                arg: from,
+                elem: to,
+                expr,
+                span,
+                reason,
+            } => {
+                if ctx.is_error(ctx.resolve(from)) || ctx.is_error(ctx.resolve(to)) {
+                    for tv in [from, to] {
+                        if matches!(ctx.slot(ctx.resolve(tv)), TySlot::Unresolved { .. }) {
+                            ctx.poison(tv);
+                        }
+                    }
+                    continue;
+                }
+                if !ctx.errored_coerce_exprs.insert(expr) {
+                    continue;
+                }
+                let err = mismatch_error(ctx, to, from, span).with_reason(&reason);
                 report_and_poison(ctx, err, from, to);
                 continue;
             },
@@ -653,9 +712,12 @@ pub(crate) fn report_unsolved(ctx: &mut InferCtx<'_>) {
                     kestrel_debug::ktrace!("entail", "conformance left undecided by an open var");
                     continue;
                 }
-                if poison_ty_on_failure {
-                    ctx.poison(ty);
-                }
+                // The diagnostic names the type as it was, not the poison.
+                let ty = if poison_ty_on_failure {
+                    ctx.poison_keeping_shown(ty)
+                } else {
+                    ty
+                };
                 (
                     InferError::DoesNotConform {
                         ty,
@@ -686,6 +748,10 @@ pub(crate) fn report_unsolved(ctx: &mut InferCtx<'_>) {
                 if matches!(ctx.slot(resolved), TySlot::Unresolved { literal: Some(_) }) {
                     continue;
                 }
+                if assoc::conformance_failure_covers(ctx, &failed, resolved, &key) {
+                    ctx.poison(result);
+                    continue;
+                }
                 (
                     InferError::NoAssociatedType {
                         container,
@@ -701,9 +767,12 @@ pub(crate) fn report_unsolved(ctx: &mut InferCtx<'_>) {
                 span,
                 is_call,
                 result,
+                expr,
                 ..
             } => {
-                if ctx.is_error(ctx.resolve(receiver)) {
+                // An operator's hidden method: its `Conforms` reports the
+                // failure (see `solve_member`), so don't leak the hook name.
+                if ctx.is_error(ctx.resolve(receiver)) || ctx.operator_members.contains_key(&expr) {
                     ctx.poison(result);
                     continue;
                 }
@@ -713,6 +782,7 @@ pub(crate) fn report_unsolved(ctx: &mut InferCtx<'_>) {
                         name,
                         is_call,
                         span,
+                        searched_pointee: None,
                     },
                     Some(result),
                 )
@@ -733,6 +803,7 @@ pub(crate) fn report_unsolved(ctx: &mut InferCtx<'_>) {
                         name: "subscript".into(),
                         is_call: true,
                         span,
+                        searched_pointee: None,
                     },
                     Some(result),
                 )
@@ -757,6 +828,7 @@ pub(crate) fn report_unsolved(ctx: &mut InferCtx<'_>) {
                         name,
                         is_call: true,
                         span,
+                        searched_pointee: None,
                     },
                     Some(result),
                 )
@@ -809,9 +881,6 @@ pub(crate) fn report_unsolved(ctx: &mut InferCtx<'_>) {
                 ctx.poison(result);
                 continue;
             },
-            // Unresolved InterpolationLink: the accumulator was resolved by
-            // literal defaults. Absorb silently.
-            Constraint::InterpolationLink { .. } => continue,
             // The iterable never resolved — its own "could not infer"
             // diagnostic covers it; poison the iterator so the loop body
             // doesn't cascade.
@@ -843,6 +912,7 @@ pub(crate) fn report_unsolved(ctx: &mut InferCtx<'_>) {
                         name,
                         is_call,
                         span,
+                        searched_pointee: None,
                     },
                     None,
                 )
@@ -856,7 +926,7 @@ pub(crate) fn report_unsolved(ctx: &mut InferCtx<'_>) {
 }
 
 /// Result of attempting to solve a single constraint.
-pub(super) enum SolveResult {
+pub(crate) enum SolveResult {
     /// Constraint was fully resolved.
     Solved,
     /// Not enough info yet — put back for later.
@@ -889,7 +959,18 @@ pub(super) fn carry_reason(r: SolveResult, reason: &Reason) -> SolveResult {
 pub(super) fn try_solve(ctx: &mut InferCtx<'_>, c: Constraint) -> SolveResult {
     ctx.solving_depth += 1;
     kestrel_debug::ktrace!("p5-solve", "d={} {:?}", ctx.solving_depth, c);
+    let site = match &c {
+        Constraint::Member { span, .. }
+        | Constraint::Call { span, .. }
+        | Constraint::OverloadedCall { span, .. } => Some(span.clone()),
+        _ => None,
+    };
+    let outer_site = match site {
+        Some(site) => ctx.formation_site.replace(site),
+        None => ctx.formation_site.clone(),
+    };
     let r = try_solve_inner(ctx, c);
+    ctx.formation_site = outer_site;
     kestrel_debug::ktrace!(
         "p5-solve",
         "  -> {}",
@@ -952,6 +1033,16 @@ pub(super) fn try_solve_inner(ctx: &mut InferCtx<'_>, c: Constraint) -> SolveRes
             expr,
             span,
         } => solve_assign_target(ctx, value, target, expr, span),
+        Constraint::CallableArg {
+            arg,
+            elem,
+            expr,
+            span,
+            reason,
+        } => carry_reason(
+            solve_callable_arg(ctx, arg, elem, expr, span, &reason),
+            &reason,
+        ),
         Constraint::Conforms {
             ty,
             protocol,
@@ -959,15 +1050,21 @@ pub(super) fn try_solve_inner(ctx: &mut InferCtx<'_>, c: Constraint) -> SolveRes
             poison_ty_on_failure,
             origin,
             protocol_args,
-        } => solve_conforms(
-            ctx,
-            ty,
-            protocol,
-            span,
-            poison_ty_on_failure,
-            origin,
-            protocol_args,
-        ),
+        } => {
+            let result = solve_conforms(
+                ctx,
+                ty,
+                protocol,
+                span,
+                poison_ty_on_failure,
+                origin,
+                protocol_args,
+            );
+            if matches!(result, SolveResult::Error(_)) {
+                ctx.failed_conformances.push((ty, protocol));
+            }
+            result
+        },
         Constraint::Associated {
             container,
             key,
@@ -1038,7 +1135,14 @@ pub(super) fn try_solve_inner(ctx: &mut InferCtx<'_>, c: Constraint) -> SolveRes
             span,
         } => {
             let r = solve_implicit(ctx, expected, &name, args, result, expr, span);
-            if matches!(r, SolveResult::Error(_)) {
+            // `result` is the expected type's var (`.name` is typed as its
+            // home), and an error is only reported once that is concrete —
+            // poisoning it would overwrite a known type shared with the
+            // context (a `return .x`'s function return type), cascading
+            // `_` into every later use. Only an unresolved result is poisoned.
+            if matches!(r, SolveResult::Error(_))
+                && matches!(ctx.slot(ctx.resolve(result)), TySlot::Unresolved { .. })
+            {
                 ctx.poison(result);
             }
             r
@@ -1046,10 +1150,11 @@ pub(super) fn try_solve_inner(ctx: &mut InferCtx<'_>, c: Constraint) -> SolveRes
         Constraint::ImplicitPat {
             scrutinee,
             name,
+            case,
             arg_tys,
             labels,
             span,
-        } => solve_implicit_pat(ctx, scrutinee, &name, arg_tys, labels, span),
+        } => solve_implicit_pat(ctx, scrutinee, &name, case, arg_tys, labels, span),
         Constraint::TupleRestPat {
             scrutinee,
             prefix_tys,
@@ -1073,12 +1178,6 @@ pub(super) fn try_solve_inner(ctx: &mut InferCtx<'_>, c: Constraint) -> SolveRes
             }
             r
         },
-
-        Constraint::InterpolationLink {
-            result_tv,
-            acc_tv,
-            span,
-        } => solve_interpolation_link(ctx, result_tv, acc_tv, span),
 
         Constraint::ForLoopIterator {
             iterable,

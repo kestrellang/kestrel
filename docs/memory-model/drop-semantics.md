@@ -23,7 +23,7 @@ func example() {
 
 Inside `deinit`, `self` is fully valid — fields are dropped *after* the body runs. `deinit` cannot fail (no `throws`) and cannot be called as a method (`f.deinit()` is not callable); use the `deinit` *statement* below for early cleanup.
 
-A type may have at most one `deinit`. Copyable types may declare `deinit` too — but then it runs once per copy, so it must be idempotent-by-value (usually a sign the type should be `not Copyable` instead).
+A type may have at most one `deinit` (E423). A plain Copyable type may not declare one: it would run once per implicit copy, so the compiler rejects it with E514 (`copyable_with_deinit`). Mark the type `: not Copyable` (move-only, `deinit` runs once) or `: Cloneable` (copies go through `clone()`). A type that is already non-Copyable because of a non-Copyable field may also declare `deinit`. Enums may declare `deinit` like structs; it runs once, before the payload drops.
 
 ## Drop Order
 

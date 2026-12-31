@@ -1,0 +1,8 @@
+[package]
+name = "ignore"
+version = "0.1.0"
+kestrel = ">=0.20"
+description = "gitignore-style ignore rules and a filtered file finder for Kestrel"
+author = "jkpdino"
+license = "MIT"
+repository = "https://github.com/kestrellang/kestrel"

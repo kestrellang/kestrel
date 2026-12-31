@@ -17,7 +17,7 @@ A new variant must be mirrored in **three** files — miss any and the build fai
 
 2. **`lib/kestrel-type-infer/src/result.rs`** — `describe_error()` match arm (short one-liner used as the `detail` string).
 
-3. **`lib/kestrel-compiler-driver/src/lib.rs`** — both `describe()` (short name) and `format_error()` (debug-log string).
+3. **`lib/kestrel-compiler-driver/src/lib.rs`** — both `error_variant_name()` (short name) and `format_error()` (debug-log string).
 
 ## Reporting diagnostics from the solver
 
@@ -43,6 +43,18 @@ When 2+ candidates pass label filtering, type disambiguation also runs through t
 It is a **pure function, deliberately not a query**: its input includes the call site's argument labels (ephemeral, high-cardinality), so memoization would never hit; the cacheable part (resolving the `Callable`) is already query-backed via the entity.
 
 (Memberwise struct init — see above — is a *separate* positional zip over fields and does not go through the binder; fields have no skippable defaults.)
+
+## Member lookup goes through the shared queries
+
+Every "which members does this type/protocol have" question is answered by name-res: `TypeMembersByName` (type's own, its extensions', its protocols' extension defaults), `ProtocolMembersByName` (a protocol's requirements, its parents', and their defaults), `VisibleChildrenByName` (one decl's direct children). Inits and subscripts are nameless; they answer to the sentinels `"init"` / `"subscript"` through `kestrel_name_res::helpers::member_lookup_name` — the one name rule, which all three queries use.
+
+**Never hand-roll a lookup with `children_of` + a `NodeKind::Initializer` / `Subscript` filter, or `ExtensionsFor` + a loop.** Each copy drifted: struct construction (`gen_struct_init`) never saw protocol-extension inits, witness lowering never matched a subscript requirement (it compared `Name` against `"subscript"`), and a protocol-side split skipped the visibility check. A `NodeKind` check is fine for *classifying* an entity you already have ("is this an init?"), not for *finding* one.
+
+Protocol-extension members are a fallback layer: they join a candidate set only when nothing of the type's own matches the labels (methods, statics and inits all follow this), so a protocol's convenience init never takes away a struct's memberwise init.
+
+## A call's callee: type or value is syntactic
+
+`T(...)` is an init, `t(...)` with `t: T` is a subscript — and both callees have type `TyKind::Param`. **Never decide init-vs-subscript from the callee's `TyKind`.** The generator records calls whose callee *names* a type (`TypeRef`, or a `Def` of a struct/enum/protocol/type parameter/alias — `Self` lowers to a `Def` of the enclosing type or protocol) in `ctx.type_callee_calls` via `callee_names_type`; `solve_call` dispatches an init only for those.
 
 ## Structural / intrinsic types extend via synthetic `lang` entities
 
@@ -163,8 +175,8 @@ later, in MIR, as a crash or a type confusion.
 
 `gen_expr` inserts every such expression into `ctx.type_param_defs`. Each
 consuming site removes its child (`generate.rs`: callee, receiver, field base).
-Anything left at the end of `generate_body` is reported as
-`InferError::TypeParamAsValue`.
+Anything left when the body finishes is reported as
+`InferError::TypeParamAsValue` by `emit_type_param_value_errors` in `generate.rs`.
 
 When you add a new expression form that names a type, **register it in
 `type_param_defs`**, and make every legitimate parent remove it. Skip a type
@@ -199,7 +211,7 @@ Reuse it; don't write a second candidate gatherer.
 
 `resolve_static_member` (`src/resolve.rs`) takes its candidates from
 `TypeMembersByName` and applies the same rule as name resolution
-(`resolve_extension_static_method` in kestrel-name-res): direct and
+(`resolve_extension_static_member` in kestrel-name-res): direct and
 own-extension members compete equally, and a protocol-extension default joins
 them only when its label signature is still free. Static members named through
 a type reach the solver as `MethodCall` / `Field` / owned `ImplicitMember`

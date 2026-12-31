@@ -43,6 +43,44 @@ pub struct HirBody {
     /// Original condition expressions from while-loop desugaring.
     /// Used by the condition type analyzer to check that while conditions are Bool.
     pub while_conditions: Vec<HirExprId>,
+    /// Every `|>` in the body, with what its right side was. Type inference
+    /// rewords a failed pipe's errors into a fix-it from this.
+    pub pipes: Vec<PipeSite>,
+    /// Source extent of every `unsafe expr` / `unsafe { … }` in the body,
+    /// in source order. The wrapper itself lowers to its operand, so HIR is
+    /// unchanged for every other pass; the unsafe-use analyzer reads these
+    /// to decide which uses are inside an unsafe context (a lexical rule).
+    pub unsafe_regions: Vec<Span>,
+}
+
+/// One `lhs |> rhs` (`SugarKind::Pipe`), as HIR lowering saw its right side.
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+pub struct PipeSite {
+    /// The whole pipe's span; the call it builds carries it too.
+    pub span: Span,
+    /// The right side's span.
+    pub rhs_span: Span,
+    /// The right side, as written.
+    pub rhs_text: String,
+    pub shape: PipeShape,
+}
+
+/// What a pipe's right side was, for its fix-it.
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+pub enum PipeShape {
+    /// A call with `_` in its arguments: the slot is explicit, no fix-it.
+    Slotted,
+    /// A path, called with the piped value: `x |> f`. `call` is that call.
+    Path { call: HirExprId },
+    /// A call with no `_`, whose result is called: `x |> f(a)`.
+    /// `suggestion` is the call with a leading slot: `f(_, a)`.
+    CallValue { suggestion: String },
+    /// `x |> f ?? d`, which is `x |> (f ?? d)`.
+    Coalesce,
+    /// A closure literal: its own errors say what's wrong.
+    Closure,
+    /// Anything else, called with the piped value.
+    Value,
 }
 
 impl HirBody {
@@ -61,9 +99,152 @@ impl HirBody {
             tail_expr: None,
             guard_stmts: Vec::new(),
             while_conditions: Vec::new(),
+            pipes: Vec::new(),
+            unsafe_regions: Vec::new(),
+        }
+    }
+
+    /// Every `?.` bind in the body: its scrutinee `ProtocolCall` and the
+    /// `.Some` arm's binder `$o` (see `MatchSource::OptionalChain`).
+    pub fn optional_chain_binds(&self) -> Vec<OptionalChainBind> {
+        let mut binds = Vec::new();
+        for (_, expr) in self.exprs.iter() {
+            let HirExpr::Match {
+                scrutinee,
+                arms,
+                source: MatchSource::OptionalChain,
+                ..
+            } = expr
+            else {
+                continue;
+            };
+            // Arm 0 is the `Some($o)` lang-case pattern by construction.
+            let Some(HirPat::Variant { args, .. }) = arms.first().map(|a| &self.pats[a.pattern])
+            else {
+                continue;
+            };
+            let Some(HirPat::Binding { local, .. }) = args.first().map(|a| &self.pats[a.pattern])
+            else {
+                continue;
+            };
+            binds.push(OptionalChainBind {
+                scrutinee: *scrutinee,
+                binder: *local,
+            });
+        }
+        binds
+    }
+
+    /// Every expression in `block`, nested blocks and closure bodies
+    /// included, in no particular order.
+    pub fn exprs_in_block(&self, block: &HirBlock) -> Vec<HirExprId> {
+        let mut found = Vec::new();
+        let mut exprs: Vec<HirExprId> = Vec::new();
+        let mut blocks: Vec<&HirBlock> = vec![block];
+        loop {
+            if let Some(block) = blocks.pop() {
+                exprs.extend(block.stmts.iter().filter_map(|&s| match &self.stmts[s] {
+                    HirStmt::Let { value, .. } => *value,
+                    HirStmt::Expr { expr, .. } => Some(*expr),
+                    HirStmt::Deinit { .. } => None,
+                }));
+                exprs.extend(block.tail_expr);
+                continue;
+            }
+            let Some(id) = exprs.pop() else {
+                return found;
+            };
+            found.push(id);
+            let values = |args: &[HirCallArg]| args.iter().map(|a| a.value).collect::<Vec<_>>();
+            match &self.exprs[id] {
+                HirExpr::Tuple { elements, .. } | HirExpr::Array { elements, .. } => {
+                    exprs.extend(elements)
+                },
+                HirExpr::Dict { entries, .. } => {
+                    exprs.extend(entries.iter().flat_map(|e| [e.key, e.value]))
+                },
+                HirExpr::Closure { body, .. }
+                | HirExpr::Loop { body, .. }
+                | HirExpr::Block { body, .. } => blocks.push(body),
+                HirExpr::Borrow { inner, .. }
+                | HirExpr::Field { base: inner, .. }
+                | HirExpr::TupleIndex { base: inner, .. }
+                | HirExpr::TakePayload { expr: inner, .. }
+                | HirExpr::Sugar { inner, .. } => exprs.push(*inner),
+                HirExpr::ImplicitMember { owner, args, .. } => {
+                    exprs.extend(owner);
+                    exprs.extend(values(args.as_deref().unwrap_or_default()));
+                },
+                HirExpr::Call { callee, args, .. } => {
+                    exprs.push(*callee);
+                    exprs.extend(values(args));
+                },
+                HirExpr::MethodCall { receiver, args, .. }
+                | HirExpr::ProtocolCall { receiver, args, .. } => {
+                    exprs.push(*receiver);
+                    exprs.extend(values(args));
+                },
+                HirExpr::If {
+                    condition,
+                    then_body,
+                    else_body,
+                    ..
+                } => {
+                    exprs.push(*condition);
+                    blocks.push(then_body);
+                    blocks.extend(else_body);
+                },
+                HirExpr::Match {
+                    scrutinee, arms, ..
+                } => {
+                    exprs.push(*scrutinee);
+                    exprs.extend(
+                        arms.iter()
+                            .flat_map(|a| a.guard.into_iter().chain([a.body])),
+                    );
+                },
+                HirExpr::Return { value, .. } => exprs.extend(value),
+                HirExpr::Assign { target, value, .. } => exprs.extend([target, value]),
+                HirExpr::Literal { .. }
+                | HirExpr::Local(..)
+                | HirExpr::Def(..)
+                | HirExpr::TypeRef { .. }
+                | HirExpr::OverloadSet { .. }
+                | HirExpr::Break { .. }
+                | HirExpr::Continue { .. }
+                | HirExpr::Error { .. } => {},
+            }
+        }
+    }
+
+    /// The local a place expression projects from, through fields, tuple
+    /// elements and transparent sugar (`a.b.0` → `a`).
+    pub fn place_root(&self, mut expr: HirExprId) -> Option<LocalId> {
+        loop {
+            match &self.exprs[expr] {
+                HirExpr::Local(local, _) => return Some(*local),
+                HirExpr::Field { base, .. } | HirExpr::TupleIndex { base, .. } => expr = *base,
+                HirExpr::Sugar { inner, .. } => expr = *inner,
+                _ => return None,
+            }
         }
     }
 }
+
+/// One `?.` bind (`HirBody::optional_chain_binds`).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct OptionalChainBind {
+    /// `ProtocolCall(base, OptionalChain, …)`.
+    pub scrutinee: HirExprId,
+    /// `$o`: the payload binder of the `.Some` arm.
+    pub binder: LocalId,
+}
+
+/// Name of the synthetic local a destructuring `let` binds a non-place
+/// initializer to (`let (a, b) = f()` is `{ let $let_tmp = f(); match
+/// $let_tmp { (a, b) => () } }`). Nothing else reads it, so the destructure
+/// may move out of it.
+pub const LET_DESTRUCTURE_TEMP: &str = "$let_tmp";
 
 /// Where a `HirExpr::Match` came from. Drives diagnostic phrasing and lets
 /// analyzers skip desugared matches (for-loop bodies, if-let wildcards) that
@@ -83,7 +264,8 @@ pub enum MatchSource {
     GuardLet,
     /// Desugared from `for p in iter { ... }` (the Option match on iterator.next()).
     ForLoop,
-    /// Desugared from `let <pattern> = expr;`.
+    /// Desugared from `let <pattern> = expr;`. A non-place initializer is
+    /// first bound to a [`LET_DESTRUCTURE_TEMP`] local, the scrutinee.
     LetDestructure,
     /// Desugared from a destructured fn / method / closure parameter
     /// (`func f((a, b): (I, I))` or `{ ((a, b): (I, I)) in ... }`).
@@ -92,6 +274,13 @@ pub enum MatchSource {
     ParamDestructure,
     /// Desugared from `try expr` (Continue/Break matching on ControlFlow).
     TryOp,
+    /// Desugared from `x is T` or `x as? T`: one `is T` arm and `_`.
+    TypeTest,
+    /// One `?.` bind of an optional chain: the scrutinee is
+    /// `ProtocolCall(base, OptionalChain, chainBorrow | chainTake)`, the arms
+    /// are `.Some($o) => <rest of the chain>` and `.None => .None`. Arms are
+    /// checked against `Optional[α]`, so the tail is wrapped or flattened.
+    OptionalChain,
 }
 
 impl MatchSource {
@@ -121,8 +310,31 @@ pub enum SugarKind {
     /// if the AST-level place check rejected the LHS at desugar time.
     CompoundAssign,
     /// `"hello \(name)!"` — `inner` is the Block containing the
-    /// DefaultStringInterpolation init/append/build sequence.
+    /// accumulator init / append / `init(interpolation:)` sequence.
     StringInterpolation,
+    /// `x is T` / `x is not T` — `inner` is `match x { is T => true, _ =>
+    /// false }` (arms swapped for `is not`).
+    TypeTest,
+    /// `x as? T` — `inner` is the Block `{ let $cast: Optional[&T] = match x
+    /// { &$hit is T => .Some($hit), _ => .None }; $cast }`.
+    Cast,
+    /// `consuming x as? T` — `inner` is the Block `{ let $boxed = x; if
+    /// $boxed is T { .Ok(TakePayload($boxed)) } else { .Err($boxed) } }`.
+    ConsumingCast,
+    /// `lhs |> rhs` — `inner` is the call it rewrites to (`rhs(lhs)`, or
+    /// `rhs` with its `_` slots filled), wrapped in `{ let $pipe = lhs; … }`
+    /// when `lhs` is not a place. No protocol: pipe is function application.
+    Pipe,
+    /// `f(_, 1)` / `map(_.name)` — `inner` is the synthesized `Closure` whose
+    /// parameters stand for the `_`s.
+    Placeholder,
+    /// `a?.b.c` — `inner` is the outermost `Match { source: OptionalChain }`;
+    /// each further bind is a nested match in the `.Some` arm.
+    OptionalChain,
+    /// `throw e` — `inner` is the `Return` of `.Err(e)`. Lets later stages
+    /// tell a `throw` from a written `return`; code matching `Return`
+    /// shallowly must peel it (`HirBody::peel_throw`).
+    Throw,
 }
 
 /// A nested code block (if/loop/match arm bodies, desugared blocks).
@@ -269,6 +481,14 @@ pub enum HirExpr {
         owner: Option<HirExprId>,
         name: HirName,
         args: Option<Vec<HirCallArg>>,
+        /// Set by desugarings that call one protocol requirement on the
+        /// expected type (`try`'s `FromResidual.fromResidual`): the member IS
+        /// this requirement (the `@builtin`-tagged entity), so inference types
+        /// it from the requirement's signature with `Self` = the expected type
+        /// instead of looking `name` up among the type's members — which would
+        /// see every same-named static of every extension. `None` for
+        /// user-written `.name` and enum-case sugar.
+        requirement: Option<Entity>,
         span: Span,
     },
 
@@ -295,6 +515,13 @@ pub enum HirExpr {
         receiver: HirExprId,
         protocol: Entity,
         method: HirName,
+        /// The `@builtin`-tagged requirement of `protocol` this call IS
+        /// (operators' `AddOperatorMethod`, …). When set, inference types the
+        /// call from this requirement — never by looking `method` up among the
+        /// receiver's members — and MIR keys the witness from it. `None` falls
+        /// back to the by-name lookup (a prelude without the method tag, and
+        /// desugarings not converted yet).
+        requirement: Option<Entity>,
         type_args: Option<Vec<HirTy>>,
         args: Vec<HirCallArg>,
         /// True when this call was desugared from an operator (binary, unary,
@@ -345,13 +572,26 @@ pub enum HirExpr {
         span: Span,
     },
     /// Block expression: `{ stmts; tail_expr }`.
-    /// Used when a match arm body contains statements before its result expression.
+    /// Used when a match arm body contains statements before its result
+    /// expression, for `unsafe { }`, and by desugarings.
     Block {
         body: HirBlock,
         span: Span,
+        /// The block is a drop scope of its own: its locals drop at its `}`
+        /// (`unsafe { }`). Otherwise they live to the enclosing scope's end,
+        /// which desugarings and match arms (scoped by the arm) rely on.
+        own_scope: bool,
     },
     /// Malformed expression (error recovery)
     Error {
+        span: Span,
+    },
+    /// Consume an existential box whose payload is known to be `target`
+    /// (a preceding `is` test proved it) and return the payload by value.
+    /// Only produced by the `consuming x as? T` desugaring.
+    TakePayload {
+        expr: HirExprId,
+        target: crate::ty::HirTy,
         span: Span,
     },
 
@@ -465,10 +705,35 @@ pub enum HirPat {
         subpattern: HirPatId,
         span: Span,
     },
+    /// `[c] is T [{ .. }]`: the scrutinee is an existential whose payload is
+    /// a `target`. `binding` (`c`) borrows the payload as `&T`; `sub` (a
+    /// struct pattern, or `_`) matches the payload in place.
+    TypeTest {
+        binding: Option<LocalId>,
+        target: crate::ty::HirTy,
+        sub: HirPatId,
+        span: Span,
+    },
     /// Error recovery
     Error {
         span: Span,
     },
+}
+
+impl HirPat {
+    /// Takes its scrutinee apart (or tests its value) rather than binding
+    /// it whole: such a pattern matches through a ref to the pointee.
+    pub fn destructures(&self) -> bool {
+        matches!(
+            self,
+            HirPat::Tuple { .. }
+                | HirPat::Struct { .. }
+                | HirPat::Variant { .. }
+                | HirPat::ImplicitVariant { .. }
+                | HirPat::Literal { .. }
+                | HirPat::Range { .. }
+        )
+    }
 }
 
 // ===== Supporting types =====
@@ -546,6 +811,10 @@ impl std::hash::Hash for HirLiteral {
 pub struct HirCallArg {
     pub label: Option<String>,
     pub value: HirExprId,
+    /// An unlabeled trailing closure (`f(x) { … }`, `f { … }`). It may also
+    /// fill a labeled closure-typed parameter; see
+    /// `kestrel_ast_builder::arg_binding`.
+    pub trailing_closure: bool,
 }
 
 /// A key-value entry in a dictionary literal.
@@ -553,6 +822,90 @@ pub struct HirCallArg {
 pub struct HirDictEntry {
     pub key: HirExprId,
     pub value: HirExprId,
+}
+
+/// A place where a pattern borrows from its scrutinee instead of copying
+/// or moving out of it.
+#[derive(Clone, Copy, Debug)]
+pub struct PatBorrow<'a> {
+    /// `&mutating name`: the borrow needs a mutable scrutinee place.
+    pub mutating: bool,
+    pub span: &'a Span,
+    /// A type test (`c is T`) reads its payload in place; every other
+    /// borrow is a written `&` / `&mutating` binder.
+    pub type_test: bool,
+}
+
+/// Every borrow in `pat`, in source order. The single walk behind "does
+/// this pattern borrow?" questions: place-mode match lowering, E210, E499,
+/// and which accessor a failable scrutinee reads through.
+pub fn pat_borrows(pats: &Arena<HirPat>, pat: HirPatId) -> Vec<PatBorrow<'_>> {
+    let mut out = Vec::new();
+    collect_pat_borrows(pats, pat, &mut out);
+    out
+}
+
+fn collect_pat_borrows<'a>(pats: &'a Arena<HirPat>, pat: HirPatId, out: &mut Vec<PatBorrow<'a>>) {
+    let children: Vec<HirPatId> = match &pats[pat] {
+        HirPat::Binding {
+            by_ref: Some(mutating),
+            span,
+            ..
+        } => {
+            out.push(PatBorrow {
+                mutating: *mutating,
+                span,
+                type_test: false,
+            });
+            Vec::new()
+        },
+        HirPat::At { subpattern, .. } => vec![*subpattern],
+        HirPat::TypeTest { sub, span, .. } => {
+            out.push(PatBorrow {
+                mutating: false,
+                span,
+                type_test: true,
+            });
+            vec![*sub]
+        },
+        HirPat::Tuple { prefix, suffix, .. } | HirPat::Array { prefix, suffix, .. } => {
+            prefix.iter().chain(suffix).copied().collect()
+        },
+        HirPat::Variant { args, .. } | HirPat::ImplicitVariant { args, .. } => {
+            args.iter().map(|a| a.pattern).collect()
+        },
+        HirPat::Struct { fields, .. } => fields.iter().filter_map(|f| f.pattern).collect(),
+        HirPat::Or { alternatives, .. } => alternatives.clone(),
+        _ => Vec::new(),
+    };
+    for child in children {
+        collect_pat_borrows(pats, child, out);
+    }
+}
+
+impl HirBody {
+    /// `id`, or the `Return` under it when `id` is a `throw`. For code that
+    /// matches `HirExpr::Return` without walking through `Sugar`.
+    pub fn peel_throw(&self, id: HirExprId) -> HirExprId {
+        match self.exprs[id] {
+            HirExpr::Sugar {
+                kind: SugarKind::Throw,
+                inner,
+                ..
+            } => inner,
+            _ => id,
+        }
+    }
+
+    /// How a match with these arms holds its scrutinee: `None` when no arm
+    /// borrows from it (value mode), `Some(mutating)` when one does (place
+    /// mode), mutable iff any borrow is `&mutating`.
+    pub fn arms_borrow_mode(&self, arms: &[HirMatchArm]) -> Option<bool> {
+        arms.iter()
+            .flat_map(|arm| pat_borrows(&self.pats, arm.pattern))
+            .map(|b| b.mutating)
+            .max()
+    }
 }
 
 /// A single arm in a match expression.
@@ -598,297 +951,265 @@ pub struct HirStructPatField {
 
 // ===== Operator desugaring tables =====
 //
-// Each entry maps an operator to its protocol name + method name.
+// Each entry maps an operator to its `@builtin` protocol and method tags.
 // The protocol entity is resolved from the DefMap during HIR lowering.
 // Adding a new operator = one table entry, no new HIR variants needed.
 
-/// (operator, protocol_name, method_name, arg_label)
-///
-/// Label is `None` for single-name params (no external label in Kestrel),
-/// `Some("by")` for shift ops, `Some("to")` for range ops.
-pub const BINARY_OP_PROTOCOLS: &[(BinaryOp, Builtin, &str, Option<&str>)] = &[
-    (BinaryOp::Add, Builtin::AddOperatorProtocol, "add", None),
+/// (operator, protocol, method). The method's spelling and its argument
+/// label are read off the tagged requirement itself, never written here.
+pub const BINARY_OP_PROTOCOLS: &[(BinaryOp, Builtin, Builtin)] = &[
+    (
+        BinaryOp::Add,
+        Builtin::AddOperatorProtocol,
+        Builtin::AddOperatorMethod,
+    ),
     (
         BinaryOp::Sub,
         Builtin::SubtractOperatorProtocol,
-        "subtract",
-        None,
+        Builtin::SubtractOperatorMethod,
     ),
     (
         BinaryOp::Mul,
         Builtin::MultiplyOperatorProtocol,
-        "multiply",
-        None,
+        Builtin::MultiplyOperatorMethod,
     ),
     (
         BinaryOp::Div,
         Builtin::DivideOperatorProtocol,
-        "divide",
-        None,
+        Builtin::DivideOperatorMethod,
     ),
     (
         BinaryOp::Rem,
-        Builtin::ModuloOperatorProtocol,
-        "modulo",
-        None,
+        Builtin::RemainderOperatorProtocol,
+        Builtin::RemainderOperatorMethod,
     ),
     (
         BinaryOp::Eq,
         Builtin::EqualsOperatorProtocol,
-        "equal",
-        Some("to"),
+        Builtin::EqualsOperatorMethod,
     ),
     (
         BinaryOp::Ne,
         Builtin::NotEqualsOperatorProtocol,
-        "notEqual",
-        Some("to"),
+        Builtin::NotEqualsOperatorMethod,
     ),
     (
         BinaryOp::Lt,
         Builtin::LessThanOperatorProtocol,
-        "lessThan",
-        None,
+        Builtin::LessThanOperatorMethod,
     ),
     (
         BinaryOp::Gt,
         Builtin::GreaterThanOperatorProtocol,
-        "greaterThan",
-        None,
+        Builtin::GreaterThanOperatorMethod,
     ),
     (
         BinaryOp::Le,
         Builtin::LessOrEqualOperatorProtocol,
-        "lessThanOrEqual",
-        None,
+        Builtin::LessOrEqualOperatorMethod,
     ),
     (
         BinaryOp::Ge,
         Builtin::GreaterOrEqualOperatorProtocol,
-        "greaterThanOrEqual",
-        None,
+        Builtin::GreaterOrEqualOperatorMethod,
     ),
     (
         BinaryOp::BitAnd,
         Builtin::BitwiseAndOperatorProtocol,
-        "bitwiseAnd",
-        None,
+        Builtin::BitwiseAndOperatorMethod,
     ),
     (
         BinaryOp::BitOr,
         Builtin::BitwiseOrOperatorProtocol,
-        "bitwiseOr",
-        None,
+        Builtin::BitwiseOrOperatorMethod,
     ),
     (
         BinaryOp::BitXor,
         Builtin::BitwiseXorOperatorProtocol,
-        "bitwiseXor",
-        None,
+        Builtin::BitwiseXorOperatorMethod,
     ),
     (
         BinaryOp::Shl,
         Builtin::ShiftLeftOperatorProtocol,
-        "shiftLeft",
-        Some("by"),
+        Builtin::ShiftLeftOperatorMethod,
     ),
     (
         BinaryOp::Shr,
         Builtin::ShiftRightOperatorProtocol,
-        "shiftRight",
-        Some("by"),
+        Builtin::ShiftRightOperatorMethod,
     ),
     (
         BinaryOp::RangeInclusive,
         Builtin::InclusiveRangeOperatorProtocol,
-        "inclusiveRange",
-        Some("to"),
+        Builtin::InclusiveRangeOperatorMethod,
     ),
     (
         BinaryOp::RangeExclusive,
         Builtin::ExclusiveRangeOperatorProtocol,
-        "exclusiveRange",
-        Some("to"),
+        Builtin::ExclusiveRangeOperatorMethod,
     ),
 ];
 
 /// Short-circuit operators: right operand is wrapped in a closure.
 /// `logicalAnd(other:)` and `logicalOr(other:)` are single-name params (no label).
 /// `coalesce(default:)` is also single-name (no label).
-pub const SHORT_CIRCUIT_OP_PROTOCOLS: &[(BinaryOp, Builtin, &str, Option<&str>)] = &[
+pub const SHORT_CIRCUIT_OP_PROTOCOLS: &[(BinaryOp, Builtin, Builtin)] = &[
     (
         BinaryOp::And,
         Builtin::LogicalAndOperatorProtocol,
-        "logicalAnd",
-        None,
+        Builtin::LogicalAndOperatorMethod,
     ),
     (
         BinaryOp::Or,
         Builtin::LogicalOrOperatorProtocol,
-        "logicalOr",
-        None,
+        Builtin::LogicalOrOperatorMethod,
     ),
     (
         BinaryOp::Coalesce,
         Builtin::CoalesceOperatorProtocol,
-        "coalesce",
-        None,
+        Builtin::CoalesceOperatorMethod,
     ),
 ];
 
-/// (operator, protocol_builtin, method_name)
-pub const UNARY_OP_PROTOCOLS: &[(UnaryOp, Builtin, &str)] = &[
-    (UnaryOp::Neg, Builtin::NegateOperatorProtocol, "negate"),
+/// (operator, protocol_builtin, method_builtin, method_name)
+pub const UNARY_OP_PROTOCOLS: &[(UnaryOp, Builtin, Builtin)] = &[
+    (
+        UnaryOp::Neg,
+        Builtin::NegateOperatorProtocol,
+        Builtin::NegateOperatorMethod,
+    ),
     (
         UnaryOp::BitNot,
         Builtin::BitwiseNotOperatorProtocol,
-        "bitwiseNot",
+        Builtin::BitwiseNotOperatorMethod,
     ),
     (
         UnaryOp::LogicalNot,
         Builtin::LogicalNotOperatorProtocol,
-        "logicalNot",
+        Builtin::LogicalNotOperatorMethod,
     ),
     (
         UnaryOp::RangeUpTo,
         Builtin::RangeUpToOperatorProtocol,
-        "rangeUpTo",
+        Builtin::RangeUpToOperatorMethod,
     ),
     (
         UnaryOp::RangeThrough,
         Builtin::RangeThroughOperatorProtocol,
-        "rangeThrough",
+        Builtin::RangeThroughOperatorMethod,
     ),
 ];
 
-/// (operator, protocol_builtin, method_name)
-pub const POSTFIX_OP_PROTOCOLS: &[(PostfixOp, Builtin, &str)] = &[
+/// (operator, protocol_builtin, method_builtin, method_name)
+pub const POSTFIX_OP_PROTOCOLS: &[(PostfixOp, Builtin, Builtin)] = &[
     (
         PostfixOp::RangeFrom,
         Builtin::RangeFromOperatorProtocol,
-        "rangeFrom",
+        Builtin::RangeFromOperatorMethod,
     ),
     (
         PostfixOp::Unwrap,
         Builtin::ForceUnwrapOperatorProtocol,
-        "forceUnwrap",
+        Builtin::ForceUnwrapOperatorMethod,
     ),
 ];
 
-/// (operator, protocol_builtin, method_name, arg_label)
+/// (operator, protocol_builtin, method_builtin, method_name, arg_label)
 ///
 /// Most compound assign methods use single-name params (no label).
 /// Only shift-assign ops have a `"by"` label.
-pub const COMPOUND_ASSIGN_PROTOCOLS: &[(CompoundAssignOp, Builtin, &str, Option<&str>)] = &[
+pub const COMPOUND_ASSIGN_PROTOCOLS: &[(CompoundAssignOp, Builtin, Builtin)] = &[
     (
         CompoundAssignOp::AddAssign,
         Builtin::AddAssignProtocol,
-        "addAssign",
-        None,
+        Builtin::AddAssignMethod,
     ),
     (
         CompoundAssignOp::SubAssign,
         Builtin::SubtractAssignProtocol,
-        "subtractAssign",
-        None,
+        Builtin::SubtractAssignMethod,
     ),
     (
         CompoundAssignOp::MulAssign,
         Builtin::MultiplyAssignProtocol,
-        "multiplyAssign",
-        None,
+        Builtin::MultiplyAssignMethod,
     ),
     (
         CompoundAssignOp::DivAssign,
         Builtin::DivideAssignProtocol,
-        "divideAssign",
-        None,
+        Builtin::DivideAssignMethod,
     ),
     (
         CompoundAssignOp::RemAssign,
-        Builtin::ModuloAssignProtocol,
-        "modAssign",
-        None,
+        Builtin::RemainderAssignProtocol,
+        Builtin::RemainderAssignMethod,
     ),
     (
         CompoundAssignOp::BitAndAssign,
         Builtin::BitwiseAndAssignProtocol,
-        "bitwiseAndAssign",
-        None,
+        Builtin::BitwiseAndAssignMethod,
     ),
     (
         CompoundAssignOp::BitOrAssign,
         Builtin::BitwiseOrAssignProtocol,
-        "bitwiseOrAssign",
-        None,
+        Builtin::BitwiseOrAssignMethod,
     ),
     (
         CompoundAssignOp::BitXorAssign,
         Builtin::BitwiseXorAssignProtocol,
-        "bitwiseXorAssign",
-        None,
+        Builtin::BitwiseXorAssignMethod,
     ),
     (
         CompoundAssignOp::ShlAssign,
         Builtin::ShiftLeftAssignProtocol,
-        "shiftLeftAssign",
-        Some("by"),
+        Builtin::ShiftLeftAssignMethod,
     ),
     (
         CompoundAssignOp::ShrAssign,
         Builtin::ShiftRightAssignProtocol,
-        "shiftRightAssign",
-        Some("by"),
+        Builtin::ShiftRightAssignMethod,
     ),
 ];
 
-/// Look up the protocol for a binary operator.
-/// Returns `(protocol_builtin, method_name, arg_label)` or `None` if not found.
-pub fn lookup_binary_op(op: &BinaryOp) -> Option<(Builtin, &'static str, Option<&'static str>)> {
-    BINARY_OP_PROTOCOLS
+/// What an operator desugars to: a call to `method` (an `@builtin`-tagged
+/// requirement of `protocol`). Its name and argument label are the
+/// requirement's own.
+#[derive(Copy, Clone, Debug)]
+pub struct OperatorRequirement {
+    pub protocol: Builtin,
+    pub method: Builtin,
+}
+
+fn find_op<O: PartialEq>(table: &[(O, Builtin, Builtin)], op: &O) -> Option<OperatorRequirement> {
+    table
         .iter()
         .find(|(o, ..)| o == op)
-        .map(|(_, proto, method, label)| (*proto, *method, *label))
+        .map(|&(_, protocol, method)| OperatorRequirement { protocol, method })
+}
+
+/// Look up the protocol for a binary operator.
+pub fn lookup_binary_op(op: &BinaryOp) -> Option<OperatorRequirement> {
+    find_op(BINARY_OP_PROTOCOLS, op)
 }
 
 /// Look up the protocol for a short-circuit binary operator.
-/// Returns `(protocol_builtin, method_name, arg_label)` or `None` if not found.
-pub fn lookup_short_circuit_op(
-    op: &BinaryOp,
-) -> Option<(Builtin, &'static str, Option<&'static str>)> {
-    SHORT_CIRCUIT_OP_PROTOCOLS
-        .iter()
-        .find(|(o, ..)| o == op)
-        .map(|(_, proto, method, label)| (*proto, *method, *label))
+pub fn lookup_short_circuit_op(op: &BinaryOp) -> Option<OperatorRequirement> {
+    find_op(SHORT_CIRCUIT_OP_PROTOCOLS, op)
 }
 
 /// Look up the protocol for a unary operator.
-/// Returns `(protocol_builtin, method_name)` or `None` if not found.
-pub fn lookup_unary_op(op: &UnaryOp) -> Option<(Builtin, &'static str)> {
-    UNARY_OP_PROTOCOLS
-        .iter()
-        .find(|(o, ..)| o == op)
-        .map(|(_, proto, method)| (*proto, *method))
+pub fn lookup_unary_op(op: &UnaryOp) -> Option<OperatorRequirement> {
+    find_op(UNARY_OP_PROTOCOLS, op)
 }
 
 /// Look up the protocol for a postfix operator.
-/// Returns `(protocol_builtin, method_name)` or `None` if not found.
-pub fn lookup_postfix_op(op: &PostfixOp) -> Option<(Builtin, &'static str)> {
-    POSTFIX_OP_PROTOCOLS
-        .iter()
-        .find(|(o, ..)| o == op)
-        .map(|(_, proto, method)| (*proto, *method))
+pub fn lookup_postfix_op(op: &PostfixOp) -> Option<OperatorRequirement> {
+    find_op(POSTFIX_OP_PROTOCOLS, op)
 }
 
 /// Look up the protocol for a compound assignment operator.
-/// Returns `(protocol_builtin, method_name, arg_label)` or `None` if not found.
-pub fn lookup_compound_assign_op(
-    op: &CompoundAssignOp,
-) -> Option<(Builtin, &'static str, Option<&'static str>)> {
-    COMPOUND_ASSIGN_PROTOCOLS
-        .iter()
-        .find(|(o, ..)| o == op)
-        .map(|(_, proto, method, label)| (*proto, *method, *label))
+pub fn lookup_compound_assign_op(op: &CompoundAssignOp) -> Option<OperatorRequirement> {
+    find_op(COMPOUND_ASSIGN_PROTOCOLS, op)
 }
 
 // ===== Loop-label resolution =====
@@ -1004,6 +1325,8 @@ mod tests {
             BinaryOp::Coalesce,
             BinaryOp::RangeInclusive,
             BinaryOp::RangeExclusive,
+            // BinaryOp::Pipe is intentionally absent: it is rewritten into a
+            // call by HIR lowering, not desugared to a protocol.
         ];
 
         for op in &all_ops {

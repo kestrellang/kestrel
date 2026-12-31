@@ -54,6 +54,22 @@ impl<'q, 'c> FrontEndLayer<'q, 'c> {
     /// `HirTy` → kernel type. `Infer` is an open var (Unknown); `Error` is
     /// poison (Holds).
     pub(crate) fn hir_to_ety(&self, ty: &HirTy) -> ETy {
+        // A function type with an extension target is its synthetic `lang`
+        // entity (see `function_lang_entity`).
+        if let HirTy::Function {
+            kind, params, ret, ..
+        } = ty
+            && let Some(entity) = self.function_lang_entity(*kind, params.len())
+        {
+            return ETy::Nominal {
+                entity,
+                args: params
+                    .iter()
+                    .chain(std::iter::once(ret.as_ref()))
+                    .map(|a| self.hir_to_ety(a))
+                    .collect(),
+            };
+        }
         match ty {
             HirTy::Struct { entity, args, .. }
             | HirTy::Enum { entity, args, .. }
@@ -82,7 +98,8 @@ impl<'q, 'c> FrontEndLayer<'q, 'c> {
             HirTy::Function { .. }
             | HirTy::AbstractAssoc { .. }
             | HirTy::SelfType(..)
-            | HirTy::Opaque { .. } => self.abstract_of(ty.clone()),
+            | HirTy::Opaque { .. }
+            | HirTy::RawExistential { .. } => self.abstract_of(ty.clone()),
         }
     }
 
@@ -90,6 +107,22 @@ impl<'q, 'c> FrontEndLayer<'q, 'c> {
     /// staticness). Only called on types without `Var`.
     fn ety_to_hir(&self, ty: &ETy) -> HirTy {
         let span = Span::synthetic(0);
+        // The synthetic function entity stands for the function type.
+        if let ETy::Nominal { entity, args } = ty
+            && let Some((kind, arity)) =
+                kestrel_name_res::extensions::lang_function_type(self.ctx, *entity)
+            && args.len() == arity + 1
+        {
+            let mut hir: Vec<HirTy> = args.iter().map(|a| self.ety_to_hir(a)).collect();
+            let ret = hir.pop().unwrap_or(HirTy::Error(span.clone()));
+            return HirTy::Function {
+                kind,
+                params: hir,
+                param_conventions: vec![kestrel_ast::ParamConvention::Consuming; arity],
+                ret: Box::new(ret),
+                span,
+            };
+        }
         match ty {
             ETy::Nominal { entity, args } => {
                 let args = args.iter().map(|a| self.ety_to_hir(a)).collect();
@@ -147,7 +180,9 @@ impl<'q, 'c> FrontEndLayer<'q, 'c> {
 
     /// An extension's where clauses as kernel goals over its params and
     /// `Self`. A subject spelled with the target protocol's own name
-    /// (`extend Producer where Producer: Q`) means `Self`.
+    /// (`extend Producer where Producer: Q`) means `Self`. A `T: not P`
+    /// clause is a relaxation ("T may lack P"), as on a function, so it
+    /// tells the body what it can't assume but is never a goal.
     pub(crate) fn extension_clauses(&self, extension: Entity) -> Vec<Goal> {
         let target = self.ctx.query(ExtensionTargetEntity {
             extension,
@@ -159,20 +194,18 @@ impl<'q, 'c> FrontEndLayer<'q, 'c> {
                 root: self.root,
             })
             .iter()
-            .map(|clause| match clause {
+            .filter_map(|clause| match clause {
                 WhereClause::Bound {
                     subject, protocol, ..
-                } => Goal::Conforms {
+                } => Some(Goal::Conforms {
                     ty: self.subject_ety(subject, target),
                     protocol: *protocol,
-                },
-                WhereClause::Equality { subject, rhs } => {
-                    Goal::Equal(self.subject_ety(subject, target), self.hir_to_ety(rhs))
-                },
-                WhereClause::NotBound { subject, protocol } => Goal::NotConforms {
-                    ty: self.subject_ety(subject, target),
-                    protocol: *protocol,
-                },
+                }),
+                WhereClause::Equality { subject, rhs } => Some(Goal::Equal(
+                    self.subject_ety(subject, target),
+                    self.hir_to_ety(rhs),
+                )),
+                WhereClause::NotBound { .. } => None,
             })
             .collect()
     }
@@ -211,6 +244,11 @@ impl<'q, 'c> FrontEndLayer<'q, 'c> {
     fn abstract_for_classifier(&self, ty: &ETy) -> bool {
         match ty {
             ETy::Param(_) | ETy::SelfTy | ETy::Proj { .. } => true,
+            // Function types keep their pre-extension classifier answer:
+            // their copy class rides the closure kind, decided elsewhere.
+            ETy::Nominal { entity, .. } => {
+                kestrel_name_res::extensions::lang_function_type(self.ctx, *entity).is_some()
+            },
             ETy::Abstract(i) => matches!(
                 self.abstracts.borrow()[*i as usize],
                 HirTy::SelfType(..)
@@ -220,6 +258,13 @@ impl<'q, 'c> FrontEndLayer<'q, 'c> {
             ),
             _ => false,
         }
+    }
+
+    /// The synthetic `lang` entity of a `kind (P…) -> R` function type, whatever
+    /// its parameter conventions (see `resolve::function_structural_view`).
+    fn function_lang_entity(&self, kind: kestrel_ast::FnTypeKind, arity: usize) -> Option<Entity> {
+        let ty = kestrel_ast_builder::LangType::Function { kind, arity };
+        kestrel_name_res::extensions::resolve_lang_type(self.ctx, self.root, ty)
     }
 
     /// Who supplies `entity[..]: protocol`.
@@ -258,7 +303,23 @@ impl<'q, 'c> FrontEndLayer<'q, 'c> {
                         root: self.root,
                     }) && self.ctx.get::<NodeKind>(target) == Some(&NodeKind::Protocol)
                     {
-                        sources.push(Source::Refines(target));
+                        // A conditional blanket (`extend Src: Named where
+                        // Ret = Int64`) supplies P only where its clauses
+                        // hold for the receiver, on top of `Self: Parent`.
+                        let clauses = self.extension_clauses(*source);
+                        if clauses.is_empty() {
+                            sources.push(Source::Refines(target));
+                            continue;
+                        }
+                        let mut goals = vec![Goal::Conforms {
+                            ty: ETy::SelfTy,
+                            protocol: target,
+                        }];
+                        goals.extend(clauses);
+                        sources.push(Source::Extension {
+                            target_args: Vec::new(),
+                            clauses: goals,
+                        });
                         continue;
                     }
                     sources.push(Source::Extension {
@@ -300,6 +361,30 @@ impl<'q, 'c> FrontEndLayer<'q, 'c> {
 
 impl EntailLayer for FrontEndLayer<'_, '_> {
     fn supply(&self, ty: &ETy, protocol: Entity) -> Supply {
+        // Sized is structural, never declared. A relaxed (`not Sized`) param
+        // can still be Sized under an in-scope `where T: Sized`.
+        if self.builtin(Builtin::Sized) == Some(protocol) {
+            if let ETy::Param(p) = ty {
+                let owner = self.ctx.parent_of(*p).unwrap_or(*p);
+                let relaxed = self.ctx.query(kestrel_semantics::TypeParamSizeRequirement {
+                    param: *p,
+                    context: owner,
+                    root: self.root,
+                }) == kestrel_semantics::SizeRequirement::MayBeUnsized;
+                return Supply::Decided(if relaxed {
+                    self.param_supply(*p, protocol)
+                } else {
+                    Tri::Holds
+                });
+            }
+            if self.abstract_for_classifier(ty) {
+                return Supply::Decided(Tri::Holds);
+            }
+            let hir = self.ety_to_hir(ty);
+            return Supply::Decided(Tri::from_bool(kestrel_semantics::hir_type_is_sized(
+                self.ctx, &hir, self.root, self.root,
+            )));
+        }
         // Static is structural, never declared.
         if self.builtin(Builtin::Static) == Some(protocol) {
             if self.abstract_for_classifier(ty) {
@@ -324,9 +409,15 @@ impl EntailLayer for FrontEndLayer<'_, '_> {
             let ok = if cloneable {
                 sem == kestrel_semantics::CopySemantics::Cloneable
             } else {
+                // `Copyable` also needs a compile-time size (the solver's
+                // `type_conforms_copyable` twin).
                 sem != kestrel_semantics::CopySemantics::NotCopyable
+                    && kestrel_semantics::hir_type_is_sized(self.ctx, &hir, self.root, self.root)
             };
             return Supply::Decided(Tri::from_bool(ok));
+        }
+        if let Some(supply) = self.existential_supply(ty, protocol) {
+            return supply;
         }
         match ty {
             ETy::Nominal { entity, .. } => self.nominal_supply(*entity, protocol),
@@ -334,18 +425,27 @@ impl EntailLayer for FrontEndLayer<'_, '_> {
             // on the synthetic `lang.&` entities (args = [pointee]). No
             // declaring extension → no conformance.
             ETy::Ref { mutating, .. } => {
-                let name = if *mutating { "&mutating" } else { "&" };
-                match kestrel_name_res::extensions::resolve_lang_child(self.ctx, self.root, name) {
+                let ty = kestrel_ast_builder::LangType::Ref {
+                    mutating: *mutating,
+                };
+                match kestrel_name_res::extensions::resolve_lang_type(self.ctx, self.root, ty) {
                     Some(amp) => self.nominal_supply(amp, protocol),
                     None => Supply::Sources(Vec::new()),
                 }
             },
-            // `()` and `!` conform through their synthetic `lang` entities.
-            ETy::Tuple(elems) if elems.is_empty() => self.lang_supply("()", protocol),
-            ETy::Never => self.lang_supply("!", protocol),
+            // `()`, `!` and `(A, B, …)` conform through their synthetic
+            // `lang` entities; a tuple's elements are that entity's args,
+            // which the kernel binds against the extension's `(X, Y)`.
+            ETy::Tuple(elems) if elems.is_empty() => {
+                self.lang_supply(kestrel_ast_builder::LangType::Unit, protocol)
+            },
+            ETy::Tuple(elems) => {
+                self.lang_supply(kestrel_ast_builder::LangType::Tuple(elems.len()), protocol)
+            },
+            ETy::Never => self.lang_supply(kestrel_ast_builder::LangType::Never, protocol),
             ETy::Param(p) => Supply::Decided(self.param_supply(*p, protocol)),
-            // Non-empty tuples, functions, opaques, unreduced aliases and
-            // projections, abstract `Self`: no declaration to evaluate here.
+            // Functions, opaques, unreduced aliases and projections,
+            // abstract `Self`: no declaration to evaluate here.
             _ => Supply::Decided(Tri::Holds),
         }
     }
@@ -393,8 +493,127 @@ impl EntailLayer for FrontEndLayer<'_, '_> {
 }
 
 impl FrontEndLayer<'_, '_> {
-    fn lang_supply(&self, name: &str, protocol: Entity) -> Supply {
-        match kestrel_name_res::extensions::resolve_lang_child(self.ctx, self.root, name) {
+    /// `any P: P` (existentials design §6), for a raw existential and for a
+    /// box holding one. It holds when `protocol` is a bound (or refined by
+    /// one), every requirement can be called through the table, and the box
+    /// grants the access the requirements need. `None` for a non-existential,
+    /// and for a box asked about a protocol outside its bounds (the box's
+    /// own conformances answer that).
+    fn existential_supply(&self, ty: &ETy, protocol: Entity) -> Option<Supply> {
+        let (box_ty, raw) = match ty {
+            ETy::Abstract(i) => (None, self.abstracts.borrow()[*i as usize].clone()),
+            ETy::Nominal { args, .. } => match args.as_slice() {
+                // The payload is the box's first type argument; the rest
+                // (its allocator) don't affect the access it grants.
+                [ETy::Abstract(i), ..] => (Some(ty), self.abstracts.borrow()[*i as usize].clone()),
+                _ => return None,
+            },
+            _ => return None,
+        };
+        let HirTy::RawExistential {
+            bounds, bindings, ..
+        } = raw
+        else {
+            return None;
+        };
+        let bounds: Vec<Entity> = bounds
+            .iter()
+            .filter_map(|b| match b {
+                HirTy::Protocol { entity, .. } => Some(*entity),
+                _ => None,
+            })
+            .collect();
+        kestrel_debug::ktrace!(
+            "existential",
+            "supply {:?}: {:?} (box: {})",
+            bounds,
+            protocol,
+            box_ty.is_some()
+        );
+        if !kestrel_semantics::bound_closure(self.ctx, &bounds, self.root).contains(&protocol) {
+            // Reached through a blanket `extend Q: protocol` (or a parent of
+            // such): it holds when the existential conforms to `Q`.
+            let sources = self.blanket_sources(&bounds, protocol);
+            kestrel_debug::ktrace!("existential", "  blanket sources: {:?}", sources.len());
+            if sources.is_empty() && box_ty.is_some() {
+                return None;
+            }
+            return Some(Supply::Sources(sources));
+        }
+        let pinned: Vec<Entity> = bindings.iter().map(|b| b.assoc).collect();
+        let needs =
+            kestrel_semantics::self_conformance(self.ctx, protocol, &bounds, &pinned, self.root);
+        kestrel_debug::ktrace!(
+            "existential",
+            "  pinned {:?}; self-conformance: {:?}",
+            pinned,
+            needs
+        );
+
+        if needs.blocker.is_some() {
+            return Some(Supply::Decided(Tri::Fails));
+        }
+        let Some(box_ty) = box_ty else {
+            return Some(Supply::Decided(Tri::Holds));
+        };
+        let access = [
+            (needs.needs_mutable, Builtin::MutableIndirection),
+            (needs.needs_consuming, Builtin::ConsumingIndirection),
+        ];
+        let granted = access.iter().all(|&(needed, builtin)| {
+            !needed
+                || self.builtin(builtin).is_some_and(|p| {
+                    kestrel_entail::entails(
+                        self,
+                        &Goal::Conforms {
+                            ty: box_ty.clone(),
+                            protocol: p,
+                        },
+                    ) != Tri::Fails
+                })
+        });
+        Some(Supply::Decided(Tri::from_bool(granted)))
+    }
+
+    /// How `protocol` reaches an existential with `bounds` other than by
+    /// declared refinement: each blanket extension `extend Q: protocol`
+    /// (and each protocol that declares `protocol` as a parent along such a
+    /// path) supplies it through `Q`.
+    fn blanket_sources(&self, bounds: &[Entity], protocol: Entity) -> Vec<Source> {
+        let mut sources = Vec::new();
+        for &b in bounds {
+            for (proto, source, _) in self
+                .ctx
+                .query(ConformingProtocolInstantiations {
+                    entity: b,
+                    root: self.root,
+                })
+                .iter()
+            {
+                if *proto != protocol {
+                    continue;
+                }
+                let through = match self.ctx.get::<NodeKind>(*source) {
+                    Some(NodeKind::Extension) => self.ctx.query(ExtensionTargetEntity {
+                        extension: *source,
+                        root: self.root,
+                    }),
+                    Some(NodeKind::Protocol) => Some(*source),
+                    _ => None,
+                };
+                if let Some(q) = through
+                    && q != protocol
+                    && self.ctx.get::<NodeKind>(q) == Some(&NodeKind::Protocol)
+                {
+                    sources.push(Source::Refines(q));
+                }
+            }
+        }
+        sources
+    }
+
+    fn lang_supply(&self, ty: kestrel_ast_builder::LangType, protocol: Entity) -> Supply {
+        match kestrel_name_res::extensions::resolve_lang_type(self.ctx, self.root, ty) {
             Some(e) => self.nominal_supply(e, protocol),
             None => Supply::Decided(Tri::Holds),
         }
@@ -405,18 +624,13 @@ impl FrontEndLayer<'_, '_> {
     /// declares `assoc` (`type Addable.Output = Int8` witnesses
     /// `Addable.Output`, not `Equal.Output`).
     fn assoc_binding_in(&self, owner: Entity, name: &str, assoc: Entity) -> Option<ETy> {
-        let declaring = self.ctx.parent_of(assoc);
+        let declaring = self.ctx.parent_of(assoc)?;
         self.ctx
             .children_of(owner)
             .iter()
             .copied()
             .find_map(|child| {
-                let named = self.ctx.get::<NodeKind>(child) == Some(&NodeKind::TypeAlias)
-                    && self
-                        .ctx
-                        .get::<kestrel_ast_builder::Name>(child)
-                        .is_some_and(|n| n.0 == name);
-                if !named || !self.qualifier_matches(child, declaring) {
+                if !kestrel_name_res::alias_binds(self.ctx, self.root, child, name, declaring) {
                     return None;
                 }
                 self.ctx
@@ -426,26 +640,5 @@ impl FrontEndLayer<'_, '_> {
                     })
                     .map(|t| self.hir_to_ety(&t))
             })
-    }
-
-    /// Does alias `child`'s qualifier (if any) name `protocol`?
-    fn qualifier_matches(&self, child: Entity, protocol: Option<Entity>) -> bool {
-        let Some(target) = self.ctx.get::<kestrel_ast_builder::QualifiedTarget>(child) else {
-            return true;
-        };
-        let kestrel_ast::AstType::Named { segments, .. } = &target.0 else {
-            return true;
-        };
-        let resolved = self
-            .ctx
-            .query(kestrel_name_res::resolve_type::ResolveTypePath {
-                segments: segments.iter().map(|s| s.name.clone()).collect(),
-                context: child,
-                root: self.root,
-            });
-        match resolved {
-            kestrel_name_res::resolve_type::TypeResolution::Found(e) => Some(e) == protocol,
-            _ => true,
-        }
     }
 }

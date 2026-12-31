@@ -1,0 +1,13 @@
+[package]
+name = "images/exr"
+version = "0.1.0"
+renamed-from = "images-exr"
+kestrel = ">=0.20"
+description = "OpenEXR decoding and encoding for the images package"
+author = "jkpdino"
+license = "MIT"
+repository = "https://github.com/kestrellang/kestrel"
+
+[dependencies]
+images = { path = "../images" }
+deflate = { path = "../deflate" }

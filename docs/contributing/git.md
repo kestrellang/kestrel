@@ -28,6 +28,13 @@ Three things drive the workflow:
 
 `beta`'s history is continuous — no force-pushes, ever. Branch protection on `beta` is as strict as on `main`.
 
+**`nightly` and `beta` are also tags.** `nightly.yml` and `beta.yml` publish rolling GitHub releases whose tags share the branch names (jessup installs from them), and each tag only moves when that workflow succeeds. A bare `git fetch origin nightly` can resolve to the tag, not the branch, so always name the branch ref:
+
+```sh
+git fetch origin +refs/heads/nightly:refs/remotes/origin/nightly
+git checkout -b my-branch origin/nightly
+```
+
 ## The release train
 
 Each version is a **3-week cycle**. There is only ever one stabilization branch (`beta`), advanced by merging `nightly` into it at the start of each train.

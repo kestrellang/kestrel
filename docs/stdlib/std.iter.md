@@ -3,7 +3,7 @@
 ## struct `ChainIterator`
 
 ```kestrel
-public struct ChainIterator[A, B] where A: Iterator, B: Iterator, B.Item == A.Item, A: not Copyable, B: not Copyable { /* private fields */ }
+public struct ChainIterator[A, B] where A: Iterator, B: Iterator, B.Item == A.Item, A: not Copyable, B: not Copyable, A: not Static, B: not Static { /* private fields */ }
 ```
 
 Lazy `chain` — yields all of `first`, then all of `second`. Returned
@@ -75,7 +75,7 @@ _Defined in `lang/std/iter/adapters.ks`._
 ## struct `CycleIterator`
 
 ```kestrel
-public struct CycleIterator[I] where I: Iterator, I: Copyable { /* private fields */ }
+public struct CycleIterator[I] where I: Iterator, I: Copyable, I: not Static { /* private fields */ }
 ```
 
 Repeats a finite iterator forever by copying it on each lap. Returned
@@ -143,7 +143,7 @@ _Defined in `lang/std/iter/adapters.ks`._
 public protocol DoubleEndedIterator
 ```
 
-An iterator that can also yield from the back. Powers `rev()` and
+An iterator that can also yield from the back. Powers `reversed()` and
 efficient "last N elements" patterns without first materialising the
 whole sequence.
 
@@ -195,10 +195,10 @@ back have met. Can be interleaved freely with `next()`.
 
 _Defined in `lang/std/iter/iterator.ks`._
 
-#### function `rev`
+#### function `reversed`
 
 ```kestrel
-public consuming func rev() -> ReversedIterator[Self]
+public consuming func reversed() -> ReversedIterator[Self]
 ```
 
 Yields elements back-to-front by pulling `nextBack()` instead of
@@ -207,9 +207,9 @@ Yields elements back-to-front by pulling `nextBack()` instead of
 ##### Examples
 
 ```
-[1, 2, 3, 4, 5].iter().rev().collect();                        // [5, 4, 3, 2, 1]
-[1, 2, 3, 4, 5].iter().rev().take(3).collect();         // [5, 4, 3]
-[1, 2, 3, 4, 5].iter().rev().first { it % 2 == 0 };            // Some(4)
+[1, 2, 3, 4, 5].iter().reversed().collect();                        // [5, 4, 3, 2, 1]
+[1, 2, 3, 4, 5].iter().reversed().take(3).collect();         // [5, 4, 3]
+[1, 2, 3, 4, 5].iter().reversed().find { it % 2 == 0 };            // Some(4)
 ```
 
 _Defined in `lang/std/iter/iterator.ks`._
@@ -222,7 +222,7 @@ _Defined in `lang/std/iter/iterator.ks`._
 public struct EmptyIterator[T] { /* private fields */ }
 ```
 
-Iterator that yields no elements. Returned by `empty()`.
+Iterator that yields no elements.
 
 ### Representation
 
@@ -238,7 +238,7 @@ _Defined in `lang/std/iter/adapters.ks`._
 public init()
 ```
 
-Builds an `EmptyIterator`. Prefer the free `empty()` function.
+Creates an empty iterator, for example `EmptyIterator[Int64]()`.
 
 _Defined in `lang/std/iter/adapters.ks`._
 
@@ -265,7 +265,7 @@ _Defined in `lang/std/iter/adapters.ks`._
 ## struct `EnumerateIterator`
 
 ```kestrel
-public struct EnumerateIterator[I] where I: Iterator, I: not Copyable { /* private fields */ }
+public struct EnumerateIterator[I] where I: Iterator, I: not Copyable, I: not Static { /* private fields */ }
 ```
 
 Lazy `enumerate` — pairs each element with its zero-based position.
@@ -368,7 +368,7 @@ _Defined in `lang/std/iter/iterator.ks`._
 ## struct `FilterIterator`
 
 ```kestrel
-public struct FilterIterator[I] where I: Iterator, I: not Copyable { /* private fields */ }
+public struct FilterIterator[I, F] where I: Iterator, I: not Copyable, I: not Static, F: MutatingCallableProtocol, F: not Static, F: not Copyable, F: mutating (I.Item) -> Bool, F: not Copyable, F: not Static { /* private fields */ }
 ```
 
 Lazy `filter` — yields only elements where the predicate returns
@@ -386,7 +386,7 @@ _Defined in `lang/std/iter/adapters.ks`._
 #### initializer `From Source`
 
 ```kestrel
-public init(inner: consuming I, where: consuming escaping (I.Item) -> Bool)
+public init(inner: consuming I, where: consuming F)
 ```
 
 Builds a `FilterIterator`. Prefer `inner.filter(predicate)`.
@@ -404,7 +404,7 @@ _Defined in `lang/std/iter/adapters.ks`._
 #### field `predicate`
 
 ```kestrel
-internal var predicate: escaping (I.Item) -> Bool
+internal var predicate: F
 ```
 
 _Defined in `lang/std/iter/adapters.ks`._
@@ -433,7 +433,7 @@ _Defined in `lang/std/iter/adapters.ks`._
 ## struct `FilterMapIterator`
 
 ```kestrel
-public struct FilterMapIterator[I, U] where I: Iterator, I: not Copyable { /* private fields */ }
+public struct FilterMapIterator[I, U, F] where I: Iterator, I: not Copyable, I: not Static, F: MutatingCallableProtocol, F: not Static, F: not Copyable, F: mutating (I.Item) -> U?, F: not Copyable, F: not Static { /* private fields */ }
 ```
 
 Lazy `filterMap` / `compactMap` — runs a transform that returns
@@ -452,7 +452,7 @@ _Defined in `lang/std/iter/adapters.ks`._
 #### initializer `From Source`
 
 ```kestrel
-public init(inner: consuming I, as: consuming escaping (I.Item) -> U?)
+public init(inner: consuming I, as: consuming F)
 ```
 
 Builds a `FilterMapIterator`. Prefer `inner.filterMap(...)` /
@@ -471,7 +471,7 @@ _Defined in `lang/std/iter/adapters.ks`._
 #### field `transform`
 
 ```kestrel
-internal var transform: escaping (I.Item) -> U?
+internal var transform: F
 ```
 
 _Defined in `lang/std/iter/adapters.ks`._
@@ -499,7 +499,7 @@ _Defined in `lang/std/iter/adapters.ks`._
 ## struct `FlatMapIterator`
 
 ```kestrel
-public struct FlatMapIterator[I, U] where I: Iterator, U: Iterator, I: not Copyable, U: not Copyable { /* private fields */ }
+public struct FlatMapIterator[I, U, F] where I: Iterator, U: Iterator, I: not Copyable, U: not Copyable, I: not Static, F: MutatingCallableProtocol, F: not Static, F: not Copyable, F: mutating (I.Item) -> U, F: not Copyable, F: not Static { /* private fields */ }
 ```
 
 Lazy `flatMap` — turns each element of the source into an iterator
@@ -517,7 +517,7 @@ _Defined in `lang/std/iter/adapters.ks`._
 #### initializer `From Source`
 
 ```kestrel
-public init(inner: consuming I, as: consuming escaping (I.Item) -> U)
+public init(inner: consuming I, as: consuming F)
 ```
 
 Builds a `FlatMapIterator` with no inner iterator buffered.
@@ -543,7 +543,7 @@ _Defined in `lang/std/iter/adapters.ks`._
 #### field `transform`
 
 ```kestrel
-internal var transform: escaping (I.Item) -> U
+internal var transform: F
 ```
 
 _Defined in `lang/std/iter/adapters.ks`._
@@ -573,7 +573,7 @@ _Defined in `lang/std/iter/adapters.ks`._
 ## struct `FlattenIterator`
 
 ```kestrel
-public struct FlattenIterator[I] where I: Iterator, I.Item: Iterator, I: not Copyable, I.Item: not Copyable { /* private fields */ }
+public struct FlattenIterator[I] where I: Iterator, I.Item: Iterator, I: not Copyable, I.Item: not Copyable, I: not Static { /* private fields */ }
 ```
 
 Lazy `flatten` — concatenates the inner iterators of an
@@ -638,7 +638,7 @@ _Defined in `lang/std/iter/adapters.ks`._
 ## struct `FusedIterator`
 
 ```kestrel
-public struct FusedIterator[I] where I: Iterator, I: not Copyable { /* private fields */ }
+public struct FusedIterator[I] where I: Iterator, I: not Copyable, I: not Static { /* private fields */ }
 ```
 
 Wraps a source so that once `None` is returned, future calls also
@@ -702,7 +702,7 @@ _Defined in `lang/std/iter/adapters.ks`._
 ## struct `InspectIterator`
 
 ```kestrel
-public struct InspectIterator[I] where I: Iterator, I: not Copyable { /* private fields */ }
+public struct InspectIterator[I, F] where I: Iterator, I: not Copyable, I: not Static, F: MutatingCallableProtocol, F: not Static, F: not Copyable, F: mutating (I.Item) -> (), F: not Copyable, F: not Static { /* private fields */ }
 ```
 
 Side-effecting passthrough. Calls `inspector` on each element and
@@ -719,7 +719,7 @@ _Defined in `lang/std/iter/adapters.ks`._
 #### initializer `From Source`
 
 ```kestrel
-public init(inner: consuming I, inspector: consuming escaping (I.Item) -> ())
+public init(inner: consuming I, inspector: consuming F)
 ```
 
 Builds an `InspectIterator`. Prefer `inner.inspect(inspector)`.
@@ -737,7 +737,7 @@ _Defined in `lang/std/iter/adapters.ks`._
 #### field `inspector`
 
 ```kestrel
-internal var inspector: escaping (I.Item) -> ()
+internal var inspector: F
 ```
 
 _Defined in `lang/std/iter/adapters.ks`._
@@ -766,7 +766,7 @@ _Defined in `lang/std/iter/adapters.ks`._
 ## struct `IntersperseIterator`
 
 ```kestrel
-public struct IntersperseIterator[I] where I: Iterator, I: not Copyable, I.Item: Copyable { /* private fields */ }
+public struct IntersperseIterator[I] where I: Iterator, I: not Copyable, I.Item: Copyable, I: not Static { /* private fields */ }
 ```
 
 Lazy `intersperse` — inserts a copy of `separator` between
@@ -849,7 +849,7 @@ _Defined in `lang/std/iter/adapters.ks`._
 ## struct `IntersperseWithIterator`
 
 ```kestrel
-public struct IntersperseWithIterator[I] where I: Iterator, I: not Copyable { /* private fields */ }
+public struct IntersperseWithIterator[I, F] where I: Iterator, I: not Copyable, I: not Static, F: MutatingCallableProtocol, F: not Static, F: not Copyable, F: mutating () -> I.Item, F: not Copyable, F: not Static { /* private fields */ }
 ```
 
 Lazy `intersperseWith` — like `IntersperseIterator`, but builds each
@@ -868,7 +868,7 @@ _Defined in `lang/std/iter/adapters.ks`._
 #### initializer `From Source`
 
 ```kestrel
-public init(inner: consuming I, with: consuming escaping () -> I.Item)
+public init(inner: consuming I, with: consuming F)
 ```
 
 Builds an `IntersperseWithIterator`.
@@ -902,7 +902,7 @@ _Defined in `lang/std/iter/adapters.ks`._
 #### field `separator`
 
 ```kestrel
-internal var separator: escaping () -> I.Item
+internal var separator: F
 ```
 
 _Defined in `lang/std/iter/adapters.ks`._
@@ -940,8 +940,8 @@ loops desugar through, and what most collections conform to.
 `Iterable` is one level above `Iterator`: a collection conforms to
 `Iterable` and produces a fresh `Iter` each call to `iter()`, leaving
 the source intact. (Compare with `Iterator`, which is consumed in
-place.) Every `Iterator` is also `Iterable` via the blanket
-conformance below — `iter()` on an iterator returns itself.
+place.) An `Iterator` is not itself `Iterable`; a `for` loop over an
+iterator uses it directly.
 
 ### Examples
 
@@ -984,7 +984,8 @@ _Defined in `lang/std/iter/iterator.ks`._
 func iter() -> TargetIterator
 ```
 
-Builds a fresh iterator over the contents.
+Builds a fresh iterator over the contents. Borrows `self`: the
+collection outlives the iterator it hands out.
 
 _Defined in `lang/std/iter/iterator.ks`._
 
@@ -994,14 +995,65 @@ _Defined in `lang/std/iter/iterator.ks`._
 public protocol Iterator
 ```
 
+Pull-style sequence — produces one element at a time via `next()` until
+it returns `None`.
+
+Iterators are the foundation of lazy sequence processing in Kestrel.
+They are *single-pass* by default: once consumed, an iterator must be
+rebuilt from its source. The dozens of `extend Iterator` blocks in this
+file layer adapter combinators (lazy: `map`, `filter`, `take`, `zip`,
+…) and terminal operations (eager: `collect`, `fold`, `find`, `sum`,
+…) on top of the single `next` requirement.
+
+### Examples
+
+```
+// Defining a custom iterator
+struct CountDown: Iterator {
+    type Item = Int64;
+    var current: Int64;
+
+    mutating func next() -> Int64? {
+        if current <= 0 { return None };
+        let value = current;
+        current -= 1;
+        .Some(value)
+    }
+}
+
+var c = CountDown(current: 3);
+c.next();   // Some(3)
+c.next();   // Some(2)
+c.next();   // Some(1)
+c.next();   // None
+```
+
+```
+// Using the adapter / terminal surface
+let evens: [Int64] = [1, 2, 3, 4, 5].iter()
+    .filter { it % 2 == 0 }
+    .map { it * 10 }
+    .collect();   // [20, 40]
+```
+
 _Defined in `lang/std/iter/iterator.ks`._
 
 ### Members
 
+#### typealias `Item`
+
+```kestrel
+type Item
+```
+
+The element type produced by `next()`.
+
+_Defined in `lang/std/iter/iterator.ks`._
+
 #### function `all`
 
 ```kestrel
-public mutating func all(where: (Item) -> Bool) -> Bool
+public mutating func all(where: some (Item) -> Bool) -> Bool
 ```
 
 True if every element satisfies `predicate`. Stops at the first
@@ -1020,7 +1072,7 @@ _Defined in `lang/std/iter/iterator.ks`._
 #### function `any`
 
 ```kestrel
-public mutating func any(where: (Item) -> Bool) -> Bool
+public mutating func any(where: some (Item) -> Bool) -> Bool
 ```
 
 True if any element satisfies `predicate`. Stops at the first
@@ -1074,7 +1126,7 @@ _Defined in `lang/std/iter/iterator.ks`._
 #### function `compactMap`
 
 ```kestrel
-public consuming func compactMap[T]() -> FilterMapIterator[Self, T] where Item == Optional[T]
+public consuming func compactMap[T]() -> FilterMapIterator[Self, T, OptionalIdentity[T]] where Item == Optional[T]
 ```
 
 Drops `None`s and unwraps `Some`s — the identity-transform special
@@ -1157,7 +1209,7 @@ Pairs each element with its zero-based position.
 
 ```
 for (i, item) in arr.iter().enumerate() {
-    print("Index \{i}: \{item}")
+    print("Index \(i): \(item)")
 };
 ```
 
@@ -1166,7 +1218,7 @@ _Defined in `lang/std/iter/iterator.ks`._
 #### function `filter`
 
 ```kestrel
-public consuming func filter(where: consuming escaping (Item) -> Bool) -> FilterIterator[Self]
+public consuming func filter[F](where: consuming F) -> FilterIterator[Self, F] where F: MutatingCallableProtocol, F: not Static, F: not Copyable, F: mutating (Item) -> Bool, F: not Copyable, F: not Static
 ```
 
 Yields only elements where `predicate` returns `true`. Lazy —
@@ -1183,7 +1235,7 @@ _Defined in `lang/std/iter/iterator.ks`._
 #### function `filterMap`
 
 ```kestrel
-public consuming func filterMap[U](as: consuming escaping (Item) -> U?) -> FilterMapIterator[Self, U]
+public consuming func filterMap[U, F](as: consuming F) -> FilterMapIterator[Self, U, F] where F: MutatingCallableProtocol, F: not Static, F: not Copyable, F: mutating (Item) -> U?, F: not Copyable, F: not Static
 ```
 
 Combined map + filter — `transform` returns `Optional[U]`; `None`
@@ -1200,10 +1252,10 @@ transform itself decides whether the element belongs.
 
 _Defined in `lang/std/iter/iterator.ks`._
 
-#### function `first`
+#### function `find`
 
 ```kestrel
-public mutating func first(where: (Item) -> Bool) -> Item?
+public mutating func find(where: some (Item) -> Bool) -> Item?
 ```
 
 First element matching `predicate`, or `None`. Stops at the first
@@ -1212,8 +1264,8 @@ match.
 ##### Examples
 
 ```
-[1, 2, 3, 4, 5].iter().first { it > 3 };   // Some(4)
-[1, 2, 3].iter().first { it > 10 };        // None
+[1, 2, 3, 4, 5].iter().find { it > 3 };   // Some(4)
+[1, 2, 3].iter().find { it > 10 };        // None
 ```
 
 _Defined in `lang/std/iter/iterator.ks`._
@@ -1233,7 +1285,7 @@ _Defined in `lang/std/iter/iterator.ks`._
 #### function `firstIndex`
 
 ```kestrel
-public mutating func firstIndex(where: (Item) -> Bool) -> Int64?
+public mutating func firstIndex(where: some (Item) -> Bool) -> Int64?
 ```
 
 Index of the first element matching `predicate`, or `None`.
@@ -1250,7 +1302,7 @@ _Defined in `lang/std/iter/iterator.ks`._
 #### function `flatMap`
 
 ```kestrel
-public consuming func flatMap[U](as: consuming escaping (Item) -> U) -> FlatMapIterator[Self, U] where U: Iterator, U: not Copyable
+public consuming func flatMap[U, F](as: consuming F) -> FlatMapIterator[Self, U, F] where U: Iterator, U: not Copyable, F: MutatingCallableProtocol, F: not Static, F: not Copyable, F: mutating (Item) -> U, F: not Copyable, F: not Static
 ```
 
 Maps each element to an iterator and concatenates the results.
@@ -1295,7 +1347,7 @@ _Defined in `lang/std/iter/iterator.ks`._
 #### function `fold`
 
 ```kestrel
-public consuming func fold[Acc](from: Acc, by: (Acc, Item) -> Acc) -> Acc
+public consuming func fold[Acc](from: Acc, by: some (Acc, Item) -> Acc) -> Acc
 ```
 
 Left fold — start at `initial` and walk left to right, applying
@@ -1314,7 +1366,7 @@ _Defined in `lang/std/iter/iterator.ks`._
 #### function `forEach`
 
 ```kestrel
-public consuming func forEach(mutating mutating (Item) -> ())
+public consuming func forEach(mutating some mutating (Item) -> ())
 ```
 
 Calls `action` on every element, discarding return values. Use
@@ -1344,7 +1396,7 @@ _Defined in `lang/std/iter/iterator.ks`._
 #### function `inspect`
 
 ```kestrel
-public consuming func inspect(consuming escaping (Item) -> ()) -> InspectIterator[Self]
+public consuming func inspect[F](consuming F) -> InspectIterator[Self, F] where F: MutatingCallableProtocol, F: not Static, F: not Copyable, F: mutating (Item) -> (), F: not Copyable, F: not Static
 ```
 
 Calls `inspector` on each element as it flows through, leaving
@@ -1355,9 +1407,9 @@ instrumenting an adapter chain mid-pipeline.
 
 ```
 [1, 2, 3].iter()
-    .inspect { print("before filter: \{it}") }
+    .inspect { print("before filter: \(it)") }
     .filter { it > 1 }
-    .inspect { print("after filter: \{it}") }
+    .inspect { print("after filter: \(it)") }
     .collect();
 ```
 
@@ -1384,7 +1436,7 @@ _Defined in `lang/std/iter/iterator.ks`._
 #### function `intersperseWith`
 
 ```kestrel
-public consuming func intersperseWith(with: consuming escaping () -> Item) -> IntersperseWithIterator[Self]
+public consuming func intersperseWith[F](with: consuming F) -> IntersperseWithIterator[Self, F] where F: MutatingCallableProtocol, F: not Static, F: not Copyable, F: mutating () -> Item, F: not Copyable, F: not Static
 ```
 
 Like `intersperse`, but builds each separator on demand by calling
@@ -1425,7 +1477,7 @@ _Defined in `lang/std/iter/iterator.ks`._
 #### function `isSorted`
 
 ```kestrel
-public consuming func isSorted(by: (Item, Item) -> Bool) -> Bool
+public consuming func isSorted(by: some (Item, Item) -> Bool) -> Bool
 ```
 
 True if every adjacent pair satisfies `comparator(prev, next)` —
@@ -1445,7 +1497,7 @@ _Defined in `lang/std/iter/iterator.ks`._
 #### function `isSorted`
 
 ```kestrel
-public consuming func isSorted[K](byKey: consuming (Item) -> K) -> Bool where K: Comparable
+public consuming func isSorted[K](byKey: consuming some (Item) -> K) -> Bool where K: Comparable
 ```
 
 True if elements are sorted ascending by `key(element)`. Sugar
@@ -1486,7 +1538,7 @@ _Defined in `lang/std/iter/iterator.ks`._
 #### function `map`
 
 ```kestrel
-public consuming func map[U](as: consuming escaping (Item) -> U) -> MapIterator[Self, U]
+public consuming func map[U, F](as: consuming F) -> MapIterator[Self, U, F] where F: MutatingCallableProtocol, F: not Static, F: not Copyable, F: mutating (Item) -> U, F: not Copyable, F: not Static
 ```
 
 Applies `transform` to each element. Lazy — the function only
@@ -1515,7 +1567,7 @@ _Defined in `lang/std/iter/iterator.ks`._
 #### function `max`
 
 ```kestrel
-public consuming func max[K](byKey: (Item) -> K) -> Item? where K: Comparable, Item: Comparable
+public consuming func max[K](byKey: (Item) -> K) -> Item? where K: Comparable
 ```
 
 The element with the largest `key(element)`. Mirror of `min(byKey:)`.
@@ -1543,7 +1595,7 @@ _Defined in `lang/std/iter/iterator.ks`._
 #### function `min`
 
 ```kestrel
-public consuming func min[K](byKey: (Item) -> K) -> Item? where K: Comparable, Item: Comparable
+public consuming func min[K](byKey: (Item) -> K) -> Item? where K: Comparable
 ```
 
 The element with the smallest `key(element)`. Ties go to the
@@ -1632,7 +1684,7 @@ _Defined in `lang/std/iter/iterator.ks`._
 #### function `reduce`
 
 ```kestrel
-public consuming func reduce(by: (Item, Item) -> Item) -> Item?
+public consuming func reduce(by: some (Item, Item) -> Item) -> Item?
 ```
 
 Like `fold`, but seeds the accumulator with the first element
@@ -1652,7 +1704,7 @@ _Defined in `lang/std/iter/iterator.ks`._
 #### function `scan`
 
 ```kestrel
-public consuming func scan[Acc](from: consuming Acc, by: consuming escaping (Acc, Item) -> Acc) -> ScanIterator[Self, Acc] where Acc: Copyable
+public consuming func scan[Acc, F](from: consuming Acc, by: consuming F) -> ScanIterator[Self, Acc, F] where Acc: Copyable, F: MutatingCallableProtocol, F: not Static, F: not Copyable, F: mutating (Acc, Item) -> Acc, F: not Copyable, F: not Static
 ```
 
 Like `fold`, but yields each intermediate accumulator value
@@ -1690,7 +1742,7 @@ _Defined in `lang/std/iter/iterator.ks`._
 #### function `skipWhile`
 
 ```kestrel
-public consuming func skipWhile(where: consuming escaping (Item) -> Bool) -> SkipWhileIterator[Self]
+public consuming func skipWhile[F](where: consuming F) -> SkipWhileIterator[Self, F] where F: MutatingCallableProtocol, F: not Static, F: not Copyable, F: mutating (Item) -> Bool, F: not Copyable, F: not Static
 ```
 
 Drops elements while `predicate` is `true`, then yields *every*
@@ -1784,7 +1836,7 @@ _Defined in `lang/std/iter/iterator.ks`._
 #### function `takeWhile`
 
 ```kestrel
-public consuming func takeWhile(where: consuming escaping (Item) -> Bool) -> TakeWhileIterator[Self]
+public consuming func takeWhile[F](where: consuming F) -> TakeWhileIterator[Self, F] where F: MutatingCallableProtocol, F: not Static, F: not Copyable, F: mutating (Item) -> Bool, F: not Copyable, F: not Static
 ```
 
 Yields elements until `predicate` first returns `false`, then
@@ -1803,7 +1855,7 @@ _Defined in `lang/std/iter/iterator.ks`._
 #### function `tryFold`
 
 ```kestrel
-public mutating func tryFold[Acc, E](from: Acc, by: (Acc, Item) -> Result[Acc, E]) -> Result[Acc, E]
+public mutating func tryFold[Acc, E](from: Acc, by: some (Acc, Item) -> Result[Acc, E]) -> Result[Acc, E]
 ```
 
 Fold with early exit on `Err`. The combine returns `Result`; the
@@ -1836,7 +1888,7 @@ _Defined in `lang/std/iter/iterator.ks`._
 #### function `tryForEach`
 
 ```kestrel
-public mutating func tryForEach[E](mutating mutating (Item) -> Result[(), E]) -> Result[(), E]
+public mutating func tryForEach[E](mutating some mutating (Item) -> Result[(), E]) -> Result[(), E]
 ```
 
 `forEach` with early exit on `Err`. Mirror of `tryFold` for the
@@ -1891,49 +1943,10 @@ names.iter().zip(ages.iter()).collect();
 
 _Defined in `lang/std/iter/iterator.ks`._
 
-### Implements `Iterable`
-
-#### typealias `Item`
-
-```kestrel
-type Item
-```
-
-The element type produced by `next()`.
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### typealias `Item`
-
-```kestrel
-type Item = Self.Item
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### typealias `TargetIterator`
-
-```kestrel
-type TargetIterator = Self
-```
-
-_Defined in `lang/std/iter/iterator.ks`._
-
-#### function `iter`
-
-```kestrel
-func iter() -> Self
-```
-
-Returns `self`. The blanket conformance pivot — iterators *are*
-iterables.
-
-_Defined in `lang/std/iter/iterator.ks`._
-
 ## struct `MapIterator`
 
 ```kestrel
-public struct MapIterator[I, U] where I: Iterator, I: not Copyable { /* private fields */ }
+public struct MapIterator[I, U, F] where I: Iterator, I: not Copyable, I: not Static, F: MutatingCallableProtocol, F: not Static, F: not Copyable, F: mutating (I.Item) -> U, F: not Copyable, F: not Static { /* private fields */ }
 ```
 
 Lazy `map` — applies a transform to each element of `inner` as values
@@ -1951,7 +1964,7 @@ _Defined in `lang/std/iter/adapters.ks`._
 #### initializer `From Source`
 
 ```kestrel
-public init(inner: consuming I, as: consuming escaping (I.Item) -> U)
+public init(inner: consuming I, as: consuming F)
 ```
 
 Builds a `MapIterator` from `inner` and `transform`. Prefer
@@ -1970,7 +1983,7 @@ _Defined in `lang/std/iter/adapters.ks`._
 #### field `transform`
 
 ```kestrel
-internal var transform: escaping (I.Item) -> U
+internal var transform: F
 ```
 
 _Defined in `lang/std/iter/adapters.ks`._
@@ -2001,8 +2014,7 @@ _Defined in `lang/std/iter/adapters.ks`._
 public struct OnceIterator[T] where T: not Copyable { /* private fields */ }
 ```
 
-Iterator that yields a single value, then nothing. Returned by
-`once(value:)`.
+Iterator that yields a single value, then nothing.
 
 ### Representation
 
@@ -2015,10 +2027,10 @@ _Defined in `lang/std/iter/adapters.ks`._
 #### initializer `From Value`
 
 ```kestrel
-public init(value: consuming T)
+public init(consuming T)
 ```
 
-Builds a `OnceIterator` carrying `value`.
+`OnceIterator(42)` yields 42 once without allocating an array.
 
 _Defined in `lang/std/iter/adapters.ks`._
 
@@ -2050,10 +2062,62 @@ Returns the value once, then `None` forever after.
 
 _Defined in `lang/std/iter/adapters.ks`._
 
+## struct `OptionalIdentity`
+
+```kestrel
+public struct OptionalIdentity[T] { /* private fields */ }
+```
+
+The identity on optionals, as a callable type: `compactMap()`'s
+transform. A named type, unlike a closure literal, so it can appear in
+`compactMap`'s return type.
+
+_Defined in `lang/std/iter/adapters.ks`._
+
+### Members
+
+#### typealias `Args`
+
+```kestrel
+type Args = (T?)
+```
+
+_Defined in `lang/std/iter/adapters.ks`._
+
+#### initializer `Default`
+
+```kestrel
+public init()
+```
+
+The identity transform.
+
+_Defined in `lang/std/iter/adapters.ks`._
+
+#### typealias `Result`
+
+```kestrel
+type Result = T?
+```
+
+_Defined in `lang/std/iter/adapters.ks`._
+
+### Implements `Callable`
+
+#### function `call`
+
+```kestrel
+public func call((T?)) -> T?
+```
+
+Returns its argument unchanged.
+
+_Defined in `lang/std/iter/adapters.ks`._
+
 ## struct `PeekableIterator`
 
 ```kestrel
-public struct PeekableIterator[I] where I: Iterator, I: not Copyable, I.Item: Copyable { /* private fields */ }
+public struct PeekableIterator[I] where I: Iterator, I: not Copyable, I.Item: Copyable, I: not Static { /* private fields */ }
 ```
 
 Iterator wrapper that lets you peek at the next element without
@@ -2132,8 +2196,7 @@ _Defined in `lang/std/iter/adapters.ks`._
 public struct RepeatIterator[T] where T: Copyable { /* private fields */ }
 ```
 
-Iterator that yields the same value indefinitely. Returned by
-`repeatValue(value:)`.
+Iterator that yields the same value indefinitely.
 
 ### Representation
 
@@ -2146,10 +2209,10 @@ _Defined in `lang/std/iter/adapters.ks`._
 #### initializer `From Value`
 
 ```kestrel
-public init(value: consuming T)
+public init(consuming T)
 ```
 
-Builds a `RepeatIterator` over `value`.
+`RepeatIterator(42)` yields 42 indefinitely.
 
 _Defined in `lang/std/iter/adapters.ks`._
 
@@ -2188,7 +2251,6 @@ public struct RepeatNIterator[T] where T: Copyable { /* private fields */ }
 ```
 
 Iterator that yields the same value `count` times, then stops.
-Returned by `repeatN(value:count:)`.
 
 ### Representation
 
@@ -2201,11 +2263,10 @@ _Defined in `lang/std/iter/adapters.ks`._
 #### initializer `From Value`
 
 ```kestrel
-public init(value: consuming T, count: Int64)
+public init(consuming T, count: Int64)
 ```
 
-Builds a `RepeatNIterator` that will yield `value` exactly
-`count` times.
+`RepeatNIterator(42, count: 3)` yields 42 three times.
 
 _Defined in `lang/std/iter/adapters.ks`._
 
@@ -2249,13 +2310,13 @@ _Defined in `lang/std/iter/adapters.ks`._
 ## struct `ReversedIterator`
 
 ```kestrel
-public struct ReversedIterator[I] where I: DoubleEndedIterator, I: Iterator, I: not Copyable { /* private fields */ }
+public struct ReversedIterator[I] where I: DoubleEndedIterator, I: Iterator, I: not Copyable, I: not Static { /* private fields */ }
 ```
 
 Wraps a `DoubleEndedIterator` to walk it back to front. The
 `Iterator` conformance is added by the `extend ReversedIterator[I]:
 DoubleEndedIterator` block in `iterator.ks`. Returned by
-`DoubleEndedIterator.rev()`.
+`DoubleEndedIterator.reversed()`.
 
 ### Representation
 
@@ -2271,7 +2332,7 @@ _Defined in `lang/std/iter/adapters.ks`._
 public init(inner: consuming I)
 ```
 
-Builds a `ReversedIterator`. Prefer `inner.rev()`.
+Builds a `ReversedIterator`. Prefer `inner.reversed()`.
 
 _Defined in `lang/std/iter/adapters.ks`._
 
@@ -2322,7 +2383,7 @@ _Defined in `lang/std/iter/iterator.ks`._
 ## struct `ScanIterator`
 
 ```kestrel
-public struct ScanIterator[I, Acc] where I: Iterator, I: not Copyable, Acc: Copyable { /* private fields */ }
+public struct ScanIterator[I, Acc, F] where I: Iterator, I: not Copyable, Acc: Copyable, I: not Static, F: MutatingCallableProtocol, F: not Static, F: not Copyable, F: mutating (Acc, I.Item) -> Acc, F: not Copyable, F: not Static { /* private fields */ }
 ```
 
 Lazy `scan` — yields the running fold accumulator after each step.
@@ -2340,7 +2401,7 @@ _Defined in `lang/std/iter/adapters.ks`._
 #### initializer `From Source`
 
 ```kestrel
-public init(inner: consuming I, from: consuming Acc, by: consuming escaping (Acc, I.Item) -> Acc)
+public init(inner: consuming I, from: consuming Acc, by: consuming F)
 ```
 
 Builds a `ScanIterator` seeded with `initial`.
@@ -2350,7 +2411,7 @@ _Defined in `lang/std/iter/adapters.ks`._
 #### field `combine`
 
 ```kestrel
-internal var combine: escaping (Acc, I.Item) -> Acc
+internal var combine: F
 ```
 
 _Defined in `lang/std/iter/adapters.ks`._
@@ -2395,7 +2456,7 @@ _Defined in `lang/std/iter/adapters.ks`._
 ## struct `SkipIterator`
 
 ```kestrel
-public struct SkipIterator[I] where I: Iterator, I: not Copyable { /* private fields */ }
+public struct SkipIterator[I] where I: Iterator, I: not Copyable, I: not Static { /* private fields */ }
 ```
 
 Lazy `skip` — drops the first `count` elements, then yields the rest.
@@ -2461,7 +2522,7 @@ _Defined in `lang/std/iter/adapters.ks`._
 ## struct `SkipWhileIterator`
 
 ```kestrel
-public struct SkipWhileIterator[I] where I: Iterator, I: not Copyable { /* private fields */ }
+public struct SkipWhileIterator[I, F] where I: Iterator, I: not Copyable, I: not Static, F: MutatingCallableProtocol, F: not Static, F: not Copyable, F: mutating (I.Item) -> Bool, F: not Copyable, F: not Static { /* private fields */ }
 ```
 
 Lazy `skipWhile` — drops a leading run of elements satisfying the
@@ -2480,7 +2541,7 @@ _Defined in `lang/std/iter/adapters.ks`._
 #### initializer `From Source`
 
 ```kestrel
-public init(inner: consuming I, where: consuming escaping (I.Item) -> Bool)
+public init(inner: consuming I, where: consuming F)
 ```
 
 Builds a `SkipWhileIterator`. Prefer `inner.skipWhile(predicate)`.
@@ -2506,7 +2567,7 @@ _Defined in `lang/std/iter/adapters.ks`._
 #### field `predicate`
 
 ```kestrel
-internal var predicate: escaping (I.Item) -> Bool
+internal var predicate: F
 ```
 
 _Defined in `lang/std/iter/adapters.ks`._
@@ -2536,7 +2597,7 @@ _Defined in `lang/std/iter/adapters.ks`._
 ## struct `StepByIterator`
 
 ```kestrel
-public struct StepByIterator[I] where I: Iterator, I: not Copyable { /* private fields */ }
+public struct StepByIterator[I] where I: Iterator, I: not Copyable, I: not Static { /* private fields */ }
 ```
 
 Lazy `stepBy` — yields every `step`-th element, starting with the
@@ -2615,7 +2676,7 @@ _Defined in `lang/std/iter/adapters.ks`._
 ## struct `TakeIterator`
 
 ```kestrel
-public struct TakeIterator[I] where I: Iterator, I: not Copyable { /* private fields */ }
+public struct TakeIterator[I] where I: Iterator, I: not Copyable, I: not Static { /* private fields */ }
 ```
 
 Lazy `take` — yields at most `count` elements from the source.
@@ -2679,7 +2740,7 @@ _Defined in `lang/std/iter/adapters.ks`._
 ## struct `TakeWhileIterator`
 
 ```kestrel
-public struct TakeWhileIterator[I] where I: Iterator, I: not Copyable { /* private fields */ }
+public struct TakeWhileIterator[I, F] where I: Iterator, I: not Copyable, I: not Static, F: MutatingCallableProtocol, F: not Static, F: not Copyable, F: mutating (I.Item) -> Bool, F: not Copyable, F: not Static { /* private fields */ }
 ```
 
 Lazy `takeWhile` — yields elements until the predicate first returns
@@ -2697,7 +2758,7 @@ _Defined in `lang/std/iter/adapters.ks`._
 #### initializer `From Source`
 
 ```kestrel
-public init(inner: consuming I, where: consuming escaping (I.Item) -> Bool)
+public init(inner: consuming I, where: consuming F)
 ```
 
 Builds a `TakeWhileIterator`. Prefer `inner.takeWhile(predicate)`.
@@ -2723,7 +2784,7 @@ _Defined in `lang/std/iter/adapters.ks`._
 #### field `predicate`
 
 ```kestrel
-internal var predicate: escaping (I.Item) -> Bool
+internal var predicate: F
 ```
 
 _Defined in `lang/std/iter/adapters.ks`._
@@ -2753,7 +2814,7 @@ _Defined in `lang/std/iter/adapters.ks`._
 ## struct `ZipIterator`
 
 ```kestrel
-public struct ZipIterator[A, B] where A: Iterator, B: Iterator, A: not Copyable, B: not Copyable { /* private fields */ }
+public struct ZipIterator[A, B] where A: Iterator, B: Iterator, A: not Copyable, B: not Copyable, A: not Static, B: not Static { /* private fields */ }
 ```
 
 Lazy `zip` — pairs elements from two iterators. Stops at the shorter
@@ -2811,50 +2872,6 @@ public mutating func next() -> (A.Item, B.Item)?
 
 Pulls one element from each side and pairs them. `None` if either
 runs out.
-
-_Defined in `lang/std/iter/adapters.ks`._
-
-## function `empty`
-
-```kestrel
-public func empty[T]() -> EmptyIterator[T]
-```
-
-Returns an `EmptyIterator[T]`. Useful as a "neutral element" in
-iterator algebra (`a.chain(other: empty())`).
-
-_Defined in `lang/std/iter/adapters.ks`._
-
-## function `once`
-
-```kestrel
-public func once[T](consuming T) -> OnceIterator[T] where T: not Copyable
-```
-
-Returns a `OnceIterator` that yields `value` and then nothing.
-Equivalent to `[value].iter()` without the array allocation.
-
-_Defined in `lang/std/iter/adapters.ks`._
-
-## function `repeatN`
-
-```kestrel
-public func repeatN[T](consuming T, Int64) -> RepeatNIterator[T] where T: Copyable
-```
-
-Returns a `RepeatNIterator` that yields `count` copies of `value`,
-then stops.
-
-_Defined in `lang/std/iter/adapters.ks`._
-
-## function `repeatValue`
-
-```kestrel
-public func repeatValue[T](consuming T) -> RepeatIterator[T] where T: Copyable
-```
-
-Returns a `RepeatIterator` that yields copies of `value` forever.
-Combine with `take` to cap it.
 
 _Defined in `lang/std/iter/adapters.ks`._
 

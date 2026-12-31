@@ -2,14 +2,17 @@
 //!
 //! ```text
 //! expr      = binary (('=' | op'=') expr)?            // ExprAssignment / ExprCompoundAssignment
-//! binary    = operand (binop operand)*                // ExprBinary, left-folded
+//! binary    = operand (binop operand | 'is' 'not'? Ty | 'as?' Ty)*  // ExprBinary / ExprTypeTest / ExprCast
 //! operand   = 'try' postfix                           // ExprTry
+//!           | 'unsafe' (unop+ postfix | postfix)      // ExprUnsafe
+//!           | 'consuming' postfix 'as?' Ty            // ExprCast (consuming downcast)
 //!           | unop+ postfix                           // ExprUnary
 //!           | postfix
-//! postfix   = stmt_like tight*                        // if/while/loop/for/match/return/throw
+//! postfix   = stmt_like tight*                        // if/while/loop/for/match/return/throw/unsafe {
 //!           | primary tight* trailing* ('.' member tight*)*
 //! tight     = '(' args ')'                            // no line break before `(`
 //!           | '.' member                              // `.` touching the operand
+//!           | '?' '.' member | '?' '.' '(' args ')'   // optional chain bind
 //!           | '!' | '..'
 //! trailing  = ('Identifier' ':')? closure             // same line as the call
 //! ```
@@ -27,7 +30,7 @@ use kestrel_syntax_tree::SyntaxKind as K;
 
 use super::blocks::{self, BlockFlavor};
 use super::patterns::{at_param_pattern_start, param_pattern, pattern};
-use super::types::{try_type_argument_list, ty};
+use super::types::{cast_target_ty, try_type_argument_list, ty};
 use super::{delimited, is_label_keyword, matching_close};
 use crate::core::{CompletedMarker, Marker, Parser};
 use crate::syntax_error::{SyntaxError, codes};
@@ -65,6 +68,8 @@ pub(super) fn at_expr_start(p: &Parser<'_>) -> bool {
         K::Return,
         K::Throw,
         K::Try,
+        K::Unsafe,
+        K::Consuming,
         K::Minus,
         K::Plus,
         K::Bang,
@@ -72,6 +77,8 @@ pub(super) fn at_expr_start(p: &Parser<'_>) -> bool {
         K::DotDotLess,
         K::DotDotEquals,
         K::Ampersand,
+        // A placeholder inside arguments; elsewhere `primary` reports E811.
+        K::Underscore,
     ])
 }
 
@@ -123,16 +130,22 @@ fn is_compound_assign(kind: Option<K>) -> bool {
 ///
 /// | power | operators |
 /// |------:|-----------|
+/// | 5 | `\|>` (pipe: the whole left side is piped) |
 /// | 10 | `or` |
 /// | 15 | `??` (right-assoc) |
 /// | 20 | `and` |
-/// | 30 | `==` `!=` `<` `>` `<=` `>=` (left-assoc: `a < b < c` is `(a < b) < c`) |
-/// | 40 | `..=` `..<` |
+/// | 30 | `==` `!=` `<` `>` `<=` `>=` `is` (left-assoc: `a < b < c` is `(a < b) < c`) |
+/// | 40 | `..=` `..<`, and the one-sided `a..` `..<b` `..=b` ([`RANGE_BP`]) |
 /// | 50 | `+` `-` `\|` `^` |
 /// | 60 | `*` `/` `%` `&` |
 /// | 70 | `<<` `>>` |
+/// | 80 | `as?` (binds tighter than every binary operator) |
+///
+/// `is` and `as?` take a type, not an expression, on the right, so they
+/// are folded by [`type_operator`] rather than listed here.
 pub(crate) fn binary_binding_power(kind: K) -> Option<(u8, u8)> {
     let prec = match kind {
+        K::PipeGreater => 5,
         K::Or => 10,
         K::QuestionQuestion => return Some((15, 15)),
         K::And => 20,
@@ -142,7 +155,7 @@ pub(crate) fn binary_binding_power(kind: K) -> Option<(u8, u8)> {
         | K::Greater
         | K::LessEquals
         | K::GreaterEquals => 30,
-        K::DotDotEquals | K::DotDotLess => 40,
+        K::DotDotEquals | K::DotDotLess => RANGE_BP,
         K::Plus | K::Minus | K::Pipe | K::Caret => 50,
         K::Star | K::Slash | K::Percent | K::Ampersand => 60,
         K::LessLess | K::GreaterGreater => 70,
@@ -197,9 +210,47 @@ fn binary(p: &mut Parser<'_>, cond: bool) -> Option<ExprInfo> {
     binary_bp(p, cond, 0)
 }
 
+/// Binding power of every range operator: binary `a..<b` / `a..=b`, and the
+/// one-sided forms, which group like a binary range missing an end —
+/// `x + 2..` is `(x + 2)..`, `..<n - 1` is `..<(n - 1)`, `-2..` is `(-2)..`.
+const RANGE_BP: u8 = 40;
+
+/// Binding power of `is` / `as?`, which take a type on the right.
+const IS_BP: u8 = 30;
+const AS_BP: u8 = 80;
+
+/// Fold `lhs is [not] T` or `lhs as? T` if one is at the cursor and binds
+/// at least as tightly as `min_bp`.
+fn type_operator(p: &mut Parser<'_>, lhs: ExprInfo, min_bp: u8) -> Option<ExprInfo> {
+    match p.current() {
+        Some(K::AsQuestion) if AS_BP >= min_bp => Some(wrap(p, lhs.cm, K::ExprCast, |p| {
+            p.bump(K::AsQuestion);
+            cast_target_ty(p);
+        })),
+        Some(K::Is) if IS_BP >= min_bp => Some(wrap(p, lhs.cm, K::ExprTypeTest, |p| {
+            p.bump(K::Is);
+            p.eat(K::Not);
+            cast_target_ty(p);
+        })),
+        _ => None,
+    }
+}
+
 fn binary_bp(p: &mut Parser<'_>, cond: bool, min_bp: u8) -> Option<ExprInfo> {
     let mut lhs = operand(p, cond)?;
-    while let Some((left, right)) = p.current().and_then(binary_binding_power) {
+    loop {
+        if let Some(folded) = type_operator(p, lhs, min_bp) {
+            lhs = folded;
+            continue;
+        }
+        // Postfix `start..` closes everything to its left at range level.
+        if p.at(K::DotDot) && RANGE_BP >= min_bp {
+            lhs = wrap(p, lhs.cm, K::ExprPostfix, |p| p.bump(K::DotDot));
+            continue;
+        }
+        let Some((left, right)) = p.current().and_then(binary_binding_power) else {
+            break;
+        };
         if left < min_bp {
             break;
         }
@@ -213,11 +264,36 @@ fn binary_bp(p: &mut Parser<'_>, cond: bool, min_bp: u8) -> Option<ExprInfo> {
 }
 
 fn operand(p: &mut Parser<'_>, cond: bool) -> Option<ExprInfo> {
+    if p.at(K::Consuming) {
+        // `consuming` is only an expression prefix directly before `as?`.
+        let m = start2(p);
+        p.bump(K::Consuming);
+        postfix(p, cond);
+        if p.eat(K::AsQuestion) {
+            cast_target_ty(p);
+        } else {
+            p.error_expected_what("'as?' after 'consuming'");
+        }
+        return Some(finish2(p, m, K::ExprCast));
+    }
     if p.at(K::Try) {
         let m = start2(p);
         p.bump(K::Try);
         postfix(p, cond);
         return Some(finish2(p, m, K::ExprTry));
+    }
+    // `unsafe {` is the block form (a stmt-like primary, see `postfix`);
+    // anything else after `unsafe` is its operand.
+    if p.at(K::Unsafe) && !p.nth_at(1, K::LBrace) {
+        let m = start2(p);
+        p.bump(K::Unsafe);
+        // The operand may itself start with a prefix operator (`unsafe &x`).
+        if is_unary_op(p.current()) {
+            unary(p, cond);
+        } else {
+            postfix(p, cond);
+        }
+        return Some(finish2(p, m, K::ExprUnsafe));
     }
     if is_unary_op(p.current()) {
         return Some(unary(p, cond));
@@ -230,11 +306,15 @@ fn operand(p: &mut Parser<'_>, cond: bool) -> Option<ExprInfo> {
 fn unary(p: &mut Parser<'_>, cond: bool) -> ExprInfo {
     let m = start2(p);
     let is_amp = p.at(K::Ampersand);
+    let is_range = p.at_any(&[K::DotDotLess, K::DotDotEquals]);
     p.bump_any();
     if is_amp {
         p.eat(K::Mutating);
     }
-    if !cond && is_unary_op(p.current()) {
+    if is_range {
+        // `..<end` takes its end like a binary range's right operand.
+        binary_bp(p, cond, RANGE_BP + 1);
+    } else if !cond && is_unary_op(p.current()) {
         unary(p, cond);
     } else {
         postfix(p, cond);
@@ -281,38 +361,83 @@ fn close(p: &mut Parser<'_>, chain: Chain) -> ExprInfo {
     }
 }
 
+/// A postfix chain. When it holds a `?.` bind it is wrapped in
+/// `ExprOptionalChain`, so the chain's extent — what `.None` skips — is
+/// fixed here: everything up to the first binary operator, cast or closing
+/// delimiter.
 fn postfix(p: &mut Parser<'_>, cond: bool) -> Option<ExprInfo> {
-    if cond {
+    let mut binds = false;
+    let info = if cond {
         let chain = cond_primary(p)?;
-        let chain = tight_ops(p, chain, true);
-        return Some(close(p, chain));
-    }
-    if at_stmt_like(p) {
+        let mut chain = tight_ops(p, chain, true, &mut binds);
+        // A condition's `{` is normally its body; it is a trailing closure
+        // only when the body brace still follows: `match xs.find { … } {`.
+        while at_cond_trailing_closure(p) {
+            let before = p.token_pos();
+            chain = trailing_closures(p, chain, at_cond_trailing_closure);
+            if p.token_pos() == before {
+                break; // this operand takes no closure (`5 { … } {`)
+            }
+            chain = tight_ops(p, chain, true, &mut binds);
+        }
+        close(p, chain)
+    } else if at_stmt_like(p) {
         let info = stmt_like(p);
-        let chain = tight_ops(p, Chain::Done(info.cm, info.kind), false);
-        return Some(close(p, chain));
+        let chain = tight_ops(p, Chain::Done(info.cm, info.kind), false, &mut binds);
+        close(p, chain)
+    } else {
+        let chain = primary(p)?;
+        let mut chain = tight_ops(p, chain, false, &mut binds);
+        // Each link of a `.member` chain, on this line or a later one, may
+        // take trailing closures: `xs.filter { … }.map { … }`.
+        loop {
+            chain = trailing_closures(p, chain, at_trailing_closure);
+            // A `.` on a later line never continues a bare `{ … }`: in a
+            // match it starts the next arm's pattern (`=> { … }` then `.Nil =>`).
+            if !p.at(K::Dot) || matches!(chain, Chain::Done(_, K::ExprClosure)) {
+                break;
+            }
+            chain = member(p, chain, true);
+            chain = tight_ops(p, chain, false, &mut binds);
+        }
+        close(p, chain)
+    };
+    if !binds {
+        return Some(info);
     }
-    let chain = primary(p)?;
-    let mut chain = tight_ops(p, chain, false);
-    chain = trailing_closures(p, chain);
-    // Continuation: `.member` on a later line, followed by tight operators.
-    while p.at(K::Dot) {
-        chain = member(p, chain, true);
-        chain = tight_ops(p, chain, false);
-    }
-    Some(close(p, chain))
+    Some(wrap(p, info.cm, K::ExprOptionalChain, |_| {}))
 }
 
-/// Calls, adjacent member accesses, `!` and `..`. In a condition, `.`
-/// may also follow a line break and `init` is not a member name.
-fn tight_ops(p: &mut Parser<'_>, mut chain: Chain, cond: bool) -> Chain {
+/// `?` joined to a following `.`: an optional-chain bind.
+fn at_optional_bind(p: &Parser<'_>) -> bool {
+    p.at(K::Question) && p.nth_at(1, K::Dot) && p.joined_at(p.token_pos() + 1)
+}
+
+/// Calls, adjacent member accesses, `?.` binds and `!`. In a
+/// condition, `.` may also follow a line break and `init` is not a member
+/// name. Sets `binds` when a `?.` is consumed.
+fn tight_ops(p: &mut Parser<'_>, mut chain: Chain, cond: bool, binds: &mut bool) -> Chain {
     loop {
         match p.current() {
             Some(K::LParen) if !p.nl_before() => chain = call(p, chain),
             Some(K::Dot) if cond || p.joined_at(p.token_pos()) => {
                 chain = member(p, chain, !cond);
             },
-            Some(K::Bang | K::DotDot) => {
+            Some(K::Question) if at_optional_bind(p) => {
+                // `a?.b` keeps the `.` for the member access; `f?.(x)` has
+                // no member, so the bind owns it and the call follows.
+                let info = close(p, chain);
+                let w = wrap(p, info.cm, K::ExprOptionalBind, |p| {
+                    p.bump(K::Question);
+                    if p.nth_at(1, K::LParen) {
+                        p.bump(K::Dot);
+                    }
+                });
+                *binds = true;
+                // `?.b` / `?.0`: the joined-`.` arm takes the member next.
+                chain = Chain::Done(w.cm, w.kind);
+            },
+            Some(K::Bang) => {
                 let info = close(p, chain);
                 let w = wrap(p, info.cm, K::ExprPostfix, |p| p.bump_any());
                 chain = Chain::Done(w.cm, w.kind);
@@ -372,7 +497,9 @@ fn call(p: &mut Parser<'_>, chain: Chain) -> Chain {
 }
 
 /// `( arg, label: arg, … )` — the caller has opened the `ArgumentList`.
+/// Inside, `_` is a placeholder (see [`argument`] and [`primary`]).
 fn argument_list_body(p: &mut Parser<'_>) {
+    let outer = p.enter_arguments();
     delimited(p, K::LParen, K::RParen, true, |p| {
         if !at_expr_start(p) && !at_label(p) {
             p.error_expected_what("expression");
@@ -381,6 +508,7 @@ fn argument_list_body(p: &mut Parser<'_>) {
         argument(p);
         true
     });
+    p.set_arg_depth(outer);
 }
 
 /// `label:` at the cursor (an identifier or keyword followed by `:`).
@@ -396,14 +524,21 @@ fn argument(p: &mut Parser<'_>) {
         p.bump_as(K::Identifier);
         p.bump(K::Colon);
     }
-    expr(p);
+    if p.at(K::Underscore) && p.at_any_nth(1, &[K::Comma, K::RParen]) {
+        // A hole: `_` is the whole argument (`f(_, 1)`, `f(x: _)`).
+        let h = start2(p);
+        p.bump(K::Underscore);
+        finish2(p, h, K::ExprPlaceholder);
+    } else {
+        expr(p);
+    }
     m.complete(p, K::Argument);
 }
 
 /// A trailing closure follows on the same line: `{ … }` or `label: { … }`.
 fn at_trailing_closure(p: &Parser<'_>) -> bool {
     if p.at(K::LBrace) {
-        return !p.nl_before();
+        return !p.nl_before() && !super::items::at_observer_block(p);
     }
     p.at(K::Identifier)
         && !p.nl_before()
@@ -413,11 +548,47 @@ fn at_trailing_closure(p: &Parser<'_>) -> bool {
         && !p.nth_nl_before(2)
 }
 
+/// In a condition (`if`/`while`/`match`/`for` head), a same-line `{ … }` is
+/// a trailing closure only if the head goes on, on that line, to another
+/// `{` — the body. Anything that ends an expression first (`;`, `,`, `=`,
+/// `=>`, `else`, a closer, a line break) means this `{` is the body.
+fn at_cond_trailing_closure(p: &Parser<'_>) -> bool {
+    if !p.at(K::LBrace) || p.nl_before() {
+        return false;
+    }
+    let Some(close) = p.closer_of(p.token_pos()) else {
+        return false;
+    };
+    let mut i = close + 1;
+    while !p.nl_before_at(i) {
+        match p.kind_at(i) {
+            Some(K::LBrace) => return true,
+            Some(K::LParen | K::LBracket) => match p.closer_of(i) {
+                Some(c) => i = c + 1,
+                None => return false,
+            },
+            Some(
+                K::Semicolon
+                | K::Comma
+                | K::Equals
+                | K::FatArrow
+                | K::Else
+                | K::RBrace
+                | K::RParen
+                | K::RBracket,
+            )
+            | None => return false,
+            Some(_) => i += 1,
+        }
+    }
+    false
+}
+
 /// Attach trailing closures. They join an open call's argument list (after
 /// its `)`, in source order) or turn a path into a call; other operands take
-/// none.
-fn trailing_closures(p: &mut Parser<'_>, chain: Chain) -> Chain {
-    if !at_trailing_closure(p) {
+/// none. `at` says whether the cursor starts one.
+fn trailing_closures(p: &mut Parser<'_>, chain: Chain, at: fn(&Parser<'_>) -> bool) -> Chain {
+    if !at(p) {
         return chain;
     }
     let (call, args) = match chain {
@@ -428,7 +599,7 @@ fn trailing_closures(p: &mut Parser<'_>, chain: Chain) -> Chain {
             (info.cm.precede(p), p.start())
         },
     };
-    while at_trailing_closure(p) {
+    while at(p) {
         let a = p.start();
         if p.at(K::Identifier) {
             p.bump(K::Identifier);
@@ -446,6 +617,7 @@ fn trailing_closures(p: &mut Parser<'_>, chain: Chain) -> Chain {
 fn at_stmt_like(p: &Parser<'_>) -> bool {
     match p.current() {
         Some(K::If | K::While | K::Loop | K::For | K::Match | K::Return | K::Throw) => true,
+        Some(K::Unsafe) => p.nth_at(1, K::LBrace),
         Some(K::Identifier) => {
             p.nth_at(1, K::Colon) && p.at_any_nth(2, &[K::While, K::Loop, K::For])
         },
@@ -458,8 +630,17 @@ fn stmt_like(p: &mut Parser<'_>) -> ExprInfo {
         Some(K::If) => if_expr(p),
         Some(K::Match) => match_expr(p),
         Some(K::Return | K::Throw) => return_or_throw(p),
+        Some(K::Unsafe) => unsafe_block(p),
         _ => loop_expr(p),
     }
+}
+
+/// `unsafe { … }`: a block (not a closure) whose items are an unsafe context.
+fn unsafe_block(p: &mut Parser<'_>) -> ExprInfo {
+    let m = start2(p);
+    p.bump(K::Unsafe);
+    blocks::inline_block(p);
+    finish2(p, m, K::ExprUnsafeBlock)
 }
 
 fn primary(p: &mut Parser<'_>) -> Option<Chain> {
@@ -474,12 +655,41 @@ fn primary(p: &mut Parser<'_>) -> Option<Chain> {
         Some(K::LBrace) => closure(p),
         Some(K::Dot) => implicit_member(p),
         Some(K::Identifier) => return Some(path(p)),
+        Some(K::Underscore) => placeholder_use(p),
         _ => {
             p.error_expected_what("expression");
             return None;
         },
     };
     Some(Chain::Done(info.cm, info.kind))
+}
+
+/// `_` inside a larger argument (`_.name`, `_ * 2`): it starts a postfix
+/// chain like any primary. Outside arguments it is E811; the node is still
+/// built so recovery sees one operand.
+fn placeholder_use(p: &mut Parser<'_>) -> ExprInfo {
+    if !p.in_arguments() && !at_bare_tuple_element(p) {
+        let range = p.range_of(p.token_pos());
+        p.push_error(SyntaxError::new(
+            codes::MISPLACED_PLACEHOLDER,
+            "`_` here isn't a placeholder: `_` is a placeholder only inside a call's \
+             arguments (`f(_, 1)`, `map(_.name)`, `map(_ * 2)`); use `{ it … }` otherwise",
+            range,
+        ));
+    }
+    let m = start2(p);
+    p.bump(K::Underscore);
+    finish2(p, m, K::ExprPlaceholderUse)
+}
+
+/// `_` alone as a tuple element: `(a, _) = pair()` discards that part. Only
+/// an assignment target can say that, which lowering knows and the parser
+/// doesn't, so lowering reports E811 for every other use.
+fn at_bare_tuple_element(p: &Parser<'_>) -> bool {
+    let pos = p.token_pos();
+    let after = p.nth_at(1, K::Comma) || p.nth_at(1, K::RParen);
+    let before = pos > 0 && matches!(p.kind_at(pos - 1), Some(K::LParen | K::Comma));
+    after && before
 }
 
 fn cond_primary(p: &mut Parser<'_>) -> Option<Chain> {
@@ -492,6 +702,7 @@ fn cond_primary(p: &mut Parser<'_>) -> Option<Chain> {
         Some(K::LParen) => paren(p),
         Some(K::Dot) => implicit_member(p),
         Some(K::Identifier) => return Some(path(p)),
+        Some(K::Underscore) => placeholder_use(p),
         _ => {
             p.error_expected_what("expression");
             return None;
@@ -738,17 +949,57 @@ fn implicit_member(p: &mut Parser<'_>) -> ExprInfo {
     finish2(p, m, K::ExprImplicitMemberAccess)
 }
 
-/// `{ (params) in body }` or `{ body }`.
+/// `{ (params) in body }`, `{ a, b in body }` or `{ body }`.
+/// A closure literal resets the argument depth: `_` in its body is not a
+/// placeholder of an enclosing call (`f({ _.x })` is E811; use `it`).
 pub(super) fn closure(p: &mut Parser<'_>) -> ExprInfo {
     let m = start2(p);
+    let depth = p.set_arg_depth(0);
     p.bump(K::LBrace);
     if p.at(K::LParen) && at_closure_params(p) {
         closure_params(p);
         p.expect(K::In);
+    } else if let Some(count) = bare_closure_param_count(p) {
+        bare_closure_params(p, count);
+        p.bump(K::In);
     }
     blocks::block_items(p, BlockFlavor::Closure);
     p.expect(K::RBrace);
+    p.set_arg_depth(depth);
     finish2(p, m, K::ExprClosure)
+}
+
+/// Shorthand parameters without parentheses: `{ c in … }`, `{ a, b in … }`,
+/// `{ _ in … }`. Names and `_` only (types need the parenthesized form).
+/// Returns how many there are when the list ends in `in`.
+fn bare_closure_param_count(p: &Parser<'_>) -> Option<usize> {
+    let mut n = 0;
+    loop {
+        if !p.at_any_nth(2 * n, &[K::Identifier, K::Underscore]) {
+            return None;
+        }
+        n += 1;
+        match p.nth(2 * n - 1) {
+            Some(K::In) => return Some(n),
+            Some(K::Comma) => {},
+            _ => return None,
+        }
+    }
+}
+
+/// `a, b` before `in`, as the same `ClosureParams` node the parenthesized
+/// form builds.
+fn bare_closure_params(p: &mut Parser<'_>, count: usize) {
+    let m = p.start();
+    for i in 0..count {
+        if i > 0 {
+            p.bump(K::Comma);
+        }
+        let param = p.start();
+        param_pattern(p);
+        param.complete(p, K::ClosureParam);
+    }
+    m.complete(p, K::ClosureParams);
 }
 
 /// The `(` at the cursor closes on a `)` that is followed by `in`.
@@ -872,8 +1123,13 @@ fn match_expr(p: &mut Parser<'_>) -> ExprInfo {
     cond_expr(p);
     if p.expect(K::LBrace) {
         while !p.at(K::RBrace) && !p.at_eof() {
-            match_arm(p);
+            let block_body = match_arm(p);
             if p.eat(K::Comma) {
+                continue;
+            }
+            // Like Rust, a `=> { … }` arm needs no comma before an arm on
+            // the next line.
+            if block_body && p.nl_before() && super::patterns::at_pattern_start(p) {
                 continue;
             }
             if !p.at(K::RBrace) && !p.at_eof() {
@@ -887,11 +1143,12 @@ fn match_expr(p: &mut Parser<'_>) -> ExprInfo {
     finish2(p, m, K::ExprMatch)
 }
 
-fn match_arm(p: &mut Parser<'_>) {
+/// Parse one arm; returns whether its body is a `{ … }` block.
+fn match_arm(p: &mut Parser<'_>) -> bool {
     if !super::patterns::at_pattern_start(p) {
         p.error_expected_what("pattern");
         p.err_recover_balanced(|p| p.at_any(&[K::Comma, K::RBrace]));
-        return;
+        return false;
     }
     let m = p.start();
     pattern(p);
@@ -901,8 +1158,13 @@ fn match_arm(p: &mut Parser<'_>) {
         cond_expr(p);
         g.complete(p, K::MatchArmGuard);
     }
+    let mut block_body = false;
     if p.expect(K::FatArrow) {
+        block_body = p.at(K::LBrace);
         expr(p);
+        // `=> { … } + 1` is not a block body.
+        block_body &= p.kind_at(p.token_pos().wrapping_sub(1)) == Some(K::RBrace);
     }
     m.complete(p, K::MatchArm);
+    block_body
 }

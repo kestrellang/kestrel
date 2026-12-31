@@ -1,9 +1,9 @@
 ---
 name: debug
-description: Structured protocol for debugging the lib Kestrel compiler — failing tests, diagnostic mismatches, inference cascades, MIR/codegen bugs, SIGSEGV or stack corruption, and intermittent flakes. Prevents speculative fix spirals by enforcing a reproduce → diagnose → one-hypothesis → fix → verify loop, with a hard stop after 3 failed attempts. Use when a triage run fails, when a `.ks` behaves unexpectedly, when the compiler crashes, or when you need to trace why a specific transformation produced the wrong output. Covers the `kestrel dump` CLI, `ktrace!`, LLDB, and the project-wide "no `eprintln!`, no test-cajoling" rules.
+description: 'Step-by-step protocol for debugging the Kestrel compiler: failing tests, wrong diagnostics, inference cascades, MIR or codegen bugs, crashes and flakes. Reproduce, diagnose, one hypothesis, fix, verify, and stop after 3 failed tries.'
 ---
 
-# Debugging the lib Kestrel Compiler
+# Debugging the Kestrel compiler
 
 Structured debugging protocol. Read this top-to-bottom before touching code —
 the order matters. Skipping steps produces the speculative-fix spirals this
@@ -11,8 +11,8 @@ protocol exists to prevent.
 
 ## Step 0 — Check known patterns
 
-Read `/Users/dino/.claude/projects/-Users-dino-Documents-Projects-kestrel/memory/DEBUG.md`
-and see if the current symptom matches a known pattern. If it does, apply the
+If your Claude memory has a `DEBUG.md` (it's per-machine, so cloud sessions
+usually won't), read it and see if the current symptom matches a known pattern. If it does, apply the
 known fix directly and go to **Verify**. Don't re-derive a solved problem.
 
 High-leverage patterns you'll often find there:
@@ -50,15 +50,21 @@ mkdir -p temp
 
 ### For crashes / SIGSEGV
 
-Run under libgmalloc to catch use-after-free and heap corruption at the point
-of the bug, not later:
+Catch use-after-free and heap corruption at the point of the bug, not later.
 
-```
-DYLD_INSERT_LIBRARIES=/usr/lib/libgmalloc.dylib /path/to/built/repro
-```
+- **macOS:** run under libgmalloc, and read the crash report in
+  `~/Library/Logs/DiagnosticReports/`; its stack trace is often more useful than
+  a panic message.
 
-Crash reports are at `~/Library/Logs/DiagnosticReports/` — the stack trace
-there is often more useful than anything you'll get from a panic message.
+  ```
+  DYLD_INSERT_LIBRARIES=/usr/lib/libgmalloc.dylib /path/to/built/repro
+  ```
+- **Linux (including cloud sessions):** `valgrind --error-exitcode=1 ./repro`
+  reports invalid reads, writes and frees with a stack; `gdb -batch -ex run
+  -ex bt ./repro` gives the crashing backtrace.
+
+Build the repro at both `-O 0` (Cranelift) and `-O 2` (LLVM). A bug that shows
+in only one backend points at that backend's lowering, not at MIR.
 
 ### For intermittent / flaky bugs
 
@@ -90,7 +96,10 @@ authoritative list):
 ```
 kestrel dump tokens repro.ks        # lexer output
 kestrel dump cst repro.ks           # concrete syntax tree
-kestrel dump mir repro.ks           # MIR after HIR lowering + all passes
+kestrel dump mir repro.ks           # MIR (OSSA) at the verify stage
+kestrel dump mir -s all repro.ks    # every MIR stage: raw, drop-fix, thunk, drop-shim,
+                                    #   clone-shim, layout, verify, mono, copy-prop, expand
+kestrel dump mir -f name repro.ks   # only functions whose name contains `name`
 kestrel dump cranelift repro.ks     # Cranelift IR (CLIF), pre-optimization
 kestrel dump llvm repro.ks          # LLVM IR, post-optimization (-O0 for unoptimized)
 kestrel dump diagnostics repro.ks   # all accumulated diagnostics
@@ -98,10 +107,12 @@ kestrel dump diagnostics repro.ks   # all accumulated diagnostics
 
 Dumps go to stdout; diagnostics to stderr. Capture with
 `kestrel dump mir repro.ks > out.txt`.
+For what each MIR stage does and which layer a wrong stage points at, see
+the `mir` skill.
 
-> **Not available today**: `ast`, `hir`, `types`, `asm` dumps. The `TODO` in
-> `src/main.rs` tracks them. If you reach for one and it's missing, the
-> alternative is `ktrace!` at the relevant crate boundary.
+> **Not available today**: `ast`, `hir`, `types`, `asm` dumps. `src/main.rs`'s
+> `DumpKind` is the authoritative list. If you reach for one and it's missing,
+> the alternative is `ktrace!` at the relevant crate boundary.
 
 Run the repro through adjacent stages and compare — the stage where output
 first goes wrong localizes the bug.
@@ -119,10 +130,8 @@ KESTREL_DEBUG=all <repro command>
 
 `ktrace!` takes the category as its first argument — `ktrace!("infer", "…")` —
 and output is gated on `KESTREL_DEBUG` naming that category. Categories are
-free-form strings picked at the call site; those in use today are `infer`,
-`solver`, `hir-lower`, `copyable`, `static-wf`, `ref-gate`, `op-shape`,
-`dangle`, `arm-decay`, `clone-shim`, `copy-prop`, `take-alias`, `audit-dup`,
-`instantiation`, `llvm-verify`, `lsp-verify`. Prefer an existing one over minting a new category for
+free-form strings picked at the call site; list the ones in use with
+`rg -oUN --no-filename -r '$1' 'ktrace!\(\s*"([^"]+)"' lib | sort -u`. Prefer an existing one over minting a new category for
 a single session. Project rule from `CLAUDE.md`: **don't use `eprintln!` /
 `println!` or any other flags for debugging**. Add `ktrace!` to the compiler
 source instead. Clean them up later (Step 6), or leave them if they'd help the
@@ -145,7 +154,8 @@ Useful starting breakpoints in lib:
 | Inference / solver | `kestrel_type_infer::solver` / `::resolve` |
 | Analyzer diagnostic | `kestrel_analyze::decl` / `::body` |
 | MIR lowering | `kestrel_mir_lower` |
-| Cranelift codegen | `kestrel_codegen_cranelift` |
+| Cranelift codegen (`-O0`) | `kestrel_codegen_cranelift` |
+| LLVM codegen (`-O1`/`-O2`) | `kestrel_codegen_llvm` |
 
 (Run `image lookup -rn <pattern>` inside lldb if the exact symbol is unclear.)
 
@@ -210,7 +220,7 @@ things worse.
 ## Step 6 — Record outcomes
 
 When the debugging session ends, update
-`/Users/dino/.claude/projects/-Users-dino-Documents-Projects-kestrel/memory/DEBUG.md`:
+`DEBUG.md` in your Claude memory, if you have one:
 
 - **Bug fixed:** add an entry to *Successful Fixes* with the root cause, the
   fix, and the tool/technique that diagnosed it. One paragraph each.

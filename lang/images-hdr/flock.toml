@@ -1,0 +1,12 @@
+[package]
+name = "images/hdr"
+version = "0.1.0"
+renamed-from = "images-hdr"
+kestrel = ">=0.20"
+description = "Radiance HDR (RGBE) decoding and encoding for the images package"
+author = "jkpdino"
+license = "MIT"
+repository = "https://github.com/kestrellang/kestrel"
+
+[dependencies]
+images = { path = "../images" }

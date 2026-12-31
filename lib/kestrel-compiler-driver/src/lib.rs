@@ -6,14 +6,16 @@
 //! are the bits that are convenient for CLIs and test harnesses but that a
 //! library embedder (LSP, IDE) wouldn't want imposed on it.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::panic::AssertUnwindSafe;
 
-use kestrel_ast_builder::{Name, NodeKind, Valued};
+use kestrel_ast_builder::{DerivedFile, FileId, Name, NodeKind, Valued};
+use kestrel_compiler::components::SourceText;
 use kestrel_compiler::diagnostic::{SourceOrder, WorldFiles, source_order};
-use kestrel_compiler::{Compiler, InferWithDiagnostics};
+use kestrel_compiler::{CheckDeclTypesWithDiagnostics, Compiler, InferWithDiagnostics};
 use kestrel_hecs::Entity;
+use kestrel_ide::fixes::{Problem, fixes};
 use kestrel_type_infer::error::InferError;
 
 /// Driver for running whole-program compilation phases on a borrowed `Compiler`.
@@ -41,7 +43,7 @@ pub struct CompilerDriver<'a> {
     /// their source-order key. A key, not a count: the accumulator's order is
     /// not append-only, so a count prefix could reprint one diagnostic and
     /// skip another.
-    emitted_accumulated: std::cell::RefCell<std::collections::HashSet<SourceOrder>>,
+    emitted_accumulated: std::cell::RefCell<HashSet<SourceOrder>>,
     /// Whether the analyzer half has already been printed.
     emitted_analyze: std::cell::Cell<bool>,
 }
@@ -56,7 +58,8 @@ impl<'a> CompilerDriver<'a> {
         }
     }
 
-    /// Run type inference on every entity with a body (a `Valued` component).
+    /// Run type inference on every entity with a body (a `Valued` component),
+    /// and check the types every other declaration writes.
     ///
     /// Each body is queried through `InferWithDiagnostics`, so per-body
     /// results are memoized by the query cache. The outer scan is not
@@ -155,6 +158,15 @@ impl<'a> CompilerDriver<'a> {
             }
         }
 
+        // Declarations without a body form types too (fields, enum cases,
+        // aliases, requirements, conformances).
+        for (entity, _) in world.iter_component::<NodeKind>() {
+            summary.errors += ctx
+                .query(CheckDeclTypesWithDiagnostics { entity, root })
+                .errors
+                .len();
+        }
+
         summary
     }
 
@@ -182,6 +194,12 @@ impl<'a> CompilerDriver<'a> {
             root,
             is_executable,
         ));
+        // Diagnostics inside `@derive`-generated code move to the attribute.
+        let derived = kestrel_compiler::diagnostic::DerivedSources::new(world, root);
+        let diags: Vec<_> = diags
+            .into_iter()
+            .filter_map(|d| derived.remap_analyze(d))
+            .collect();
 
         let mut summary = AnalyzeSummary::default();
         for d in &diags {
@@ -198,6 +216,87 @@ impl<'a> CompilerDriver<'a> {
         *self.analyze.borrow_mut() = Some(summary.clone());
         self.emitted_analyze.set(false);
         summary
+    }
+
+    /// Check part of the program: inference and analysis for the declarations
+    /// of the files `in_scope` accepts, then the whole-compilation analyzers.
+    ///
+    /// For an editor, which wants a few files' diagnostics now and can do
+    /// without the std's. `stop` is polled between declarations; once it says
+    /// so the check returns `None`. Running it again picks up where it left
+    /// off, because every finished declaration is in the query cache.
+    ///
+    /// Returns the analyzer half, limited to the files in scope. The
+    /// accumulated half is in [`Compiler::diagnostics`] as always, but is only
+    /// up to date for files in scope.
+    pub fn check_files(
+        &self,
+        in_scope: impl Fn(Entity) -> bool,
+        stop: impl Fn() -> bool,
+    ) -> Option<Vec<kestrel_analyze::AnalyzeDiagnostic>> {
+        let world = self.compiler.world();
+        let root = self.compiler.root();
+        let ctx = world.query_context();
+
+        // What `@derive` generated is checked with the file that asked for it.
+        let files: HashSet<Entity> = self
+            .compiler
+            .files()
+            .values()
+            .copied()
+            .filter(|&file| in_scope(file))
+            .collect();
+        let written_in = |file: Entity| world.get::<DerivedFile>(file).map_or(file, |d| d.origin);
+        let decls: Vec<Entity> = world
+            .iter_component::<FileId>()
+            .filter(|(_, file)| files.contains(&written_in(file.0)))
+            .map(|(entity, _)| entity)
+            .collect();
+
+        for &entity in &decls {
+            if stop() {
+                return None;
+            }
+            if world.get::<Valued>(entity).is_some() {
+                // One body the solver panics on must not hide the others'
+                // diagnostics.
+                let infer = || ctx.query(InferWithDiagnostics { entity, root }).is_some();
+                let _ = std::panic::catch_unwind(AssertUnwindSafe(infer));
+            }
+            if world.get::<NodeKind>(entity).is_some() {
+                ctx.query(CheckDeclTypesWithDiagnostics { entity, root });
+            }
+        }
+
+        // A module belongs to no one file, but is checked too (for two
+        // declarations of one name, say).
+        let modules: BTreeSet<Entity> = decls
+            .iter()
+            .filter_map(|&entity| world.parent_of(entity))
+            .filter(|&parent| world.get::<NodeKind>(parent) == Some(&NodeKind::Module))
+            .collect();
+
+        let mut diags = Vec::new();
+        for &entity in decls.iter().chain(&modules) {
+            if stop() {
+                return None;
+            }
+            if world.get::<Valued>(entity).is_some() {
+                diags.extend(kestrel_analyze::analyze_bodies(&ctx, root, &[entity]));
+            }
+            diags.extend(kestrel_analyze::analyze_decls(&ctx, root, &[entity]));
+        }
+        diags.extend(kestrel_analyze::analyze_compilation(&ctx, root, false));
+
+        let derived = kestrel_compiler::diagnostic::DerivedSources::new(world, root);
+        let files: HashSet<usize> = files.iter().map(|f| f.index()).collect();
+        Some(
+            diags
+                .into_iter()
+                .filter_map(|d| derived.remap_analyze(d))
+                .filter(|d| d.labels.iter().any(|l| files.contains(&l.span.file_id)))
+                .collect(),
+        )
     }
 
     /// Analyzer diagnostics that belong on stderr: errors, plus warnings when
@@ -257,11 +356,46 @@ impl<'a> CompilerDriver<'a> {
         let files = WorldFiles::from_world(self.compiler.world(), self.compiler.files());
         let mut to_emit: Vec<codespan_reporting::diagnostic::Diagnostic<usize>> = fresh;
         to_emit.extend(analyzer_diags.iter().map(|d| analyze_to_codespan(d)));
+        to_emit.iter_mut().for_each(|d| self.note_fix(d));
 
         if analyze.is_some() {
             self.emitted_analyze.set(true);
         }
         kestrel_reporting::emit_all(&files, &to_emit)
+    }
+
+    /// End a printed diagnostic with the line that would fix it, when there
+    /// is one clear fix.
+    fn note_fix(&self, diagnostic: &mut codespan_reporting::diagnostic::Diagnostic<usize>) {
+        use codespan_reporting::diagnostic::LabelStyle;
+
+        let primary =
+            |l: &&codespan_reporting::diagnostic::Label<usize>| l.style == LabelStyle::Primary;
+        let (Some(code), Some(label)) = (
+            diagnostic.code.clone(),
+            diagnostic.labels.iter().find(primary),
+        ) else {
+            return;
+        };
+        let mut files = self.compiler.files().values().copied();
+        let Some(file) = files.find(|f| f.index() == label.file_id) else {
+            return;
+        };
+        let world = self.compiler.world();
+        let problem = Problem {
+            code,
+            message: diagnostic.message.clone(),
+            file,
+            range: label.range.clone(),
+        };
+        let fixes = fixes(world, self.compiler.root(), &problem);
+        let Some(fix) = fixes.iter().find(|f| f.preferred) else {
+            return;
+        };
+        let text = world.get::<SourceText>(file).map_or("", |t| t.0.as_str());
+        if let Some(line) = fix.preview(file, text) {
+            diagnostic.notes.push(format!("fix: {}\n{line}", fix.title));
+        }
     }
 
     /// Does this compilation have an error in **either** diagnostic half?
@@ -280,7 +414,7 @@ impl<'a> CompilerDriver<'a> {
 
 /// Render an analyzer diagnostic as a codespan diagnostic, so both halves
 /// print identically. The descriptor id becomes the diagnostic code.
-fn analyze_to_codespan(
+pub fn analyze_to_codespan(
     d: &kestrel_analyze::AnalyzeDiagnostic,
 ) -> codespan_reporting::diagnostic::Diagnostic<usize> {
     use codespan_reporting::diagnostic::{Diagnostic, Label};
@@ -374,6 +508,7 @@ fn error_variant_name(err: &InferError) -> &'static str {
         InferError::NoMember { .. } => "NoMember",
         InferError::AmbiguousMember { .. } => "AmbiguousMember",
         InferError::MemberNotVisible { .. } => "MemberNotVisible",
+        InferError::SugarOnlyMember { .. } => "SugarOnlyMember",
         InferError::MemberIsStatic { .. } => "MemberIsStatic",
         InferError::NoAssociatedType { .. } => "NoAssociatedType",
         InferError::InfiniteType { .. } => "InfiniteType",
@@ -381,13 +516,21 @@ fn error_variant_name(err: &InferError) -> &'static str {
         InferError::ImplicitMemberNotFound { .. } => "ImplicitMemberNotFound",
         InferError::ArgCountMismatch { .. } => "ArgCountMismatch",
         InferError::LabelMismatch { .. } => "LabelMismatch",
+        InferError::AmbiguousTrailingClosure { .. } => "AmbiguousTrailingClosure",
         InferError::InstanceMethodAsStatic { .. } => "InstanceMethodAsStatic",
         InferError::TypeParamAsValue { .. } => "TypeParamAsValue",
         InferError::TypeMustBeKnown { .. } => "TypeMustBeKnown",
+        InferError::ExistentialBoxMismatch { .. } => "ExistentialBoxMismatch",
+        InferError::NotDispatchable { .. } => "NotDispatchable",
+        InferError::ExistentialAccess { .. } => "ExistentialAccess",
+        InferError::NotSelfConforming { .. } => "NotSelfConforming",
+        InferError::ExistentialBindingMismatch { .. } => "ExistentialBindingMismatch",
         InferError::TypeArgCountMismatch { .. } => "TypeArgCountMismatch",
         InferError::NoMatchingOverload { .. } => "NoMatchingOverload",
         InferError::MemberwiseInitArity { .. } => "MemberwiseInitArity",
         InferError::MemberwiseInitLabel { .. } => "MemberwiseInitLabel",
+        InferError::MemberwiseInitMissing { .. } => "MemberwiseInitMissing",
+        InferError::MemberwiseInitUnexpected { .. } => "MemberwiseInitUnexpected",
         InferError::ItWrongArity { .. } => "ItWrongArity",
         InferError::LiteralNotAccepted { .. } => "LiteralNotAccepted",
         InferError::UnresolvedTypeParam { .. } => "UnresolvedTypeParam",
@@ -402,6 +545,9 @@ fn error_variant_name(err: &InferError) -> &'static str {
         InferError::KindMismatch { .. } => "KindMismatch",
         InferError::RefFunctionAsValue { .. } => "RefFunctionAsValue",
         InferError::RefInTypeArgument { .. } => "RefInTypeArgument",
+        InferError::UnsizedAssign { .. } => "UnsizedAssign",
+        InferError::OptionalChainNotConforming { .. } => "OptionalChainNotConforming",
+        InferError::PipeFixIt { .. } => "PipeFixIt",
     }
 }
 
@@ -415,6 +561,15 @@ fn format_error(err: &InferError) -> String {
         InferError::DoesNotConform { .. } => {
             format!("DoesNotConform at {}:{}", span.file_id, span.start)
         },
+        InferError::OptionalChainNotConforming { .. } => {
+            format!(
+                "OptionalChainNotConforming at {}:{}",
+                span.file_id, span.start
+            )
+        },
+        InferError::PipeFixIt { .. } => {
+            format!("PipeFixIt at {}:{}", span.file_id, span.start)
+        },
         InferError::NoMember { name, .. } => {
             format!("NoMember '{}' at {}:{}", name, span.file_id, span.start)
         },
@@ -427,6 +582,12 @@ fn format_error(err: &InferError) -> String {
         InferError::MemberNotVisible { name, .. } => {
             format!(
                 "MemberNotVisible '{}' at {}:{}",
+                name, span.file_id, span.start
+            )
+        },
+        InferError::SugarOnlyMember { name, .. } => {
+            format!(
+                "SugarOnlyMember '{}' at {}:{}",
                 name, span.file_id, span.start
             )
         },
@@ -466,6 +627,10 @@ fn format_error(err: &InferError) -> String {
                 expected, got, span.file_id, span.start
             )
         },
+        InferError::AmbiguousTrailingClosure { candidates, .. } => format!(
+            "AmbiguousTrailingClosure candidates={:?} at {}:{}",
+            candidates, span.file_id, span.start
+        ),
         InferError::InstanceMethodAsStatic { name, .. } => {
             format!(
                 "InstanceMethodAsStatic '{}' at {}:{}",
@@ -481,6 +646,21 @@ fn format_error(err: &InferError) -> String {
                 member, span.file_id, span.start
             )
         },
+        InferError::NotDispatchable { message, .. }
+        | InferError::ExistentialAccess { message, .. }
+        | InferError::NotSelfConforming { message, .. } => {
+            format!("{} at {}:{}", message, span.file_id, span.start)
+        },
+        InferError::ExistentialBoxMismatch { from, to, .. } => format!(
+            "ExistentialBoxMismatch '{}' -> '{}' at {}:{}",
+            from, to, span.file_id, span.start
+        ),
+        InferError::ExistentialBindingMismatch {
+            from, to, assoc, ..
+        } => format!(
+            "ExistentialBindingMismatch '{}' -> '{}' ({}) at {}:{}",
+            from, to, assoc, span.file_id, span.start
+        ),
         InferError::TypeArgCountMismatch { expected, got, .. } => {
             format!(
                 "TypeArgCountMismatch expected={} got={} at {}:{}",
@@ -510,6 +690,18 @@ fn format_error(err: &InferError) -> String {
         } => format!(
             "MemberwiseInitLabel '{}' expected={} got={:?} at {}:{}",
             struct_name, expected, got, span.file_id, span.start
+        ),
+        InferError::MemberwiseInitMissing {
+            struct_name, field, ..
+        } => format!(
+            "MemberwiseInitMissing '{}' field={} at {}:{}",
+            struct_name, field, span.file_id, span.start
+        ),
+        InferError::MemberwiseInitUnexpected {
+            struct_name, label, ..
+        } => format!(
+            "MemberwiseInitUnexpected '{}' label={:?} at {}:{}",
+            struct_name, label, span.file_id, span.start
         ),
         InferError::ItWrongArity { expected, .. } => {
             format!(
@@ -570,6 +762,9 @@ fn format_error(err: &InferError) -> String {
         },
         InferError::RefInTypeArgument { .. } => {
             format!("RefInTypeArgument at {}:{}", span.file_id, span.start)
+        },
+        InferError::UnsizedAssign { .. } => {
+            format!("UnsizedAssign at {}:{}", span.file_id, span.start)
         },
     }
 }
@@ -724,7 +919,7 @@ mod tests {
     #[test]
     fn compile_full_stdlib() {
         let mut c = Compiler::new();
-        c.load_dir(&stdlib_path());
+        c.load_std_dir(&stdlib_path());
 
         let summary = CompilerDriver::new(&c).infer_all();
         eprintln!("{}", summary);
@@ -734,7 +929,7 @@ mod tests {
     #[test]
     fn analyze_full_stdlib() {
         let mut c = Compiler::new();
-        c.load_dir(&stdlib_path());
+        c.load_std_dir(&stdlib_path());
 
         let driver = CompilerDriver::new(&c);
         let _infer = driver.infer_all();
@@ -746,7 +941,7 @@ mod tests {
     fn compile_stdlib_bool() {
         let mut c = Compiler::new();
         let core_path = stdlib_path().join("core");
-        c.load_dir(&core_path);
+        c.load_std_dir(&core_path);
 
         let summary = CompilerDriver::new(&c).infer_all();
         eprintln!("=== Bool + core ===");

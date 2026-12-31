@@ -76,10 +76,10 @@ Constraints that can't be solved yet (e.g., receiver type still `Infer`) are def
 ## Closure Kinds
 
 A function type carries its closure tier (`normal` / `mutating` /
-`consuming` / `escaping`) as a `kestrel_ast::FnTypeKind` on both
+`consuming` / `C`) as a `kestrel_ast::FnTypeKind` on both
 `TyKind::Function` and the output `ResolvedTy::Function`. It participates in
 the derived `Eq`/`Hash`, so signature matching is **kind-exact**: a
-`func f(cb: escaping () -> ())` requirement is not witnessed by a
+`func f(cb: mutating () -> ())` requirement is not witnessed by a
 `func f(cb: () -> ())` impl.
 
 Whole-type `unify` demands kind equality. Everything softer happens on the
@@ -95,13 +95,20 @@ Whole-type `unify` demands kind equality. Everything softer happens on the
    has no environment, so it satisfies every kind and ADOPTS the other side's
    kind. Modeled as a TyVar set rather than a fifth `FnTypeKind` variant — a
    wildcard kind that survived unification would poison control-flow merges.
-3. **The passing table.** For a real closure value, only three cross-kind
-   cells pass: `normal → mutating`, `escaping → normal`,
-   `escaping → consuming`. An accepted cell unifies params/return pairwise
-   and returns `Solved` *without* structurally unifying the two function
-   types, and never re-labels the source value (`escaping → normal` yields a
-   non-owning view; bit-copying a relabelled shared handle would skip the
-   share). A rejected cell is `InferError::KindMismatch` → **E624**.
+3. **The passing table.** For a real closure value, the only cross-kind
+   cell is `normal → mutating`. It unifies params/return pairwise and
+   returns `Solved` without structurally unifying the two function types.
+   A rejected cell is `InferError::KindMismatch` → **E624**.
+
+`any (A) -> R` is not a function kind: it lowers to the existential
+`ClosureBox[RawExistential{Callable, Args, Result}]` (`any mutating` →
+`MutatingCallable`, `any consuming` → `ConsumingClosureBox` over
+`ConsumingCallable`), and a closure value reaches it through
+`existential::try_convert`. When the converted expression *is* a closure
+literal, `retype_literal_as_closure` first gives it its own
+`TyKind::Closure { sig, owned: true }`, whose `Args` / `Result` are answered
+by `solve_associated` through `lower::function_bound`. A frame-view value
+(a binding of function type) has no owning form and is E624.
 
 Two side-channels carry the results downstream:
 
@@ -116,6 +123,32 @@ Two side-channels carry the results downstream:
   needs. `expr_types[expr]` deliberately still reports the *source* kind;
   this is the single source of truth for the difference, never re-derived
   downstream.
+
+`TypedBody::implicit_variant_types` maps each `.Case` pattern to the type of
+the value it matches. The pattern names its enum only through that type, so
+editor tools need it to find the case.
+
+## Existentials
+
+`any P` / `any[B] P` reach inference as an ordinary box type over
+`TyKind::RawExistential { bounds, bindings }` (`existential.rs`):
+
+- **Conversions** (`try_convert`, called from `solve_coerce` at the check
+  leaf): Box (sized `T: P`), Unsize (`B[T]`), Upcast (same box, narrower
+  bounds). Recorded per expression in `TypedBody::existential_conversions`
+  for MIR; a different box is E147.
+- **Member lookup** peels the box eagerly for a requirement of `P`
+  (`peel_for_member`, E145 / E148), before the box's own members; extension
+  methods and operator / `for-in` members go through self-conformance
+  (`existential_supply` in `entail_layer.rs`, E146).
+- **Type tests.** An `is T` pattern types its sub-pattern at `T` and its
+  binding at `&T`, and records the scrutinee's type in
+  `TypedBody::type_tests`; the `type_test` analyzer checks it (E149, E152).
+  `x is T`, `x as? T` and `consuming x as? T` are hir-lower desugarings onto
+  the pattern, so they need no inference rules of their own beyond
+  `HirExpr::TakePayload` (its result is the target type).
+  `conformance::type_test_blocker` is the one "can this target ever match"
+  check, shared by the analyzer and MIR.
 
 ## Module Map
 

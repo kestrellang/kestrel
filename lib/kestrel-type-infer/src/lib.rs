@@ -15,11 +15,18 @@ pub mod compare;
 pub mod conformance;
 pub mod constraint;
 pub mod ctx;
+pub mod decl_types;
 mod entail_layer;
 pub mod entailment;
 pub mod error;
+mod existential;
 pub mod generate;
+pub mod init_flow;
+pub mod mutating_use;
 pub mod obligations;
+pub mod opaque;
+mod optional_chain;
+mod pipe;
 pub mod resolve;
 pub mod result;
 pub mod solver;
@@ -43,8 +50,12 @@ use resolve::WorldResolver;
 use result::TypedBody;
 
 pub use captures::{CaptureKind, CapturedPlace, ClosureCaptureMap, ClosureCaptures, PlaceKey};
-pub use conformance::{extension_bounds_hold, type_satisfies};
+pub use conformance::{
+    extension_bounds_hold, resolved_satisfies, type_satisfies, type_test_blocker,
+};
 pub use error::describe_fn_kind;
+pub use init_flow::{AssignKind, EmptySelf, EmptyUse, InitFlow, InitFlowMap, InitPlace};
+pub use opaque::{OpaqueConcrete, OpaqueConcreteTy, origin_type_params, substitute_resolved_ty};
 
 /// Resolve the logical enclosing container for a function-like entity.
 /// Setters have an `EnclosingContainer` component set at build time;
@@ -84,71 +95,112 @@ impl QueryFn for InferBody {
             root: self.root,
         })?;
 
-        // Create the type resolver
-        let resolver = WorldResolver {
-            // see TypeResolver trait doc — body_owner is the body being inferred
-            ctx: query_ctx,
-            root: self.root,
-            body_owner: self.entity,
-        };
-
-        // Create inference context
-        let mut infer_ctx = InferCtx::new(&resolver, query_ctx, self.entity, self.root);
-
-        // Create TyVars for params based on Callable component
-        let param_types = create_param_types(&mut infer_ctx, query_ctx, self.entity);
-
-        // Create return type TyVar from TypeAnnotation component
-        let return_ty = create_return_type(&mut infer_ctx, query_ctx, self.entity);
-
-        // Settle the assumptions as one batch, then check the body against
-        // them, deciding each constraint where it is emitted (bidi P5).
-        solver::fixpoint(&mut infer_ctx);
-        infer_ctx.eager = true;
-
-        // Generate constraints from HIR
-        generate::generate(&mut infer_ctx, &hir, &param_types, return_ty);
-
-        // Solve
-        obligations::finish_body(&mut infer_ctx, &hir);
-
-        // Detect circular opaque returns: if the concrete type behind `some P`
-        // is itself another opaque, the body never grounded to a real type.
-        // Otherwise, a plain `some P` (no `and not Copyable`) promises callers
-        // a duplicable value — reject a move-only concrete type behind it.
-        // (Cloneable underliers are fine: uses duplicate, MIR clone-elaborates.)
-        let opaque_check = infer_ctx.opaque_return.as_ref().map(|info| {
-            let resolved = infer_ctx.resolve(info.concrete_tv);
-            let is_circular = matches!(
-                &infer_ctx.types[resolved.0 as usize],
-                ty::TySlot::Resolved(ty::TyKind::Opaque { .. })
-            );
-            (
-                info.concrete_tv,
-                info.not_copyable,
-                info.span.clone(),
-                is_circular,
-            )
-        });
-        if let Some((concrete_tv, not_copyable, span, is_circular)) = opaque_check {
-            if is_circular {
-                // report_error keeps errors/error_details parallel (a bare
-                // errors.push would drop the detail in the analyze zip).
-                infer_ctx.report_error(error::InferError::CircularOpaqueReturn { span });
-            } else if !not_copyable
-                && solver::solver_copy_class(&infer_ctx, concrete_tv, 0)
-                    == kestrel_copy_fold::CopySemantics::NotCopyable
-            {
-                infer_ctx.report_error(error::InferError::OpaqueUnderlierNotCopyable {
-                    concrete: concrete_tv,
-                    span,
-                });
+        // A literal with no expected type takes the kind its body implies
+        // (a write to a capture makes it `mutating`), which needs the typed
+        // body to see. Re-infer with those kinds until they settle; only
+        // bodies with such a literal pay for a second pass.
+        let mut hints = HashMap::default();
+        for _ in 0..4 {
+            let typed = infer_once(query_ctx, self.entity, self.root, &hir, &hints);
+            let mut next = hints.clone();
+            next.extend(captures::implied_closure_kinds(
+                query_ctx, self.root, &typed, &hir,
+            ));
+            if next == hints {
+                return Some(Arc::new(typed));
             }
+            hints = next;
         }
-
-        // Build output
-        Some(Arc::new(result::build_result(&infer_ctx)))
+        Some(Arc::new(infer_once(
+            query_ctx,
+            self.entity,
+            self.root,
+            &hir,
+            &hints,
+        )))
     }
+}
+
+/// One inference pass over `hir`, building each closure literal with no
+/// expected type at its `hints` kind.
+fn infer_once(
+    query_ctx: &QueryContext<'_>,
+    entity: Entity,
+    root: Entity,
+    hir: &kestrel_hir::body::HirBody,
+    hints: &HashMap<kestrel_hir::body::HirExprId, kestrel_ast::FnTypeKind>,
+) -> TypedBody {
+    // Create the type resolver
+    let resolver = WorldResolver {
+        // see TypeResolver trait doc — body_owner is the body being inferred
+        ctx: query_ctx,
+        root,
+        body_owner: entity,
+    };
+
+    // Create inference context
+    let mut infer_ctx = InferCtx::new(&resolver, query_ctx, entity, root);
+    infer_ctx.closure_kind_hints = hints.clone();
+
+    // Create TyVars for params based on Callable component
+    let param_types = create_param_types(&mut infer_ctx, query_ctx, entity);
+
+    // Create return type TyVar from TypeAnnotation component
+    let return_ty = create_return_type(&mut infer_ctx, query_ctx, entity);
+
+    // Settle the assumptions as one batch, then check the body against
+    // them, deciding each constraint where it is emitted (bidi P5).
+    solver::fixpoint(&mut infer_ctx);
+    infer_ctx.eager = true;
+
+    // Generate constraints from HIR
+    generate::generate(&mut infer_ctx, hir, &param_types, return_ty);
+
+    // Solve
+    obligations::finish_body(&mut infer_ctx, hir);
+
+    // Settle each `?.` bind's method now that members are resolved.
+    optional_chain::decide_chain_modes(&mut infer_ctx, hir);
+
+    // A failed `|>` reports one fix-it instead of its call's errors.
+    pipe::reword_pipe_errors(&mut infer_ctx, hir);
+
+    // Detect circular opaque returns: if the concrete type behind `some P`
+    // is itself another opaque, the body never grounded to a real type.
+    // Otherwise, a plain `some P` (no `and not Copyable`) promises callers
+    // a duplicable value — reject a move-only concrete type behind it.
+    // (Cloneable underliers are fine: uses duplicate, MIR clone-elaborates.)
+    let opaque_check = infer_ctx.opaque_return.as_ref().map(|info| {
+        let resolved = infer_ctx.resolve(info.concrete_tv);
+        let is_circular = matches!(
+            &infer_ctx.types[resolved.0 as usize],
+            ty::TySlot::Resolved(ty::TyKind::Opaque { .. })
+        );
+        (
+            info.concrete_tv,
+            info.not_copyable,
+            info.span.clone(),
+            is_circular,
+        )
+    });
+    if let Some((concrete_tv, not_copyable, span, is_circular)) = opaque_check {
+        if is_circular {
+            // report_error keeps errors/error_details parallel (a bare
+            // errors.push would drop the detail in the analyze zip).
+            infer_ctx.report_error(error::InferError::CircularOpaqueReturn { span });
+        } else if !not_copyable
+            && solver::solver_copy_class(&infer_ctx, concrete_tv, 0)
+                == kestrel_copy_fold::CopySemantics::NotCopyable
+        {
+            infer_ctx.report_error(error::InferError::OpaqueUnderlierNotCopyable {
+                concrete: concrete_tv,
+                span,
+            });
+        }
+    }
+
+    // Build output
+    result::build_result(&infer_ctx)
 }
 
 /// Create TyVars for function parameters based on the Callable component.
@@ -163,39 +215,12 @@ fn create_param_types(
 
     let mut param_tvs = Vec::new();
 
-    // If method has a receiver, create self type
     if callable.receiver.is_some() {
-        // Self type = the parent type entity with fresh TyVars for type params.
-        // For methods in extensions, resolve to the extension's target type.
-        // Setters are children of Field/Subscript — skip one more hop to the
+        // Setters are children of Field/Subscript: skip one more hop to the
         // actual enclosing type (Struct/Enum/Extension/Protocol/Module).
-        let self_tv = if let Some(parent) = accessor_enclosing_container(query_ctx, entity) {
-            let parent_kind = query_ctx.get::<NodeKind>(parent);
-            if parent_kind == Some(&NodeKind::Extension) {
-                create_extension_self_type(ctx, query_ctx, parent)
-            } else {
-                let fresh_args = fresh_type_args(ctx, query_ctx, parent);
-                let self_tv = ctx.named(parent, fresh_args.clone());
-                // Methods defined directly inside a struct/enum body must see
-                // the container's where clauses — e.g. `struct ChainIterator
-                // [A,B] ... where B.Item = A.Item` — exactly as extension
-                // methods see the extension's. Without this the equality is
-                // invisible in `next()` and `self.second.next(): B.Item` fails
-                // to unify with the `A.Item` return type (adapters.ks).
-                if parent_kind == Some(&NodeKind::Struct) || parent_kind == Some(&NodeKind::Enum) {
-                    emit_container_where_clauses(
-                        ctx,
-                        query_ctx,
-                        parent,
-                        parent,
-                        &fresh_args,
-                        self_tv,
-                    );
-                }
-                self_tv
-            }
-        } else {
-            ctx.fresh()
+        let self_tv = match accessor_enclosing_container(query_ctx, entity) {
+            Some(parent) => create_self_type(ctx, query_ctx, parent),
+            None => ctx.fresh(),
         };
         param_tvs.push(self_tv);
     }
@@ -222,6 +247,32 @@ fn create_param_types(
     emit_method_where_clauses(ctx, query_ctx, entity);
 
     param_tvs
+}
+
+/// The type of `self` inside `container`, with the container's where clauses
+/// emitted: the type itself with its own params as args, or an extension's
+/// target type.
+fn create_self_type(
+    ctx: &mut InferCtx<'_>,
+    query_ctx: &QueryContext<'_>,
+    container: Entity,
+) -> ty::TyVar {
+    let kind = query_ctx.get::<NodeKind>(container);
+    if kind == Some(&NodeKind::Extension) {
+        return create_extension_self_type(ctx, query_ctx, container);
+    }
+    let fresh_args = fresh_type_args(ctx, query_ctx, container);
+    let self_tv = ctx.named(container, fresh_args.clone());
+    // Methods defined directly inside a struct/enum body must see the
+    // container's where clauses (`struct ChainIterator[A,B] ... where
+    // B.Item = A.Item`) exactly as extension methods see the extension's.
+    // Without this the equality is invisible in `next()` and
+    // `self.second.next(): B.Item` fails to unify with the `A.Item` return
+    // type (adapters.ks).
+    if matches!(kind, Some(NodeKind::Struct | NodeKind::Enum)) {
+        emit_container_where_clauses(ctx, query_ctx, container, container, &fresh_args, self_tv);
+    }
+    self_tv
 }
 
 /// Build the `self` TyVar for a method declared inside an `extend` block:
@@ -274,16 +325,12 @@ fn create_extension_self_type(
     let target_kind = query_ctx.get::<NodeKind>(target).cloned();
     let self_tv = if matches!(target_kind, Some(NodeKind::Protocol)) {
         ctx.self_type_ty(target)
-    } else if let Some(mutating) =
-        kestrel_name_res::extensions::lang_ref_mutability(query_ctx, target)
-    {
-        // Ref-target extension (`extend &T`): self IS the ref type — never
-        // the synthetic entity. `TyKind::Ref` keeps the transparent-place
-        // receiver peel working, so `self.method()` in the body dispatches
-        // on the POINTEE (via the extension's where bounds), not back onto
-        // the extension's own members.
-        let pointee = args.first().copied().unwrap_or_else(|| ctx.fresh());
-        ctx.ref_ty(pointee, mutating)
+    } else if let Some(kind) = resolve::structural_ty_kind(query_ctx, target, &args) {
+        // Structural-target extension (`extend &T`, `extend (X, Y)`): self IS
+        // the ref / tuple — never the synthetic entity. `TyKind::Ref` keeps
+        // the transparent-place receiver peel working (so `self.method()`
+        // dispatches on the POINTEE), and a tuple keeps `self.0`.
+        ctx.resolved(kind)
     } else {
         ctx.named(target, args.clone())
     };
@@ -353,6 +400,7 @@ fn emit_method_where_clauses(ctx: &mut InferCtx<'_>, query_ctx: &QueryContext<'_
             } => match &subject {
                 resolve::WhereSubject::Param(param) => emit_method_bound_constraint(
                     ctx,
+                    query_ctx,
                     *param,
                     protocol,
                     &protocol_type_args,
@@ -425,8 +473,10 @@ fn method_where_clause_subs(
 
 /// Emit a `param: Protocol[...]` bound clause: Conforms constraint plus cached
 /// witness args for protocols with explicit type args.
+#[allow(clippy::too_many_arguments)]
 fn emit_method_bound_constraint(
     ctx: &mut InferCtx<'_>,
+    query_ctx: &QueryContext<'_>,
     param: Entity,
     protocol: Entity,
     protocol_type_args: &[kestrel_hir::ty::HirTy],
@@ -454,6 +504,43 @@ fn emit_method_bound_constraint(
         .map(|hir_ty| generate::lower_hir_ty_with_subs(ctx, hir_ty, &subs))
         .collect();
     ctx.bound_typearg(tv, protocol, arg_tvs, span.clone());
+    emit_protocol_self_equalities(ctx, query_ctx, protocol, tv, span);
+}
+
+/// Carry a bound protocol's own `where Self.P.Assoc = X` clauses, and those
+/// of every protocol it refines, onto the conformer: `T: Numeric` then knows
+/// `T.Addable.Output = T`, so `a + b` has type `T` in the body.
+fn emit_protocol_self_equalities(
+    ctx: &mut InferCtx<'_>,
+    query_ctx: &QueryContext<'_>,
+    protocol: Entity,
+    subject_tv: ty::TyVar,
+    span: &Span,
+) {
+    for proto in kestrel_name_res::expand_protocol_closure(query_ctx, ctx.root, [protocol]) {
+        let clauses = query_ctx.query(crate::where_clauses::WhereClausesOf {
+            entity: proto,
+            root: ctx.root,
+        });
+        for clause in clauses {
+            let resolve::WhereClause::Equality {
+                subject: resolve::WhereSubject::Projection { base, assoc },
+                rhs,
+            } = clause
+            else {
+                continue;
+            };
+            if !matches!(*base, resolve::WhereSubject::SelfType) {
+                continue;
+            }
+            let assoc_result = ctx.fresh();
+            ctx.associated_entity(subject_tv, assoc, assoc_result, span.clone());
+            // The clause's `Self` is this protocol's; bind it to the conformer.
+            let rhs_tv = generate::lower_hir_ty_with_subs(ctx, &rhs, &[(proto, subject_tv)]);
+            ctx.push_assoc_sub(Some(subject_tv), assoc, rhs_tv);
+            ctx.equal(assoc_result, rhs_tv, span.clone());
+        }
+    }
 }
 
 /// Emit a `T.Assoc: Protocol` bound: constrain the PROJECTION
@@ -609,17 +696,32 @@ fn create_return_type_with_opaque(
             let concrete_ret = ctx.fresh();
 
             let mut opaque_bounds = Vec::new();
+            let mut callable = None;
             for bound in bounds {
                 let bound_tv = generate::lower_hir_ty(ctx, bound);
-                let resolved = ctx.resolve(bound_tv);
-                if let ty::TySlot::Resolved(ty::TyKind::Protocol {
-                    entity: proto,
-                    args,
-                }) = &ctx.types[resolved.0 as usize]
-                {
-                    opaque_bounds.push((*proto, args.clone()));
-                    ctx.conforms_typearg(concrete_ret, *proto, span.clone());
+                let Some(((proto, args), pins)) = solver::lower::opaque_bound(ctx, bound_tv) else {
+                    continue;
+                };
+                if let kestrel_hir::ty::HirTy::Function { kind, .. } = bound {
+                    let pinned = |tag| {
+                        let assoc = ctx.resolver.builtin(tag)?;
+                        pins.iter().find(|(a, _)| *a == assoc).map(|(_, t)| *t)
+                    };
+                    callable = Some(ctx::ClosureDestination {
+                        tier: *kind,
+                        owned: true,
+                        args: pinned(kestrel_hir::Builtin::CallableArgs),
+                        result: pinned(kestrel_hir::Builtin::CallableResult),
+                    });
                 }
+                ctx.conforms_typearg(concrete_ret, proto, span.clone());
+                // Inside the body the concrete type must agree with what the
+                // annotation pins (`Args`, `Result` of a function bound).
+                for (assoc, pinned) in pins {
+                    let projected = ctx.project_associated(concrete_ret, assoc, span.clone());
+                    ctx.equal(projected, pinned, span.clone());
+                }
+                opaque_bounds.push((proto, args));
             }
 
             ctx.opaque_return = Some(ctx::OpaqueReturnInfo {
@@ -627,6 +729,7 @@ fn create_return_type_with_opaque(
                 bounds: opaque_bounds,
                 not_copyable: *not_copyable,
                 span: span.clone(),
+                callable,
             });
 
             concrete_ret
@@ -800,6 +903,7 @@ fn emit_container_where_clauses(
                     .map(|hir_ty| generate::lower_hir_ty_with_subs(ctx, hir_ty, &subs))
                     .collect();
                 ctx.bound_typearg(subject_tv, protocol, arg_tvs, span.clone());
+                emit_protocol_self_equalities(ctx, query_ctx, protocol, subject_tv, &span);
 
                 // Propagate where clauses from the protocol's associated types.
                 // E.g., `type Iter: Iterator where Iter.Item = Item` on Iterable
@@ -852,23 +956,43 @@ fn emit_container_where_clauses(
                     ctx.push_assoc_sub(Some(subject_tv), assoc, rhs_tv);
                 },
                 Some(resolve::EqualityLhs::Direct(param)) => {
-                    // Direct type param equality: V = Array[E]
-                    // Overwrite the param's TyVar slot with the concrete RHS type.
-                    if let Some(idx) = target_type_params.iter().position(|&p| p == param) {
-                        let param_tv = fresh_args[idx];
-                        // Build subs so RHS type param references resolve correctly
-                        let mut rhs_subs: Vec<(Entity, ty::TyVar)> = target_type_params
-                            .iter()
-                            .zip(fresh_args.iter())
-                            .map(|(&e, &tv)| (e, tv))
-                            .collect();
-                        for (&e, &tv) in &assoc_type_tvs {
-                            rhs_subs.push((e, tv));
-                        }
-                        let rhs_tv = generate::lower_hir_ty_with_subs(ctx, &rhs, &rhs_subs);
-                        // Overwrite the Param slot → the param IS the RHS type in this scope
-                        ctx.types[param_tv.0 as usize] = ty::TySlot::Redirect(rhs_tv);
+                    // `V = Array[E]`, or `Item = Int64` on an associated type.
+                    let is_param = target_type_params.contains(&param);
+                    if !is_param && query_ctx.get::<NodeKind>(param) != Some(&NodeKind::TypeAlias) {
+                        continue;
                     }
+                    let subject_tv = get_or_create_subject_tv(
+                        ctx,
+                        &target_type_params,
+                        fresh_args,
+                        &mut assoc_type_tvs,
+                        param,
+                        self_tv,
+                        query_ctx,
+                    );
+                    // Build subs so RHS type param references resolve correctly
+                    let mut rhs_subs: Vec<(Entity, ty::TyVar)> = target_type_params
+                        .iter()
+                        .zip(fresh_args.iter())
+                        .map(|(&e, &tv)| (e, tv))
+                        .collect();
+                    for (&e, &tv) in &assoc_type_tvs {
+                        rhs_subs.push((e, tv));
+                    }
+                    let rhs_tv = generate::lower_hir_ty_with_subs(ctx, &rhs, &rhs_subs);
+                    if is_param {
+                        // Overwrite the Param slot → the param IS the RHS type in this scope
+                        ctx.types[subject_tv.0 as usize] = ty::TySlot::Redirect(rhs_tv);
+                        continue;
+                    }
+                    // `Self.Item` is the RHS type in this scope. Recorded for
+                    // the receiver, and baseless for a bare `Item` in a
+                    // signature, before the equality is decided.
+                    let written = ctx.param(param);
+                    ctx.types[written.0 as usize] = ty::TySlot::Redirect(rhs_tv);
+                    ctx.push_assoc_sub(Some(self_tv), param, rhs_tv);
+                    ctx.push_assoc_sub(None, param, rhs_tv);
+                    ctx.equal(subject_tv, rhs_tv, Span::synthetic(0));
                 },
                 None => {},
             },
@@ -1058,6 +1182,13 @@ fn get_or_create_subject_tv(
         return result_tv;
     }
 
+    // An extension-owned param (a pattern param `X` in `extend Box[W[X]]`,
+    // or a free RHS one): in the body it is the abstract param itself — the
+    // same `ctx.param` its uses lower to — so the clause bounds THAT.
+    if query_ctx.get::<NodeKind>(param) == Some(&NodeKind::TypeParameter) {
+        return ctx.param(param);
+    }
+
     // Fallback: create a fresh TyVar
     ctx.fresh()
 }
@@ -1091,14 +1222,17 @@ impl QueryFn for RetRefPointerDerived {
     type Output = bool;
 
     fn execute(&self, ctx: &QueryContext<'_>) -> bool {
+        // A place (`var value: T { ref { ptr_ref(…) } }`) is a wrapper when
+        // its read accessor is: that body holds the intrinsic call.
+        let entity = place_read_accessor(ctx, self.entity).unwrap_or(self.entity);
         let Some(hir) = ctx.query(LowerBody {
-            entity: self.entity,
+            entity,
             root: self.root,
         }) else {
             return false;
         };
         let Some(typed) = ctx.query(InferBody {
-            entity: self.entity,
+            entity,
             root: self.root,
         }) else {
             return false;
@@ -1118,6 +1252,21 @@ impl QueryFn for RetRefPointerDerived {
                 .iter()
                 .all(|&e| is_ptr_ref_intrinsic_call(ctx, &hir, &typed, e))
     }
+}
+
+/// The non-mutating `ref` accessor of a place member (field or subscript),
+/// or `None` when `member` isn't a place with one.
+fn place_read_accessor(ctx: &QueryContext<'_>, member: Entity) -> Option<Entity> {
+    use kestrel_ast_builder::{MutatingAccessor, NodeKind};
+    if !matches!(
+        ctx.get::<NodeKind>(member),
+        Some(NodeKind::Field | NodeKind::Subscript)
+    ) {
+        return None;
+    }
+    ctx.children_of(member).iter().copied().find(|&c| {
+        ctx.get::<NodeKind>(c) == Some(&NodeKind::RefAccessor) && !ctx.has::<MutatingAccessor>(c)
+    })
 }
 
 fn is_ptr_ref_intrinsic_call(
@@ -1151,4 +1300,34 @@ fn is_ptr_ref_intrinsic_call(
         ctx.get::<Name>(e).map(|n| n.0.as_str()),
         Some("ptr_ref" | "ptr_mut_ref")
     )
+}
+
+/// The accessor an `Indirection` peel lends the pointee through: the `ref` of
+/// `Indirection`'s `value` requirement, or (`mutating`) the `mutating ref` of
+/// `MutableIndirection`'s. Calls to it dispatch through the wrapper's witness
+/// table, so any conformer works: a type's own ref accessors or a stored
+/// field.
+pub fn indirection_accessor(
+    ctx: &QueryContext<'_>,
+    root: Entity,
+    mutating: bool,
+) -> Option<Entity> {
+    use kestrel_ast_builder::{MutatingAccessor, Name, NodeKind};
+    use kestrel_hir::Builtin;
+    let builtin = if mutating {
+        Builtin::MutableIndirection
+    } else {
+        Builtin::Indirection
+    };
+    let protocol = ctx.query(kestrel_name_res::ResolveBuiltin { builtin, root })?;
+    let place = ctx.children_of(protocol).iter().copied().find(|&c| {
+        ctx.get::<NodeKind>(c) == Some(&NodeKind::Field)
+            && ctx
+                .get::<Name>(c)
+                .is_some_and(|n| n.0 == kestrel_hir::INDIRECTION_PLACE)
+    })?;
+    ctx.children_of(place).iter().copied().find(|&c| {
+        ctx.get::<NodeKind>(c) == Some(&NodeKind::RefAccessor)
+            && ctx.has::<MutatingAccessor>(c) == mutating
+    })
 }

@@ -1,83 +1,119 @@
-//! `textDocument/semanticTokens/full` — entity-aware colored highlighting.
+//! `textDocument/semanticTokens/full` — colouring by meaning.
 //!
-//! Two-phase approach: first, build an override map by walking all HIR bodies
-//! and declaration entities in the file to classify each identifier by its
-//! resolved entity. Then encode the lexer token stream, consulting the override
-//! map for identifiers. Unresolved identifiers fall back to a PascalCase
-//! heuristic (uppercase → type, lowercase → variable).
+//! An identifier is coloured by what it resolves to ([`FileNames`]); a name
+//! that does not resolve is left to the editor's grammar, never guessed from
+//! its spelling. Every other token is coloured by its class, which the lexer
+//! defines.
 
 use std::collections::HashMap;
 
-use kestrel_ast_builder::{DeclSpan, FileId, NodeKind, Valued};
+use kestrel_ast_builder::attrs::UseRestrictionOf;
+use kestrel_ast_builder::{FieldMutability, FileId, NodeKind, Static, StdlibSource};
 use kestrel_hecs::{Entity, World};
-use kestrel_hir::body::HirExpr;
-use kestrel_hir_lower::LowerBody;
-use kestrel_lexer::Token;
-use kestrel_syntax_tree::utils::get_name_span;
-use kestrel_type_infer::InferBody;
-use tower_lsp::lsp_types::{
-    SemanticToken, SemanticTokenType, SemanticTokens, SemanticTokensParams, SemanticTokensResult,
+use kestrel_hir::res::LocalId;
+use kestrel_lexer::{SpannedToken, TokenClass};
+use kestrel_syntax_tree::{SyntaxKind, SyntaxToken};
+use tower_lsp_server::ls_types::{
+    SemanticToken, SemanticTokenModifier, SemanticTokenType, SemanticTokens, SemanticTokensParams,
+    SemanticTokensResult,
 };
 
+use crate::names::{FileNames, Role};
 use crate::position::LineIndex;
-use crate::semantic;
-use crate::server::{SharedState, url_to_path};
+use crate::request::{DocumentCx, in_document};
+use crate::semantic::{Target, lowered_body};
+use crate::server::SharedState;
 
-/// Token-type legend, indexed by the `tokenType` field in the wire format.
-/// Order matters — clients use these indices.
-pub const LEGEND: &[SemanticTokenType] = &[
-    SemanticTokenType::KEYWORD,   // 0
-    SemanticTokenType::TYPE,      // 1
-    SemanticTokenType::FUNCTION,  // 2
-    SemanticTokenType::VARIABLE,  // 3
-    SemanticTokenType::PROPERTY,  // 4
-    SemanticTokenType::NAMESPACE, // 5
-    SemanticTokenType::COMMENT,   // 6
-    SemanticTokenType::STRING,    // 7
-    SemanticTokenType::NUMBER,    // 8
-    SemanticTokenType::OPERATOR,  // 9
+/// The token types and modifiers a client is told about. The wire format
+/// refers to them by position, so [`Style`] names each by its constant and
+/// looks the position up here.
+pub const TYPES: &[SemanticTokenType] = &[
+    SemanticTokenType::KEYWORD,
+    SemanticTokenType::TYPE,
+    SemanticTokenType::STRUCT,
+    SemanticTokenType::ENUM,
+    SemanticTokenType::INTERFACE,
+    SemanticTokenType::TYPE_PARAMETER,
+    SemanticTokenType::FUNCTION,
+    SemanticTokenType::METHOD,
+    SemanticTokenType::VARIABLE,
+    SemanticTokenType::PARAMETER,
+    SemanticTokenType::PROPERTY,
+    SemanticTokenType::ENUM_MEMBER,
+    SemanticTokenType::NAMESPACE,
+    SemanticTokenType::DECORATOR,
+    SemanticTokenType::COMMENT,
+    SemanticTokenType::STRING,
+    SemanticTokenType::NUMBER,
+    SemanticTokenType::OPERATOR,
 ];
 
-const KEYWORD: u32 = 0;
-const TYPE: u32 = 1;
-const FUNCTION: u32 = 2;
-const VARIABLE: u32 = 3;
-const PROPERTY: u32 = 4;
-const NAMESPACE: u32 = 5;
-const COMMENT: u32 = 6;
-const STRING: u32 = 7;
-const NUMBER: u32 = 8;
-const OPERATOR: u32 = 9;
+pub const MODIFIERS: &[SemanticTokenModifier] = &[
+    SemanticTokenModifier::DECLARATION,
+    SemanticTokenModifier::READONLY,
+    SemanticTokenModifier::STATIC,
+    SemanticTokenModifier::DEPRECATED,
+    SemanticTokenModifier::DEFAULT_LIBRARY,
+];
+
+/// How one token is coloured.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Style {
+    kind: SemanticTokenType,
+    modifiers: Vec<SemanticTokenModifier>,
+}
+
+impl Style {
+    fn of(kind: SemanticTokenType) -> Self {
+        Style {
+            kind,
+            modifiers: Vec::new(),
+        }
+    }
+
+    fn with(mut self, modifier: SemanticTokenModifier, applies: bool) -> Self {
+        if applies {
+            self.modifiers.push(modifier);
+        }
+        self
+    }
+
+    fn type_index(&self) -> u32 {
+        position_in(TYPES, &self.kind)
+    }
+
+    fn modifier_bits(&self) -> u32 {
+        self.modifiers
+            .iter()
+            .map(|m| 1 << position_in(MODIFIERS, m))
+            .sum()
+    }
+}
+
+fn position_in<T: PartialEq>(legend: &[T], item: &T) -> u32 {
+    let index = legend.iter().position(|t| t == item);
+    index.expect("every style is in the legend") as u32
+}
 
 pub async fn handle(
     state: SharedState,
     params: SemanticTokensParams,
 ) -> Option<SemanticTokensResult> {
     let uri = params.text_document.uri;
-    let path = url_to_path(&uri);
-
-    let (handle, stdlib, user, line_index) = {
-        let s = state.lock().await;
-        let line_index = s.docs.get(&uri).map(|d| d.line_index.clone())?;
-        let (stdlib, user) = s.partition_sources();
-        (s.compiler_handle.clone(), stdlib, user, line_index)
-    };
-
-    let data = handle
-        .with_compiler(
-            stdlib,
-            user,
-            move |compiler, _by_path| -> Option<Vec<SemanticToken>> {
-                let file_entity = semantic::file_entity_for_path(compiler, &path)?;
-                let raw_tokens = compiler.lex(file_entity);
-                let source = line_index.text();
-                let world = compiler.world();
-                let root = compiler.root();
-                let overrides = build_entity_overrides(world, root, file_entity, source);
-                Some(encode(&raw_tokens, source, &line_index, &overrides))
-            },
-        )
-        .await??;
+    let data = in_document(&state, &uri, move |cx| {
+        let DocumentCx {
+            compiler,
+            world,
+            root,
+            line_index,
+            file,
+            ..
+        } = cx;
+        let names = FileNames::new(world, root, file)?;
+        let styles = identifier_styles(world, root, &names);
+        Some(encode(&compiler.lex(file), line_index, &styles))
+    })
+    .await?;
 
     Some(SemanticTokensResult::Tokens(SemanticTokens {
         result_id: None,
@@ -85,229 +121,263 @@ pub async fn handle(
     }))
 }
 
-/// Map a `NodeKind` to a semantic token type index.
-fn node_kind_to_token_type(kind: &NodeKind) -> u32 {
-    match kind {
-        NodeKind::Function | NodeKind::Initializer | NodeKind::Subscript | NodeKind::Deinit => {
-            FUNCTION
-        },
-        NodeKind::Struct
-        | NodeKind::Enum
-        | NodeKind::Protocol
-        | NodeKind::TypeAlias
-        | NodeKind::TypeParameter => TYPE,
-        NodeKind::Field | NodeKind::EnumCase => PROPERTY,
-        NodeKind::Module => NAMESPACE,
-        NodeKind::Extension
-        | NodeKind::Import
-        | NodeKind::Setter
-        | NodeKind::RefAccessor
-        | NodeKind::ParamDefault => VARIABLE,
-    }
+/// The style of each identifier that has one, by its start.
+fn identifier_styles(world: &World, root: Entity, names: &FileNames<'_>) -> HashMap<usize, Style> {
+    names
+        .identifiers()
+        .filter_map(|token| {
+            let style = identifier_style(world, root, names, &token)?;
+            Some((token.text_range().start().into(), style))
+        })
+        .collect()
 }
 
-fn resolved_entity_token_type(world: &World, entity: Entity) -> u32 {
-    world
-        .get::<NodeKind>(entity)
-        .map(node_kind_to_token_type)
-        .unwrap_or(VARIABLE)
-}
-
-/// Walk declarations and HIR bodies in the file, building a map from
-/// identifier byte offset → semantic token type.
-fn build_entity_overrides(
+fn identifier_style(
     world: &World,
     root: Entity,
-    file_entity: Entity,
-    source: &str,
-) -> HashMap<usize, u32> {
-    let mut overrides = HashMap::new();
-    let ctx = world.query_context();
-
-    // Phase 1: declaration names (entities with CstNode in this file).
-    for (entity, fid) in world.iter_component::<FileId>() {
-        if fid.0 != file_entity {
-            continue;
-        }
-        let Some(kind) = world.get::<NodeKind>(entity) else {
-            continue;
-        };
-        let Some(cst) = kestrel_ast_builder::syntax::cst_node(world, entity) else {
-            continue;
-        };
-        let Some(decl_span) = world.get::<DeclSpan>(entity) else {
-            continue;
-        };
-        if let Some(name_span) = get_name_span(&cst, decl_span.0.file_id) {
-            overrides.insert(name_span.start, node_kind_to_token_type(kind));
-        }
+    names: &FileNames<'_>,
+    token: &SyntaxToken,
+) -> Option<Style> {
+    // `self` and `Self` lex as identifiers and can never be declared.
+    if matches!(token.text(), "self" | "Self") {
+        return Some(Style::of(SemanticTokenType::KEYWORD));
     }
-
-    // Phase 2: body expressions — classify each identifier reference.
-    for (body_entity, _) in world.iter_component::<Valued>() {
-        let Some(fid) = world.get::<FileId>(body_entity) else {
-            continue;
-        };
-        if fid.0 != file_entity {
-            continue;
-        }
-        let Some(hir) = ctx.query(LowerBody {
-            entity: body_entity,
-            root,
-        }) else {
-            continue;
-        };
-        let typed = ctx.query(InferBody {
-            entity: body_entity,
-            root,
-        });
-
-        for (id, expr) in hir.exprs.iter() {
-            match expr {
-                HirExpr::Def(entity, _, span) => {
-                    overrides.insert(span.start, resolved_entity_token_type(world, *entity));
-                },
-                HirExpr::Local(_, span) => {
-                    overrides.insert(span.start, VARIABLE);
-                },
-                HirExpr::OverloadSet { span, .. } => {
-                    overrides.insert(span.start, FUNCTION);
-                },
-                HirExpr::Field { span, .. } => {
-                    if let Some(typed) = &typed
-                        && let Some(&resolved) = typed.resolutions.get(&id)
-                    {
-                        let ttype = resolved_entity_token_type(world, resolved);
-                        let text = source.get(span.start..span.end).unwrap_or("");
-                        if let Some(dot_pos) = text.rfind('.') {
-                            overrides.insert(span.start + dot_pos + 1, ttype);
-                        }
-                    }
-                },
-                HirExpr::MethodCall { span, .. } => {
-                    if let Some(typed) = &typed
-                        && let Some(&_resolved) = typed.resolutions.get(&id)
-                    {
-                        let text = source.get(span.start..span.end).unwrap_or("");
-                        let before_paren = text.find('(').unwrap_or(text.len());
-                        if let Some(dot_pos) = text[..before_paren].rfind('.') {
-                            overrides.insert(span.start + dot_pos + 1, FUNCTION);
-                        }
-                    }
-                },
-                HirExpr::ProtocolCall { span, .. } => {
-                    if let Some(typed) = &typed
-                        && let Some(&_resolved) = typed.resolutions.get(&id)
-                    {
-                        let text = source.get(span.start..span.end).unwrap_or("");
-                        let before_paren = text.find('(').unwrap_or(text.len());
-                        if let Some(dot_pos) = text[..before_paren].rfind('.') {
-                            overrides.insert(span.start + dot_pos + 1, FUNCTION);
-                        }
-                    }
-                },
-                HirExpr::ImplicitMember { span, .. } => {
-                    if let Some(typed) = &typed
-                        && let Some(&resolved) = typed.resolutions.get(&id)
-                    {
-                        let ttype = resolved_entity_token_type(world, resolved);
-                        let text = source.get(span.start..span.end).unwrap_or("");
-                        if let Some(dot_pos) = text.find('.') {
-                            overrides.insert(span.start + dot_pos + 1, ttype);
-                        }
-                    }
-                },
-                _ => {},
-            }
-        }
-    }
-
-    overrides
-}
-
-fn classify(
-    token: Token,
-    lexeme: &str,
-    span_start: usize,
-    overrides: &HashMap<usize, u32>,
-) -> Option<u32> {
-    use Token::*;
-    // `Option::Some` because `use Token::*` brings `Token::Some` into scope.
-    Option::Some(match token {
-        LineComment | BlockComment => COMMENT,
-        Whitespace | Newline => return None,
-
-        String | Char | RawString => STRING,
-        Integer | Float => NUMBER,
-        Boolean | Null => KEYWORD,
-
-        Extend | Fileprivate | Func | Import | Deinit | Init | Internal | Let | Module
-        | Mutating | Private | Protocol | Public | Static | Struct | Type | Var | Where | Enum
-        | Case | Indirect | And | Not | Or | As | Break | Consuming | Continue | Else | For
-        | If | In | Loop | Return | Throw | Try | Throws | While | Match | Guard | Get | Set
-        | Subscript | Some => KEYWORD,
-
-        // Entity-aware classification for identifiers.
-        Identifier => {
-            if let Option::Some(&ttype) = overrides.get(&span_start) {
-                ttype
-            } else if lexeme.chars().next().is_some_and(|c| c.is_uppercase()) {
-                TYPE
-            } else {
-                VARIABLE
-            }
-        },
-        Underscore => VARIABLE,
-
-        _ => OPERATOR,
+    Some(match names.role(token) {
+        Role::Symbol(Target::Entity(entity)) => entity_style(world, entity)?.with(
+            SemanticTokenModifier::DECLARATION,
+            declares(names, token, entity),
+        ),
+        Role::Symbol(Target::Local { body, id }) => local_style(world, root, body, id)?,
+        Role::Overloaded => Style::of(SemanticTokenType::FUNCTION),
+        Role::Label | Role::Parameter => Style::of(SemanticTokenType::PARAMETER),
+        Role::Attribute => Style::of(SemanticTokenType::DECORATOR),
+        Role::AttributeArgument => Style::of(SemanticTokenType::ENUM_MEMBER),
+        Role::Keyword => Style::of(SemanticTokenType::KEYWORD),
+        Role::Unresolved => return None,
     })
 }
 
+/// Whether `token` is the name in `entity`'s own declaration.
+fn declares(names: &FileNames<'_>, token: &SyntaxToken, entity: Entity) -> bool {
+    token
+        .parent()
+        .and_then(|name| name.parent())
+        .is_some_and(|decl| names.decl(&decl) == Some(entity))
+}
+
+fn entity_style(world: &World, entity: Entity) -> Option<Style> {
+    let in_type = world.parent_of(entity).is_some_and(|p| {
+        world
+            .get::<NodeKind>(p)
+            .is_some_and(NodeKind::is_type_scope)
+    });
+    let kind = match world.get::<NodeKind>(entity)? {
+        NodeKind::Struct => SemanticTokenType::STRUCT,
+        NodeKind::Enum => SemanticTokenType::ENUM,
+        NodeKind::Protocol => SemanticTokenType::INTERFACE,
+        NodeKind::TypeParameter => SemanticTokenType::TYPE_PARAMETER,
+        NodeKind::TypeAlias | NodeKind::Extension => SemanticTokenType::TYPE,
+        NodeKind::Function | NodeKind::Subscript | NodeKind::Initializer | NodeKind::Deinit
+            if in_type =>
+        {
+            SemanticTokenType::METHOD
+        },
+        NodeKind::Function | NodeKind::Subscript | NodeKind::Initializer | NodeKind::Deinit => {
+            SemanticTokenType::FUNCTION
+        },
+        NodeKind::Field if in_type => SemanticTokenType::PROPERTY,
+        NodeKind::Field | NodeKind::ParamDefault => SemanticTokenType::VARIABLE,
+        NodeKind::Setter | NodeKind::RefAccessor => SemanticTokenType::PROPERTY,
+        NodeKind::EnumCase => SemanticTokenType::ENUM_MEMBER,
+        NodeKind::Module | NodeKind::Import => SemanticTokenType::NAMESPACE,
+    };
+    let deprecated = world
+        .query_context()
+        .query(UseRestrictionOf { entity })
+        .is_some();
+    let from_std = world
+        .get::<FileId>(entity)
+        .is_some_and(|file| world.has::<StdlibSource>(file.0));
+    let read_only = world.get::<FieldMutability>(entity) == Some(&FieldMutability::Let);
+    Some(
+        Style::of(kind)
+            .with(SemanticTokenModifier::READONLY, read_only)
+            .with(SemanticTokenModifier::STATIC, world.has::<Static>(entity))
+            .with(SemanticTokenModifier::DEPRECATED, deprecated)
+            .with(SemanticTokenModifier::DEFAULT_LIBRARY, from_std),
+    )
+}
+
+fn local_style(world: &World, root: Entity, body: Entity, id: LocalId) -> Option<Style> {
+    let lowered = lowered_body(world, root, body)?;
+    let is_parameter = lowered.source_map.local_source(id).is_some_and(|source| {
+        kestrel_ast_builder::syntax::resolve(world, body, &source.binding).is_some_and(|node| {
+            node.ancestors()
+                .any(|n| matches!(n.kind(), SyntaxKind::Parameter | SyntaxKind::ClosureParam))
+        })
+    });
+    let kind = if is_parameter {
+        SemanticTokenType::PARAMETER
+    } else {
+        SemanticTokenType::VARIABLE
+    };
+    let read_only = !lowered.body.locals[id].is_mut;
+    Some(Style::of(kind).with(SemanticTokenModifier::READONLY, read_only))
+}
+
+fn class_style(token: &SpannedToken) -> Option<Style> {
+    // `@` is half of an attribute's name; the rest is an identifier.
+    if token.value == kestrel_lexer::Token::At {
+        return Some(Style::of(SemanticTokenType::DECORATOR));
+    }
+    Some(Style::of(match token.value.class() {
+        TokenClass::Keyword => SemanticTokenType::KEYWORD,
+        TokenClass::Comment => SemanticTokenType::COMMENT,
+        TokenClass::String => SemanticTokenType::STRING,
+        TokenClass::Number => SemanticTokenType::NUMBER,
+        TokenClass::Operator => SemanticTokenType::OPERATOR,
+        TokenClass::Identifier | TokenClass::Punctuation | TokenClass::Whitespace => return None,
+    }))
+}
+
+/// The tokens in the wire format: each position relative to the last, one
+/// entry per line for a token that spans several.
 fn encode(
-    raw: &[kestrel_lexer::SpannedToken],
-    source: &str,
-    idx: &LineIndex,
-    overrides: &HashMap<usize, u32>,
+    tokens: &[SpannedToken],
+    lines: &LineIndex,
+    identifiers: &HashMap<usize, Style>,
 ) -> Vec<SemanticToken> {
-    let mut out = Vec::with_capacity(raw.len());
-    let mut prev_line: u32 = 0;
-    let mut prev_start: u32 = 0;
-
-    for spanned in raw {
-        let token = spanned.value.clone();
-        let span = &spanned.span;
-        let lexeme = source.get(span.start..span.end).unwrap_or("");
-        let Option::Some(ttype) = classify(token, lexeme, span.start, overrides) else {
+    let mut out = Vec::with_capacity(tokens.len());
+    let (mut last_line, mut last_start) = (0, 0);
+    for token in tokens {
+        let Some(style) = identifiers
+            .get(&token.span.start)
+            .cloned()
+            .or_else(|| class_style(token))
+        else {
             continue;
         };
-
-        let start_pos = idx.offset_to_position(span.start);
-        let end_pos = idx.offset_to_position(span.end);
-        if start_pos.line != end_pos.line {
-            continue;
+        for (start, end) in line_pieces(lines.text(), token.span.start, token.span.end) {
+            let (from, to) = (
+                lines.offset_to_position(start),
+                lines.offset_to_position(end),
+            );
+            let delta_line = from.line - last_line;
+            out.push(SemanticToken {
+                delta_line,
+                delta_start: from.character - if delta_line == 0 { last_start } else { 0 },
+                length: to.character - from.character,
+                token_type: style.type_index(),
+                token_modifiers_bitset: style.modifier_bits(),
+            });
+            (last_line, last_start) = (from.line, from.character);
         }
-        let length = end_pos.character - start_pos.character;
-        if length == 0 {
-            continue;
-        }
-
-        let delta_line = start_pos.line - prev_line;
-        let delta_start = if delta_line == 0 {
-            start_pos.character - prev_start
-        } else {
-            start_pos.character
-        };
-
-        out.push(SemanticToken {
-            delta_line,
-            delta_start,
-            length,
-            token_type: ttype,
-            token_modifiers_bitset: 0,
-        });
-
-        prev_line = start_pos.line;
-        prev_start = start_pos.character;
     }
     out
+}
+
+/// `start..end` cut at its line breaks, without empty pieces.
+fn line_pieces(source: &str, start: usize, end: usize) -> Vec<(usize, usize)> {
+    let mut at = start;
+    let mut pieces = Vec::new();
+    for line in source.get(start..end).unwrap_or("").split_inclusive('\n') {
+        let text = line.trim_end_matches(['\n', '\r']);
+        if !text.is_empty() {
+            pieces.push((at, at + text.len()));
+        }
+        at += line.len();
+    }
+    pieces
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kestrel_compiler::Compiler;
+
+    /// `(text, type, modifiers)` of every coloured token, decoded back from
+    /// the wire format.
+    fn colours(src: &str) -> Vec<(String, String, Vec<String>)> {
+        let mut c = Compiler::new();
+        let file = c.set_source("/tmp/tokens.ks", src.into());
+        c.build(file);
+        let names = FileNames::new(c.world(), c.root(), file).unwrap();
+        let styles = identifier_styles(c.world(), c.root(), &names);
+        let lines = LineIndex::new(src.to_string());
+        let (mut line, mut start) = (0, 0);
+        encode(&c.lex(file), &lines, &styles)
+            .iter()
+            .map(|t| {
+                start = t.delta_start + if t.delta_line == 0 { start } else { 0 };
+                line += t.delta_line;
+                let text = src.lines().nth(line as usize).unwrap();
+                let (from, to) = (start as usize, (start + t.length) as usize);
+                let modifiers = MODIFIERS
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| t.token_modifiers_bitset & (1 << i) != 0)
+                    .map(|(_, m)| m.as_str().to_string())
+                    .collect();
+                (
+                    text[from..to].to_string(),
+                    TYPES[t.token_type as usize].as_str().to_string(),
+                    modifiers,
+                )
+            })
+            .collect()
+    }
+
+    fn colour_of(src: &str, text: &str) -> Vec<String> {
+        colours(src)
+            .into_iter()
+            .filter(|(t, ..)| t == text)
+            .map(|(_, kind, _)| kind)
+            .collect()
+    }
+
+    /// Case decides nothing: a lowercase struct is a struct, an uppercase
+    /// local is a variable, and an unknown name is left alone.
+    #[test]
+    fn names_are_coloured_by_what_they_resolve_to() {
+        let src = "module T\nstruct point { var x: lang.i64 }\n\
+                   func f(P: point) -> lang.i64 { let Q = P; Missing; Q.x }\n";
+        assert_eq!(colour_of(src, "point"), ["struct", "struct"]);
+        assert_eq!(colour_of(src, "P"), ["parameter", "parameter"]);
+        assert_eq!(colour_of(src, "Q"), ["variable", "variable"]);
+        assert_eq!(colour_of(src, "x"), ["property", "property"]);
+        assert!(colour_of(src, "Missing").is_empty());
+    }
+
+    #[test]
+    fn newer_keywords_and_attributes_are_coloured() {
+        let src = "module T\n@inline(.Always)\nfunc f(x: any Copyable) -> lang.i64 { x is T; 1 }\n";
+        assert_eq!(colour_of(src, "is"), ["keyword"]);
+        assert_eq!(colour_of(src, "any"), ["keyword"]);
+        assert_eq!(colour_of(src, "@"), ["decorator"]);
+        assert_eq!(colour_of(src, "inline"), ["decorator"]);
+    }
+
+    #[test]
+    fn modifiers_say_how_a_name_may_be_used() {
+        let src = "module T\n@deprecated\nfunc old() {}\nstruct S { let a: lang.i64 }\n\
+                   func f() { old() }\n";
+        let olds: Vec<Vec<String>> = colours(src)
+            .into_iter()
+            .filter(|(t, ..)| t == "old")
+            .map(|(.., m)| m)
+            .collect();
+        assert_eq!(
+            olds,
+            [vec!["declaration", "deprecated"], vec!["deprecated"]]
+        );
+        let a = colours(src).into_iter().find(|(t, ..)| t == "a").unwrap();
+        assert_eq!(a.2, ["declaration", "readonly"].map(String::from));
+    }
+
+    #[test]
+    fn a_comment_over_several_lines_is_coloured_on_each() {
+        let src = "module T\n/* one\n   two */\n";
+        assert_eq!(colour_of(src, "/* one"), ["comment"]);
+        assert_eq!(colour_of(src, "   two */"), ["comment"]);
+    }
 }

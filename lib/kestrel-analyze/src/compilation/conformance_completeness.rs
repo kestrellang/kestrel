@@ -24,15 +24,38 @@
 //! ### E460 -- `missing_property_setter` (Error, Correctness)
 //! **Message:** "property '{name}' requires a setter to satisfy protocol '{proto}'"
 //!
+//! ### E405 -- `missing_property_ref_accessor` (Error, Correctness)
+//! **Message:** "property '{name}' must lend a reference (`ref`) to satisfy protocol '{proto}'"
+//! A `{ ref }` / `{ mutating ref }` requirement met by a computed property
+//! without the matching ref accessor (a `get` returns a copy, not the place).
+//!
 //! ### E462 -- `conflicting_associated_type` (Error, Correctness)
 //! **Message:** "conflicting associated type '{name}' inherited by protocol '{proto}'"
+//!
+//! ### E410 -- `associated_type_equality_not_satisfied` (Error, Correctness)
+//! **Message:** "'{type}' binds '{proto}.{name}' to '{actual}', but protocol '{req}' requires '{expected}'"
+//! A protocol's `where Self.P.Assoc = X` pins what every conformer binds.
 //!
 //! ### E464 -- `init_effect_mismatch` (Error, Correctness)
 //! **Message:** "init has wrong effect for protocol '{proto}'"
 //!
 //! ### E469 -- `wrong_parameter_convention` (Error, Correctness)
 //! **Message:** "parameter '{param}' of method '{name}' has the wrong convention for protocol '{proto}'"
+//!
+//! ### E643 -- `unsafe_witness_for_safe_requirement` (Error, Correctness)
+//! **Message:** "'{name}' is unsafe, but the requirement it satisfies in protocol '{proto}' is not"
+//! Generic code calls the requirement without `unsafe`, so its witness must
+//! not need it. Primary label: the witness (`util::entity_span`).
+//!
+//! ### E644 -- `missing_unsafe_conformance` (Error, Correctness)
+//! **Message:** "'{proto}' is an unsafe protocol; write the conformance as `unsafe {proto}`"
+//! Primary label: the conformance item (its `ConformanceItem` syntax range).
+//!
+//! ### E645 -- `unnecessary_unsafe_conformance` (Warning, Usage)
+//! **Message:** "'{proto}' is not an unsafe protocol; `unsafe` here has no effect"
+//! Primary label: the conformance item.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 use crate::context::CompilationContext;
@@ -40,10 +63,11 @@ use crate::diagnostic::*;
 use crate::traits::{AnalyzerId, CompilationCheck, Describe};
 use crate::util;
 use kestrel_ast::AstType;
+use kestrel_ast_builder::unsafety::{UnsafetyOf, is_unsafe_protocol};
 use kestrel_ast_builder::{
-    Callable, ConformanceItem, Conformances, ExtensionTarget, InitEffect, NodeKind,
-    QualifiedTarget, ReceiverKind, Settable, TypeAnnotation, TypeParams, WhereClause,
-    WhereConstraint,
+    Callable, Computed, ConformanceItem, Conformances, ExtensionTarget, InitEffect,
+    MutatingAccessor, MutatingRead, NodeKind, QualifiedTarget, ReceiverKind, Settable,
+    TypeAnnotation, TypeParams,
 };
 use kestrel_hecs::Entity;
 use kestrel_hir_lower::{LowerCallableReturnType, LowerCallableTypes, LowerTypeAnnotation};
@@ -55,7 +79,8 @@ use kestrel_name_res::{
 use kestrel_type_infer::compare::{
     AssocBinding, TypeCompareEnv, TypeCompareResult, compare_hir_types,
 };
-use kestrel_type_infer::conformance::type_satisfies;
+use kestrel_type_infer::conformance::{resolved_extension_bounds_hold, resolved_satisfies};
+use kestrel_type_infer::decl_types::UnmetAssocBounds;
 use kestrel_type_infer::entailment::constraint_entailed_by;
 use kestrel_type_infer::resolve::{WhereClause as ResolvedWhereClause, WhereSubject};
 use kestrel_type_infer::result::ResolvedTy;
@@ -134,6 +159,36 @@ static DESCRIPTORS: &[DiagnosticDescriptor] = &[
         default_severity: Severity::Error,
         category: Category::Correctness,
     },
+    DiagnosticDescriptor {
+        id: "E405",
+        name: "missing_property_ref_accessor",
+        default_severity: Severity::Error,
+        category: Category::Correctness,
+    },
+    DiagnosticDescriptor {
+        id: "E643",
+        name: "unsafe_witness_for_safe_requirement",
+        default_severity: Severity::Error,
+        category: Category::Correctness,
+    },
+    DiagnosticDescriptor {
+        id: "E644",
+        name: "missing_unsafe_conformance",
+        default_severity: Severity::Error,
+        category: Category::Correctness,
+    },
+    DiagnosticDescriptor {
+        id: "E645",
+        name: "unnecessary_unsafe_conformance",
+        default_severity: Severity::Warning,
+        category: Category::Usage,
+    },
+    DiagnosticDescriptor {
+        id: "E410",
+        name: "associated_type_equality_not_satisfied",
+        default_severity: Severity::Error,
+        category: Category::Correctness,
+    },
 ];
 
 pub struct ConformanceCompletenessAnalyzer;
@@ -203,7 +258,7 @@ fn check_type_conformances(
     };
 
     for item in &conformances.0 {
-        let ConformanceItem::Positive(ast_ty, _) = item else {
+        let ConformanceItem::Positive(ast_ty, ..) = item else {
             continue;
         };
         let Some(protocol) = resolve_conformance(cx, ast_ty, conforming_entity) else {
@@ -212,6 +267,7 @@ fn check_type_conformances(
         if cx.query.get::<NodeKind>(protocol) != Some(&NodeKind::Protocol) {
             continue;
         }
+        check_conformance_unsafety(cx, item, protocol, conforming_entity, diags);
 
         let proto_param_subs =
             build_proto_param_subs(cx, entity, protocol, ast_ty, conforming_entity);
@@ -238,7 +294,7 @@ fn check_extension_conformances(
     };
 
     for item in &conformances.0 {
-        let ConformanceItem::Positive(ast_ty, _) = item else {
+        let ConformanceItem::Positive(ast_ty, ..) = item else {
             continue;
         };
         let Some(protocol) = resolve_conformance(cx, ast_ty, extension) else {
@@ -247,6 +303,7 @@ fn check_extension_conformances(
         if cx.query.get::<NodeKind>(protocol) != Some(&NodeKind::Protocol) {
             continue;
         }
+        check_conformance_unsafety(cx, item, protocol, extension, diags);
 
         let proto_param_subs = build_proto_param_subs(cx, target, protocol, ast_ty, extension);
         check_protocol_requirements(cx, target, protocol, extension, &proto_param_subs, diags);
@@ -291,6 +348,11 @@ fn check_protocol_requirements(
             let Some(extension) = member.extension else {
                 return false;
             };
+            // An `@existentialOnly` default serves `any P` alone: a concrete
+            // conformer still has to implement the requirement.
+            if kestrel_ast_builder::attrs::attrs_of(cx.query, member.entity).is_existential_only() {
+                return false;
+            }
             let subs = subs_cache
                 .entry(member.declaring_protocol)
                 .or_insert_with(|| {
@@ -301,8 +363,27 @@ fn check_protocol_requirements(
         .map(|member| member.entity)
         .collect();
 
+    // A requirement of a protocol `type_entity` only reaches through a
+    // CONDITIONAL blanket conformance (`extend Src: Named where Ret = Int64`)
+    // binds it only when that conformance holds for this type.
+    let concrete_self = matches!(
+        cx.query.get::<NodeKind>(type_entity),
+        Some(NodeKind::Struct | NodeKind::Enum)
+    )
+    .then(|| self_type_for_compare(cx, type_entity));
+    let applies_cache: RefCell<HashMap<Entity, bool>> = RefCell::new(HashMap::new());
+    let applies = |declaring: Entity| {
+        let Some(self_ty) = &concrete_self else {
+            return true;
+        };
+        declaring == protocol
+            || *applies_cache
+                .borrow_mut()
+                .entry(declaring)
+                .or_insert_with(|| resolved_satisfies(cx.query, self_ty, declaring, cx.root))
+    };
     for member in members.iter() {
-        if member.extension.is_some() {
+        if member.extension.is_some() || !applies(member.declaring_protocol) {
             continue;
         }
         let child = member.entity;
@@ -313,6 +394,15 @@ fn check_protocol_requirements(
         // visible to readers as a (would-be) default, so the conformance is
         // not missing in the sense E454 is meant to flag.
         if cx.query.get::<kestrel_ast_builder::Valued>(child).is_some() {
+            continue;
+        }
+        // An `@unavailable` requirement can never be called, so it needs no
+        // witness (attributes design §B6).
+        if cx
+            .query
+            .query(kestrel_ast_builder::attrs::UseRestrictionOf { entity: child })
+            .is_some_and(|r| r.kind == kestrel_ast_builder::attrs::RestrictionKind::Unavailable)
+        {
             continue;
         }
         let child_kind = cx.query.get::<NodeKind>(child);
@@ -456,6 +546,7 @@ fn check_protocol_requirements(
                 }
 
                 if let Some(impl_method) = matched_impl {
+                    check_witness_unsafety(cx, child, impl_method, &name, &proto_name, diags);
                     // Init return types are derived from the effect ((), ()?, () throws E),
                     // so skip the structural return type check — check_init_effect validates
                     // effect compatibility instead. Without this skip, widening (non-failable
@@ -492,12 +583,31 @@ fn check_protocol_requirements(
             Some(NodeKind::Field) => {
                 // Required property — check if provided with matching type
                 if let Some(&field_entity) = provided.fields.get(name.as_str()) {
+                    check_witness_unsafety(cx, child, field_entity, &name, &proto_name, diags);
                     // Setter requirement: if the protocol declares `{ get set }`
                     // the impl must also be settable (either a `var` stored
                     // property or a computed property with a `set` accessor).
+                    // A `{ get }` requirement reads without changing `self`;
+                    // a `modifying` read provider needs a mutable receiver, so
+                    // a borrowed witness call could not honor it.
+                    if cx.query.has::<MutatingRead>(field_entity) {
+                        diags.push(modifying_witness_diag(&name, &proto_name, &decl_span));
+                    }
+                    // A missing `mutating ref` is the precise report; E460's
+                    // "needs a setter" would point at the wrong fix.
+                    let ref_diag = missing_ref_accessor_diag(
+                        cx,
+                        child,
+                        field_entity,
+                        &name,
+                        &proto_name,
+                        &decl_span,
+                    );
+                    let missing_ref = ref_diag.is_some();
+                    diags.extend(ref_diag);
                     let proto_needs_set = cx.query.get::<Settable>(child).is_some();
                     let impl_has_set = cx.query.get::<Settable>(field_entity).is_some();
-                    if proto_needs_set && !impl_has_set {
+                    if proto_needs_set && !impl_has_set && !missing_ref {
                         diags.push(AnalyzeDiagnostic {
                             descriptor_id: DESCRIPTORS[6].id,
                             severity: DESCRIPTORS[6].default_severity,
@@ -561,7 +671,7 @@ fn check_protocol_requirements(
     // Check associated type requirements, including inherited ones. Extension
     // aliases are defaults, not obligations.
     for member in &associated_types {
-        if member.extension.is_some() {
+        if member.extension.is_some() || !applies(member.declaring_protocol) {
             continue;
         }
         let child = member.entity;
@@ -580,8 +690,33 @@ fn check_protocol_requirements(
             .is_some();
         // Skip if the type has a type alias with this name but no binding
         // (E442 already reports "requires a type definition")
-        let has_incomplete_alias = has_type_alias_by_name(cx, type_entity, &name);
-        if !has_default && !has_incomplete_alias && !provided.type_aliases.contains(name.as_str()) {
+        let has_incomplete_alias = has_incomplete_type_alias(cx, type_entity, &name);
+        // Bound for THIS conformance, by the one rule code generation also
+        // reads: an unqualified alias binds only in a block that writes the
+        // protocol; elsewhere it must be qualified (`type P.Name = …`).
+        let bound = cx
+            .query
+            .query(kestrel_name_res::AssociatedTypeBinding {
+                type_entity,
+                assoc: child,
+                conformance_source: Some(decl_entity),
+                root: cx.root,
+            })
+            .is_some();
+        // A `type P.Name` whose `P` has no `Name` is reported where it is
+        // written; it is the binding the author meant, so no E455 too.
+        let has_misqualified_alias = has_misqualified_type_alias(cx, type_entity, &name);
+        if !has_default && !has_incomplete_alias && !has_misqualified_alias && !bound {
+            // An alias of that name elsewhere on the type binds nothing here.
+            let notes = if provided.type_aliases.contains(name.as_str()) {
+                vec![format!(
+                    "'{type_name}' declares '{name}' in a block that does not conform to \
+                     '{proto_name}'; move it into the block that declares the conformance, \
+                     or write 'type {proto_name}.{name} = …'"
+                )]
+            } else {
+                vec![]
+            };
             diags.push(AnalyzeDiagnostic {
                 descriptor_id: DESCRIPTORS[1].id,
                 severity: DESCRIPTORS[1].default_severity,
@@ -594,7 +729,7 @@ fn check_protocol_requirements(
                     message: format!("missing associated type '{}'", name),
                     is_primary: true,
                 }],
-                notes: vec![],
+                notes,
             });
         }
     }
@@ -603,7 +738,91 @@ fn check_protocol_requirements(
     // e.g., `protocol SortedIterator: Iterator where Iterator.Item: Comparable`
     // When BadIterator conforms to SortedIterator and binds Item = NotComparable,
     // verify NotComparable: Comparable.
-    check_where_clause_constraints(cx, type_entity, protocol, decl_entity, diags);
+    check_assoc_type_bounds(cx, protocol, decl_entity, diags);
+    check_pinned_associated_types(cx, type_entity, protocol, decl_entity, diags);
+}
+
+/// A type's name for a diagnostic: the nominal or parameter it names.
+fn short_type_name(cx: &CompilationContext<'_>, ty: &ResolvedTy) -> String {
+    match ty {
+        ResolvedTy::Named { entity, .. } | ResolvedTy::Param { entity } => {
+            util::entity_name(cx.query, *entity)
+        },
+        ResolvedTy::Tuple(items) if items.is_empty() => "()".into(),
+        ResolvedTy::Never => "!".into(),
+        _ => "another type".into(),
+    }
+}
+
+/// Each `where Self.P.Assoc = X` on `protocol` must hold for the conformer:
+/// `Meters: Summable` with `Summable where Self.Addable.Output = Self` needs
+/// Meters' `Addable.Output` to be `Meters`.
+fn check_pinned_associated_types(
+    cx: &CompilationContext<'_>,
+    type_entity: Entity,
+    protocol: Entity,
+    decl_entity: Entity,
+    diags: &mut Vec<AnalyzeDiagnostic>,
+) {
+    // Pins inherited from a refined protocol bind this conformer too.
+    let pins = protocol_closure(cx, protocol)
+        .into_iter()
+        .flat_map(|proto| {
+            self_pins(cx, proto)
+                .into_iter()
+                .map(move |pin| (proto, pin))
+        });
+    for (pinning, (assoc, rhs)) in pins {
+        let Some(declaring) = cx.query.parent_of(assoc) else {
+            continue;
+        };
+        // No binding is E455's to report.
+        let binding = cx.query.query(kestrel_name_res::AssociatedTypeBinding {
+            type_entity,
+            assoc,
+            conformance_source: None,
+            root: cx.root,
+        });
+        let Some((alias, _)) = binding else {
+            continue;
+        };
+        let Some(actual) = cx.query.query(LowerTypeAnnotation {
+            entity: alias,
+            root: cx.root,
+        }) else {
+            continue;
+        };
+        let env = type_compare_env_for_conformance(cx, type_entity, declaring, None);
+        let result = compare_hir_types(cx.query, &rhs, &actual, &env);
+        let TypeCompareResult::NotEqual { expected, actual } = result else {
+            continue;
+        };
+        let name = member_lookup_name(cx, assoc).unwrap_or_default();
+        let assoc_path = format!("{}.{}", util::entity_name(cx.query, declaring), name);
+        let descriptor = descriptor("E410");
+        diags.push(AnalyzeDiagnostic {
+            descriptor_id: descriptor.id,
+            severity: descriptor.default_severity,
+            message: format!(
+                "'{}' binds '{}' to '{}', but protocol '{}' requires '{}'",
+                util::entity_name(cx.query, type_entity),
+                assoc_path,
+                short_type_name(cx, &actual),
+                util::entity_name(cx.query, pinning),
+                short_type_name(cx, &expected),
+            ),
+            labels: vec![DiagLabel {
+                span: util::entity_span(cx.query, decl_entity),
+                message: format!(
+                    "'{}' must be '{}'",
+                    assoc_path,
+                    short_type_name(cx, &expected)
+                ),
+                is_primary: true,
+            }],
+            notes: vec![],
+        });
+    }
 }
 
 fn check_associated_type_conflicts(
@@ -617,7 +836,7 @@ fn check_associated_type_conflicts(
 
     let mut by_name: HashMap<String, Vec<(Entity, Entity)>> = HashMap::new();
     for item in &conformances.0 {
-        let ConformanceItem::Positive(ast_ty, _) = item else {
+        let ConformanceItem::Positive(ast_ty, ..) = item else {
             continue;
         };
         let Some(parent_protocol) = resolve_conformance(cx, ast_ty, protocol) else {
@@ -638,10 +857,17 @@ fn check_associated_type_conflicts(
         }
     }
 
+    let pinned = pinned_self_associated_types(cx, protocol);
     let proto_name = util::entity_name(cx.query, protocol);
     let span = util::entity_span(cx.query, protocol);
     for (name, entries) in by_name {
         if entries.len() < 2 {
+            continue;
+        }
+        // `where Self.Addable.Output = Self, Self.Subtractable.Output = Self`
+        // says what each same-named associated type is, so neither the
+        // protocol's own uses nor its conformers have to guess.
+        if entries.iter().all(|(assoc, _)| pinned.contains(assoc)) {
             continue;
         }
 
@@ -668,6 +894,38 @@ fn check_associated_type_conflicts(
             )],
         });
     }
+}
+
+/// The associated types pinned by `where Self.P.Assoc = X` clauses on a
+/// protocol or anything it refines, so a name inherited from several refined
+/// protocols is no conflict.
+fn pinned_self_associated_types(cx: &CompilationContext<'_>, protocol: Entity) -> HashSet<Entity> {
+    protocol_closure(cx, protocol)
+        .into_iter()
+        .flat_map(|proto| self_pins(cx, proto))
+        .map(|(assoc, _)| assoc)
+        .collect()
+}
+
+/// A protocol's own `where Self.P.Assoc = X` clauses, as `(Assoc, X)`.
+fn self_pins(
+    cx: &CompilationContext<'_>,
+    protocol: Entity,
+) -> Vec<(Entity, kestrel_hir::ty::HirTy)> {
+    cx.query
+        .query(WhereClausesOf {
+            entity: protocol,
+            root: cx.root,
+        })
+        .into_iter()
+        .filter_map(|clause| match clause {
+            ResolvedWhereClause::Equality {
+                subject: WhereSubject::Projection { base, assoc },
+                rhs,
+            } if matches!(*base, WhereSubject::SelfType) => Some((assoc, rhs)),
+            _ => None,
+        })
+        .collect()
 }
 
 fn declared_associated_types(
@@ -700,7 +958,7 @@ fn collect_declared_associated_types(
         return;
     };
     for item in &conformances.0 {
-        let ConformanceItem::Positive(ast_ty, _) = item else {
+        let ConformanceItem::Positive(ast_ty, ..) = item else {
             continue;
         };
         let Some(parent_protocol) = resolve_conformance(cx, ast_ty, protocol) else {
@@ -713,123 +971,44 @@ fn collect_declared_associated_types(
 }
 
 /// Check that the type's associated type bindings satisfy protocol where clause constraints.
-fn check_where_clause_constraints(
+fn check_assoc_type_bounds(
     cx: &CompilationContext<'_>,
-    type_entity: Entity,
     protocol: Entity,
     decl_entity: Entity,
     diags: &mut Vec<AnalyzeDiagnostic>,
 ) {
-    let Some(wc) = cx.query.get::<WhereClause>(protocol) else {
-        return;
-    };
-
-    let decl_span = util::entity_span(cx.query, decl_entity);
-
-    for constraint in &wc.0 {
-        let WhereConstraint::Bound {
-            subject, protocols, ..
-        } = constraint
-        else {
-            continue;
-        };
-
-        // We care about associated type bounds like `Iterator.Item: Comparable`.
-        // The subject is a multi-segment path where the last segment is the assoc type name.
-        let kestrel_ast::AstType::Named { segments, .. } = subject else {
-            continue;
-        };
-        if segments.len() < 2 {
-            continue;
-        }
-        let assoc_type_name = &segments.last().unwrap().name;
-
-        // Find what the conforming type binds this associated type to
-        let bound_entity = find_type_alias_binding(cx, type_entity, assoc_type_name);
-        let Some(bound_entity) = bound_entity else {
-            continue; // No binding found — E455 already handles missing assoc types
-        };
-
-        // Get the TypeAnnotation to find what concrete type is bound
-        let Some(type_ann) = cx.query.get::<TypeAnnotation>(bound_entity) else {
-            continue;
-        };
-
-        // Resolve the bound type to an entity
-        let Some(bound_type_entity) = resolve_type_entity(cx, &type_ann.0, type_entity) else {
-            continue;
-        };
-
-        // Check each required protocol constraint
-        let bound_conforming = cx.query.query(ConformingProtocols {
-            entity: bound_type_entity,
-            root: cx.root,
-        });
-
-        for req_proto_ast in protocols {
-            let Some(req_proto_entity) = resolve_type_entity(cx, req_proto_ast, protocol) else {
-                continue;
-            };
-            if cx.query.get::<NodeKind>(req_proto_entity) != Some(&NodeKind::Protocol) {
-                continue;
-            }
-
-            if !bound_conforming.contains(&req_proto_entity) {
-                let bound_type_name = util::entity_name(cx.query, bound_type_entity);
-                let req_proto_name = util::entity_name(cx.query, req_proto_entity);
-                diags.push(AnalyzeDiagnostic {
-                    descriptor_id: DESCRIPTORS[3].id,
-                    severity: DESCRIPTORS[3].default_severity,
-                    message: format!(
-                        "type '{}' does not satisfy bound '{}' on associated type '{}'",
-                        bound_type_name, req_proto_name, assoc_type_name,
-                    ),
-                    labels: vec![DiagLabel {
-                        span: decl_span.clone(),
-                        message: format!(
-                            "'{}' bound to '{}' which does not conform to '{}'",
-                            assoc_type_name, bound_type_name, req_proto_name,
-                        ),
-                        is_primary: true,
-                    }],
-                    notes: vec![],
-                });
-            }
-        }
-    }
-}
-
-/// Find the type alias entity that binds an associated type name for a type.
-/// Searches the type's direct children and its extensions.
-fn find_type_alias_binding(
-    cx: &CompilationContext<'_>,
-    type_entity: Entity,
-    assoc_name: &str,
-) -> Option<Entity> {
-    // Search direct children, then extensions. Only aliases with a concrete
-    // RHS (TypeAnnotation) bind.
-    let bound_alias = |child: &Entity| cx.query.get::<TypeAnnotation>(*child).is_some();
-    let direct =
-        util::children_named_of_kind(cx.query, type_entity, assoc_name, NodeKind::TypeAlias)
-            .into_iter()
-            .find(|c| bound_alias(c));
-    if direct.is_some() {
-        return direct;
-    }
-
-    let extensions = cx.query.query(ExtensionsFor {
-        target: type_entity,
+    let unmet = cx.query.query(UnmetAssocBounds {
+        decl: decl_entity,
+        protocol,
         root: cx.root,
     });
-    for ext in &extensions {
-        let found = util::children_named_of_kind(cx.query, *ext, assoc_name, NodeKind::TypeAlias)
-            .into_iter()
-            .find(|c| bound_alias(c));
-        if found.is_some() {
-            return found;
+    let descriptor = descriptor("E457");
+    let type_name = |e| util::entity_name(cx.query, e);
+    for bound in unmet {
+        let (assoc, required) = (type_name(bound.assoc), type_name(bound.protocol));
+        let message = format!(
+            "type '{}' does not satisfy bound '{}' on associated type '{}'",
+            bound.bound_type, required, assoc,
+        );
+        // A conformer that also names the refined protocol breaks one bound.
+        if diags.iter().any(|d| d.message == message) {
+            continue;
         }
+        diags.push(AnalyzeDiagnostic {
+            descriptor_id: descriptor.id,
+            severity: descriptor.default_severity,
+            message,
+            labels: vec![DiagLabel {
+                span: util::entity_span(cx.query, decl_entity),
+                message: format!(
+                    "'{}' bound to '{}' which does not conform to '{}'",
+                    assoc, bound.bound_type, required,
+                ),
+                is_primary: true,
+            }],
+            notes: vec![],
+        });
     }
-    None
 }
 
 fn protocol_default_method_matches(
@@ -1088,13 +1267,31 @@ fn method_compare_env(
             .get::<TypeParams>(type_entity)
             .map(|tp| tp.0.clone())
             .unwrap_or_default();
-        let target_args: Vec<AstType> = match cx.query.get::<ExtensionTarget>(parent) {
-            Some(ExtensionTarget(AstType::Named { segments, .. })) => segments
-                .last()
-                .map(|s| s.type_args.clone())
-                .unwrap_or_default(),
-            _ => Vec::new(),
-        };
+        // The target's args as lowering sees them: written args, padded with
+        // the declared defaults (`extend Array[T]` is `Array[T, GlobalAllocator]`),
+        // aliases expanded. Empty when none are written (`extend Range`).
+        // Nominal targets only: a tuple or ref target's `Self` is structural.
+        let target_args: Vec<ResolvedTy> = cx
+            .query
+            .query(kestrel_hir_lower::LowerExtensionTargetTypeArgs {
+                extension: parent,
+                root: cx.root,
+            })
+            .filter(|_| {
+                matches!(
+                    cx.query.get::<ExtensionTarget>(parent),
+                    Some(ExtensionTarget(
+                        AstType::Named { .. }
+                            | AstType::Array(..)
+                            | AstType::Optional(..)
+                            | AstType::Dictionary(..)
+                    ))
+                )
+            })
+            .unwrap_or_default()
+            .iter()
+            .map(|a| kestrel_type_infer::compare::resolve_hir_type(cx.query, a))
+            .collect();
         // The extension's own params map positionally, exactly as
         // `build_proto_param_subs` maps them for the protocol's args.
         let ext_params = cx
@@ -1109,25 +1306,16 @@ fn method_compare_env(
         // and `Self` is that specialization (`param_subs` do not rewrite
         // `self_ty`).
         let mut specialized = false;
-        for (&t, arg) in type_params.iter().zip(target_args.iter()) {
-            if let Some(ty) = resolve_conformance_type_arg(cx, arg, parent, &HashMap::new())
-                && !matches!(ty, ResolvedTy::Param { .. })
-            {
-                env.param_subs.push((t, ty));
+        for (&t, ty) in type_params.iter().zip(target_args.iter()) {
+            if !matches!(ty, ResolvedTy::Param { .. } | ResolvedTy::Error) {
+                env.param_subs.push((t, ty.clone()));
                 specialized = true;
             }
         }
         if specialized {
-            let args = target_args
-                .iter()
-                .map(|a| {
-                    resolve_conformance_type_arg(cx, a, parent, &HashMap::new())
-                        .unwrap_or(ResolvedTy::Error)
-                })
-                .collect();
             env.self_ty = Some(ResolvedTy::Named {
                 entity: type_entity,
-                args,
+                args: target_args,
             });
         }
     }
@@ -1334,23 +1522,16 @@ fn type_compare_env_for_conformance(
         .into_iter()
         .filter_map(|member| {
             let name = member_lookup_name(cx, member.entity)?;
-            let ty = if let Some(binding) = find_associated_type_binding_entity(
-                cx,
+            let (alias, _) = cx.query.query(kestrel_name_res::AssociatedTypeBinding {
                 type_entity,
-                decl,
-                &name,
-                member.declaring_protocol,
-            ) {
-                cx.query.query(LowerTypeAnnotation {
-                    entity: binding,
-                    root: cx.root,
-                })?
-            } else {
-                cx.query.query(LowerTypeAnnotation {
-                    entity: member.entity,
-                    root: cx.root,
-                })?
-            };
+                assoc: member.entity,
+                conformance_source: decl,
+                root: cx.root,
+            })?;
+            let ty = cx.query.query(LowerTypeAnnotation {
+                entity: alias,
+                root: cx.root,
+            })?;
             Some(AssocBinding {
                 assoc: member.entity,
                 name,
@@ -1372,14 +1553,10 @@ fn self_type_for_compare(cx: &CompilationContext<'_>, type_entity: Entity) -> Re
     // ResolvedTy (`Tuple([])` / `Never`) — a witness spelling `()`/`!` directly
     // lowers to that, so a `Named(lang.())` self would never compare equal and a
     // `-> Self` requirement false-fires E458 (#215).
-    if kestrel_name_res::extensions::resolve_lang_child(cx.query, cx.root, "()")
-        == Some(type_entity)
-    {
-        return ResolvedTy::Tuple(Vec::new());
-    }
-    if kestrel_name_res::extensions::resolve_lang_child(cx.query, cx.root, "!") == Some(type_entity)
-    {
-        return ResolvedTy::Never;
+    match cx.query.get::<kestrel_ast_builder::LangType>(type_entity) {
+        Some(kestrel_ast_builder::LangType::Unit) => return ResolvedTy::Tuple(Vec::new()),
+        Some(kestrel_ast_builder::LangType::Never) => return ResolvedTy::Never,
+        _ => {},
     }
     // `extend &T: P` / `extend &mutating T: P`: `Self` is the reference
     // `&T` itself, structurally, like `()` and `!` above.
@@ -1394,7 +1571,7 @@ fn self_type_for_compare(cx: &CompilationContext<'_>, type_entity: Entity) -> Re
             mutating,
         };
     }
-    let args = cx
+    let args: Vec<ResolvedTy> = cx
         .query
         .get::<TypeParams>(type_entity)
         .map(|params| {
@@ -1405,6 +1582,11 @@ fn self_type_for_compare(cx: &CompilationContext<'_>, type_entity: Entity) -> Re
                 .collect()
         })
         .unwrap_or_default();
+    // `extend (X, Y): P`: `Self` is the tuple `(X, Y)` of the synthetic
+    // `lang.(,)`'s params — the params the extension's names bind to.
+    if kestrel_name_res::extensions::lang_tuple_arity(cx.query, type_entity).is_some() {
+        return ResolvedTy::Tuple(args);
+    }
     ResolvedTy::Named {
         entity: type_entity,
         args,
@@ -1548,20 +1730,26 @@ fn resolve_conformance_type_arg(
                     // Remap extension params to the struct's params
                     let entity = ext_to_struct.get(&entity).copied().unwrap_or(entity);
                     if cx.query.get::<NodeKind>(entity) == Some(&NodeKind::TypeParameter) {
-                        Some(ResolvedTy::Param { entity })
-                    } else {
-                        let type_args = segments
-                            .last()
-                            .map(|s| s.type_args.as_slice())
-                            .unwrap_or(&[]);
-                        let args: Vec<ResolvedTy> = type_args
-                            .iter()
-                            .filter_map(|arg| {
-                                resolve_conformance_type_arg(cx, arg, context, ext_to_struct)
-                            })
-                            .collect();
-                        Some(ResolvedTy::Named { entity, args })
+                        return Some(ResolvedTy::Param { entity });
                     }
+                    let type_args = segments
+                        .last()
+                        .map(|s| s.type_args.as_slice())
+                        .unwrap_or(&[]);
+                    let mut args: Vec<ResolvedTy> = type_args
+                        .iter()
+                        .filter_map(|arg| {
+                            resolve_conformance_type_arg(cx, arg, context, ext_to_struct)
+                        })
+                        .collect();
+                    pad_with_declared_defaults(cx, entity, &mut args);
+                    // An alias names its target (`GlobalAllocator` is
+                    // `SystemAllocator`, `ArrayOf[T]` is `Array[T]`), which is
+                    // what the method's lowered types carry.
+                    if let Some(target) = expand_alias(cx, entity, &args) {
+                        return Some(target);
+                    }
+                    Some(ResolvedTy::Named { entity, args })
                 },
                 _ => None,
             }
@@ -1598,166 +1786,54 @@ fn resolve_conformance_type_arg(
     }
 }
 
-/// Find the impl's binding for `assoc_name` on `type_entity`, searching the
-/// type itself, its extensions, and — when the associated type is inherited
-/// from a parent protocol — any extensions on the parent protocols that
-/// bind `<Proto>.<assoc_name> = …`. Qualified bindings must match
-/// `protocol`; unqualified bindings are accepted.
-///
-/// Example: `Optional` conforms to `Equatable`, and
-/// `extend Equatable: Equal[Self] { type Equal.Output = Bool }` supplies
-/// the `Equal.Output = Bool` binding for every Equatable type.
-/// `decl`, the block declaring the conformance being checked, is searched
-/// first so its own bindings win ties: a type conforming to one protocol
-/// twice (`Instant: Subtractable[Duration]`, `Subtractable[Instant]`) binds a
-/// different unqualified `Output` in each sibling extension, and only the
-/// declaring block knows which applies. A qualified binding elsewhere
-/// (`type Less.Output = Bool`) still beats an unqualified one in `decl`.
-fn find_associated_type_binding_entity(
+/// The target of type alias `entity` at `args`: the alias's annotation,
+/// resolved from the alias's own scope, with its params replaced by `args`
+/// (`type Pair[T] = Tuple2[T, T]` at `[Int64]` is `Tuple2[Int64, Int64]`).
+/// `None` for anything but an alias with a target.
+fn expand_alias(
     cx: &CompilationContext<'_>,
-    type_entity: Entity,
-    decl: Option<Entity>,
-    assoc_name: &str,
-    protocol: Entity,
-) -> Option<Entity> {
-    let mut search: Vec<Entity> = decl.into_iter().collect();
-    search.push(type_entity);
-    let extensions = cx.query.query(ExtensionsFor {
-        target: type_entity,
-        root: cx.root,
-    });
-    search.extend(extensions.iter());
-
-    // Also walk the conforming type's protocol closure: a binding on an
-    // extension of any parent protocol (e.g. Equatable) counts for impls
-    // that reach the method through that parent.
-    let conformed_protocols = cx.query.query(ConformingProtocols {
-        entity: type_entity,
-        root: cx.root,
-    });
-    for proto in &conformed_protocols {
-        let proto_exts = cx.query.query(ExtensionsFor {
-            target: *proto,
-            root: cx.root,
-        });
-        search.extend(proto_exts.iter());
+    entity: Entity,
+    args: &[ResolvedTy],
+) -> Option<ResolvedTy> {
+    if cx.query.get::<NodeKind>(entity) != Some(&NodeKind::TypeAlias) {
+        return None;
     }
-
-    // First pass: prefer bindings qualified to this exact protocol —
-    // `type Equal.Output = Bool` trumps a sibling `type Output = String`
-    // that would otherwise apply to any conformed protocol.
-    let mut fallback: Option<Entity> = None;
-    for &entity in &search {
-        for child in util::children_named_of_kind(cx.query, entity, assoc_name, NodeKind::TypeAlias)
-        {
-            if cx.query.get::<TypeAnnotation>(child).is_none() {
-                continue;
-            }
-
-            match cx.query.get::<QualifiedTarget>(child) {
-                Some(target) => {
-                    let AstType::Named { segments, .. } = &target.0 else {
-                        continue;
-                    };
-                    let path: Vec<String> = segments.iter().map(|s| s.name.clone()).collect();
-                    let context = cx.query.parent_of(child).unwrap_or(cx.root);
-                    let matches = matches!(
-                        cx.query.query(ResolveTypePath {
-                            segments: path,
-                            context,
-                            root: cx.root,
-                        }),
-                        TypeResolution::Found(e) if e == protocol,
-                    );
-                    if matches {
-                        return Some(child);
-                    }
-                },
-                None => {
-                    // Unqualified alias. The binding is scoped to whatever
-                    // protocol the enclosing scope declares conformance to —
-                    // `type Output = T` inside `enum Result: Tryable { … }`
-                    // or `extend Optional[T]: Tryable { … }` is
-                    // `Tryable.Output`, not `Equal.Output`. Save as a
-                    // fallback; a later qualified match wins.
-                    if fallback.is_none() && entity_conforms_to(cx, entity, protocol) {
-                        fallback = Some(child);
-                    }
-                },
-            }
-        }
-    }
-    fallback
+    let target = cx
+        .query
+        .get::<TypeAnnotation>(entity)
+        .map(|a| a.0.clone())?;
+    let target = resolve_conformance_type_arg(cx, &target, entity, &HashMap::new())?;
+    let params = cx
+        .query
+        .get::<TypeParams>(entity)
+        .map(|tp| tp.0.clone())
+        .unwrap_or_default();
+    Some(kestrel_type_infer::substitute_resolved_ty(
+        &target, &params, args,
+    ))
 }
 
-/// True if `entity` declares conformance to `protocol` (directly or
-/// transitively via refinement). Used to decide whether an unqualified
-/// `type Output = …` inside the entity's scope is the binding for
-/// `protocol.Output`.
-fn entity_conforms_to(cx: &CompilationContext<'_>, entity: Entity, protocol: Entity) -> bool {
-    let Some(conformances) = cx.query.get::<Conformances>(entity) else {
-        return false;
-    };
-    let context = cx.query.parent_of(entity).unwrap_or(cx.root);
-    let mut seeds: Vec<Entity> = Vec::new();
-    for item in &conformances.0 {
-        let ConformanceItem::Positive(ast_ty, _) = item else {
-            continue;
+/// Fill the trailing params of `entity` that `args` leaves out with their
+/// declared defaults (`String` is `String[GlobalAllocator]`), as every other
+/// annotation does, so it compares equal to the method's `String`.
+fn pad_with_declared_defaults(
+    cx: &CompilationContext<'_>,
+    entity: Entity,
+    args: &mut Vec<ResolvedTy>,
+) {
+    let params = cx
+        .query
+        .get::<TypeParams>(entity)
+        .map(|tp| tp.0.clone())
+        .unwrap_or_default();
+    for &param in params.iter().skip(args.len()) {
+        let Some(ast) = cx.query.get::<TypeAnnotation>(param).map(|a| a.0.clone()) else {
+            return;
         };
-        let AstType::Named { segments, .. } = ast_ty else {
-            continue;
+        let Some(ty) = resolve_conformance_type_arg(cx, &ast, entity, &HashMap::new()) else {
+            return;
         };
-        let path: Vec<String> = segments.iter().map(|s| s.name.clone()).collect();
-        if let TypeResolution::Found(e) = cx.query.query(ResolveTypePath {
-            segments: path,
-            context,
-            root: cx.root,
-        }) {
-            if e == protocol {
-                return true;
-            }
-            seeds.push(e);
-        }
-    }
-    let closure = kestrel_name_res::expand_protocol_closure(cx.query, cx.root, seeds);
-    closure.contains(&protocol)
-}
-
-/// Resolve an AstType to an entity for type comparison.
-/// When `self_type` is provided, `Self` resolves to that entity.
-fn resolve_type_entity(
-    cx: &CompilationContext<'_>,
-    ast_ty: &kestrel_ast::AstType,
-    context: Entity,
-) -> Option<Entity> {
-    resolve_type_entity_with_self(cx, ast_ty, context, None)
-}
-
-/// Resolve an AstType to an entity, substituting `Self` with `self_type` if provided.
-fn resolve_type_entity_with_self(
-    cx: &CompilationContext<'_>,
-    ast_ty: &kestrel_ast::AstType,
-    context: Entity,
-    self_type: Option<Entity>,
-) -> Option<Entity> {
-    let segments: Vec<String> = match ast_ty {
-        kestrel_ast::AstType::Named { segments, .. } => {
-            segments.iter().map(|s| s.name.clone()).collect()
-        },
-        kestrel_ast::AstType::Array(_, _) => vec!["Array".into()],
-        kestrel_ast::AstType::Dictionary(_, _, _) => vec!["Dictionary".into()],
-        kestrel_ast::AstType::Optional(_, _) => vec!["Optional".into()],
-        kestrel_ast::AstType::Result { .. } => vec!["Result".into()],
-        _ => return None,
-    };
-    match cx.query.query(ResolveTypePath {
-        segments,
-        context,
-        root: cx.root,
-    }) {
-        TypeResolution::Found(entity) => Some(entity),
-        TypeResolution::SelfType => self_type,
-        _ => None,
+        args.push(ty);
     }
 }
 
@@ -1765,6 +1841,78 @@ fn resolve_type_entity_with_self(
 /// Types are checked separately by `check_method_return_type`; param types
 /// aren't compared here because type-param / Self substitution isn't modeled
 /// by entity equality.
+/// E405 when the protocol property `requirement` requires `ref` / `mutating
+/// ref` and the computed `witness` lacks the matching accessor. A stored
+/// field lends itself in place (witness_lower synthesizes the accessor);
+/// a stored `let` missing `mutating ref` is already E460 (no setter).
+fn missing_ref_accessor_diag(
+    cx: &CompilationContext<'_>,
+    requirement: Entity,
+    witness: Entity,
+    name: &str,
+    proto_name: &str,
+    decl_span: &kestrel_span::Span,
+) -> Option<AnalyzeDiagnostic> {
+    if !cx.query.has::<Computed>(witness) {
+        return None;
+    }
+    let ref_kinds = |e: Entity| -> Vec<bool> {
+        cx.query
+            .children_of(e)
+            .iter()
+            .filter(|&&c| cx.query.get::<NodeKind>(c) == Some(&NodeKind::RefAccessor))
+            .map(|&c| cx.query.has::<MutatingAccessor>(c))
+            .collect()
+    };
+    let provided = ref_kinds(witness);
+    let missing = ref_kinds(requirement)
+        .into_iter()
+        .find(|m| !provided.contains(m))?;
+    let accessor = if missing { "mutating ref" } else { "ref" };
+    let descriptor = DESCRIPTORS.iter().find(|d| d.id == "E405")?;
+    Some(AnalyzeDiagnostic {
+        descriptor_id: descriptor.id,
+        severity: descriptor.default_severity,
+        message: format!(
+            "property '{name}' must lend a reference (`{accessor}`) to satisfy protocol \
+             '{proto_name}'"
+        ),
+        labels: vec![DiagLabel {
+            span: decl_span.clone(),
+            message: format!("'{name}' has no `{accessor}` accessor"),
+            is_primary: true,
+        }],
+        notes: vec![format!(
+            "the requirement lends the place itself; declare `{accessor} {{ … }}` or make \
+             '{name}' a stored property"
+        )],
+    })
+}
+
+/// E477 for a property/subscript witness whose read provider is `modifying`.
+fn modifying_witness_diag(
+    name: &str,
+    proto_name: &str,
+    span: &kestrel_span::Span,
+) -> AnalyzeDiagnostic {
+    AnalyzeDiagnostic {
+        descriptor_id: DESCRIPTORS[5].id, // E477
+        severity: DESCRIPTORS[5].default_severity,
+        message: format!(
+            "'{name}' satisfies a `{{ get }}` requirement with a `modifying` accessor \
+             for protocol '{proto_name}'"
+        ),
+        labels: vec![DiagLabel {
+            span: span.clone(),
+            message: format!("'{name}' mutates its receiver when read"),
+            is_primary: true,
+        }],
+        notes: vec![
+            "protocol reads borrow `self`; use a plain `get` or `ref` for the witness".into(),
+        ],
+    }
+}
+
 fn signatures_match(proto: Option<&Callable>, imp: Option<&Callable>) -> bool {
     let (Some(proto), Some(imp)) = (proto, imp) else {
         // If either side lacks a Callable component we can't prove a mismatch —
@@ -1848,8 +1996,29 @@ fn member_lookup_name(cx: &CompilationContext<'_>, entity: Entity) -> Option<Str
 }
 
 /// Check if an entity has a TypeAlias child with the given name (regardless of binding).
-fn has_type_alias_by_name(cx: &CompilationContext<'_>, entity: Entity, name: &str) -> bool {
-    !util::children_named_of_kind(cx.query, entity, name, NodeKind::TypeAlias).is_empty()
+/// A `type P.Name = …` on `entity` (or its extensions) whose `P` declares no
+/// `Name`: the qualified-binding check already reports it.
+fn has_misqualified_type_alias(cx: &CompilationContext<'_>, entity: Entity, name: &str) -> bool {
+    let mut owners = vec![entity];
+    owners.extend(cx.query.query(ExtensionsFor {
+        target: entity,
+        root: cx.root,
+    }));
+    owners.into_iter().any(|owner| {
+        util::children_named_of_kind(cx.query, owner, name, NodeKind::TypeAlias)
+            .into_iter()
+            .filter_map(|alias| resolve_qualified_target(cx, alias))
+            .any(|proto| {
+                util::children_named_of_kind(cx.query, proto, name, NodeKind::TypeAlias).is_empty()
+            })
+    })
+}
+
+/// A `type Name` with no `= …` on `entity`: E442 already reports it.
+fn has_incomplete_type_alias(cx: &CompilationContext<'_>, entity: Entity, name: &str) -> bool {
+    util::children_named_of_kind(cx.query, entity, name, NodeKind::TypeAlias)
+        .into_iter()
+        .any(|alias| cx.query.get::<TypeAnnotation>(alias).is_none())
 }
 
 struct ProvidedMembers {
@@ -1983,30 +2152,6 @@ fn collect_provided_members_for_conformance(
     }
 }
 
-/// Convert a `ResolvedTy` to a `HirTy` for a bound-aware conformance check
-/// (`type_satisfies`). Spans are irrelevant to the check, so a dummy is used.
-/// Concrete nominals/tuples/refs are reproduced faithfully (so a real violation
-/// can be disproven); abstract positions (`Param`/`SelfType`/projections/opaque/
-/// functions) collapse to `Infer`, which `type_satisfies` permits — matching its
-/// conservative "reject only on a provable concrete violation" contract.
-fn resolved_ty_to_hir(ty: &ResolvedTy) -> kestrel_hir::ty::HirTy {
-    use kestrel_hir::ty::HirTy;
-    let sp = kestrel_span::Span::new(0, 0..0);
-    match ty {
-        // `Struct` vs `Enum` doesn't matter: `nominal_satisfies` keys off the
-        // entity's own NodeKind, not the HirTy variant.
-        ResolvedTy::Named { entity, args } => HirTy::Struct {
-            entity: *entity,
-            args: args.iter().map(resolved_ty_to_hir).collect(),
-            span: sp,
-        },
-        ResolvedTy::Tuple(elems) => {
-            HirTy::Tuple(elems.iter().map(resolved_ty_to_hir).collect(), sp)
-        },
-        _ => HirTy::Infer(sp),
-    }
-}
-
 /// True if every where clause on `extension` (substituted via `proto_subs`
 /// from the protocol's type params to the conforming type's bindings) is
 /// entailed by `context_clauses`. Empty extension clauses always entail.
@@ -2028,8 +2173,27 @@ fn extension_clauses_entailed(
         cx.query.get::<NodeKind>(type_entity),
         Some(NodeKind::Struct | NodeKind::Enum)
     )
-    .then(|| resolved_ty_to_hir(&self_type_for_compare(cx, type_entity)));
+    .then(|| self_type_for_compare(cx, type_entity));
+    // An equality clause on a concrete conformer (`extend Yieldable: Iterator
+    // where Return = ()`) is decided by the conformer's actual binding, which
+    // param-to-param entailment cannot see: ask the entailment kernel. Only
+    // for a non-generic conformer, since the kernel counts an undecided
+    // (param-dependent) clause as holding.
+    let ground_self = concrete_self.as_ref().filter(|_| {
+        cx.query
+            .get::<TypeParams>(type_entity)
+            .is_none_or(|tp| tp.0.is_empty())
+    });
+    let concrete_equality_holds = || {
+        ground_self
+            .map(|self_ty| resolved_extension_bounds_hold(cx.query, extension, self_ty, cx.root))
+    };
     ext_clauses.iter().all(|c| {
+        if matches!(c, ResolvedWhereClause::Equality { .. })
+            && let Some(holds) = concrete_equality_holds()
+        {
+            return holds;
+        }
         if let (
             ResolvedWhereClause::Bound {
                 subject: WhereSubject::SelfType,
@@ -2039,7 +2203,7 @@ fn extension_clauses_entailed(
             Some(self_ty),
         ) = (c, &concrete_self)
         {
-            return type_satisfies(cx.query, self_ty, *protocol, cx.root);
+            return resolved_satisfies(cx.query, self_ty, *protocol, cx.root);
         }
         // A bound whose param maps to a CONCRETE type can't be discharged by
         // param-to-param entailment — it needs a real conforms-to check
@@ -2058,7 +2222,7 @@ fn extension_clauses_entailed(
             && let Some(binding) = proto_subs.get(&param)
             && !matches!(binding, ResolvedTy::Param { .. })
         {
-            return type_satisfies(cx.query, &resolved_ty_to_hir(binding), *protocol, cx.root);
+            return resolved_satisfies(cx.query, binding, *protocol, cx.root);
         }
         // Param-to-param (or unsubstituted) bound: discharge by entailment from
         // the conformance context's own where clauses.
@@ -2174,7 +2338,7 @@ fn find_conformance_declaration(
             continue;
         };
         for item in &conformances.0 {
-            let ConformanceItem::Positive(ast_ty, _) = item else {
+            let ConformanceItem::Positive(ast_ty, ..) = item else {
                 continue;
             };
             if resolve_conformance(cx, ast_ty, decl) == Some(target_proto) {
@@ -2374,6 +2538,39 @@ fn has_unrelated_pair(cx: &CompilationContext<'_>, protocols: &[Entity]) -> bool
     false
 }
 
+/// The protocols a method in `extend T: P, Q { … }` answers to: the ones its
+/// extension declares, with everything they refine. A method there witnesses
+/// only those — E463's own fix is one `extend T: P` block per protocol. `None`
+/// for a method declared elsewhere, which answers to every conformance.
+fn extension_protocol_scope(cx: &CompilationContext<'_>, method: Entity) -> Option<Vec<Entity>> {
+    let parent = cx.query.parent_of(method)?;
+    if cx.query.get::<NodeKind>(parent) != Some(&NodeKind::Extension) {
+        return None;
+    }
+    let declared: Vec<Entity> = cx
+        .query
+        .query(kestrel_semantics::ResolvedConformances {
+            entity: parent,
+            root: cx.root,
+        })
+        .positives()
+        .filter_map(|c| c.protocol())
+        .collect();
+    if declared.is_empty() {
+        return None;
+    }
+    let mut scope = declared.clone();
+    for p in declared {
+        scope.extend(cx.query.query(ConformingProtocols {
+            entity: p,
+            root: cx.root,
+        }));
+    }
+    scope.sort_unstable_by_key(|e| e.index());
+    scope.dedup();
+    Some(scope)
+}
+
 /// Check 9 (E463): An impl method that exactly satisfies the signature of
 /// method requirements from two or more DIFFERENT conformed protocols is
 /// ambiguous — the user must disambiguate (typically by extending each
@@ -2405,7 +2602,8 @@ fn check_ambiguous_method_satisfaction(
             // the refining protocol, so this naturally counts each distinct
             // declaration exactly once.
             let mut matching_protocols: Vec<Entity> = Vec::new();
-            for &proto in &conforming {
+            let scope = extension_protocol_scope(cx, impl_method);
+            for &proto in scope.as_ref().unwrap_or(&conforming) {
                 for child in util::children_of_kind(cx.query, proto, NodeKind::Function) {
                     let Some(child_name) = member_lookup_name(cx, child) else {
                         continue;
@@ -2418,6 +2616,18 @@ fn check_ambiguous_method_satisfaction(
                         && receivers_match(proto_call, impl_call)
                         && first_param_convention_mismatch(proto_call, impl_call).is_none()
                         && param_types_match(cx, type_entity, proto, child, impl_method)
+                        // A different return type is a different requirement:
+                        // `iter() -> Int64` (Walk) never satisfies Iterable's
+                        // `iter() -> TargetIterator`.
+                        && method_return_type_matches(
+                            cx,
+                            child,
+                            impl_method,
+                            type_entity,
+                            proto,
+                            &[],
+                            None,
+                        )
                     {
                         matching_protocols.push(proto);
                     }
@@ -2462,4 +2672,97 @@ fn check_ambiguous_method_satisfaction(
             }
         }
     }
+}
+
+fn descriptor(id: &str) -> &'static DiagnosticDescriptor {
+    DESCRIPTORS
+        .iter()
+        .find(|d| d.id == id)
+        .expect("conformance_completeness descriptor")
+}
+
+/// E644 / E645: an unsafe protocol's conformance must say `unsafe P`, and a
+/// safe protocol's should not.
+fn check_conformance_unsafety(
+    cx: &CompilationContext<'_>,
+    item: &ConformanceItem,
+    protocol: Entity,
+    decl: Entity,
+    diags: &mut Vec<AnalyzeDiagnostic>,
+) {
+    let ConformanceItem::Positive(_, syntax, written_unsafe) = item else {
+        return;
+    };
+    let needs_unsafe = is_unsafe_protocol(cx.query, protocol);
+    if needs_unsafe == *written_unsafe {
+        return;
+    }
+    let proto = util::entity_name(cx.query, protocol);
+    let (d, message, label) = if needs_unsafe {
+        (
+            descriptor("E644"),
+            format!("'{proto}' is an unsafe protocol; write the conformance as `unsafe {proto}`"),
+            "conformance to an unsafe protocol",
+        )
+    } else {
+        (
+            descriptor("E645"),
+            format!("'{proto}' is not an unsafe protocol; `unsafe` here has no effect"),
+            "unnecessary `unsafe`",
+        )
+    };
+    let decl_span = util::entity_span(cx.query, decl);
+    let range = syntax.text_range();
+    let span = kestrel_span::Span::new(
+        decl_span.file_id,
+        usize::from(range.start())..usize::from(range.end()),
+    );
+    diags.push(AnalyzeDiagnostic {
+        descriptor_id: d.id,
+        severity: d.default_severity,
+        message,
+        labels: vec![DiagLabel {
+            span,
+            message: label.into(),
+            is_primary: true,
+        }],
+        notes: vec![],
+    });
+}
+
+/// E643: a witness may not need `unsafe` when its requirement doesn't —
+/// generic code reaches the witness through the safe requirement.
+fn check_witness_unsafety(
+    cx: &CompilationContext<'_>,
+    requirement: Entity,
+    witness: Entity,
+    name: &str,
+    proto_name: &str,
+    diags: &mut Vec<AnalyzeDiagnostic>,
+) {
+    let unsafe_of = |entity| cx.query.query(UnsafetyOf { entity }).is_some();
+    if !unsafe_of(witness) || unsafe_of(requirement) {
+        return;
+    }
+    let d = descriptor("E643");
+    diags.push(AnalyzeDiagnostic {
+        descriptor_id: d.id,
+        severity: d.default_severity,
+        message: format!(
+            "'{name}' is unsafe, but the requirement it satisfies in protocol '{proto_name}' is not"
+        ),
+        labels: vec![
+            DiagLabel {
+                span: util::entity_span(cx.query, witness),
+                message: "unsafe witness".into(),
+                is_primary: true,
+            },
+            DiagLabel {
+                span: util::entity_span(cx.query, requirement),
+                message: "safe requirement".into(),
+                is_primary: false,
+            },
+        ],
+        notes: vec!["mark the requirement `unsafe`, or make the witness safe".into()],
+    });
 }

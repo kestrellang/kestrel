@@ -1,9 +1,9 @@
 //! Kestrel language server.
 //!
 //! Speaks LSP over stdio (see `main.rs`). The `Backend` implements
-//! `tower_lsp::LanguageServer`; per-feature logic lives in `handlers/`.
+//! `tower_lsp_server::LanguageServer`; per-feature logic lives in `handlers/`.
 //!
-//! See `lib/kestrel-lsp/CHECKLIST.md` for milestone progress.
+//! See `docs/architecture.md` for how the pieces fit together.
 
 pub mod compiler_worker;
 pub mod convert;
@@ -12,202 +12,275 @@ pub mod handlers;
 pub mod position;
 pub mod project;
 pub mod references;
-pub mod semantic;
+pub mod request;
 pub mod server;
+pub mod sources;
 pub mod syntax;
 pub mod ty_format;
-pub mod types;
+pub mod workspace;
 
+pub use kestrel_ide::{names, semantic};
+
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
-use tokio::sync::{Mutex, Notify};
-use tower_lsp::jsonrpc::Result;
-use tower_lsp::lsp_types::*;
-use tower_lsp::{Client, LanguageServer};
+use tokio::sync::{Mutex, mpsc};
+use tower_lsp_server::jsonrpc::Result;
+use tower_lsp_server::ls_types::*;
+use tower_lsp_server::{Client, LanguageServer};
 
-use crate::server::{ServerState, SharedState};
+use crate::compiler_worker::CompilerHandle;
+use crate::documents::OpenDoc;
+use crate::server::{ClientFeatures, ServerState, SharedState};
+use crate::workspace::Settings;
 
-/// Debounce delay for `didChange` → diagnostics refresh. Coalesces rapid
-/// keystrokes so we don't rebuild the world on every character.
-const DEBOUNCE_MS: u64 = 150;
+/// How long to wait after a keystroke before re-checking. The check itself is
+/// cancelled by the next edit; this keeps half-typed words from flashing
+/// errors.
+const TYPING_PAUSE: Duration = Duration::from_millis(150);
+
+/// Requests handled at once. The compiler answers them one at a time, but a
+/// request that waits for it must not keep the next cancellation or edit from
+/// being read.
+pub const CONCURRENT_REQUESTS: usize = 64;
+
+/// Why diagnostics are out of date.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Change {
+    /// The user is typing: wait for a pause.
+    Typing,
+    /// Anything else: re-check at once.
+    Settled,
+}
 
 pub struct Backend {
     client: Client,
     state: SharedState,
-    /// Poked by `did_change`; the debounce task waits on this and
-    /// coalesces notifications before triggering a refresh.
-    debounce_notify: Arc<Notify>,
+    changes: mpsc::UnboundedSender<Change>,
 }
 
 impl Backend {
     pub fn new(client: Client) -> Self {
-        let state: SharedState = Arc::new(Mutex::new(ServerState::new()));
-        let debounce_notify = Arc::new(Notify::new());
-
-        // Spawn the debounce task. It waits for a notification, then
-        // sleeps DEBOUNCE_MS — resetting on each new notification — and
-        // fires a refresh only after the dust settles.
-        {
-            let state = state.clone();
-            let client = client.clone();
-            let notify = debounce_notify.clone();
-            tokio::spawn(async move {
-                loop {
-                    notify.notified().await;
-                    loop {
-                        tokio::select! {
-                            _ = tokio::time::sleep(
-                                std::time::Duration::from_millis(DEBOUNCE_MS),
-                            ) => break,
-                            _ = notify.notified() => continue,
-                        }
-                    }
-                    handlers::diagnostics::refresh(state.clone(), client.clone()).await;
-                }
+        let reporter = client.clone();
+        let runtime = tokio::runtime::Handle::current();
+        let compiler = CompilerHandle::spawn_reporting(move |panic| {
+            let client = reporter.clone();
+            runtime.spawn(async move {
+                let message = format!("Kestrel: the compiler crashed on a request: {panic}");
+                client.log_message(MessageType::ERROR, message).await;
             });
-        }
-
+        });
+        let state: SharedState = Arc::new(Mutex::new(ServerState::new(compiler)));
+        let (changes, changed) = mpsc::unbounded_channel();
+        tokio::spawn(keep_diagnostics_fresh(
+            state.clone(),
+            client.clone(),
+            changed,
+        ));
         Self {
             client,
             state,
-            debounce_notify,
+            changes,
         }
     }
 
-    async fn refresh(&self) {
-        handlers::diagnostics::refresh(self.state.clone(), self.client.clone()).await;
+    fn changed(&self, change: Change) {
+        // Fails only once the refresh task is gone, at shutdown.
+        let _ = self.changes.send(change);
     }
 
-    /// Walk every workspace folder, find `flock.toml` manifests, and load all
-    /// `.ks` sources from those packages (and their path deps) into the
-    /// source map. `sources` is the only place the text lands — diagnostics
-    /// in files the editor never opened get their `LineIndex` built from it
-    /// on demand, so there is no second copy to keep in sync.
-    async fn load_workspace(&self, folders: Vec<WorkspaceFolder>) {
-        // Snapshot settings before scanning so the heavy filesystem walk
-        // doesn't hold the state mutex.
-        let (stdlib_path, cache_path) = {
-            let s = self.state.lock().await;
-            (s.stdlib_path.clone(), s.flock_cache_path.clone())
+    /// Load everything under the workspace folders from disk, keeping the
+    /// text of open documents.
+    async fn load_workspace(&self) {
+        let (roots, settings) = {
+            let state = self.state.lock().await;
+            (state.workspace_roots.clone(), state.settings.clone())
+        };
+        let load = move || workspace::load(&roots, &settings);
+        let Ok(loaded) = tokio::task::spawn_blocking(load).await else {
+            return;
         };
 
-        let mut new_sources: Vec<(String, String)> = Vec::new();
-        let mut new_stdlib_paths: Vec<String> = Vec::new();
-        let mut cache_misses: Vec<String> = Vec::new();
-
-        // Stdlib first so workspace files (which may import std modules)
-        // can resolve. Loaded only if `kestrel.stdlibPath` is configured.
-        // Stdlib paths are tracked separately so the compiler worker can
-        // partition stdlib (immutable, cached forever) from user code
-        // (rebuilt on edit).
-        if let Some(stdlib) = stdlib_path {
-            let mut paths: Vec<std::path::PathBuf> = Vec::new();
-            project::walk_kestrel_sources(&stdlib, &mut paths);
-            for path in paths {
-                let Ok(canon) = path.canonicalize() else {
-                    continue;
-                };
-                let key = canon.to_string_lossy().into_owned();
-                let Ok(text) = std::fs::read_to_string(&canon) else {
-                    continue;
-                };
-                new_stdlib_paths.push(key.clone());
-                new_sources.push((key, text));
+        {
+            let mut state = self.state.lock().await;
+            let open: Vec<_> = state
+                .docs
+                .keys()
+                .filter_map(|path| Some((path.clone(), state.sources.file(path)?.clone())))
+                .collect();
+            state.sources.replace_all(loaded.files);
+            for (path, file) in open {
+                state.sources.set_text(path, file.index.text());
             }
         }
 
-        for folder in &folders {
-            let Ok(root) = folder.uri.to_file_path() else {
-                continue;
-            };
-            // Find every manifest at any depth — workspace folders sometimes
-            // contain multiple packages side-by-side (e.g. `examples/`).
-            for entry in walkdir::WalkDir::new(&root)
-                .into_iter()
-                .filter_map(|e| e.ok())
-            {
-                if entry.file_name() == "flock.toml" && entry.file_type().is_file() {
-                    let report = project::collect_sources(entry.path(), cache_path.as_deref());
-                    for path in report.sources {
-                        let Ok(canon) = path.canonicalize() else {
-                            continue;
-                        };
-                        let key = canon.to_string_lossy().into_owned();
-                        let Ok(text) = std::fs::read_to_string(&canon) else {
-                            continue;
-                        };
-                        new_sources.push((key, text));
-                    }
-                    cache_misses.extend(report.missing_cache);
-                }
-            }
+        for missing in loaded.missing {
+            let message = format!(
+                "Kestrel: registry dep {missing} not in flock cache. Run `flock build` to fetch."
+            );
+            self.client.log_message(MessageType::WARNING, message).await;
         }
+    }
 
+    /// Re-read files changed outside the editor. An open document's text is
+    /// the client's to tell, so those are left alone.
+    async fn reload_files(&self, changes: Vec<(PathBuf, FileChangeType)>) {
         let mut state = self.state.lock().await;
-        for folder in folders {
-            if let Ok(p) = folder.uri.to_file_path() {
-                state.workspace_roots.push(p);
+        for (path, change) in changes {
+            let key = server::canonical_key(&path);
+            if state.docs.contains_key(&key) {
+                continue;
+            }
+            if change == FileChangeType::DELETED {
+                state.sources.remove(&key);
+            } else if let Ok(text) = std::fs::read_to_string(&path) {
+                state.sources.set_text(key, text);
             }
         }
-        for path in new_stdlib_paths {
-            state.stdlib_paths.insert(path);
-        }
-        for (path, text) in new_sources {
-            state.sources.insert(path, text);
-        }
-        state.revision_token += 1;
-        drop(state);
+    }
 
-        // Surface registry cache misses to the editor's output channel so
-        // the user knows to run `flock build`.
-        for missing in cache_misses {
-            self.client
-                .log_message(
-                    MessageType::WARNING,
-                    format!(
-                        "Kestrel: registry dep {missing} not in flock cache. Run `flock build` to fetch."
-                    ),
-                )
-                .await;
+    /// Take `settings` into use. Returns whether they differ from before.
+    async fn configure(&self, settings: Settings) -> bool {
+        let mut state = self.state.lock().await;
+        let differs = state.settings != settings;
+        state.settings = settings;
+        differs
+    }
+
+    /// Ask the client to ask again for what it cached per document, after a
+    /// change no document edit told it about.
+    async fn refresh_client(&self) {
+        let features = self.state.lock().await.client;
+        // A client that answers with an error keeps its old results, which is
+        // what it had anyway.
+        if features.refreshes_diagnostics && features.pulls_diagnostics {
+            let _ = self.client.workspace_diagnostic_refresh().await;
+        }
+        if features.refreshes_semantic_tokens {
+            let _ = self.client.semantic_tokens_refresh().await;
+        }
+        if features.refreshes_inlay_hints {
+            let _ = self.client.inlay_hint_refresh().await;
+        }
+    }
+
+    /// Offer the type hierarchy. The protocol lets a server announce it from
+    /// the start, but `ls-types` has no field for that, so without this no
+    /// client knows to ask.
+    async fn offer_type_hierarchy(&self) {
+        if !self.state.lock().await.client.registers_type_hierarchy {
+            return;
+        }
+        let registration = Registration {
+            id: "kestrel/type-hierarchy".into(),
+            method: "textDocument/prepareTypeHierarchy".into(),
+            register_options: Some(serde_json::json!({
+                "documentSelector": [{ "language": "kestrel" }]
+            })),
+        };
+        // A client that refuses has no type hierarchy, as before.
+        let _ = self.client.register_capability(vec![registration]).await;
+    }
+
+    /// The first load and check, with a progress bar where there is one.
+    async fn start(&self) {
+        let token = ProgressToken::String("kestrel/loading".into());
+        let shows_progress = self.state.lock().await.client.work_done_progress
+            && (self.client.create_work_done_progress(token.clone()))
+                .await
+                .is_ok();
+        let progress = if shows_progress {
+            let message = format!("{} files", self.state.lock().await.sources.len());
+            let progress = self.client.progress(token, "Kestrel: checking workspace");
+            Some(progress.with_message(message).begin().await)
+        } else {
+            None
+        };
+        handlers::diagnostics::refresh(self.state.clone(), self.client.clone()).await;
+        if let Some(progress) = progress {
+            progress.finish().await;
         }
     }
 }
 
-#[tower_lsp::async_trait]
+/// Re-check after every change. A change that arrives during a check abandons
+/// it, which the compiler thread notices between two declarations.
+async fn keep_diagnostics_fresh(
+    state: SharedState,
+    client: Client,
+    mut changed: mpsc::UnboundedReceiver<Change>,
+) {
+    let mut change = changed.recv().await;
+    while let Some(kind) = change {
+        let refresh = async {
+            if kind == Change::Typing {
+                tokio::time::sleep(TYPING_PAUSE).await;
+            }
+            handlers::diagnostics::refresh(state.clone(), client.clone()).await;
+        };
+        change = tokio::select! {
+            newer = changed.recv() => newer,
+            () = refresh => changed.recv().await,
+        };
+    }
+}
+
+fn client_features(capabilities: &ClientCapabilities) -> ClientFeatures {
+    let text = capabilities.text_document.as_ref();
+    let workspace = capabilities.workspace.as_ref();
+    let window = capabilities.window.as_ref();
+    ClientFeatures {
+        pulls_diagnostics: text.is_some_and(|t| t.diagnostic.is_some()),
+        refreshes_diagnostics: workspace
+            .and_then(|w| w.diagnostics.as_ref()?.refresh_support)
+            .unwrap_or(false),
+        refreshes_semantic_tokens: workspace
+            .and_then(|w| w.semantic_tokens.as_ref()?.refresh_support)
+            .unwrap_or(false),
+        refreshes_inlay_hints: workspace
+            .and_then(|w| w.inlay_hint.as_ref()?.refresh_support)
+            .unwrap_or(false),
+        work_done_progress: window.and_then(|w| w.work_done_progress).unwrap_or(false),
+        configuration: workspace.and_then(|w| w.configuration).unwrap_or(false),
+        snippets: text
+            .and_then(|t| {
+                t.completion
+                    .as_ref()?
+                    .completion_item
+                    .as_ref()?
+                    .snippet_support
+            })
+            .unwrap_or(false),
+        registers_type_hierarchy: text
+            .and_then(|t| t.type_hierarchy?.dynamic_registration)
+            .unwrap_or(false),
+    }
+}
+
 impl LanguageServer for Backend {
     async fn initialize(&self, params: InitializeParams) -> Result<InitializeResult> {
-        // Read initializationOptions before loading sources so the project
-        // walker can honor stdlibPath / flockCachePath on the first pass.
-        if let Some(opts) = params.initialization_options.as_ref() {
-            let stdlib = opts
-                .get("stdlibPath")
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.is_empty())
-                .map(std::path::PathBuf::from);
-            let cache = opts
-                .get("flockCachePath")
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.is_empty())
-                .map(std::path::PathBuf::from);
-            let mut state = self.state.lock().await;
-            // Auto-discover stdlib if not explicitly configured:
-            //   1. KESTREL_STD env var
-            //   2. <exe>/../lib/std (jessup toolchain layout)
-            state.stdlib_path = stdlib.or_else(default_std_path);
-            state.flock_cache_path = cache;
-        } else {
-            let mut state = self.state.lock().await;
-            state.stdlib_path = default_std_path();
-        }
-
-        if let Some(folders) = params.workspace_folders {
-            self.load_workspace(folders).await;
-        } else if let Some(root_uri) = params.root_uri {
-            self.load_workspace(vec![WorkspaceFolder {
-                uri: root_uri,
-                name: String::new(),
-            }])
+        let settings = params.initialization_options.as_ref();
+        self.configure(settings.map(Settings::from_json).unwrap_or_default())
             .await;
+
+        #[allow(deprecated)] // older clients send only `rootUri`
+        let root = params.root_uri;
+        let folders = match params.workspace_folders {
+            Some(folders) => folders.into_iter().map(|folder| folder.uri).collect(),
+            None => root.into_iter().collect::<Vec<_>>(),
+        };
+        {
+            let mut state = self.state.lock().await;
+            state.client = client_features(&params.capabilities);
+            state.workspace_roots = folders
+                .iter()
+                .filter_map(server::file_path)
+                .map(|root| root.canonicalize().unwrap_or(root))
+                .collect();
+        }
+        if !folders.is_empty() {
+            self.load_workspace().await;
         }
 
         Ok(InitializeResult {
@@ -215,14 +288,34 @@ impl LanguageServer for Backend {
                 name: "kestrel-lsp".into(),
                 version: Some(env!("CARGO_PKG_VERSION").into()),
             }),
+            offset_encoding: None,
             capabilities: ServerCapabilities {
                 text_document_sync: Some(TextDocumentSyncCapability::Kind(
                     TextDocumentSyncKind::FULL,
                 )),
+                diagnostic_provider: Some(DiagnosticServerCapabilities::Options(
+                    DiagnosticOptions {
+                        identifier: Some("kestrel".into()),
+                        inter_file_dependencies: true,
+                        // The rest of the workspace is pushed.
+                        workspace_diagnostics: false,
+                        ..Default::default()
+                    },
+                )),
                 hover_provider: Some(HoverProviderCapability::Simple(true)),
                 definition_provider: Some(OneOf::Left(true)),
+                type_definition_provider: Some(TypeDefinitionProviderCapability::Simple(true)),
+                implementation_provider: Some(ImplementationProviderCapability::Simple(true)),
+                document_formatting_provider: Some(OneOf::Left(true)),
+                document_range_formatting_provider: Some(OneOf::Left(true)),
+                folding_range_provider: Some(FoldingRangeProviderCapability::Simple(true)),
+                selection_range_provider: Some(SelectionRangeProviderCapability::Simple(true)),
+                document_link_provider: Some(DocumentLinkOptions {
+                    resolve_provider: Some(false),
+                    work_done_progress_options: Default::default(),
+                }),
                 completion_provider: Some(CompletionOptions {
-                    trigger_characters: Some(vec![".".into()]),
+                    trigger_characters: Some(vec![".".into(), "@".into()]),
                     ..Default::default()
                 }),
                 references_provider: Some(OneOf::Left(true)),
@@ -241,6 +334,13 @@ impl LanguageServer for Backend {
                     work_done_progress_options: Default::default(),
                 }),
                 document_highlight_provider: Some(OneOf::Left(true)),
+                workspace: Some(WorkspaceServerCapabilities {
+                    workspace_folders: Some(WorkspaceFoldersServerCapabilities {
+                        supported: Some(true),
+                        change_notifications: Some(OneOf::Left(true)),
+                    }),
+                    file_operations: None,
+                }),
                 workspace_symbol_provider: Some(OneOf::Left(true)),
                 call_hierarchy_provider: Some(CallHierarchyServerCapability::Simple(true)),
                 inlay_hint_provider: Some(OneOf::Left(true)),
@@ -248,8 +348,8 @@ impl LanguageServer for Backend {
                     SemanticTokensServerCapabilities::SemanticTokensOptions(
                         SemanticTokensOptions {
                             legend: SemanticTokensLegend {
-                                token_types: handlers::semantic_tokens::LEGEND.to_vec(),
-                                token_modifiers: vec![],
+                                token_types: handlers::semantic_tokens::TYPES.to_vec(),
+                                token_modifiers: handlers::semantic_tokens::MODIFIERS.to_vec(),
                             },
                             full: Some(SemanticTokensFullOptions::Bool(true)),
                             range: None,
@@ -271,6 +371,48 @@ impl LanguageServer for Backend {
         params: GotoDefinitionParams,
     ) -> Result<Option<GotoDefinitionResponse>> {
         Ok(handlers::definition::handle(self.state.clone(), params).await)
+    }
+
+    async fn goto_type_definition(
+        &self,
+        params: GotoDefinitionParams,
+    ) -> Result<Option<GotoDefinitionResponse>> {
+        Ok(handlers::type_definition::handle(self.state.clone(), params).await)
+    }
+
+    async fn goto_implementation(
+        &self,
+        params: GotoDefinitionParams,
+    ) -> Result<Option<GotoDefinitionResponse>> {
+        Ok(handlers::implementation::handle(self.state.clone(), params).await)
+    }
+
+    async fn formatting(&self, params: DocumentFormattingParams) -> Result<Option<Vec<TextEdit>>> {
+        let uri = params.text_document.uri;
+        Ok(handlers::formatting::handle(self.state.clone(), uri, None).await)
+    }
+
+    async fn range_formatting(
+        &self,
+        params: DocumentRangeFormattingParams,
+    ) -> Result<Option<Vec<TextEdit>>> {
+        let uri = params.text_document.uri;
+        Ok(handlers::formatting::handle(self.state.clone(), uri, Some(params.range)).await)
+    }
+
+    async fn folding_range(&self, params: FoldingRangeParams) -> Result<Option<Vec<FoldingRange>>> {
+        Ok(handlers::folding::handle(self.state.clone(), params).await)
+    }
+
+    async fn selection_range(
+        &self,
+        params: SelectionRangeParams,
+    ) -> Result<Option<Vec<SelectionRange>>> {
+        Ok(handlers::selection::handle(self.state.clone(), params).await)
+    }
+
+    async fn document_link(&self, params: DocumentLinkParams) -> Result<Option<Vec<DocumentLink>>> {
+        Ok(handlers::document_links::handle(self.state.clone(), params).await)
     }
 
     async fn semantic_tokens_full(
@@ -332,8 +474,9 @@ impl LanguageServer for Backend {
     async fn symbol(
         &self,
         params: WorkspaceSymbolParams,
-    ) -> Result<Option<Vec<SymbolInformation>>> {
-        Ok(handlers::workspace_symbols::handle(self.state.clone(), params).await)
+    ) -> Result<Option<WorkspaceSymbolResponse>> {
+        let found = handlers::workspace_symbols::handle(self.state.clone(), params).await;
+        Ok(found.map(WorkspaceSymbolResponse::Flat))
     }
 
     async fn prepare_call_hierarchy(
@@ -378,11 +521,29 @@ impl LanguageServer for Backend {
         Ok(handlers::type_hierarchy::subtypes(self.state.clone(), params).await)
     }
 
+    async fn diagnostic(
+        &self,
+        params: DocumentDiagnosticParams,
+    ) -> Result<DocumentDiagnosticReportResult> {
+        let items = handlers::diagnostics::pull(self.state.clone(), params).await;
+        let report = RelatedFullDocumentDiagnosticReport {
+            related_documents: None,
+            full_document_diagnostic_report: FullDocumentDiagnosticReport {
+                result_id: None,
+                items,
+            },
+        };
+        Ok(DocumentDiagnosticReport::from(report).into())
+    }
+
     async fn initialized(&self, _: InitializedParams) {
         self.client
             .log_message(MessageType::INFO, "kestrel-lsp ready")
             .await;
-        self.refresh().await;
+        self.offer_type_hierarchy().await;
+        self.start().await;
+        // Whatever changed meanwhile made that check give up.
+        self.changed(Change::Settled);
     }
 
     async fn shutdown(&self) -> Result<()> {
@@ -390,150 +551,111 @@ impl LanguageServer for Backend {
     }
 
     async fn did_open(&self, params: DidOpenTextDocumentParams) {
-        let uri = params.text_document.uri;
-        let text = params.text_document.text;
-        let version = params.text_document.version;
+        let TextDocumentItem {
+            uri, version, text, ..
+        } = params.text_document;
         let key = server::url_to_path(&uri);
         {
             let mut state = self.state.lock().await;
-            state.docs.open(uri, text.clone(), version);
-            state.set_source(key, text);
-            state.revision_token += 1;
+            state.sources.set_text(key.clone(), text);
+            state.docs.insert(key, OpenDoc { uri, version });
         }
-        self.refresh().await;
+        self.changed(Change::Settled);
     }
 
     async fn did_change(&self, params: DidChangeTextDocumentParams) {
-        let uri = params.text_document.uri;
-        let version = params.text_document.version;
-        // We advertise FULL sync, so there is exactly one content change with
-        // the entire new buffer.
-        let Some(change) = params.content_changes.into_iter().next() else {
+        let VersionedTextDocumentIdentifier { uri, version } = params.text_document;
+        // We advertise FULL sync, so the last change is the entire new buffer.
+        let Some(change) = params.content_changes.into_iter().next_back() else {
             return;
         };
-        let text = change.text;
         let key = server::url_to_path(&uri);
         {
             let mut state = self.state.lock().await;
-            state.docs.replace(&uri, text.clone(), version);
-            state.set_source(key, text);
-            state.revision_token += 1;
+            state.sources.set_text(key.clone(), change.text);
+            state.docs.insert(key, OpenDoc { uri, version });
         }
-        self.debounce_notify.notify_one();
+        self.changed(Change::Typing);
     }
 
     async fn did_close(&self, params: DidCloseTextDocumentParams) {
         let uri = params.text_document.uri;
+        let key = server::url_to_path(&uri);
         {
             let mut state = self.state.lock().await;
-            state.docs.close(&uri);
-            // Leave the source in `sources` so other open files can still
-            // resolve it. We only stop tracking the LSP-side line index.
-            state.revision_token += 1;
+            state.docs.remove(&key);
+            // A file's text stays, so other files can still resolve it. A
+            // buffer that was never a file is gone.
+            if server::file_path(&uri).is_none() {
+                state.sources.remove(&key);
+            }
         }
-        // Clear stale diagnostics in the closed file.
-        self.client
-            .publish_diagnostics(uri.clone(), vec![], None)
-            .await;
-        {
-            let mut state = self.state.lock().await;
-            state.published.remove(&uri);
-        }
-        self.refresh().await;
+        self.changed(Change::Settled);
     }
 
     async fn did_save(&self, _: DidSaveTextDocumentParams) {
-        self.refresh().await;
+        self.changed(Change::Settled);
+    }
+
+    async fn did_change_configuration(&self, params: DidChangeConfigurationParams) {
+        // The settings come with the notification, or, in the newer style, the
+        // notification only says to go and ask.
+        let mut settings = params.settings.get("kestrel").cloned();
+        if settings.is_none() && self.state.lock().await.client.configuration {
+            let item = ConfigurationItem {
+                scope_uri: None,
+                section: Some("kestrel".into()),
+            };
+            let answer = self.client.configuration(vec![item]).await;
+            settings = answer.ok().and_then(|items| items.into_iter().next());
+        }
+        let Some(settings) = settings.filter(serde_json::Value::is_object) else {
+            return;
+        };
+        if self.configure(Settings::from_json(&settings)).await {
+            self.load_workspace().await;
+            self.changed(Change::Settled);
+            self.refresh_client().await;
+        }
+    }
+
+    async fn did_change_workspace_folders(&self, params: DidChangeWorkspaceFoldersParams) {
+        let paths = |folders: Vec<WorkspaceFolder>| -> Vec<PathBuf> {
+            let paths = folders.iter().filter_map(|f| server::file_path(&f.uri));
+            paths.map(|p| p.canonicalize().unwrap_or(p)).collect()
+        };
+        let removed = paths(params.event.removed);
+        {
+            let mut state = self.state.lock().await;
+            state.workspace_roots.retain(|root| !removed.contains(root));
+            state.workspace_roots.extend(paths(params.event.added));
+        }
+        self.load_workspace().await;
+        self.changed(Change::Settled);
+        self.refresh_client().await;
     }
 
     async fn did_change_watched_files(&self, params: DidChangeWatchedFilesParams) {
-        // The extension watches flock.toml / flock.lock / *.ks. A change to
-        // any manifest invalidates the dep set, so we reload the entire
-        // workspace. For plain `.ks` edits we just re-read the affected file
-        // (the open-doc events already handle live edits — this catches
-        // out-of-band changes like git checkout / formatter run).
-        let mut needs_workspace_reload = false;
-        let mut to_reload: Vec<std::path::PathBuf> = Vec::new();
-        let mut to_drop: Vec<String> = Vec::new();
-
-        for event in &params.changes {
-            let Ok(path) = event.uri.to_file_path() else {
-                continue;
-            };
-            let name = path
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or_default();
-            if name == "flock.toml" || name == "flock.lock" {
-                needs_workspace_reload = true;
-                continue;
-            }
-            if path.extension().and_then(|s| s.to_str()) != Some("ks") {
-                continue;
-            }
-            match event.typ {
-                FileChangeType::DELETED => {
-                    if let Ok(canon) = path.canonicalize() {
-                        to_drop.push(canon.to_string_lossy().into_owned());
-                    } else {
-                        to_drop.push(path.to_string_lossy().into_owned());
-                    }
-                },
-                FileChangeType::CREATED | FileChangeType::CHANGED => {
-                    to_reload.push(path);
-                },
-                _ => {},
-            }
-        }
-
-        if needs_workspace_reload {
-            // Snapshot existing roots so we can re-walk them. load_workspace
-            // appends, so first clear the path-derived state.
-            let folders: Vec<WorkspaceFolder> = {
-                let mut state = self.state.lock().await;
-                state.sources.clear();
-                state.stdlib_paths.clear();
-                let folders = state
-                    .workspace_roots
-                    .iter()
-                    .filter_map(|p| Url::from_file_path(p).ok())
-                    .map(|uri| WorkspaceFolder {
-                        uri,
-                        name: String::new(),
-                    })
-                    .collect();
-                state.workspace_roots.clear();
-                folders
-            };
-            self.load_workspace(folders).await;
+        // The extension watches flock.toml / flock.lock / *.ks. A manifest
+        // changes which files there are, so it means loading them all again;
+        // for a `.ks` file, re-reading that one is enough (a git checkout, a
+        // formatter run outside the editor).
+        let changes: Vec<(PathBuf, FileChangeType)> = params
+            .changes
+            .iter()
+            .filter_map(|event| Some((server::file_path(&event.uri)?, event.typ)))
+            .collect();
+        let is_manifest =
+            |path: &PathBuf| path.ends_with("flock.toml") || path.ends_with("flock.lock");
+        if changes.iter().any(|(path, _)| is_manifest(path)) {
+            self.load_workspace().await;
         } else {
-            let mut state = self.state.lock().await;
-            for path in to_reload {
-                let Ok(canon) = path.canonicalize() else {
-                    continue;
-                };
-                let key = canon.to_string_lossy().into_owned();
-                let Ok(text) = std::fs::read_to_string(&canon) else {
-                    continue;
-                };
-                state.sources.insert(key, text);
-            }
-            for key in to_drop {
-                state.sources.remove(&key);
-            }
-            state.revision_token += 1;
+            let sources = changes
+                .into_iter()
+                .filter(|(path, _)| path.extension().is_some_and(|ext| ext == "ks"));
+            self.reload_files(sources.collect()).await;
         }
-
-        self.refresh().await;
+        self.changed(Change::Settled);
+        self.refresh_client().await;
     }
-}
-
-/// Auto-discover the stdlib directory.
-///
-/// The chain lives in `kestrel_compiler::stdlib_path` — shared with the
-/// `kestrel` CLI and the test suite, so the server and the compiler can never
-/// disagree about which stdlib is in effect. The LSP has no channel to report
-/// the failure detail, so it drops to `None` and runs without a stdlib.
-fn default_std_path() -> Option<std::path::PathBuf> {
-    kestrel_compiler::stdlib_path::default_std_path().ok()
 }

@@ -1,15 +1,10 @@
-// Package source abstraction and path-based implementation
-//
-// PackageSource protocol enables dependency inversion:
-// - PathSource resolves local path dependencies (MVP)
-// - Future: RegistrySource, GitSource
+// Resolved packages and path helpers.
 
 module flock.source
 
 import flock.error.(FlockError)
-import flock.version.(Version)
-import flock.dependency.(DependencySpec)
-import flock.manifest.(Manifest, PackageInfo, parseManifest)
+import semver.(Version)
+import flock.manifest.(Manifest)
 
 // ============================================================================
 // RESOLVED PACKAGE
@@ -31,65 +26,6 @@ public struct ResolvedPackage: Cloneable {
 
     public func clone() -> ResolvedPackage {
         ResolvedPackage(name: self.name.clone(), version: self.version.clone(), rootDir: self.rootDir.clone(), manifest: self.manifest.clone())
-    }
-}
-
-// ============================================================================
-// PACKAGE SOURCE PROTOCOL
-// ============================================================================
-
-/// Abstraction for resolving package dependencies from different sources.
-///
-/// Implementations:
-/// - PathSource: resolves local path dependencies
-/// - (future) RegistrySource: resolves from a package registry
-public protocol PackageSource {
-    func resolve(name name: String, spec spec: DependencySpec, baseDir baseDir: String) -> ResolvedPackage throws FlockError
-}
-
-// ============================================================================
-// PATH SOURCE
-// ============================================================================
-
-/// Resolves dependencies from local filesystem paths.
-public struct PathSource: PackageSource {
-    public init() {}
-
-    public func resolve(name name: String, spec spec: DependencySpec, baseDir baseDir: String) -> ResolvedPackage throws FlockError {
-        match spec {
-            .Path(relPath) => {
-                let pkgDir = joinPath(base: baseDir, rel: relPath);
-                let manifestPath = joinPath(base: pkgDir, rel: "flock.toml");
-
-                if not fileExists(manifestPath) {
-                    throw FlockError.ManifestNotFound(manifestPath)
-                }
-
-                match readFileString(manifestPath) {
-                    .Err(e) => {
-                        var msg = String(); msg.append("cannot read "); msg.append(manifestPath);
-                        throw FlockError.IoError(msg)
-                    },
-                    .Ok(source) => {
-                        match parseManifest(source: source) {
-                            .Err(e) => throw e,
-                            .Ok(manifest) => {
-                                .Ok(ResolvedPackage(
-                                    name: manifest.package.name,
-                                    version: manifest.package.version,
-                                    rootDir: pkgDir,
-                                    manifest: manifest
-                                ))
-                            }
-                        }
-                    }
-                }
-            },
-            .Registry(_) => {
-                var msg = String(); msg.append(name); msg.append(" (registry dependencies not yet supported)");
-                .Err(FlockError.DependencyNotFound(msg))
-            }
-        }
     }
 }
 
@@ -122,7 +58,7 @@ public func joinPath(base base: String, rel rel: String) -> String {
     for part in relParts {
         if part == ".." {
             if parts.count > 0 {
-                 parts.pop();
+                parts.popLast();
             }
         } else if part == "." {
             // skip current dir
@@ -159,18 +95,18 @@ public func joinPath(base base: String, rel rel: String) -> String {
 /// is renamed in place (a one-time move). If the rename fails, the legacy path is
 /// returned so existing data stays reachable.
 public func flockHome() -> String {
-    match getenv("HOME") {
+    match Environment.variable("HOME") {
         .None => ".flock",
         .Some(home) => {
             let flockDir = joinPath(base: home, rel: ".flock");
             // ~/.flock already present (post-migration, or fresh) — use it.
-            if isDirectory(flockDir) {
+            if Path(flockDir).isDirectory() {
                 return flockDir
             }
             // One-time move of the legacy ~/.kestrel home.
             let kestrelDir = joinPath(base: home, rel: ".kestrel");
-            if isDirectory(kestrelDir) {
-                match rename(kestrelDir, flockDir) {
+            if Path(kestrelDir).isDirectory() {
+                match File.rename(Path(kestrelDir), to: Path(flockDir)) {
                     .Ok(_) => flockDir,
                     .Err(_) => kestrelDir
                 }
@@ -189,7 +125,7 @@ func splitOnSlash(s: String) -> Array[String] {
     let len = s.bytes.count;
 
     while i < len {
-        let byte = s.bytes(unchecked: i);
+        let byte = unsafe s.bytes(unchecked: i);
         if byte == 47 { // '/'
             if i > start {
                 result.append(s.asSlice().subslice(from: start, to: i).toOwned())

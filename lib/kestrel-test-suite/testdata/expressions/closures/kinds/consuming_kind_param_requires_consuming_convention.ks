@@ -1,5 +1,5 @@
 // test: diagnostics
-// stdlib: false
+// stdlib: true
 
 // "a `consuming (T) -> U` parameter must be `consuming`. The compiler enforces
 // the pairing." (docs/design/closures.md — "Passing: What Fits Where".)
@@ -13,6 +13,6 @@
 // rejections.
 module Test
 
-func borrowedConsumingKind(f: consuming (lang.i64) -> lang.i64) -> lang.i64 { 0 } // ERROR(E625)
+func borrowedConsumingKind(f: any consuming (lang.i64) -> lang.i64) -> lang.i64 { 0 } // ERROR(E625)
 
-func mutatedConsumingKind(mutating f: consuming (lang.i64) -> lang.i64) -> lang.i64 { 0 } // ERROR(E625)
+func mutatedConsumingKind(mutating f: any consuming (lang.i64) -> lang.i64) -> lang.i64 { 0 } // ERROR(E625)

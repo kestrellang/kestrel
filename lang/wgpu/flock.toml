@@ -1,0 +1,19 @@
+[package]
+name = "wgpu"
+version = "0.1.0"
+kestrel = ">=0.20"
+description = "WebGPU bindings for Kestrel, over wgpu-native"
+author = "jkpdino"
+license = "MIT"
+repository = "https://github.com/kestrellang/kestrel"
+
+[build]
+# Links wgpu-native's static library from $WGPU_NATIVE_DIR (an unpacked
+# wgpu-native release: `include/`, `lib/`), defaulting to /usr/local, plus
+# what it needs from the system.
+link = [":${WGPU_NATIVE_DIR:-/usr/local}/lib/libwgpu_native.a", "m", "dl", "pthread"]
+
+[build.macos]
+# The Objective-C runtime and the frameworks wgpu-native draws through.
+link = ["objc"]
+frameworks = ["Metal", "QuartzCore", "Foundation", "CoreGraphics", "IOKit", "AppKit"]

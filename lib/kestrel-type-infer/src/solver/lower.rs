@@ -100,31 +100,76 @@ pub(super) fn lower_opaque_aware(
         }
 
         let mut opaque_bounds = Vec::new();
+        let mut bindings = Vec::new();
         for bound in bounds {
-            let bound_tv = lower_hir_ty_sub(ctx, bound, self_entity, recv_tv, subs);
-            let resolved = ctx.resolve(bound_tv);
-            if let crate::ty::TySlot::Resolved(crate::ty::TyKind::Protocol { entity, args }) =
-                &ctx.types[resolved.0 as usize]
-            {
-                opaque_bounds.push((*entity, args.clone()));
+            // The bound names a protocol, never the receiver: inside `extend
+            // Shape`, `lower_hir_ty_sub` reads a bare `Shape` as `Self`.
+            let bound_tv = match bound {
+                kestrel_hir::ty::HirTy::Protocol { entity, args, .. } => {
+                    let args = args
+                        .iter()
+                        .map(|a| lower_hir_ty_sub(ctx, a, self_entity, recv_tv, subs))
+                        .collect();
+                    ctx.protocol_ty(*entity, args)
+                },
+                _ => lower_hir_ty_sub(ctx, bound, self_entity, recv_tv, subs),
+            };
+            if let Some((protocol, pins)) = opaque_bound(ctx, bound_tv) {
+                opaque_bounds.push(protocol);
+                bindings.extend(pins);
             }
         }
 
-        let origin_args: Vec<TyVar> = subs.iter().map(|(_, tv)| *tv).collect();
-
-        let tv = ctx.fresh();
-        let resolved = ctx.resolve(tv);
-        ctx.types[resolved.0 as usize] = crate::ty::TySlot::Resolved(crate::ty::TyKind::Opaque {
-            origin: callee,
-            bounds: opaque_bounds,
-            origin_args,
-            index: 0,
-            not_copyable: *not_copyable,
-        });
-        tv
+        opaque_result(
+            ctx,
+            callee,
+            opaque_bounds,
+            bindings,
+            *not_copyable,
+            self_entity.map(|_| recv_tv),
+            subs,
+        )
     } else {
         lower_hir_ty_sub(ctx, hir_ty, self_entity, recv_tv, subs)
     }
+}
+
+/// The `some P` a call to `callee` returns. Its `origin_args` are `subs` in
+/// [`origin_type_params`](crate::origin_type_params) order, the order MIR
+/// substitutes the hidden type by: each call path builds `subs` in its own
+/// order. A param `subs` doesn't bind is in scope at the call and stands for
+/// itself; a protocol's `Self` is the receiver.
+pub(crate) fn opaque_result(
+    ctx: &mut InferCtx<'_>,
+    callee: Entity,
+    bounds: Vec<(Entity, Vec<TyVar>)>,
+    bindings: Vec<(Entity, TyVar)>,
+    not_copyable: bool,
+    receiver: Option<TyVar>,
+    subs: &[(Entity, TyVar)],
+) -> TyVar {
+    let mut origin_args = Vec::new();
+    for param in crate::origin_type_params(ctx.query_ctx, callee, ctx.root) {
+        let is_protocol = ctx.query_ctx.get::<NodeKind>(param) == Some(&NodeKind::Protocol);
+        let bound = subs.iter().find(|(e, _)| *e == param).map(|&(_, tv)| tv);
+        origin_args.push(match bound {
+            Some(tv) => tv,
+            None if is_protocol => receiver.unwrap_or_else(|| ctx.self_type_ty(param)),
+            None => ctx.param(param),
+        });
+    }
+
+    let tv = ctx.fresh();
+    let resolved = ctx.resolve(tv);
+    ctx.types[resolved.0 as usize] = TySlot::Resolved(TyKind::Opaque {
+        origin: callee,
+        bounds,
+        bindings,
+        origin_args,
+        index: 0,
+        not_copyable,
+    });
+    tv
 }
 
 /// Convert HirTy to TyVar with substitutions.
@@ -182,11 +227,21 @@ pub(super) fn lower_hir_ty_sub(
             // Abstract args stay conservative: the obligation defers until
             // the arg resolves, and Param/assoc kinds pass through the
             // usual entailment arms.
+            // A signature from another file (std) is reported at the
+            // member or call being solved, so the error lands in the
+            // user's code. One in this file keeps its own span: that
+            // declaration is already readable, and its written-type check
+            // reports the same mistake there (no second copy per use).
+            let site = ctx
+                .formation_site
+                .clone()
+                .filter(|site| site.file_id != span.file_id)
+                .unwrap_or_else(|| span.clone());
             crate::generate::emit_formation_wellformedness(
                 ctx,
                 *entity,
                 &arg_tvs,
-                span,
+                &site,
                 crate::generate::FormationScope::Inferred,
             );
             ctx.named(*entity, arg_tvs)
@@ -312,6 +367,32 @@ pub(super) fn lower_hir_ty_sub(
             let ret_tv = lower_hir_ty_sub(ctx, ret, self_entity, recv_tv, subs);
             ctx.function_conv(*kind, param_tvs, param_conventions.clone(), ret_tv)
         },
+        HirTy::RawExistential {
+            bounds, bindings, ..
+        } => {
+            let bounds = bounds
+                .iter()
+                .filter_map(|b| match b {
+                    HirTy::Protocol { entity, args, .. } => Some((
+                        *entity,
+                        args.iter()
+                            .map(|a| lower_hir_ty_sub(ctx, a, self_entity, recv_tv, subs))
+                            .collect(),
+                    )),
+                    _ => None,
+                })
+                .collect();
+            let bindings = bindings
+                .iter()
+                .map(|b| {
+                    (
+                        b.assoc,
+                        lower_hir_ty_sub(ctx, &b.ty, self_entity, recv_tv, subs),
+                    )
+                })
+                .collect();
+            ctx.raw_existential_ty(bounds, bindings)
+        },
         // Opaque types at call sites: create a fresh TyVar for now.
         // Full `TyKind::Opaque` creation requires the callee entity (origin),
         // which is not available in `lower_hir_ty_sub`. The callee entity
@@ -359,4 +440,64 @@ fn bound_protocol_args(
         .iter()
         .map(|p| subs.iter().find(|(e, _)| e == p).map(|&(_, tv)| tv))
         .collect()
+}
+
+/// One `some` bound as an opaque type keeps it: the protocol with its args,
+/// plus the associated types the bound pins. A function-type bound
+/// (`-> some mutating (A) -> R`) is its calling protocol with `Args` and
+/// `Result` pinned, the same desugar `split_fn_bounds` applies to `some`
+/// parameters. Shared by the defining body and every caller's view.
+pub(crate) fn opaque_bound(
+    ctx: &mut InferCtx<'_>,
+    bound_tv: TyVar,
+) -> Option<((Entity, Vec<TyVar>), Vec<(Entity, TyVar)>)> {
+    let resolved = ctx.resolve(bound_tv);
+    let TySlot::Resolved(kind) = ctx.slot(resolved) else {
+        return None;
+    };
+    match kind.clone() {
+        TyKind::Protocol { entity, args } => Some(((entity, args), Vec::new())),
+        kind @ TyKind::Function { .. } => function_bound(ctx, &kind),
+        _ => None,
+    }
+}
+
+/// A function type as the calling protocol of its tier, with `Args` /
+/// `Result` pinned: a `mutating` / borrowed parameter is a `&mutating T` /
+/// `&T` element of `Args`. This is also what a closure literal's own type
+/// answers for those associated types (`solve_associated`).
+pub(crate) fn function_bound(
+    ctx: &mut InferCtx<'_>,
+    kind: &TyKind,
+) -> Option<((Entity, Vec<TyVar>), Vec<(Entity, TyVar)>)> {
+    match kind.clone() {
+        TyKind::Function {
+            kind,
+            params,
+            conventions,
+            ret,
+        } => {
+            let protocol = ctx.resolver.builtin(kind.calling_protocol())?;
+            let elems = params
+                .iter()
+                .zip(&conventions)
+                .map(|(&param, convention)| match convention {
+                    kestrel_ast::ParamConvention::MutBorrow => ctx.ref_ty(param, true),
+                    kestrel_ast::ParamConvention::Borrow => ctx.ref_ty(param, false),
+                    kestrel_ast::ParamConvention::Consuming => param,
+                })
+                .collect();
+            let args = ctx.tuple(elems);
+            let pins = [
+                (kestrel_hir::Builtin::CallableArgs, args),
+                (kestrel_hir::Builtin::CallableResult, ret),
+            ];
+            let bindings = pins
+                .into_iter()
+                .filter_map(|(tag, ty)| Some((ctx.resolver.builtin(tag)?, ty)))
+                .collect();
+            Some(((protocol, Vec::new()), bindings))
+        },
+        _ => None,
+    }
 }

@@ -10,7 +10,7 @@ The move checker tracks, per control-flow path, whether each non-Copyable
 binding still owns its value. A value is moved by: assignment to another
 binding, a `consuming` argument or receiver, storing into an aggregate literal
 (struct/enum/tuple/array), being captured whole into an **owning** closure
-environment (`consuming` / `escaping` — view kinds capture by address and move
+environment (`consuming` / `any` — view kinds capture by address and move
 nothing), or an explicit `deinit x;` statement. Moved `var`s may be
 reinitialized by assignment.
 
@@ -63,7 +63,7 @@ let f = { () in consume(r) };   // ERROR(E506)
 ```
 
 E506 is lifted inside a **`consuming`** body — a one-shot closure may move its
-captures out. Owning capture (`consuming` / `escaping`) also moves the original
+captures out. Owning capture (`consuming` / `any`) also moves the original
 into the environment, so a later use of `r` in the enclosing scope is a plain
 E500; view capture moves nothing and only *freezes* the place (E507). See
 [closures.md](closures.md).
@@ -78,7 +78,7 @@ its validity depends on:
 - a **local** (or temporary): dies at return → must not escape;
 - `Pointer`-derived: unsafe, programmer-asserted;
 - for **view-kind closures** (normal / `mutating`), the join of all captures'
-  roots — frame-bound. An **owning** closure (`consuming` / `escaping`) holds
+  roots — frame-bound. An **owning** closure (`consuming` / `any`) holds
   self-rooted snapshots and is returnable; a capture-free closure has no root
   and escapes freely at every kind.
 
@@ -103,8 +103,8 @@ func makeAdder(n: Int64) -> (Int64) -> Int64 {
 ```
 
 For closures the diagnostic carries a fix-it note: spell an owning kind in the
-return/expected type — `escaping (Int64) -> Int64` or
-`consuming (Int64) -> Int64` — and the literal is rebuilt with owned captures.
+return/expected type — `any (Int64) -> Int64` or
+`any consuming (Int64) -> Int64` — and the literal is rebuilt with owned captures.
 
 Parameter-rooted references are fine — this is the supported accessor shape:
 

@@ -5,9 +5,17 @@ Thanks for your interest in contributing to Kestrel!
 ## Quick Start
 
 ```bash
-# Clone and setup
+# Clone and setup (development happens on `nightly`; `main` holds releases)
 git clone https://github.com/kestrellang/kestrel.git
 cd kestrel
+git checkout nightly
+
+# Build the compiler. Needs LLVM 18 development files; if the build can't
+# find them, set LLVM_SYS_181_PREFIX (e.g. /usr/lib/llvm-18).
+cargo build --release --bin kestrel
+
+# Build flock (written in Kestrel) with that compiler
+lang/flock/bootstrap.sh
 
 # Run the .ks test suite via the triage CLI — do NOT use `cargo test` for it
 triage                 # full suite

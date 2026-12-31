@@ -12,9 +12,9 @@ module Test
 
 import std.numeric.(Int64)
 
-func onDone(consuming f: consuming () -> ()) { f(); }
+func onDone(consuming f: any consuming () -> ()) { f(); }
 
-func onDoneValued(consuming f: consuming () -> Int64) -> Int64 { f() }
+func onDoneValued(consuming f: any consuming () -> Int64) -> Int64 { f() }
 
 @main
 func main() -> lang.i64 {

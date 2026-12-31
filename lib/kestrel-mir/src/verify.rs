@@ -14,7 +14,7 @@
 //! that dominates it), which is why `check_operands_defined` pools definitions
 //! across every block. Enforcing the claimed contract was measured against the
 //! suite and rejects the stdlib outright (audit finding F34, and the
-//! "Corrections" section of `docs/fragility-audit.md`).
+//! "Corrections" section of `docs/fragility/audit.md`).
 //!
 //! The consequence is a real hole: leaks are caught, but a value consumed in
 //! two *different* blocks is invisible, because `owned` starts empty in each.
@@ -28,7 +28,7 @@ use kestrel_span::Span;
 
 use crate::body::OssaBody;
 use crate::callee::Callee;
-use crate::inst::InstKind;
+use crate::inst::{DestroyWhy, InstKind};
 use crate::terminator::TerminatorKind;
 use crate::ty::{ParamConvention, TyArena};
 use crate::value::Ownership;
@@ -1750,6 +1750,21 @@ impl<'a> FlowVerifier<'a> {
         );
     }
 
+    /// `mono::expand` finds the old value's drop through the address's
+    /// pointee type, so a store through any other type would silently leak it.
+    fn require_pointer(&mut self, addr: ValueId, inst: Option<u32>) {
+        let ty = self.body.value(addr).ty;
+        if !matches!(
+            self._module.ty_arena().get(ty),
+            crate::ty::MirTy::Pointer(_)
+        ) {
+            self.err(
+                inst,
+                format!("store_assign through {addr:?}, which is not a pointer: the old value would leak"),
+            );
+        }
+    }
+
     /// StoreAssign drops the old value, so the place must be wholly init.
     fn addr_store_assign(&mut self, addr: ValueId, inst: Option<u32>) {
         self.slot_op(
@@ -1824,19 +1839,9 @@ impl<'a> FlowVerifier<'a> {
                 self.try_consume(*operand, idx);
             },
             InstKind::CoerceFnKind {
-                result,
-                operand,
-                from,
-                to,
+                result, operand, ..
             } => {
-                if matches!(
-                    (from, to),
-                    (crate::FnKind::Escaping, crate::FnKind::Consuming)
-                ) {
-                    self.try_consume(*operand, idx);
-                } else {
-                    self.assert_readable(*operand, idx);
-                }
+                self.assert_readable(*operand, idx);
                 self.define_owned(*result);
             },
 
@@ -1938,16 +1943,26 @@ impl<'a> FlowVerifier<'a> {
                 self.addr_store_init(*address, idx);
             },
             InstKind::StoreAssign { address, value } => {
+                self.require_pointer(*address, idx);
                 self.try_consume(*value, idx);
                 self.addr_store_assign(*address, idx);
             },
             InstKind::DestroyAddr {
                 address,
-                user_deinit,
+                why: DestroyWhy::Guarded,
                 ..
-            } => {
+            } => self.slot_op(
+                *address,
+                idx,
+                |s| match s {
+                    SlotSummary::Partial => Some("is partially moved (a field is uninit)"),
+                    _ => None,
+                },
+                Some(InitState::Uninit),
+            ),
+            InstKind::DestroyAddr { address, why, .. } => {
                 self.addr_require_init(*address, idx);
-                if *user_deinit {
+                if *why == DestroyWhy::User {
                     self.check_destroy_while_ref_live(*address, idx);
                 }
                 self.addr_set_uninit(*address, idx);
@@ -2599,6 +2614,19 @@ pub fn check_escapes(module: &MirModule) -> Vec<VerifyError> {
             roots.insert(dst, next);
             true
         };
+        // Copying through a borrow of a slot reads what the slot holds, which
+        // is the slot's taint, not a reference to the slot.
+        let borrowed_slots: FxHashMap<ValueId, ValueId> = body
+            .blocks
+            .iter()
+            .flat_map(|b| &b.insts)
+            .filter_map(|inst| match inst.kind {
+                InstKind::BeginBorrowAddr {
+                    result, address, ..
+                } => Some((result, address)),
+                _ => None,
+            })
+            .collect();
         loop {
             let mut changed = false;
             // Taint also rides through a slot: a store taints the slot, and
@@ -2618,7 +2646,8 @@ pub fn check_escapes(module: &MirModule) -> Vec<VerifyError> {
                         | InstKind::Load { result, address } => flow(&mut roots, *address, *result),
                         InstKind::CopyValue { result, operand }
                         | InstKind::MoveValue { result, operand } => {
-                            flow(&mut roots, *operand, *result)
+                            let source = borrowed_slots.get(operand).unwrap_or(operand);
+                            flow(&mut roots, *source, *result)
                         },
                         _ => false,
                     };
@@ -2659,6 +2688,7 @@ pub fn check_escapes(module: &MirModule) -> Vec<VerifyError> {
         }
         let convs: Vec<ParamConvention> = func.params.iter().map(|p| p.convention).collect();
         let merged = merged_roots(body, &convs);
+        check_kept_stores(module, func, body, &merged, &mut errors);
         let mode = match ret_convention(&module.ty_arena, func.ret) {
             RetConvention::RefBorrow { mutating } => EscapeMode::RefBorrow { mutating },
             _ => {
@@ -2733,6 +2763,14 @@ pub fn check_escapes(module: &MirModule) -> Vec<VerifyError> {
                 });
             };
 
+            kestrel_debug::ktrace!(
+                "escape",
+                "{}: returned {:?} rooted {:?}\n{}",
+                func.name,
+                v,
+                vd_root,
+                crate::display::display_body(body, module)
+            );
             let mut root = vd_root;
             if root.is_derived_placeholder() {
                 // Hand-built bodies may bypass alloc_value; treat as a local
@@ -2802,8 +2840,8 @@ pub fn check_escapes(module: &MirModule) -> Vec<VerifyError> {
                             "a normal or `mutating` closure holds VIEWS into this frame, so it \
                              cannot leave it"
                                 .into(),
-                            "write an owning kind in the expected/return type — `escaping (…) \
-                             -> …` (shared environment, callable many times) or `consuming (…) \
+                            "write a boxed kind in the expected/return type — `any (…) -> …` \
+                             (shared environment, callable many times) or `any consuming (…) \
                              -> …` (unique environment, called once) — and the literal is \
                              rebuilt with owned captures"
                                 .into(),
@@ -2895,6 +2933,157 @@ pub fn check_escapes(module: &MirModule) -> Vec<VerifyError> {
         }
     }
     errors
+}
+
+/// A reference stored in an initializer's `self` or in a `mutating` parameter
+/// stays with the caller, so it must outlive the call, as a returned one must:
+/// not rooted at a local (E494) or, for `self`, at a consuming parameter
+/// (E496). The move-tracking analyzer reports most stores into a `mutating`
+/// parameter first (E509), `consuming` parameters included: only it can tell a
+/// reference to the parameter from one the parameter's value already held.
+fn check_kept_stores(
+    module: &MirModule,
+    func: &crate::item::function::FunctionDef,
+    body: &crate::body::OssaBody,
+    roots: &FxHashMap<ValueId, crate::value::RootProvenance>,
+    errors: &mut Vec<VerifyError>,
+) {
+    use crate::item::function::FunctionKind;
+    use crate::value::RootProvenance;
+
+    let is_init = matches!(func.kind, FunctionKind::Initializer { .. });
+    let kept = func
+        .params
+        .iter()
+        .enumerate()
+        .take(body.param_count)
+        .filter(|(i, p)| (is_init && *i == 0) || p.convention == ParamConvention::MutBorrow)
+        .map(|(i, _)| ValueId::new(i));
+    let slots = slots_within(module, body, kept);
+    for (block_idx, block) in body.blocks.iter().enumerate() {
+        for (inst_idx, inst) in block.insts.iter().enumerate() {
+            let (InstKind::StoreInit { address, value } | InstKind::StoreAssign { address, value }) =
+                inst.kind
+            else {
+                continue;
+            };
+            let holds_ref = |slot: &TyId| module.escape_carry(*slot).any_ref;
+            let Some((slot, keeper)) = slots.get(&address) else {
+                continue;
+            };
+            if !holds_ref(slot) {
+                continue;
+            }
+            let in_init_self = is_init && keeper.index() == 0;
+            let keeper = &func.params[keeper.index()].name;
+            let def = body.value(value);
+            let root = roots.get(&value).copied().unwrap_or(def.root);
+            let (code, message, secondary) = match root {
+                // Its own root: it carries no reference.
+                RootProvenance::Local(v) if v == value || root.is_derived_placeholder() => continue,
+                RootProvenance::Local(v) => {
+                    let name = body.value_names.get(&v);
+                    let subject =
+                        name.map_or_else(|| "a temporary".into(), |n| format!("local `{n}`"));
+                    let label = name.map_or_else(
+                        || "this temporary is created here".into(),
+                        |n| format!("the borrowed local `{n}` is defined here"),
+                    );
+                    (
+                        "E494",
+                        format!(
+                            "cannot keep a reference to {subject} in `{keeper}`: it does not \
+                             outlive the {}",
+                            if in_init_self { "initializer" } else { "call" }
+                        ),
+                        body.value(v).span.clone().map(|s| (s, label)),
+                    )
+                },
+                RootProvenance::Param(i)
+                    if in_init_self
+                        && func.params.get(i as usize).map(|p| p.convention)
+                            == Some(ParamConvention::Consuming) =>
+                {
+                    (
+                        "E496",
+                        format!(
+                            "cannot keep a reference to consuming parameter `{}` in `self`: it \
+                             is destroyed when the initializer returns",
+                            func.params[i as usize].name
+                        ),
+                        None,
+                    )
+                },
+                _ => continue,
+            };
+            errors.push(VerifyError {
+                block: BlockId::new(block_idx),
+                inst: Some(inst_idx as u32),
+                message,
+                span: inst.span.clone().or_else(|| def.span.clone()),
+                func_name: func.name.clone(),
+                entity: func.entity,
+                diag: Some(UserDiag {
+                    code,
+                    secondary,
+                    notes: vec!["take the referenced value as a `&` parameter instead".into()],
+                }),
+            });
+        }
+    }
+}
+
+/// Every address inside the storage `kept` points at: the type of the slot it
+/// addresses, and which of `kept` it is inside.
+fn slots_within(
+    module: &MirModule,
+    body: &crate::body::OssaBody,
+    kept: impl Iterator<Item = ValueId>,
+) -> FxHashMap<ValueId, (TyId, ValueId)> {
+    let mut slots: FxHashMap<ValueId, (TyId, ValueId)> =
+        kept.map(|p| (p, (body.value(p).ty, p))).collect();
+    if slots.is_empty() {
+        return slots;
+    }
+    let pointee = |v: ValueId| match module.ty_arena.get(body.value(v).ty) {
+        crate::ty::MirTy::Pointer(ty) => *ty,
+        _ => body.value(v).ty,
+    };
+    loop {
+        let known = slots.len();
+        for block in &body.blocks {
+            for inst in &block.insts {
+                match &inst.kind {
+                    InstKind::FieldAddr { result, base, .. } => {
+                        if let Some(&(_, keeper)) = slots.get(base) {
+                            slots.insert(*result, (pointee(*result), keeper));
+                        }
+                    },
+                    // A cast changes how the slot is written, not what it is.
+                    InstKind::Op1 {
+                        result,
+                        op: crate::Op::PtrTo(_) | crate::Op::PtrCast(_),
+                        arg,
+                    } => {
+                        if let Some(&slot) = slots.get(arg) {
+                            slots.insert(*result, slot);
+                        }
+                    },
+                    _ => {},
+                }
+            }
+            for (target, args) in block.terminator.kind.successor_args() {
+                for (arg, param) in args.iter().zip(&body.block(target).params) {
+                    if let Some(&slot) = slots.get(arg) {
+                        slots.insert(param.value, slot);
+                    }
+                }
+            }
+        }
+        if slots.len() == known {
+            return slots;
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -4728,7 +4917,7 @@ mod tests {
         assert!(
             notes
                 .iter()
-                .any(|n| n.contains("escaping (…) -> …") && n.contains("consuming (…) -> …")),
+                .any(|n| n.contains("`any (…) -> …`") && n.contains("any consuming (…) -> …")),
             "E494 on a closure carrier must suggest an owning kind, got {notes:?}"
         );
     }

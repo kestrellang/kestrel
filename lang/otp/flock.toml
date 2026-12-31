@@ -1,0 +1,12 @@
+[package]
+name = "otp"
+version = "0.1.0"
+kestrel = ">=0.20"
+description = "One-time passwords (TOTP and HOTP) for two-factor login"
+author = "jkpdino"
+license = "MIT"
+repository = "https://github.com/kestrellang/kestrel"
+
+[dependencies]
+crypto = { path = "../crypto" }
+encoding = { path = "../encoding" }

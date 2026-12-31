@@ -1,5 +1,15 @@
 # Closure Semantics
 
+> **Spelling superseded (2026-12).** `escaping (T) -> U` is now written
+> `any (T) -> U` and `consuming (T) -> U` is `any consuming (T) -> U`; the
+> capture and copy rules below still hold. Two things changed with the
+> closure-types redesign
+> ([closure-types-design.md](../plans/closure-types/closure-types-design.md)):
+> a plain `any` body is read-only (writing a capture needs `any mutating`),
+> and the owning kinds no longer have their own 4-word boxed layout. An
+> `any` closure is an ordinary existential over the calling protocols, so
+> the "Lowering" notes below about retain/release words are historical.
+
 **Status: implemented (2026-08-08).** Shipped in full — all four kinds, the
 passing table, the freeze rule, and the owning-tier lowering. The
 implementation record (decisions D1–D10, including E2b's amended
@@ -132,6 +142,16 @@ provenance. Capture-free function pointers remain freely ownable.
 - Nested closures capture transitively. A frame-view inner closure remains
   rooted in the frame active when it is created and may be called there; it
   cannot escape merely because the outer closure owns its own environment.
+- A nested `mutating` closure writes through the outer closure's captures.
+  Inside a normal closure those are read-only views, so such a write is E603
+  on the outer closure, exactly as if the outer body wrote it directly.
+- The right-hand side of `and` / `or` lowers to a `mutating () -> Bool`
+  thunk (`And.logicalAnd` / `Or.logicalOr` take `mutating` thunks). It runs at
+  most once, immediately, and is never stored, so `x != 1 and seen.insert(x)`
+  or an assigning `if` arm on the right side writes back to the caller.
+  Because it is a closure, a `try`, `throw`, `return`, `break` or `continue`
+  on the right side would leave the thunk rather than the caller's function
+  or loop; E012 rejects them (the same holds for `??`'s default).
 
 ### The freeze rule (view kinds only)
 
@@ -440,10 +460,10 @@ implementation.
    `memory_model/closure_kinds/mutating/two_mutating_closures_same_place_allowed.ks`.
    Revisit only if a general exclusivity rule ever lands.
 2. **`consuming` in v1?** — **resolved: SHIPPED in v1.** All four kinds landed
-   together. The container is *not* the shared box: a `consuming` closure owns
-   a unique heap environment (`@builtin(.UniqueBox)` → `std.memory.UniqueBox`),
-   the call transfers the environment to the callee, and the caller reclaims
-   the emptied block via `release_fn` after every call — the uniform rule that
+   together. A `consuming` closure owns a single-owner heap environment
+   (`@builtin(.ConsumingClosureBox)`, `Owned` today) holding `Optional[E]`:
+   the call swaps the environment out for `.None`, and the caller reclaims
+   the emptied box via `release_fn` after every call — the uniform rule that
    makes `escaping → consuming` work with no synthesized adapter. See plan D5
    (decision 2, as amended by E2b).
 3. **Generic/protocol positions** — *still open (no blocker found).* Kinds

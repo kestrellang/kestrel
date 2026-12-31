@@ -5,7 +5,7 @@
 
 use kestrel_ast::escape::{Escaped, decode_escape};
 use kestrel_hir::body::*;
-use kestrel_name_res::{ResolveTypePath, ResolveValuePath, TypeResolution, ValueResolution};
+use kestrel_name_res::{ResolveTypePath, TypeResolution};
 use kestrel_span::Span;
 use kestrel_syntax_tree::{SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken};
 
@@ -43,7 +43,7 @@ struct EnumArg {
 }
 
 /// One field of a struct pattern; `pat` is `None` for the `{ x }` shorthand.
-struct StructField {
+pub(crate) struct StructField {
     name: Option<SyntaxToken>,
     pat: Option<PatSrc>,
 }
@@ -92,31 +92,12 @@ impl LowerCtx<'_> {
         match node.kind() {
             SyntaxKind::WildcardPattern => self.alloc_pat(HirPat::Wildcard { span }),
 
+            SyntaxKind::IsPattern => self.lower_is_pattern(node, span),
+
             SyntaxKind::BindingPattern | SyntaxKind::RefBindingPattern => {
                 let by_ref = (node.kind() == SyntaxKind::RefBindingPattern)
                     .then(|| has_token(node, SyntaxKind::Mutating));
                 let is_mut = by_ref.is_none() && has_token(node, SyntaxKind::Var);
-                // `&`/`&mutating` binder patterns (stage 1.5 item 2) are
-                // match-arm constructs: the place-mode lowering needs a
-                // pinnable scrutinee place. Everywhere else (let/for
-                // destructures, if/while-let conditions, params) they
-                // reject (E211) and degrade to a plain binding so
-                // downstream diagnostics stay useful.
-                let allowed = self.ref_patterns_allowed;
-                if by_ref.is_some() && !allowed {
-                    self.ctx.accumulate(
-                        kestrel_reporting::Diagnostic::error()
-                            .with_code("E211")
-                            .with_message("`&` pattern bindings are not supported in this position")
-                            .with_labels(vec![
-                                kestrel_reporting::Label::primary(span.file_id, span.range())
-                                    .with_message("`&` binder pattern"),
-                            ])
-                            .with_notes(vec![
-                                "`&` binders are supported in `match` arm patterns".to_string(),
-                            ]),
-                    );
-                }
                 // A binder whose name the parser could not find binds nothing.
                 let Some(name) = token(node, SyntaxKind::Identifier) else {
                     return self.alloc_pat(HirPat::Error { span });
@@ -124,7 +105,7 @@ impl LowerCtx<'_> {
                 let local = self.define_named_local(node, &name, is_mut || force_mut, span.clone());
                 self.alloc_pat(HirPat::Binding {
                     local,
-                    by_ref: if allowed { by_ref } else { None },
+                    by_ref,
                     span,
                 })
             },
@@ -198,35 +179,34 @@ impl LowerCtx<'_> {
                 self.lower_enum_pat(case_name, &args, &span, force_mut)
             },
 
-            // `null` is `Optional.None`; type checking enforces the scrutinee
-            // is an optional through ordinary case resolution.
-            SyntaxKind::NullPattern => {
-                self.lower_enum_pat(Some("None".to_string()), &[], &span, force_mut)
-            },
+            // `null` is `Optional.None` — the tagged case itself, so a user
+            // case named `None` in scope can't capture it.
+            SyntaxKind::NullPattern => self.lang_case_pat(
+                kestrel_hir::Builtin::OptionalNoneCase,
+                Vec::new(),
+                "`null` pattern",
+                &span,
+            ),
 
             // `some PAT` is `.Some(PAT)`; nested sugar (`some some x`,
             // `some null`) flows through.
             SyntaxKind::SomePattern => {
-                let args = [EnumArg {
-                    label: None,
-                    pat: PatSrc::or_error(first_pat(node), &span),
-                }];
-                self.lower_enum_pat(Some("Some".to_string()), &args, &span, force_mut)
+                let inner = PatSrc::or_error(first_pat(node), &span);
+                let pattern = self.lower_pat_inner(&inner, force_mut);
+                self.lang_case_pat(
+                    kestrel_hir::Builtin::OptionalSomeCase,
+                    vec![HirPatArg {
+                        label: None,
+                        pattern,
+                    }],
+                    "`some` pattern",
+                    &span,
+                )
             },
 
             SyntaxKind::StructPattern => {
                 let name = token(node, SyntaxKind::Identifier).map(|t| t.text().to_string());
-                let fields: Vec<StructField> = node
-                    .children()
-                    .filter(|c| c.kind() == SyntaxKind::StructPatternField)
-                    .map(|field| StructField {
-                        name: token(&field, SyntaxKind::Identifier),
-                        pat: first_pat(&field).map(PatSrc::Node),
-                    })
-                    .collect();
-                let has_rest = node
-                    .children()
-                    .any(|c| c.kind() == SyntaxKind::StructPatternRest);
+                let (fields, has_rest) = self.struct_pattern_members(node);
                 self.lower_struct_pat(name, &fields, has_rest, &span, force_mut)
             },
 
@@ -437,7 +417,10 @@ impl LowerCtx<'_> {
         })
     }
 
-    /// Lower an enum pattern. Try to resolve the case name to an entity.
+    /// Lower an enum pattern. The written form is always `.Case`, which names
+    /// a case of the scrutinee's enum, so inference resolves it. Looking the
+    /// name up in scope instead would find the enclosing enum's case of the
+    /// same name inside that enum's methods.
     fn lower_enum_pat(
         &mut self,
         case_name: Option<String>,
@@ -445,66 +428,64 @@ impl LowerCtx<'_> {
         span: &Span,
         force_mut: bool,
     ) -> HirPatId {
-        let lowered_args: Vec<HirPatArg> = args
+        let args: Vec<HirPatArg> = args
             .iter()
             .map(|arg| HirPatArg {
                 label: arg.label.clone(),
                 pattern: self.lower_pat_inner(&arg.pat, force_mut),
             })
             .collect();
-
-        // A case name the parser could not find stays implicit (and missing).
-        let Some(case_name) = case_name else {
-            return self.alloc_pat(HirPat::ImplicitVariant {
-                name: HirName::Missing,
-                args: lowered_args,
-                span: span.clone(),
-            });
-        };
-
-        // Try to resolve as a qualified enum case (e.g. "MyEnum.caseA" if multi-segment,
-        // or just "CaseName" if it's a known enum case in scope)
-        let result = self.ctx.query(ResolveValuePath {
-            segments: vec![case_name.clone()],
-            context: self.owner,
-            root: self.root,
-        });
-
-        match result {
-            ValueResolution::Def(entity) => {
-                // Check if it's actually an enum case
-                if self.ctx.get::<kestrel_ast_builder::NodeKind>(entity)
-                    == Some(&kestrel_ast_builder::NodeKind::EnumCase)
-                {
-                    self.alloc_pat(HirPat::Variant {
-                        entity,
-                        args: lowered_args,
-                        span: span.clone(),
-                    })
-                } else {
-                    // Found something but it's not an enum case — treat as implicit
-                    self.alloc_pat(HirPat::ImplicitVariant {
-                        name: HirName::Name(case_name.clone()),
-                        args: lowered_args,
-                        span: span.clone(),
-                    })
-                }
-            },
-            _ => {
-                // Not found or ambiguous — leave as implicit for type inference
-                self.alloc_pat(HirPat::ImplicitVariant {
-                    name: HirName::Name(case_name.clone()),
-                    args: lowered_args,
-                    span: span.clone(),
-                })
-            },
-        }
+        self.alloc_pat(HirPat::ImplicitVariant {
+            name: hir_name(case_name),
+            args,
+            span: span.clone(),
+        })
     }
 
     /// Lower a struct pattern. Resolve the struct name to an entity.
+    /// The `{ field: pat, .. }` members of a struct (or `is`) pattern node.
+    pub(crate) fn struct_pattern_members(&self, node: &SyntaxNode) -> (Vec<StructField>, bool) {
+        let fields = node
+            .children()
+            .filter(|c| c.kind() == SyntaxKind::StructPatternField)
+            .map(|field| StructField {
+                name: token(&field, SyntaxKind::Identifier),
+                pat: first_pat(&field).map(PatSrc::Node),
+            })
+            .collect();
+        let has_rest = node
+            .children()
+            .any(|c| c.kind() == SyntaxKind::StructPatternRest);
+        (fields, has_rest)
+    }
+
     fn lower_struct_pat(
         &mut self,
         name: Option<String>,
+        fields: &[StructField],
+        has_rest: bool,
+        span: &Span,
+        force_mut: bool,
+    ) -> HirPatId {
+        // A struct name the parser could not find resolves to nothing.
+        let entity = name.and_then(|name| {
+            match self.ctx.query(ResolveTypePath {
+                segments: vec![name],
+                context: self.owner,
+                root: self.root,
+            }) {
+                TypeResolution::Found(entity) => Some(entity),
+                _ => None,
+            }
+        });
+        self.lower_struct_pat_fields(entity, fields, has_rest, span, force_mut)
+    }
+
+    /// A struct pattern on `entity` (`None`: unresolved, an error pattern
+    /// whose field patterns still lower).
+    pub(crate) fn lower_struct_pat_fields(
+        &mut self,
+        entity: Option<kestrel_hecs::Entity>,
         fields: &[StructField],
         has_rest: bool,
         span: &Span,
@@ -538,22 +519,17 @@ impl LowerCtx<'_> {
             })
             .collect();
 
-        // A struct name the parser could not find resolves to nothing.
-        let Some(name) = name else {
-            return self.alloc_pat(HirPat::Error { span: span.clone() });
-        };
-        let result = self.ctx.query(ResolveTypePath {
-            segments: vec![name.clone()],
-            context: self.owner,
-            root: self.root,
-        });
-
-        match result {
-            TypeResolution::Found(entity) => {
-                // Validate pattern fields against struct's actual fields
-                // Only stored instance fields are bindable: a pattern destructures
-                // storage, and this set must match the layout roster used to
-                // assign sub-pattern indices.
+        match entity {
+            Some(entity) => {
+                let name = self
+                    .ctx
+                    .get::<kestrel_ast_builder::Name>(entity)
+                    .map(|n| n.0.clone())
+                    .unwrap_or_default();
+                // Validate pattern fields against struct's actual fields.
+                // Only declared storage is bindable: a pattern destructures
+                // storage (sub-pattern indices come from the layout roster),
+                // and a `lazy var`'s hidden cache is never named or required.
                 use kestrel_ast_builder::{FieldClass, Name};
                 let struct_field_names: Vec<String> = self
                     .ctx
@@ -562,7 +538,7 @@ impl LowerCtx<'_> {
                     .filter(|&&c| {
                         self.ctx
                             .get::<FieldClass>(c)
-                            .is_some_and(FieldClass::is_stored_instance)
+                            .is_some_and(FieldClass::is_declared_storage)
                     })
                     .filter_map(|&c| self.ctx.get::<Name>(c).map(|n| n.0.clone()))
                     .collect();
@@ -627,7 +603,7 @@ impl LowerCtx<'_> {
                     span: span.clone(),
                 })
             },
-            _ => self.alloc_pat(HirPat::Error { span: span.clone() }),
+            None => self.alloc_pat(HirPat::Error { span: span.clone() }),
         }
     }
 
@@ -644,11 +620,16 @@ impl LowerCtx<'_> {
                 self.alloc_pat(HirPat::Wildcard { span: span.clone() })
             },
 
-            kestrel_ast_builder::ParamPattern::Binding { name, is_mut } => {
-                let local = self.define_local(name, *is_mut || force_mut, span.clone());
+            kestrel_ast_builder::ParamPattern::Binding {
+                name,
+                is_mut,
+                by_ref,
+            } => {
+                let is_mut = by_ref.is_none() && (*is_mut || force_mut);
+                let local = self.define_local(name, is_mut, span.clone());
                 self.alloc_pat(HirPat::Binding {
                     local,
-                    by_ref: None,
+                    by_ref: *by_ref,
                     span: span.clone(),
                 })
             },

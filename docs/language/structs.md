@@ -2,6 +2,23 @@
 
 Structs are value types that encapsulate state and behavior. They are the primary way to define custom data types in Kestrel.
 
+## On this page
+
+- [Declaration Syntax](#declaration-syntax)
+- [Fields (Stored Properties)](#fields-stored-properties)
+- [Computed Properties](#computed-properties)
+- [Initializers](#initializers)
+- [Deinitializers and RAII](#deinitializers-and-raii)
+- [Instance Methods](#instance-methods)
+- [Static Methods and Properties](#static-methods-and-properties)
+- [Protocol Conformance](#protocol-conformance)
+- [Generic Structs](#generic-structs)
+- [Copy Semantics](#copy-semantics)
+- [Non-Copyable Structs](#non-copyable-structs)
+- [Examples](#examples)
+- [Grammar](#grammar)
+- [Implementation Notes](#implementation-notes)
+
 ## Declaration Syntax
 
 ### Basic Struct
@@ -162,6 +179,11 @@ struct Point {
 }
 ```
 
+A field declared with a default (`var count: Int64 = 0`) doesn't need to
+be assigned in an explicit initializer. Every initializer stores the
+field's default before its body runs; assigning the field in the body
+replaces it.
+
 ### Initializer with No Parameters
 
 ```kestrel
@@ -245,6 +267,11 @@ public struct Point {
 Deinitializers clean up resources when a struct goes out of scope. This follows the RAII (Resource Acquisition Is Initialization) pattern.
 
 ### Deinit Block
+
+Only non-Copyable types can have a `deinit`. A Copyable type is copied
+bitwise on every use, so its `deinit` would run once per copy (double-close,
+double-free). Declare the type `: not Copyable` (move-only) or `: Cloneable`
+(explicit copies); a plain Copyable type with `deinit` is error E514.
 
 ```kestrel
 struct File: not Copyable {

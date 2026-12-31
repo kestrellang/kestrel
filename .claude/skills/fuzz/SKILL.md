@@ -1,6 +1,6 @@
 ---
 name: fuzz
-description: Stress-test a Kestrel language feature by generating many edge-case programs, compiling and running them, and reporting what breaks. Use when the user says "fuzz X", "stress test X", "try to break X", or wants exhaustive edge-case coverage of a feature. Generates `.ks` files in `./temp/fuzz/`, runs them through the `kestrel` CLI, and produces a structured pass/fail report.
+description: Stress-test a Kestrel language feature by generating many edge-case programs, building and running them, and reporting what breaks. Use for "fuzz X", "stress test X" or "try to break X".
 ---
 
 # Fuzz — Feature Stress Tester
@@ -59,10 +59,10 @@ Each file is a standalone Kestrel program:
 ```kestrel
 module FuzzTest
 
-import std.num.Int64
-// ... other imports as needed
+// The std is auto-imported; only packages need an `import`.
 
-func main() -> lang.i64 {
+@main
+func main() -> Int64 {
     // Test logic here
     // Return 0 for success, non-zero for failure
     0
@@ -98,7 +98,8 @@ func main() -> lang.i64 {
 
 - **Include runtime assertion cases.** Programs that compile but verify behavior:
   ```kestrel
-  func main() -> lang.i64 {
+  @main
+  func main() -> Int64 {
       let result = /* feature under test */;
       if result != expected { return 1; }
       0
@@ -115,8 +116,12 @@ func main() -> lang.i64 {
 
 Use this execution loop in bash:
 
+Every case is built and run at `-O 0` (Cranelift) and `-O 2` (LLVM): the two
+backends have different bugs, and a case that only breaks in one is a finding.
+
 ```bash
-cd /Users/dino/Documents/Projects/kestrel
+cd "$(git rev-parse --show-toplevel)"
+KESTREL="${KESTREL:-$(command -v kestrel || echo target/release/kestrel)}"  # repo checkout: build it first
 mkdir -p temp/fuzz/<feature>/out
 RESULTS_FILE="temp/fuzz/<feature>/results.txt"
 echo "Fuzz results for <feature> — $(date)" > "$RESULTS_FILE"
@@ -125,8 +130,9 @@ echo "========================================" >> "$RESULTS_FILE"
 pass=0; fail=0; error=0; crash=0
 
 for f in temp/fuzz/<feature>/*.ks; do
-    name=$(basename "$f" .ks)
-    outbin="temp/fuzz/<feature>/out/${name}"
+  for opt in 0 2; do
+    name="$(basename "$f" .ks) -O$opt"
+    outbin="temp/fuzz/<feature>/out/$(basename "$f" .ks).O$opt"
 
     # Check if this is an expected-error case
     expect_error=false
@@ -135,7 +141,7 @@ for f in temp/fuzz/<feature>/*.ks; do
     fi
 
     # Compile
-    compile_out=$(kestrel build "$f" -o "$outbin" 2>&1)
+    compile_out=$("$KESTREL" build -O "$opt" "$f" -o "$outbin" 2>&1)
     compile_rc=$?
 
     if [ "$expect_error" = true ]; then
@@ -151,7 +157,7 @@ for f in temp/fuzz/<feature>/*.ks; do
 
     if [ $compile_rc -ne 0 ]; then
         echo "ERROR $name (compile failed)" >> "$RESULTS_FILE"
-        echo "      $compile_out" | head -20 >> "$RESULTS_FILE"
+        echo "$compile_out" | head -20 | sed 's/^/      /' >> "$RESULTS_FILE"
         error=$((error + 1))
         continue
     fi
@@ -163,16 +169,16 @@ for f in temp/fuzz/<feature>/*.ks; do
     if [ $run_rc -eq 0 ]; then
         echo "PASS  $name" >> "$RESULTS_FILE"
         pass=$((pass + 1))
-    elif [ $run_rc -ge 128 ]; then
-        sig=$((run_rc - 128))
-        echo "CRASH $name (signal $sig)" >> "$RESULTS_FILE"
-        echo "      $run_out" | head -10 >> "$RESULTS_FILE"
+    elif [ $run_rc -ge 124 ]; then
+        echo "CRASH $name (exit $run_rc: 124 = timeout, 128+N = signal N)" >> "$RESULTS_FILE"
+        echo "$run_out" | head -10 | sed 's/^/      /' >> "$RESULTS_FILE"
         crash=$((crash + 1))
     else
         echo "FAIL  $name (exit $run_rc)" >> "$RESULTS_FILE"
-        echo "      $run_out" | head -10 >> "$RESULTS_FILE"
+        echo "$run_out" | head -10 | sed 's/^/      /' >> "$RESULTS_FILE"
         fail=$((fail + 1))
     fi
+  done
 done
 
 echo "" >> "$RESULTS_FILE"

@@ -14,7 +14,8 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use kestrel_ast::AstType;
-use kestrel_ast_builder::{Attributes, TypeAnnotation};
+use kestrel_ast_builder::attrs::attrs_of;
+use kestrel_ast_builder::{NodeKind, TypeAnnotation};
 use kestrel_hecs::{Entity, QueryContext, QueryFn};
 use kestrel_hir::Builtin;
 
@@ -22,7 +23,7 @@ use crate::resolve_type::{ResolveTypePath, TypeResolution};
 
 // ===== EntityBuiltin: forward lookup (entity → Builtin) =====
 
-/// Query: extract `@builtin(.Feature)` from an entity's Attributes component.
+/// Query: the entity's well-formed `@builtin(.Feature)`, from `AttrsOf`.
 ///
 /// Returns `Some(Builtin)` if the entity has a valid `@builtin` attribute,
 /// `None` otherwise.
@@ -35,20 +36,7 @@ impl QueryFn for EntityBuiltin {
     type Output = Option<Builtin>;
 
     fn execute(&self, ctx: &QueryContext<'_>) -> Option<Builtin> {
-        let attrs = ctx.get::<Attributes>(self.entity)?;
-
-        // Find the @builtin attribute
-        let builtin_attr = attrs.0.iter().find(|a| a.name == "builtin")?;
-
-        // Must have exactly one unlabeled arg with implicit member syntax (.Name)
-        let arg = builtin_attr.args.first()?;
-        if arg.label.is_some() {
-            return None;
-        }
-
-        // Value is ".FeatureName" from the implicit member syntax
-        let feature_name = arg.value.strip_prefix('.')?;
-        Builtin::from_attribute_name(feature_name)
+        attrs_of(ctx, self.entity).builtin()
     }
 }
 
@@ -126,17 +114,16 @@ fn scan_builtins(
 }
 
 /// Whether `entity`'s `@builtin` annotation may define a lang item. With a
-/// stdlib loaded (a top-level `std` module exists) only declarations inside
-/// it may — user code cannot claim a lang item (E401, kestrel-analyze
+/// stdlib loaded (the loader marked a `StdRootModule`) only declarations
+/// inside it may — user code cannot claim a lang item (E401, kestrel-analyze
 /// `duplicate_builtin`). Without a stdlib (`--no-std` programs, test
 /// preludes) the program supplies its own lang items, so any module may.
 ///
 /// Single source of truth for both the index and the diagnostic. Stdlib
-/// membership is by module path, so a user file declaring `module std.x`
-/// still passes; telling stdlib files apart by origin needs a file-level
-/// marker the loader does not set today.
+/// membership is by module tree, so a user file declaring `module std.x`
+/// (joining the stdlib's module) still passes.
 pub fn builtin_annotation_allowed(ctx: &QueryContext<'_>, root: Entity, entity: Entity) -> bool {
-    let Some(std_module) = crate::resolve_module::find_child_module(ctx, root, "std") else {
+    let Some(std_module) = crate::helpers::std_root_module(ctx, root) else {
         return true;
     };
     let mut current = entity;
@@ -178,20 +165,32 @@ impl QueryFn for ResolveBuiltin {
 
 /// The nominal a type alias names (`Int64` for `type IntegerLiteralType =
 /// Int64`, `Array` for `type ArrayLiteralType[T] = std.collections.Array[T]`),
-/// resolved in the alias's own scope.
+/// each step resolved in that alias's own scope. Follows alias chains
+/// (`type AnyBox[T] = Shared[T]`, `type Shared[T] = RcBox[T]` → `RcBox`), so a
+/// binding can name a role alias instead of repeating its box.
 fn alias_target(ctx: &QueryContext<'_>, alias: Entity, root: Entity) -> Option<Entity> {
-    let TypeAnnotation(AstType::Named { segments, .. }) = ctx.get::<TypeAnnotation>(alias)? else {
-        return None;
-    };
-    let resolution = ctx.query(ResolveTypePath {
-        segments: segments.iter().map(|s| s.name.clone()).collect(),
-        context: ctx.parent_of(alias).unwrap_or(root),
-        root,
-    });
-    match resolution {
-        TypeResolution::Found(entity) => Some(entity),
-        _ => None,
+    // Bounded: a cycle is E447's to report, not a hang here.
+    const MAX_CHAIN: usize = 8;
+    let mut current = alias;
+    for _ in 0..MAX_CHAIN {
+        let TypeAnnotation(AstType::Named { segments, .. }) = ctx.get::<TypeAnnotation>(current)?
+        else {
+            return None;
+        };
+        let resolution = ctx.query(ResolveTypePath {
+            segments: segments.iter().map(|s| s.name.clone()).collect(),
+            context: ctx.parent_of(current).unwrap_or(root),
+            root,
+        });
+        let TypeResolution::Found(target) = resolution else {
+            return None;
+        };
+        if ctx.get::<NodeKind>(target) != Some(&NodeKind::TypeAlias) {
+            return Some(target);
+        }
+        current = target;
     }
+    None
 }
 
 // ===== Type sugar (`[T]`, `T?`, `[K: V]`) =====
@@ -206,21 +205,15 @@ fn alias_target(ctx: &QueryContext<'_>, alias: Entity, root: Entity) -> Option<E
 /// `[Int]`, and every array literal in that file failed to conform to
 /// `_ExpressibleByArrayLiteral`.
 ///
-/// Falls back to the name for worlds built without the stdlib (unit tests,
-/// `--no-std`), where there is no lang item to find.
+/// No name fallback: a world without the lang item (a `--no-std` program
+/// that never declares it) has no sugar, and the caller reports E141.
 pub fn resolve_sugar_type(
     ctx: &QueryContext<'_>,
-    owner: Entity,
     root: Entity,
     builtin: Builtin,
-    name: &str,
 ) -> Option<Entity> {
-    if let Some(alias) = ctx.query(ResolveBuiltin { builtin, root })
-        && let Some(target) = sugar_alias_target(ctx, root, alias)
-    {
-        return Some(target);
-    }
-    resolve_std_type(ctx, owner, root, name)
+    let alias = ctx.query(ResolveBuiltin { builtin, root })?;
+    sugar_alias_target(ctx, root, alias)
 }
 
 /// Follow `@builtin(.ArrayTypeOperator) type ArrayTypeOperator[T] = Array[T]`
@@ -239,24 +232,6 @@ fn sugar_alias_target(ctx: &QueryContext<'_>, root: Entity, alias: Entity) -> Op
         context: alias,
         root,
     }) {
-        TypeResolution::Found(entity) => Some(entity),
-        _ => None,
-    }
-}
-
-/// Resolve a well-known standard library type name (e.g. "Array", "Optional").
-fn resolve_std_type(
-    ctx: &QueryContext<'_>,
-    owner: Entity,
-    root: Entity,
-    name: &str,
-) -> Option<Entity> {
-    let result = ctx.query(ResolveTypePath {
-        segments: vec![name.to_string()],
-        context: owner,
-        root,
-    });
-    match result {
         TypeResolution::Found(entity) => Some(entity),
         _ => None,
     }

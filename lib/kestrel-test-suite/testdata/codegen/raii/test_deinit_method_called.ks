@@ -3,7 +3,10 @@
 
 module Test
 
-struct Resource {
+@builtin(.Copyable)
+protocol Copyable {}
+
+struct Resource: not Copyable {
     let id: lang.i64
 
     deinit {

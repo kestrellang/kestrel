@@ -26,7 +26,7 @@ use crate::context::LowerCtx;
 ///   pass 1 as `DropBehavior::None` and becomes droppable only when
 ///   [`fix_drop_behaviors`](kestrel_mir::passes::drop_fix::fix_drop_behaviors)
 ///   walks the fields to a fixed point. Body lowering reads that flag through
-///   `needs_drop` (`body/mod.rs` `setup_init_field_flags`), so the pass MUST
+///   `needs_drop` (`body/mod.rs` `setup_init_self_slots`), so the pass MUST
 ///   run between the two halves — running it only from the `Stage::DropFix`
 ///   slot in `passes::run_pipeline_until` put the writer strictly after the
 ///   reader and silently leaked every transitively-droppable init field
@@ -74,6 +74,26 @@ fn lower_types(ctx: &mut LowerCtx, parent: Entity) {
 
 // --- Pass 2: functions, extensions, statics ---
 
+/// The synthetic `lang` entity of the one-shot (`consuming`) function type.
+/// Std's `extend any consuming (…) -> R: ConsumingCallable` blocks give a
+/// closure literal called once its type-level conformance through it, but no
+/// value has that type (`any consuming` is a box, and the literal's own
+/// witness is its closure function): it has no members or witnesses to lower.
+pub(crate) fn is_one_shot_signature(ctx: &LowerCtx, entity: Entity) -> bool {
+    kestrel_name_res::extensions::lang_function_type(&ctx.query, entity)
+        .is_some_and(|(kind, _)| !kind.is_view())
+}
+
+/// An extension of the one-shot function type (see `is_one_shot_signature`).
+fn extends_one_shot_signature(ctx: &LowerCtx, extension: Entity) -> bool {
+    ctx.query
+        .query(kestrel_name_res::extensions::ExtensionTargetEntity {
+            extension,
+            root: ctx.root,
+        })
+        .is_some_and(|target| is_one_shot_signature(ctx, target))
+}
+
 fn lower_functions(ctx: &mut LowerCtx, parent: Entity) {
     let children: Vec<Entity> = ctx.world.children_of(parent).to_vec();
     for child in children {
@@ -83,6 +103,7 @@ fn lower_functions(ctx: &mut LowerCtx, parent: Entity) {
         match kind {
             NodeKind::Module => lower_functions(ctx, child),
             NodeKind::Struct | NodeKind::Enum => lower_member_functions(ctx, child),
+            NodeKind::Extension if extends_one_shot_signature(ctx, child) => {},
             NodeKind::Extension => lower_member_functions(ctx, child),
             NodeKind::Function | NodeKind::Setter | NodeKind::RefAccessor => {
                 function_sig::lower_function_sig(ctx, child);
@@ -125,6 +146,9 @@ fn lower_member_functions(ctx: &mut LowerCtx, parent: Entity) {
             NodeKind::Field if ctx.world.get::<Static>(child).is_some() => {
                 static_lower::lower_static(ctx, child);
             },
+            // A stored instance field: its only function is an observer
+            // setter (`willSet` / `didSet`), when it has one.
+            NodeKind::Field => lower_functions(ctx, child),
             // A type nested in this one: lower its members too.
             NodeKind::Struct | NodeKind::Enum => lower_member_functions(ctx, child),
             _ => {},

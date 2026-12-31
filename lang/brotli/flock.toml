@@ -1,0 +1,10 @@
+[package]
+name = "brotli"
+version = "0.1.0"
+kestrel = ">=0.20"
+description = "Brotli decompression (RFC 7932) in pure Kestrel"
+author = "jkpdino"
+license = "MIT"
+repository = "https://github.com/kestrellang/kestrel"
+
+[dependencies]

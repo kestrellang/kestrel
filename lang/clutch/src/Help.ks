@@ -90,6 +90,7 @@ public func generateHelp(
             buf.append(arg.name);
             buf.append("]");
         }
+        if arg.isMultiple { buf.append("..."); }
     }
 
     if subcommandNames.count > 0 {
@@ -203,7 +204,7 @@ public func generateHelp(
 
         for i in 0..<subcommandNames.count {
             buf.append("    ");
-            let sn = subcommandNames(unchecked: i);
+            let sn = unsafe subcommandNames(unchecked: i);
             buf.append(sn);
 
             var sp = subPadTo - sn.bytes.count;
@@ -213,7 +214,7 @@ public func generateHelp(
             }
 
             if i < subcommandAbouts.count {
-                buf.append(subcommandAbouts(unchecked: i));
+                buf.append(unsafe subcommandAbouts(unchecked: i));
             }
 
             buf.append("\n");

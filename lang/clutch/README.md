@@ -6,7 +6,7 @@ CLI argument parsing for Kestrel.
 
 ```toml
 [dependencies]
-kestrel/clutch = "0.3.0"
+"kestrel/clutch" = "^0.4.0"
 ```
 
 ## Usage
@@ -15,7 +15,8 @@ Build CLI tools with a fluent API for defining commands, flags, options,
 and positional arguments.
 
 ```kestrel
-import clutch.(Command, Argument, ArgumentMatches, ParseError)
+import clutch.command.(Command)
+import clutch.argument.(Argument)
 import clutch.os.(getArgv)
 
 let app = Command("myapp", about: "My CLI tool", version: "1.0.0")
@@ -36,6 +37,8 @@ match app.parse(from: getArgv()) {
 ## Flags, Options, and Positionals
 
 ```kestrel
+import clutch.argument.(Argument)
+
 // Flags (boolean, always optional)
 Argument(flag: "verbose")
 Argument(flag: "verbose", short: "v", about: "Enable verbose output")
@@ -52,6 +55,9 @@ Argument(positional: "version", about: "Version constraint").optional()
 ## Subcommands
 
 ```kestrel
+import clutch.command.(Command)
+import clutch.argument.(Argument)
+
 let cmd = Command("flock", about: "Package manager", version: "0.3.0")
     .with(subcommand:
         Command("build", about: "Compile the current package")
@@ -60,7 +66,7 @@ let cmd = Command("flock", about: "Package manager", version: "0.3.0")
     )
     .with(subcommand:
         Command("run", about: "Run the package")
-            .argument(positional: "args", about: "Arguments passed to the binary").optional()
+            .with(argument: Argument(positional: "args", about: "Arguments passed to the binary").optional())
     );
 ```
 
@@ -69,6 +75,9 @@ let cmd = Command("flock", about: "Package manager", version: "0.3.0")
 Use `.with(argument:)` to add arguments constructed separately:
 
 ```kestrel
+import clutch.command.(Command)
+import clutch.argument.(Argument)
+
 let verbose = Argument(flag: "verbose", short: "v", about: "Enable verbose output");
 let output = Argument("output", short: "o", about: "Output path", placeholder: "FILE");
 
@@ -79,10 +88,10 @@ let cmd = Command("mycli")
 
 ## Key Types
 
-- **Command** - a CLI command with arguments and subcommands
-- **Argument** - argument definition with flags, positional args, help text
-- **ArgumentMatches** - result of parsing, holds matched values
-- **ParseError** - parsing failure details
+- **Command** (`clutch.command`) - a CLI command with arguments and subcommands
+- **Argument** (`clutch.argument`) - argument definition with flags, positional args, help text
+- **ArgumentMatches** (`clutch.matches`) - result of parsing, holds matched values
+- **ParseError** (`clutch.error`) - parsing failure details
 
 ## Features
 

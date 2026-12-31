@@ -17,7 +17,7 @@ struct Res: not Copyable {
     deinit { deinit_count = deinit_count + 1; }
 }
 
-func takeRes(consuming f: consuming () -> Res) -> Int64 {
+func takeRes(consuming f: any consuming () -> Res) -> Int64 {
     let r = f();
     r.id
 }

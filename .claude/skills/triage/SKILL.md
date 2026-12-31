@@ -7,6 +7,8 @@ description: Low-token operational guide for the `triage` CLI. Use when the user
 
 Use `triage` for broad Kestrel test runs. It wraps `kestrel-test-suite`, stores results in `.triage/triage.db`, skips tests already recorded for the current build, and is safe alongside other agents.
 
+**It is local-only tooling.** It lives in the gitignored `external/triage` checkout, so a fresh clone or cloud session has no `triage` command (`command -v triage` prints nothing). If it's missing, don't fall back to `cargo test -p kestrel-test-suite` on your own: say that the suite wasn't run and ask how to proceed.
+
 ## Default Moves
 
 ```bash

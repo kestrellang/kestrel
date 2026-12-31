@@ -19,7 +19,7 @@ struct Res: not Copyable {
     deinit { drops = drops + 1; }
 }
 
-func makeThunk(id: Int64) -> escaping () -> Int64 {
+func makeThunk(id: Int64) -> any () -> Int64 {
     let r = Res(id: id);
     { r.value() }
 }

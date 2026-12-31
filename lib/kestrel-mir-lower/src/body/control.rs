@@ -5,11 +5,14 @@
 //! @owned values live before the branch must be destroyed in each arm
 //! (or threaded through block args). Match lowering lives in `pattern.rs`.
 
-use kestrel_hir::body::{HirBlock, HirExprId};
-use kestrel_mir::value::Ownership;
-use kestrel_mir::{FieldIdx, Immediate, TyId, ValueId};
+use std::collections::{HashMap, HashSet};
 
-use super::{ArmExit, LoopInfo, OssaBodyCtx};
+use kestrel_hir::body::{HirBlock, HirExpr, HirExprId};
+use kestrel_hir::res::LocalId as HirLocalId;
+use kestrel_mir::value::Ownership;
+use kestrel_mir::{Immediate, TyId, ValueId};
+
+use super::{ArmExit, LoopInfo, OssaBodyCtx, VarInit};
 
 impl OssaBodyCtx<'_, '_> {
     // ================================================================
@@ -23,6 +26,7 @@ impl OssaBodyCtx<'_, '_> {
         then_body: &HirBlock,
         else_body: Option<&HirBlock>,
     ) -> ValueId {
+        let returns = std::mem::take(&mut self.return_tail);
         let mark = self.ref_watermark();
         let cond_val = self.lower_expr(condition);
         // `HirExpr::If` is the single shape that `if`, `else if`, desugared
@@ -77,7 +81,20 @@ impl OssaBodyCtx<'_, '_> {
         self.switch_to(then_block);
         self.rebind_scope_values(&live_vals, &then_params);
         self.push_scope();
+        self.return_tail = returns;
         let then_val = self.lower_hir_block(then_body);
+        // An `if` with no `else` is a unit statement: a then-tail of another
+        // type (`if c { println("x") }`, whose tail is a `Result`) is
+        // discarded — the arm exit drops it with the arm's other temporaries
+        // — and the arm carries unit to the merge like the implicit else.
+        let then_val = if else_body.is_none()
+            && !self.is_terminated()
+            && self.body.value(then_val).ty != result_ty
+        {
+            self.emit_literal(Immediate::unit())
+        } else {
+            then_val
+        };
         // Arm-value decay copies in `capture_arm_exit` diagnose at the
         // branch's value expression (a tail-less block's value is unit —
         // never a ref/NotCopyable — so the enclosing span is fine there).
@@ -95,6 +112,7 @@ impl OssaBodyCtx<'_, '_> {
         self.rebind_scope_values(&live_vals, &else_params);
         self.push_scope();
         let else_exit = if let Some(else_body) = else_body {
+            self.return_tail = returns;
             let else_val = self.lower_hir_block(else_body);
             let prev_span = self.current_span.clone();
             if let Some(tail) = else_body.tail_expr {
@@ -208,30 +226,6 @@ impl OssaBodyCtx<'_, '_> {
                 self.set_var_state(local, &j);
             }
         }
-        self.fold_field_inits(reaching);
-    }
-
-    /// Join per-arm `self`-field init-states over the reaching edges (the same
-    /// `VarInit::join` lattice as vars) and write the result onto `field_inits`.
-    /// A field assigned on some-but-not-all edges becomes `MaybeUninit`, so a
-    /// later reassignment flag-guards its drop (#154). Only meaningful in an
-    /// init body; `field_inits` is empty elsewhere.
-    pub(crate) fn fold_field_inits(&mut self, reaching: &[&ArmExit]) {
-        let fields: Vec<FieldIdx> = self.field_inits.iter().map(|(f, _)| *f).collect();
-        for field in fields {
-            let mut joined: Option<super::VarInit> = None;
-            for exit in reaching {
-                if let Some((_, fi)) = exit.field_inits.iter().find(|(f, _)| *f == field) {
-                    joined = Some(match joined {
-                        None => *fi,
-                        Some(j) => j.join(*fi),
-                    });
-                }
-            }
-            if let Some(j) = joined {
-                self.set_field_init(field, j);
-            }
-        }
     }
 
     // ================================================================
@@ -288,20 +282,10 @@ impl OssaBodyCtx<'_, '_> {
             break_var_inits: Vec::new(),
         });
 
-        // Init-body `self`-field state across the loop: a field can only become
-        // MORE initialized in the body (no field move-out), so the post-loop
-        // state is `pre.join(body_end)` — a field first-assigned inside the loop
-        // is `MaybeUninit` after (the loop may run zero times). In-body stores of
-        // a `DefUninit` field already take the flag-guarded path (see
-        // `store_init_self_field`'s loop check), sound for any trip count.
-        let pre_field_inits = self.snapshot_field_inits();
+        self.assume_emptied_by_loop(body);
 
         self.push_scope();
         let _ = self.lower_hir_block(body);
-        // Capture body-end field states BEFORE the exit `restore_scope` resets
-        // `field_inits` to the pre-loop snapshot.
-        let post_field_inits = self.snapshot_field_inits();
-
         if !self.is_terminated() {
             let back_edge_vals = self.tracker.values();
             self.destroy_scope_except(&back_edge_vals);
@@ -344,16 +328,59 @@ impl OssaBodyCtx<'_, '_> {
         self.rebind_scope_values(&initial_args, &exit_params);
         self.tracker = saved_tracker;
         self.tracker.rebind(&initial_args, &exit_params);
-        // Reconcile init-body field states: join the pre-loop state with the
-        // body-end state (see `pre_field_inits`). `restore_scope` above reset
-        // `field_inits` to the pre-loop snapshot, so join against the captured
-        // `post_field_inits` rather than the current (restored) state.
-        for (field, pre) in pre_field_inits {
-            if let Some((_, post)) = post_field_inits.iter().find(|(f, _)| *f == field) {
-                self.set_field_init(field, pre.join(*post));
+        let unit = self.emit_literal(Immediate::unit());
+        // No `break` reaches the exit: the loop only leaves by `return`, so
+        // the exit block is dead. Leave no open block (as a match whose arms
+        // all diverge does), or a function tail would return this unit.
+        if break_var_inits.is_empty() {
+            self.current_block = None;
+        }
+        unit
+    }
+
+    /// The body lowers once, but a later iteration can find a local empty that
+    /// the first finds filled (`x = f(); g(x);` moves out what it assigned)
+    /// or the other way round (`var x: T;` first assigned in the loop). For
+    /// each local the body assigns, let its drop flag say which.
+    fn assume_emptied_by_loop(&mut self, body: &HirBlock) {
+        let exprs = self.hir.exprs_in_block(body);
+        let local = |e: HirExprId| match self.hir.exprs[e] {
+            HirExpr::Local(local, _) => Some(local),
+            _ => None,
+        };
+        let mut assigned = HashSet::new();
+        // Locals used only by projecting a part out of them never move whole.
+        let mut uses: HashMap<HirLocalId, isize> = HashMap::new();
+        for &e in &exprs {
+            match self.hir.exprs[e] {
+                HirExpr::Local(l, _) => *uses.entry(l).or_default() += 1,
+                HirExpr::Assign { target, .. } => {
+                    if let Some(l) = local(target) {
+                        assigned.insert(l);
+                        *uses.entry(l).or_default() -= 1;
+                    }
+                },
+                HirExpr::Field { base, .. } | HirExpr::TupleIndex { base, .. } => {
+                    if let Some(l) = local(base) {
+                        *uses.entry(l).or_default() -= 1;
+                    }
+                },
+                _ => {},
             }
         }
-        self.emit_literal(Immediate::unit())
+        for (local, mut state) in self.scope_var_inits() {
+            let ty = self.resolve_local_type(local);
+            let may_move = uses.get(&local).is_some_and(|&n| n > 0)
+                && (self.is_non_copyable(ty) || self.copy_behavior_is_mono_dependent(ty));
+            if assigned.contains(&local)
+                && self.var_flag(local).is_some()
+                && (may_move || state.whole != VarInit::DefInit)
+            {
+                state.whole = VarInit::MaybeUninit;
+                state.paths.fill(VarInit::MaybeUninit);
+                self.set_var_state(local, &state);
+            }
+        }
     }
 
     // ================================================================

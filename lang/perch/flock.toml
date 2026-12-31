@@ -1,7 +1,8 @@
 [package]
 name = "perch"
-version = "0.3.0"
-description = "Web server framework for Kestrel"
+version = "0.6.0"
+kestrel = ">=0.20"
+description = "Web server framework for Kestrel: typed extractors, typed middleware context, throwing handlers"
 author = "jkpdino"
 license = "MIT"
 repository = "https://github.com/kestrellang/kestrel"
@@ -9,4 +10,5 @@ repository = "https://github.com/kestrellang/kestrel"
 [dependencies]
 http = { path = "../http" }
 quill = { path = "../quill" }
-quill-json = { path = "../quill-json" }
+"quill/json" = { path = "../quill-json" }
+deflate = { path = "../deflate" }

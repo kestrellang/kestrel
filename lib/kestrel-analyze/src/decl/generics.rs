@@ -479,14 +479,9 @@ fn check_default_ordering(
     }
 }
 
-/// Check that type parameters don't shadow outer scope type parameters (E439).
-/// E.g., `struct Box[T] { func identity[T](...) }` — inner T shadows outer T.
-fn check_type_param_shadowing(
-    cx: &DeclContext<'_>,
-    params: &[kestrel_hecs::Entity],
-    diags: &mut Vec<AnalyzeDiagnostic>,
-) {
-    // Collect outer type param names by walking parent chain
+/// The type parameters in scope from enclosing declarations (a method's
+/// struct or extension), by the name they were written with.
+fn outer_type_params(cx: &DeclContext<'_>) -> HashMap<String, Span> {
     let mut outer_params: HashMap<String, Span> = HashMap::new();
     let record = |p: kestrel_hecs::Entity, outer: &mut HashMap<String, Span>| {
         let name = util::entity_name(cx.query, p);
@@ -504,15 +499,29 @@ fn check_type_param_shadowing(
         // binds Box's own parameter entity. Without this the shadowing check
         // is blind to every generic extension (fragility audit F12).
         if cx.query.get::<NodeKind>(ancestor) == Some(&NodeKind::Extension) {
-            for p in cx.query.query(ExtensionLhsParams {
+            // Keyed by the name the extension wrote: a structural target's
+            // (`(X, Y)`) synthetic parameters carry invented names.
+            for (written, p) in cx.query.query(ExtensionLhsParams {
                 extension: ancestor,
                 root: cx.root,
             }) {
-                record(p, &mut outer_params);
+                let span = util::entity_span(cx.query, p);
+                outer_params.entry(written).or_insert(span);
             }
         }
         current = cx.query.parent_of(ancestor);
     }
+    outer_params
+}
+
+/// Check that type parameters don't shadow outer scope type parameters (E439).
+/// E.g., `struct Box[T] { func identity[T](...) }` — inner T shadows outer T.
+fn check_type_param_shadowing(
+    cx: &DeclContext<'_>,
+    params: &[kestrel_hecs::Entity],
+    diags: &mut Vec<AnalyzeDiagnostic>,
+) {
+    let outer_params = outer_type_params(cx);
 
     if outer_params.is_empty() {
         return;
@@ -558,11 +567,20 @@ fn check_where_clause_bounds(
         return;
     };
 
-    // Collect declared type param names for checking subjects
-    let declared_names: Vec<String> = params
+    // Collect declared type param names for checking subjects. An
+    // extension's `Self` is always in scope there (`extend[T] P: Q[T] where
+    // Self: Copyable`, which `extend[T, R] R: Q[T] where R: P, R: Copyable`
+    // becomes).
+    let mut declared_names: Vec<String> = params
         .iter()
         .filter_map(|&p| cx.query.get::<Name>(p).map(|n| n.0.clone()))
         .collect();
+    if cx.query.get::<NodeKind>(cx.entity) == Some(&NodeKind::Extension) {
+        declared_names.push("Self".to_string());
+    }
+    // A method's where clause may also bound its type's parameters
+    // (`func f(p: some (T) -> Bool) where T: Copyable` in `extend Array[T]`).
+    declared_names.extend(outer_type_params(cx).into_keys());
 
     for constraint in &wc.0 {
         let (subject, protocols) = match constraint {
@@ -572,7 +590,9 @@ fn check_where_clause_bounds(
             WhereConstraint::NegativeBound {
                 subject, protocol, ..
             } => (subject, std::slice::from_ref(protocol)),
-            WhereConstraint::Equality { .. } => continue,
+            WhereConstraint::Equality { .. } | WhereConstraint::CallableSignature { .. } => {
+                continue;
+            },
         };
 
         let mut subject_valid = true;

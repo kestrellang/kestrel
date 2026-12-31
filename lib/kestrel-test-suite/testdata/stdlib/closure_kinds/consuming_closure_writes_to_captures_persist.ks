@@ -19,7 +19,7 @@ struct Res: not Copyable {
 
 func take(consuming r: Res) -> Int64 { r.id }
 
-func run(consuming f: consuming () -> Int64) -> Int64 { f() }
+func run(consuming f: any consuming () -> Int64) -> Int64 { f() }
 
 @main
 func main() -> lang.i64 {

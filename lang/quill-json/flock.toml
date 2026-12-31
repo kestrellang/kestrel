@@ -1,6 +1,8 @@
 [package]
-name = "quill-json"
-version = "0.2.2"
+name = "quill/json"
+version = "0.3.0"
+renamed-from = "quill-json"
+kestrel = ">=0.20"
 description = "JSON support for quill"
 author = "jkpdino"
 license = "MIT"

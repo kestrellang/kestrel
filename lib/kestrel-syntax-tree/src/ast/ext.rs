@@ -68,6 +68,14 @@ pub trait HasStatic: AstNode {
     }
 }
 
+/// A declaration that may be `unsafe`. The modifier is found by kind, so
+/// `unsafe static` and `static unsafe` read the same.
+pub trait HasUnsafe: AstNode {
+    fn is_unsafe(&self) -> bool {
+        support::child::<UnsafeModifier>(self.syntax()).is_some()
+    }
+}
+
 macro_rules! impl_trait {
     ($tr:ident: $($t:ident),* $(,)?) => { $(impl $tr for $t {})* };
 }
@@ -78,7 +86,7 @@ impl_trait!(HasName: StructDeclaration, EnumDeclaration, ProtocolDeclaration,
 impl_trait!(HasVisibility: StructDeclaration, EnumDeclaration, ProtocolDeclaration,
     FunctionDeclaration, FieldDeclaration, TypeAliasDeclaration, InitializerDeclaration,
     SubscriptDeclaration, EnumCaseDeclaration);
-impl_trait!(HasAttributes: StructDeclaration, EnumDeclaration, ProtocolDeclaration,
+impl_trait!(HasAttributes: StructDeclaration, EnumDeclaration, ProtocolDeclaration, ExtensionDeclaration, DeinitDeclaration,
     FunctionDeclaration, FieldDeclaration, TypeAliasDeclaration, InitializerDeclaration,
     SubscriptDeclaration, EnumCaseDeclaration);
 impl_trait!(HasGenerics: StructDeclaration, EnumDeclaration, ProtocolDeclaration,
@@ -87,6 +95,8 @@ impl_trait!(HasGenerics: StructDeclaration, EnumDeclaration, ProtocolDeclaration
 impl_trait!(HasConformances: StructDeclaration, EnumDeclaration, ProtocolDeclaration,
     TypeAliasDeclaration, ExtensionDeclaration);
 impl_trait!(HasStatic: FunctionDeclaration, FieldDeclaration, SubscriptDeclaration);
+impl_trait!(HasUnsafe: FunctionDeclaration, FieldDeclaration, SubscriptDeclaration,
+    InitializerDeclaration, ProtocolDeclaration);
 
 impl Name {
     pub fn text(&self) -> Option<String> {
@@ -148,15 +158,25 @@ impl ImportDeclaration {
 }
 
 impl TyFunction {
-    /// The kind keyword before the parameter list (`mutating`, `consuming`,
-    /// contextual `escaping`), as the token written. Tokens inside the
+    /// Every kind token before the parameter list, in order: the holder
+    /// (`any`, contextual so an `Identifier`) then the calling keyword
+    /// (`mutating` / `consuming`), each optional. Tokens inside the
     /// `TyList` belong to the parameters.
-    pub fn kind_token(&self) -> Option<SyntaxToken> {
+    pub fn kind_tokens(&self) -> Vec<SyntaxToken> {
         self.syntax()
             .children_with_tokens()
             .take_while(|e| e.kind() != SyntaxKind::TyList)
             .filter_map(|e| e.into_token())
-            .find(|t| !t.kind().is_trivia())
+            .filter(|t| !t.kind().is_trivia())
+            .collect()
+    }
+
+    /// The convention attribute of a C function type (`@extern(.C)`).
+    pub fn convention(&self) -> Option<Attribute> {
+        self.syntax()
+            .children()
+            .take_while(|n| n.kind() != SyntaxKind::TyList)
+            .find_map(Attribute::cast)
     }
 }
 
@@ -171,7 +191,90 @@ impl TypeAliasDeclaration {
     }
 }
 
+impl FieldDeclaration {
+    /// The accessor block, written before or after the initializer.
+    pub fn property_accessors(&self) -> Option<PropertyAccessors> {
+        self.property_accessorses().next()
+    }
+
+    /// The `= expr` initializer.
+    pub fn expression(&self) -> Option<Expression> {
+        self.expressions().next()
+    }
+
+    /// `lazy let|var`. The grammar takes `lazy` before or after `static`
+    /// (`lazy static var`, `static lazy var`), hence `lazy_modifiers`.
+    pub fn is_lazy(&self) -> bool {
+        support::child::<LazyModifier>(self.syntax()).is_some()
+    }
+
+    /// Instance storage the user declared: not `static`, not `lazy` (its
+    /// storage is a hidden cache), and no accessors except observers (an
+    /// observed property stays stored). The syntactic twin of
+    /// `FieldClass::is_declared_storage`, for passes that read source (derive).
+    pub fn is_declared_instance_storage(&self) -> bool {
+        !self.is_static()
+            && !self.is_lazy()
+            && self
+                .property_accessors()
+                .is_none_or(|acc| acc.is_observer_only())
+    }
+
+    /// `var name?: T`: a failable place.
+    pub fn is_failable(&self) -> bool {
+        self.failable_marker().is_some()
+    }
+}
+
 impl PropertyAccessors {
+    pub fn modifying_getter(&self) -> Option<ModifyingGetterClause> {
+        support::child(self.syntax())
+    }
+
+    pub fn modifying_ref_clause(&self) -> Option<ModifyingRefClause> {
+        support::child(self.syntax())
+    }
+
+    pub fn will_set(&self) -> Option<WillSetClause> {
+        support::child(self.syntax())
+    }
+
+    pub fn did_set(&self) -> Option<DidSetClause> {
+        support::child(self.syntax())
+    }
+
+    /// Only `willSet` / `didSet` clauses: no read or write provider and no
+    /// `{ expr }` shorthand body.
+    pub fn is_observer_only(&self) -> bool {
+        self.code_block().is_none()
+            && self.get_token().is_none()
+            && self.accessor_clauses().next().is_some()
+            && self.accessor_clauses().all(|c| {
+                matches!(
+                    c,
+                    AccessorClause::WillSetClause(_) | AccessorClause::DidSetClause(_)
+                )
+            })
+    }
+
+    /// The first accessor clause written a second time (`get {} get {}`).
+    /// The per-kind accessors above return the first clause of a kind, so a
+    /// repeat is otherwise invisible.
+    pub fn repeated_clause(&self) -> Option<AccessorClause> {
+        let mut seen: Vec<SyntaxKind> = Vec::new();
+        self.accessor_clauses().find(|c| {
+            let kind = c.syntax().kind();
+            let repeated = seen.contains(&kind);
+            seen.push(kind);
+            repeated
+        })
+    }
+
+    /// Declares `willSet` and/or `didSet` observers.
+    pub fn has_observers(&self) -> bool {
+        self.will_set().is_some() || self.did_set().is_some()
+    }
+
     pub fn getter(&self) -> Option<GetterClause> {
         support::child(self.syntax())
     }
@@ -208,7 +311,11 @@ impl PropertyAccessors {
         self.code_block().is_some()
             || self.getter().is_some_and(|g| g.code_block().is_some())
             || self.setter().is_some_and(|s| s.code_block().is_some())
-            || self.ref_clause().is_some()
-            || self.mutating_ref_clause().is_some()
+            || self.ref_clause().is_some_and(|r| r.code_block().is_some())
+            || self
+                .mutating_ref_clause()
+                .is_some_and(|r| r.code_block().is_some())
+            || self.modifying_getter().is_some()
+            || self.modifying_ref_clause().is_some()
     }
 }

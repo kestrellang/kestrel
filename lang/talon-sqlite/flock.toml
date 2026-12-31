@@ -1,12 +1,14 @@
 [package]
 name = "talon-sqlite"
-version = "0.1.0"
+version = "0.2.0"
+kestrel = ">=0.20"
 description = "SQLite database library for Kestrel"
 author = "jkpdino"
 license = "MIT"
 repository = "https://github.com/kestrellang/kestrel"
 
 [dependencies]
+uuid = { path = "../uuid" }
 
 [build]
 link = ["sqlite3"]

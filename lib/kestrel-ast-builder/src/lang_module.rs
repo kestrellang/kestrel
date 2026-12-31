@@ -25,34 +25,51 @@ pub fn seed_lang_module(world: &mut World, root: Entity) -> Entity {
     let lang = world.spawn();
     world.set(lang, NodeKind::Module);
     world.set(lang, Name("lang".into()));
+    world.set(lang, LangModule);
     world.set_parent(lang, root);
 
     // Primitive types
-    seed_scalar(world, lang, "i1");
-    seed_scalar(world, lang, "i8");
-    seed_scalar(world, lang, "i16");
-    seed_scalar(world, lang, "i32");
-    seed_scalar(world, lang, "i64");
+    seed_scalar(world, lang, LangType::I1);
+    seed_scalar(world, lang, LangType::I8);
+    seed_scalar(world, lang, LangType::I16);
+    seed_scalar(world, lang, LangType::I32);
+    seed_scalar(world, lang, LangType::I64);
     // No uN types — signedness is determined by the operation, not the type.
     // Both signed and unsigned integers use iN representation.
-    seed_scalar(world, lang, "f16");
-    seed_scalar(world, lang, "f32");
-    seed_scalar(world, lang, "f64");
-    seed_scalar(world, lang, "str");
+    seed_scalar(world, lang, LangType::F16);
+    seed_scalar(world, lang, LangType::F32);
+    seed_scalar(world, lang, LangType::F64);
+    seed_scalar(world, lang, LangType::Str);
     seed_ptr(world, lang);
+    seed_slice(world, lang);
     // Structural singletons. `()` and `!` have no nominal entity of their own,
     // so seed synthetic ones (named "()" / "!") to make them extension targets.
     // MIR lowering maps these entities back to `MirTy::Tuple([])` / `MirTy::Never`
     // (see `try_lang_primitive`), so witnesses/uses agree on the structural repr.
-    seed_scalar(world, lang, "()");
-    seed_scalar(world, lang, "!");
+    seed_scalar(world, lang, LangType::Unit);
+    seed_scalar(world, lang, LangType::Never);
     // Reference types `&T` / `&mutating T` are likewise structural — these
     // generic synthetic entities (seed_ptr pattern) make them extension
     // targets (`extend &T: Equatable where T: Equatable`). The type layer
     // never uses the entities: every chokepoint maps them back to
     // `HirTy::Ref` / `TyKind::Ref` / `MirTy::Ref` (see `try_lang_primitive`).
-    seed_ref(world, lang, "&");
-    seed_ref(world, lang, "&mutating");
+    seed_ref(world, lang, false);
+    seed_ref(world, lang, true);
+    // Tuples `(A, B, …)` likewise: one generic synthetic entity per arity
+    // (args = the elements) makes `extend (X, Y): P where …` a target. The
+    // type layer maps them back to `HirTy::Tuple` / `TyKind::Tuple` /
+    // `MirTy::Tuple`; `lang_tuple_arity` is the reverse detector.
+    for arity in 2..=MAX_EXTENDABLE_TUPLE_ARITY {
+        seed_tuple(world, lang, arity);
+    }
+    // Function types `kind (P…) -> R` likewise, per kind and arity, so std
+    // can conform them to the calling protocols (`extend (A) -> R:
+    // Callable`). `lang_function_type` is the reverse detector.
+    for kind in EXTENDABLE_FN_KINDS {
+        for arity in 0..=MAX_EXTENDABLE_FN_ARITY {
+            seed_function(world, lang, kind, arity);
+        }
+    }
 
     // Intrinsic functions
     seed_integer_ops(world, lang);
@@ -61,17 +78,61 @@ pub fn seed_lang_module(world: &mut World, root: Entity) -> Entity {
     seed_pointer_ops(world, lang);
     seed_string_ops(world, lang);
     seed_misc_ops(world, lang);
+    seed_crypto_ops(world, lang);
+    mark_unsafe_intrinsics(world, lang);
 
     lang
+}
+
+/// Intrinsics that read, write or drop through a pointer. Using one needs an
+/// unsafe context; making, offsetting, casting or comparing a pointer does
+/// not. Read through `UnsafetyOf`, like any `unsafe func`.
+pub const UNSAFE_INTRINSICS: &[&str] = &[
+    "ptr_read",
+    "ptr_take",
+    "ptr_write",
+    "ptr_ref",
+    "ptr_mut_ref",
+    "ptr_mut_borrow",
+    "drop_in_place",
+    "clone_val_into",
+    "sizeof_val",
+    "alignof_val",
+    "aes_round",
+    "aes_last_round",
+    "sha256_block",
+];
+
+fn mark_unsafe_intrinsics(world: &mut World, lang: Entity) {
+    let unsafe_fns: Vec<Entity> = world
+        .children_of(lang)
+        .iter()
+        .copied()
+        .filter(|&e| {
+            world.get::<NodeKind>(e) == Some(&NodeKind::Function)
+                && world
+                    .get::<Name>(e)
+                    .is_some_and(|n| UNSAFE_INTRINSICS.contains(&n.0.as_str()))
+        })
+        .collect();
+    debug_assert_eq!(
+        unsafe_fns.len(),
+        UNSAFE_INTRINSICS.len(),
+        "every listed intrinsic is seeded"
+    );
+    for e in unsafe_fns {
+        world.set(e, IsUnsafe);
+    }
 }
 
 // ===== Type seeding =====
 
 /// Create a scalar type entity (no type parameters).
-fn seed_scalar(world: &mut World, lang: Entity, name: &str) {
+fn seed_scalar(world: &mut World, lang: Entity, ty: LangType) {
     let e = world.spawn();
     world.set(e, NodeKind::Struct);
-    world.set(e, Name(name.into()));
+    world.set(e, Name(ty.name()));
+    world.set(e, ty);
     world.set(e, Vis::Public);
     world.set(e, Typed);
     world.set(e, Intrinsic);
@@ -82,7 +143,8 @@ fn seed_scalar(world: &mut World, lang: Entity, name: &str) {
 fn seed_ptr(world: &mut World, lang: Entity) {
     let ptr = world.spawn();
     world.set(ptr, NodeKind::Struct);
-    world.set(ptr, Name("ptr".into()));
+    world.set(ptr, Name(LangType::Ptr.name()));
+    world.set(ptr, LangType::Ptr);
     world.set(ptr, Vis::Public);
     world.set(ptr, Typed);
     world.set(ptr, Intrinsic);
@@ -96,14 +158,119 @@ fn seed_ptr(world: &mut World, lang: Entity) {
     world.set(ptr, TypeParams(vec![t]));
 }
 
+/// Create `lang.slice[T]` — a run of `T`s whose count is known only at
+/// runtime. Unsized (`kestrel_semantics::sizedness`): it is only ever held
+/// behind a pointer or ref, which is two words, (data, count).
+fn seed_slice(world: &mut World, lang: Entity) {
+    let slice = world.spawn();
+    world.set(slice, NodeKind::Struct);
+    world.set(slice, Name(LangType::Slice.name()));
+    world.set(slice, LangType::Slice);
+    world.set(slice, Vis::Public);
+    world.set(slice, Typed);
+    world.set(slice, Intrinsic);
+    world.set_parent(slice, lang);
+
+    let t = world.spawn();
+    world.set(t, NodeKind::TypeParameter);
+    world.set(t, Name("T".into()));
+    world.set_parent(t, slice);
+
+    world.set(slice, TypeParams(vec![t]));
+}
+
 /// Create `lang.&` / `lang.&mutating` — generic synthetic entities for the
 /// reference types, pointee type param named `T`. Extension LHS args bind by
 /// NAME against the target's declared params (resolve_extension_type_param),
 /// so ref extensions spell the pointee `T`: `extend &T: P where T: P`.
-fn seed_ref(world: &mut World, lang: Entity, name: &str) {
+/// The largest tuple arity an extension can target (`extend (A, …, L)`).
+pub const MAX_EXTENDABLE_TUPLE_ARITY: usize = 12;
+
+/// The name of the synthetic `lang` entity for tuples of `arity` (≥ 2):
+/// `(,)`, `(,,)`, …. THE naming — seeding and every lookup use it.
+pub fn lang_tuple_name(arity: usize) -> String {
+    format!("({})", ",".repeat(arity.saturating_sub(1)))
+}
+
+/// The largest function-type arity an extension can target.
+pub const MAX_EXTENDABLE_FN_ARITY: usize = 6;
+
+/// The function-type kinds an extension can target. `@extern(.C)` function
+/// types are not Kestrel callables.
+pub const EXTENDABLE_FN_KINDS: [kestrel_ast::FnTypeKind; 3] = [
+    kestrel_ast::FnTypeKind::Normal,
+    kestrel_ast::FnTypeKind::Mutating,
+    kestrel_ast::FnTypeKind::Consuming,
+];
+
+/// The name of the synthetic `lang` entity for `kind` function types of
+/// `arity`: `(_,_)->`, `mutating (_)->`, `any consuming ()->`, …. THE naming.
+pub fn lang_function_name(kind: kestrel_ast::FnTypeKind, arity: usize) -> String {
+    format!("{}({})->", kind.prefix(), vec!["_"; arity].join(","))
+}
+
+/// Create the generic synthetic entity for `kind` function types of `arity`:
+/// one type parameter per parameter, then the result.
+fn seed_function(world: &mut World, lang: Entity, kind: kestrel_ast::FnTypeKind, arity: usize) {
+    let func = world.spawn();
+    world.set(func, NodeKind::Struct);
+    world.set(func, Name(lang_function_name(kind, arity)));
+    world.set(func, LangType::Function { kind, arity });
+    world.set(func, Vis::Public);
+    world.set(func, Typed);
+    world.set(func, Intrinsic);
+    world.set_parent(func, lang);
+
+    let params = (0..=arity)
+        .map(|i| {
+            let p = world.spawn();
+            world.set(p, NodeKind::TypeParameter);
+            world.set(
+                p,
+                Name(if i == arity {
+                    "R".into()
+                } else {
+                    format!("P{i}")
+                }),
+            );
+            world.set_parent(p, func);
+            p
+        })
+        .collect();
+    world.set(func, TypeParams(params));
+}
+
+/// Create the generic synthetic entity for `arity`-tuples, with one type
+/// parameter per element. An extension binds the names it writes to these
+/// positionally (`ExtensionLhsParams`); the parameter names never surface.
+fn seed_tuple(world: &mut World, lang: Entity, arity: usize) {
+    let tuple = world.spawn();
+    world.set(tuple, NodeKind::Struct);
+    world.set(tuple, Name(lang_tuple_name(arity)));
+    world.set(tuple, LangType::Tuple(arity));
+    world.set(tuple, Vis::Public);
+    world.set(tuple, Typed);
+    world.set(tuple, Intrinsic);
+    world.set_parent(tuple, lang);
+
+    let params = (0..arity)
+        .map(|i| {
+            let p = world.spawn();
+            world.set(p, NodeKind::TypeParameter);
+            world.set(p, Name(format!("T{i}")));
+            world.set_parent(p, tuple);
+            p
+        })
+        .collect();
+    world.set(tuple, TypeParams(params));
+}
+
+fn seed_ref(world: &mut World, lang: Entity, mutating: bool) {
+    let ty = LangType::Ref { mutating };
     let r = world.spawn();
     world.set(r, NodeKind::Struct);
-    world.set(r, Name(name.into()));
+    world.set(r, Name(ty.name()));
+    world.set(r, ty);
     world.set(r, Vis::Public);
     world.set(r, Typed);
     world.set(r, Intrinsic);
@@ -207,6 +374,8 @@ fn seed_fn(world: &mut World, lang: Entity, name: &str, params: &[(&str, AstType
                     pattern: None,
                     is_mut: false,
                     is_consuming: false,
+                    by_ref: false,
+                    closure_bound: false,
                 })
                 .collect(),
             receiver: None,
@@ -269,6 +438,8 @@ fn seed_generic_fn_multi(
                     pattern: None,
                     is_mut: false,
                     is_consuming: false,
+                    by_ref: false,
+                    closure_bound: false,
                 })
                 .collect(),
             receiver: None,
@@ -312,6 +483,8 @@ fn seed_integer_ops(world: &mut World, lang: Entity) {
         );
     }
     seed_fn(world, lang, "i1_not", &[("a", i1.clone())], i1.clone());
+    // Whether `+ - *` trap on overflow in this build (on at -O0 by default).
+    seed_fn(world, lang, "overflow_checks", &[], i1.clone());
 
     for ty_name in int_types {
         let ty = lang_ty(ty_name);
@@ -349,7 +522,7 @@ fn seed_integer_ops(world: &mut World, lang: Entity) {
             );
         }
         // Unchecked signed div/rem: same signature, no safety guards (UB on
-        // divide-by-zero / min/-1). Back `divideUnchecked`/`moduloUnchecked`.
+        // divide-by-zero / min/-1). Back `divideUnchecked`/`remainderUnchecked`.
         for op in ["div", "rem"] {
             seed_fn(
                 world,
@@ -411,6 +584,18 @@ fn seed_integer_ops(world: &mut World, lang: Entity) {
                     i1.clone(),
                 );
             }
+        }
+
+        // High half of the double-width product (signed or unsigned), same
+        // type as the operands. Backs `multiplyFull`.
+        for sign in ["signed", "unsigned"] {
+            seed_fn(
+                world,
+                lang,
+                &format!("{ty_name}_{sign}_mul_high"),
+                &[("a", ty.clone()), ("b", ty.clone())],
+                ty.clone(),
+            );
         }
 
         // Unary ops returning same type. `bswap` is skipped for i8: reversing
@@ -692,6 +877,83 @@ fn seed_pointer_ops(world: &mut World, lang: Entity) {
     );
     seed_generic_fn(world, lang, "sizeof", &[], i64_ty.clone());
     seed_generic_fn(world, lang, "alignof", &[], i64_ty.clone());
+    // Whether copying a `T` is a plain byte copy (no clone, not move-only).
+    seed_generic_fn(world, lang, "is_bitwise", &[], lang_ty("i1"));
+    // Size / alignment of the value at an address — the only way to measure
+    // an unsized pointee, whose layout lives in its function table
+    // (existentials). For a sized `T` they are `sizeof` / `alignof`.
+    seed_generic_fn(
+        world,
+        lang,
+        "sizeof_val",
+        &[("ptr", ptr_t.clone())],
+        i64_ty.clone(),
+    );
+    seed_generic_fn(
+        world,
+        lang,
+        "alignof_val",
+        &[("ptr", ptr_t.clone())],
+        i64_ty.clone(),
+    );
+    // `addr`'s address with `from`'s table: how a pointer computed through
+    // raw address arithmetic gets back an unsized pointee's table
+    // (`RcBox.valuePtr`). For a sized `T` it is just `addr`.
+    seed_generic_fn_multi(
+        world,
+        lang,
+        "ptr_with_meta",
+        &["T", "U"],
+        &[
+            ("addr", ptr_of(param_ty("T"))),
+            ("from", ptr_of(param_ty("U"))),
+        ],
+        ptr_of(param_ty("T")),
+    );
+
+    // Clone `*src` into the uninitialized `*dst`. An unsized pointee clones
+    // through its function table (existentials); a sized one through its
+    // `Cloneable` witness. Only for `T: Cloneable` payloads.
+    seed_generic_fn(
+        world,
+        lang,
+        "clone_val_into",
+        &[("src", ptr_t.clone()), ("dst", ptr_t.clone())],
+        unit_ty(),
+    );
+
+    // Slices: pack a thin pointer and a count into a fat `ptr[slice[T]]`,
+    // and read the count back. The data pointer is `cast_ptr[_, T]`, which
+    // reads a fat pointer's first word.
+    let slice_ptr = ptr_of(AstType::Named {
+        segments: vec![
+            PathSegment {
+                name: "lang".into(),
+                type_args: vec![],
+                span: Span::synthetic(0),
+            },
+            PathSegment {
+                name: "slice".into(),
+                type_args: vec![t.clone()],
+                span: Span::synthetic(0),
+            },
+        ],
+        span: Span::synthetic(0),
+    });
+    seed_generic_fn(
+        world,
+        lang,
+        "slice_from_parts",
+        &[("ptr", ptr_t.clone()), ("count", i64_ty.clone())],
+        slice_ptr.clone(),
+    );
+    seed_generic_fn(
+        world,
+        lang,
+        "slice_count",
+        &[("ptr", slice_ptr)],
+        i64_ty.clone(),
+    );
 
     // Pointer queries (generic — work on any ptr[T])
     seed_generic_fn(world, lang, "ptr_is_null", &[("ptr", ptr_t.clone())], i1_ty);
@@ -713,6 +975,39 @@ fn seed_string_ops(world: &mut World, lang: Entity) {
 
     seed_fn(world, lang, "str_ptr", &[("s", str_ty.clone())], ptr_i8);
     seed_fn(world, lang, "str_len", &[("s", str_ty)], i64_ty);
+}
+
+/// AES, carry-less multiply and SHA-256 instructions. Only for code that has
+/// checked `aes_instructions()` or `sha256_instructions()`: without them, the
+/// others trap.
+fn seed_crypto_ops(world: &mut World, lang: Entity) {
+    let i64_ty = lang_ty("i64");
+    let ptr_i8 = ptr_of(lang_ty("i8"));
+
+    seed_fn(world, lang, "aes_instructions", &[], lang_ty("i1"));
+    seed_fn(world, lang, "sha256_instructions", &[], lang_ty("i1"));
+    for (name, target, source) in [
+        ("aes_round", "block", "key"),
+        ("aes_last_round", "block", "key"),
+        ("sha256_block", "state", "block"),
+    ] {
+        seed_fn(
+            world,
+            lang,
+            name,
+            &[(target, ptr_i8.clone()), (source, ptr_i8.clone())],
+            unit_ty(),
+        );
+    }
+    for name in ["i64_clmul_low", "i64_clmul_high"] {
+        seed_fn(
+            world,
+            lang,
+            name,
+            &[("a", i64_ty.clone()), ("b", i64_ty.clone())],
+            i64_ty.clone(),
+        );
+    }
 }
 
 /// Misc intrinsics: panic, atomics.

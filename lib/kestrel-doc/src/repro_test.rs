@@ -200,7 +200,7 @@ extend Foo: Eq {
         // Now fixed at the parser layer, but we keep this end-to-end
         // test to make sure no private items leak into Array's docs.
         let mut c = Compiler::new();
-        c.load_dir(std::path::Path::new("../../lang/std"));
+        c.load_std_dir(std::path::Path::new("../../lang/std"));
         let world = c.world();
 
         let (_, pages) = crate::extract(world, c.root());
@@ -234,7 +234,7 @@ mod multi_subscript_diag {
     #[test]
     fn subsequent_subscripts_have_docs() {
         let mut c = Compiler::new();
-        c.load_dir(std::path::Path::new("../../lang/std"));
+        c.load_std_dir(std::path::Path::new("../../lang/std"));
         let world = c.world();
 
         let mut count = 0;
@@ -258,5 +258,42 @@ mod multi_subscript_diag {
                 docs.as_deref().map(|s| &s[0..s.len().min(60)])
             );
         }
+    }
+
+    #[test]
+    fn extract_skips_doc_hidden() {
+        let src = "module T\n\
+                   @doc(.Hidden) public struct Hook {}\n\
+                   public struct S {\n  @doc(.Hidden) public var raw: Int64\n  public var y: Int64\n}\n\
+                   @doc(.Hidden) extend S {\n  public func internalHelper() {}\n}\n";
+        let mut c = Compiler::new();
+        let f = c.set_source("/tmp/hidden.ks", src.into());
+        c.build(f);
+
+        let (_, pages) = crate::extract(c.world(), c.root());
+        let page = pages.into_iter().find(|p| p.path == "T").expect("page");
+        let names: Vec<_> = page.items.iter().map(|it| it.name.clone()).collect();
+        assert!(
+            !names.contains(&"Hook".to_string()),
+            "hidden type: {:?}",
+            names
+        );
+        let s = page.items.iter().find(|it| it.name == "S").expect("S");
+        let members: Vec<_> = s
+            .member_groups
+            .iter()
+            .flat_map(|g| g.members.iter().map(|m| m.name.clone()))
+            .collect();
+        assert!(members.contains(&"y".to_string()));
+        assert!(
+            !members.contains(&"raw".to_string()),
+            "hidden field: {:?}",
+            members
+        );
+        assert!(
+            !members.contains(&"internalHelper".to_string()),
+            "member of a hidden extension: {:?}",
+            members
+        );
     }
 }

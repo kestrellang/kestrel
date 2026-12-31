@@ -7,15 +7,17 @@
 //! used both during body lowering (via LowerCtx) and by type inference
 //! for declaration-level types (Callable params, TypeAnnotation, etc.).
 
-use kestrel_ast::AstType;
+use kestrel_ast::{AnyBound, AssocTypeBinding, AstType, PathSegment};
 use kestrel_ast_builder::{
-    Callable, Computed, DeclSpan, ExtensionTarget, Gettable, MutatingAccessor, NodeKind, Settable,
-    TypeAnnotation, TypeParams,
+    Callable, Computed, DeclSpan, ExtensionTarget, Gettable, MutatingAccessor, Name, NodeKind,
+    Settable, TypeAnnotation, TypeParams,
 };
 use kestrel_hecs::{Entity, QueryContext, QueryFn};
 use kestrel_hir::Builtin;
-use kestrel_hir::ty::HirTy;
-use kestrel_name_res::{ExtensionTargetEntity, ResolveBuiltin, ResolveTypePath, TypeResolution};
+use kestrel_hir::ty::{HirAssocBinding, HirTy};
+use kestrel_name_res::{
+    ExtensionTargetEntity, ProtocolAssociatedTypes, ResolveBuiltin, ResolveTypePath, TypeResolution,
+};
 use kestrel_reporting::{Diagnostic, Label};
 use kestrel_span::Span;
 
@@ -36,7 +38,109 @@ thread_local! {
 /// and declaration-level type queries (LowerTypeAnnotation, LowerCallableTypes).
 pub fn lower_ast_type(ctx: &QueryContext<'_>, owner: Entity, root: Entity, ty: &AstType) -> HirTy {
     match ty {
+        // A value position: a protocol here is an error (E144), not a type.
         AstType::Named { segments, span } => {
+            let ty = lower_named_type(ctx, owner, root, segments, span);
+            reject_bare_protocol(ctx, ty, segments)
+        },
+        AstType::Any {
+            box_ty,
+            bounds,
+            span,
+        } => lower_any_type(ctx, owner, root, box_ty.as_deref(), bounds, span),
+        other => lower_structural_type(ctx, owner, root, other),
+    }
+}
+
+/// A protocol bound (`some P`, `any P`, an `extend P` target, the `P` of a
+/// qualified `P.Item`): lowered like
+/// a named type, but a protocol is exactly what is wanted, so there is no
+/// E144.
+pub fn lower_bound_type(
+    ctx: &QueryContext<'_>,
+    owner: Entity,
+    root: Entity,
+    ty: &AstType,
+) -> HirTy {
+    match ty {
+        AstType::Named { segments, span } => lower_named_type(ctx, owner, root, segments, span),
+        // `some consuming (A) -> R`: the bound names a calling tier, not an
+        // erased closure.
+        AstType::Function { .. } => lower_fn_type(ctx, owner, root, ty, false),
+        other => lower_ast_type(ctx, owner, root, other),
+    }
+}
+
+/// E144: a protocol is not a type. It names a boxed existential only with
+/// `any`, or an opaque type with `some`.
+fn reject_bare_protocol(ctx: &QueryContext<'_>, ty: HirTy, segments: &[PathSegment]) -> HirTy {
+    let HirTy::Protocol { span, .. } = &ty else {
+        return ty;
+    };
+    let name = segments
+        .iter()
+        .map(|s| s.name.as_str())
+        .collect::<Vec<_>>()
+        .join(".");
+    ctx.accumulate(
+        Diagnostic::error()
+            .with_code("E144")
+            .with_message(format!(
+                "protocol '{name}' cannot be used as a type; write 'any {name}' for a boxed \
+                 existential or 'some {name}' for an opaque type"
+            ))
+            .with_labels(vec![
+                Label::primary(span.file_id, span.range()).with_message("a protocol, not a type"),
+            ]),
+    );
+    HirTy::Error(span.clone())
+}
+
+/// E115 for a bare name that failed only because the declaration it names
+/// is `private` / `fileprivate` to another file of the module. `None` when
+/// nothing was hidden: the caller reports its own "not found".
+pub(crate) fn hidden_declaration_error(
+    ctx: &QueryContext<'_>,
+    name: &str,
+    owner: Entity,
+    root: Entity,
+    span: &Span,
+) -> Option<Diagnostic<usize>> {
+    let hidden = ctx.query(kestrel_name_res::HiddenDeclaration {
+        name: name.to_string(),
+        context: owner,
+        root,
+    })?;
+    let vis = kestrel_name_res::effective_vis(ctx, hidden);
+    let mut labels = vec![
+        Label::primary(span.file_id, span.range())
+            .with_message(format!("{} to another file", vis.keyword())),
+    ];
+    if let Some(decl) = ctx.get::<kestrel_ast_builder::DeclSpan>(hidden) {
+        labels.push(Label::secondary(decl.0.file_id, decl.0.range()).with_message("declared here"));
+    }
+    Some(
+        Diagnostic::error()
+            .with_code("E115")
+            .with_message(format!(
+                "'{name}' is {} and not accessible from this scope",
+                vis.keyword()
+            ))
+            .with_labels(labels),
+    )
+}
+
+/// Resolve a type path to its `HirTy`, reporting an unknown or non-type
+/// name. Shared by value positions and protocol bounds.
+fn lower_named_type(
+    ctx: &QueryContext<'_>,
+    owner: Entity,
+    root: Entity,
+    segments: &[PathSegment],
+    span: &Span,
+) -> HirTy {
+    {
+        {
             let seg_names: Vec<String> = segments.iter().map(|s| s.name.clone()).collect();
             let result = ctx.query(ResolveTypePath {
                 segments: seg_names,
@@ -62,6 +166,13 @@ pub fn lower_ast_type(ctx: &QueryContext<'_>, owner: Entity, root: Entity, ty: &
                     }
                 },
                 TypeResolution::NotFound(ref seg) => {
+                    if let [segment] = segments
+                        && let Some(diag) =
+                            hidden_declaration_error(ctx, &segment.name, owner, root, span)
+                    {
+                        ctx.accumulate(diag);
+                        return HirTy::Error(span.clone());
+                    }
                     let type_name = segments
                         .iter()
                         .map(|s| s.name.as_str())
@@ -106,7 +217,20 @@ pub fn lower_ast_type(ctx: &QueryContext<'_>, owner: Entity, root: Entity, ty: &
                     HirTy::Error(span.clone())
                 },
             }
-        },
+        }
+    }
+}
+
+/// Every type form other than paths and `any`: tuples, functions, sugar,
+/// `some`, references.
+fn lower_structural_type(
+    ctx: &QueryContext<'_>,
+    owner: Entity,
+    root: Entity,
+    ty: &AstType,
+) -> HirTy {
+    match ty {
+        AstType::Named { .. } | AstType::Any { .. } => lower_ast_type(ctx, owner, root, ty),
 
         AstType::Tuple(types, span) => {
             let lowered: Vec<HirTy> = types
@@ -116,30 +240,11 @@ pub fn lower_ast_type(ctx: &QueryContext<'_>, owner: Entity, root: Entity, ty: &
             HirTy::Tuple(lowered, span.clone())
         },
 
-        AstType::Function {
-            kind,
-            params,
-            param_conventions,
-            return_type,
-            span,
-        } => {
-            let lowered_params: Vec<HirTy> = params
-                .iter()
-                .map(|t| lower_ast_type(ctx, owner, root, t))
-                .collect();
-            let lowered_ret = Box::new(lower_ast_type(ctx, owner, root, return_type));
-            HirTy::Function {
-                kind: *kind,
-                params: lowered_params,
-                param_conventions: param_conventions.clone(),
-                ret: lowered_ret,
-                span: span.clone(),
-            }
-        },
+        AstType::Function { .. } => lower_fn_type(ctx, owner, root, ty, true),
 
         // Sugar types → resolve standard library entity + Struct.
         // The `Builtin` is the `@builtin(.XTypeOperator)` lang item that binds
-        // the syntax; the string is only a fallback for worlds without it.
+        // the syntax; the string only names it in the E141 message.
         AstType::Array(elem, span) => lower_sugar_type(
             ctx,
             owner,
@@ -179,6 +284,7 @@ pub fn lower_ast_type(ctx: &QueryContext<'_>, owner: Entity, root: Entity, ty: &
         AstType::Unit(span) => HirTy::Tuple(Vec::new(), span.clone()),
         AstType::Never(span) => HirTy::Never(span.clone()),
         AstType::Inferred(span) => HirTy::Infer(span.clone()),
+        AstType::Builtin(builtin, span) => lower_builtin_type(ctx, root, *builtin, span),
         AstType::Some {
             bounds,
             negative,
@@ -186,34 +292,51 @@ pub fn lower_ast_type(ctx: &QueryContext<'_>, owner: Entity, root: Entity, ty: &
         } => {
             let hir_bounds: Vec<HirTy> = bounds
                 .iter()
-                .map(|b| lower_ast_type(ctx, owner, root, b))
+                .map(|b| lower_bound_type(ctx, owner, root, b))
                 .collect();
-            // The only legal negative bound is `Copyable` (same rule as the
-            // E424 conformance-list check). Recovery keeps the flag set so a
-            // bad negative doesn't cascade into "underlier must be Copyable".
-            let not_copyable = match negative {
-                None => false,
-                Some(neg) => {
-                    if !negative_bound_is_copyable(ctx, owner, root, neg) {
-                        let neg_span = ast_type_span(neg);
-                        ctx.accumulate(
-                            Diagnostic::error()
-                                .with_code("E140")
-                                .with_message("negative bound on an opaque type must be 'Copyable'")
-                                .with_labels(vec![
-                                    Label::primary(neg_span.file_id, neg_span.range())
-                                        .with_message("only 'not Copyable' is supported here"),
-                                ])
-                                .with_notes(vec![
-                                    "`not` is only legal on builtin protocols with implicit \
-                                     conformance (e.g. `Copyable`)"
-                                        .into(),
-                                ]),
-                        );
-                    }
-                    true
-                },
-            };
+            // The legal negative bounds are the implicit builtins: `Copyable`,
+            // `Static` and `Sized` (`some Iterable and not Static and not
+            // Sized` takes a borrowed slice view; the param desugar turns each
+            // into a where-clause bound). Only `not Copyable` changes the
+            // opaque itself. Recovery sets the flag so a bad negative doesn't
+            // cascade into "underlier must be Copyable".
+            let mut not_copyable = false;
+            for neg in negative {
+                if [Builtin::Static, Builtin::Sized]
+                    .into_iter()
+                    .any(|b| negative_bound_is(ctx, owner, root, neg, b))
+                {
+                    continue;
+                }
+                not_copyable = true;
+                if negative_bound_is(ctx, owner, root, neg, Builtin::Copyable) {
+                    continue;
+                }
+                let neg_span = ast_type_span(neg);
+                ctx.accumulate(
+                    Diagnostic::error()
+                        .with_code("E140")
+                        .with_message(
+                            "negative bound on an opaque type must be 'Copyable', 'Static' or 'Sized'",
+                        )
+                        .with_labels(vec![
+                            Label::primary(neg_span.file_id, neg_span.range()).with_message(
+                                "only 'not Copyable', 'not Static' and 'not Sized' are supported here",
+                            ),
+                        ])
+                        .with_notes(vec![
+                            "`not` is only legal on builtin protocols with implicit \
+                             conformance (e.g. `Copyable`)"
+                                .into(),
+                        ]),
+                );
+            }
+            // A function-type bound (`some (A) -> R`) hides a closure, whose
+            // environment may be move-only: callers treat it as one.
+            let not_copyable = not_copyable
+                || hir_bounds
+                    .iter()
+                    .any(|b| matches!(b, HirTy::Function { .. }));
             HirTy::Opaque {
                 bounds: hir_bounds,
                 not_copyable,
@@ -234,6 +357,341 @@ pub fn lower_ast_type(ctx: &QueryContext<'_>, owner: Entity, root: Entity, ty: &
             span: span.clone(),
         },
     }
+}
+
+/// `any[B] P and Q` → `B[RawExistential { P, Q }]`; plain `any` uses the
+/// `@builtin(.AnyBox)` box. Nothing after HIR lowering knows `any`
+/// was written: an existential is an ordinary box instantiation.
+fn lower_any_type(
+    ctx: &QueryContext<'_>,
+    owner: Entity,
+    root: Entity,
+    box_ty: Option<&AstType>,
+    bounds: &[AnyBound],
+    span: &Span,
+) -> HirTy {
+    let Some(box_entity) = resolve_existential_box(ctx, owner, root, box_ty, bounds, span) else {
+        return HirTy::Error(span.clone());
+    };
+    let mut lowered: Vec<(Entity, HirTy, Vec<HirAssocBinding>)> = Vec::new();
+    for bound in bounds {
+        let ty = lower_bound_type(ctx, owner, root, &bound.protocol);
+        let HirTy::Protocol { entity, .. } = &ty else {
+            if !matches!(ty, HirTy::Error(_)) {
+                report_non_protocol_any_bound(ctx, &bound.protocol);
+            }
+            return HirTy::Error(span.clone());
+        };
+        let protocol = *entity;
+        let Some(bindings) = lower_assoc_bindings(ctx, owner, root, protocol, &bound.bindings)
+        else {
+            return HirTy::Error(span.clone());
+        };
+        lowered.push((protocol, ty, bindings));
+    }
+    // Canonical order: `any P and Q` is the same type as `any Q and P`. By
+    // qualified name, not entity index: the order is the composition table's
+    // layout, which must not depend on how entities happen to be numbered.
+    lowered.sort_by_cached_key(|(entity, ..)| kestrel_ast_builder::qualified_name(ctx, *entity));
+    let mut bindings: Vec<HirAssocBinding> = Vec::new();
+    let mut hir_bounds = Vec::with_capacity(lowered.len());
+    for (_, ty, pins) in lowered {
+        hir_bounds.push(ty);
+        bindings.extend(pins);
+    }
+    bindings.sort_by_cached_key(|b| kestrel_ast_builder::qualified_name(ctx, b.assoc));
+    let raw = HirTy::RawExistential {
+        bounds: hir_bounds,
+        bindings,
+        span: span.clone(),
+    };
+    // The box's other params (its allocator) take their defaults.
+    HirTy::Struct {
+        entity: box_entity,
+        args: fill_type_arg_defaults(ctx, root, box_entity, vec![raw]),
+        span: span.clone(),
+    }
+}
+
+/// A function type. `erase` lowers the boxed kinds (`any (A) -> R`, `any
+/// consuming (A) -> R`) to their existential; a `some` bound keeps the
+/// function type, whose kind is the calling tier.
+fn lower_fn_type(
+    ctx: &QueryContext<'_>,
+    owner: Entity,
+    root: Entity,
+    ty: &AstType,
+    erase: bool,
+) -> HirTy {
+    let AstType::Function {
+        kind,
+        erased,
+        params,
+        param_conventions,
+        return_type,
+        span,
+    } = ty
+    else {
+        return lower_ast_type(ctx, owner, root, ty);
+    };
+    let lowered_params: Vec<HirTy> = params
+        .iter()
+        .map(|t| lower_ast_type(ctx, owner, root, t))
+        .collect();
+    let lowered_ret = lower_ast_type(ctx, owner, root, return_type);
+    if erase && *erased {
+        let box_builtin = erased_fn_box(*kind);
+        return lower_erased_fn_type(
+            ctx,
+            root,
+            *kind,
+            box_builtin,
+            lowered_params,
+            param_conventions,
+            lowered_ret,
+            span,
+        );
+    }
+    HirTy::Function {
+        kind: *kind,
+        params: lowered_params,
+        param_conventions: param_conventions.clone(),
+        ret: Box::new(lowered_ret),
+        span: span.clone(),
+    }
+}
+
+/// The box an erased function type is written in: `any (A) -> R` and `any
+/// mutating (A) -> R` share their environment (`ClosureBox`), `any
+/// consuming (A) -> R` owns it (`ConsumingClosureBox`).
+fn erased_fn_box(kind: kestrel_ast::FnTypeKind) -> Builtin {
+    match kind {
+        kestrel_ast::FnTypeKind::Consuming => Builtin::ConsumingClosureBox,
+        _ => Builtin::ClosureBox,
+    }
+}
+
+/// `any (A, mutating B) -> R` → `ClosureBox[RawExistential { Callable,
+/// Args = (A, &mutating B), Result = R }]`: an erased closure is an
+/// ordinary existential of its calling protocol
+/// (docs/plans/closure-types/closure-types-design.md). The box, protocol
+/// and associated types are found by their `@builtin` tags.
+#[allow(clippy::too_many_arguments)]
+fn lower_erased_fn_type(
+    ctx: &QueryContext<'_>,
+    root: Entity,
+    kind: kestrel_ast::FnTypeKind,
+    box_builtin: Builtin,
+    params: Vec<HirTy>,
+    conventions: &[kestrel_ast::ParamConvention],
+    ret: HirTy,
+    span: &Span,
+) -> HirTy {
+    let resolve = |builtin| ctx.query(ResolveBuiltin { builtin, root });
+    let (Some(box_entity), Some(protocol), Some(args_assoc), Some(result_assoc)) = (
+        resolve(box_builtin),
+        resolve(kind.calling_protocol()),
+        resolve(Builtin::CallableArgs),
+        resolve(Builtin::CallableResult),
+    ) else {
+        ctx.accumulate(
+            Diagnostic::error()
+                .with_code("E141")
+                .with_message("the closure box or calling protocols are not defined")
+                .with_labels(vec![Label::primary(span.file_id, span.range())])
+                .with_notes(vec![
+                    "'any (A) -> R' needs the standard library; is it imported?".to_string(),
+                ]),
+        );
+        return HirTy::Error(span.clone());
+    };
+    // A `mutating` parameter is a `&mutating A` element of `Args`.
+    let elems = params
+        .into_iter()
+        .enumerate()
+        .map(|(i, ty)| match conventions.get(i) {
+            Some(kestrel_ast::ParamConvention::MutBorrow) => HirTy::Ref {
+                inner: Box::new(ty),
+                mutating: true,
+                span: span.clone(),
+            },
+            _ => ty,
+        })
+        .collect();
+    let mut bindings = vec![
+        HirAssocBinding {
+            assoc: args_assoc,
+            ty: HirTy::Tuple(elems, span.clone()),
+        },
+        HirAssocBinding {
+            assoc: result_assoc,
+            ty: ret,
+        },
+    ];
+    // Same canonical order as a written `any P[A = X]`.
+    bindings.sort_by_cached_key(|b| kestrel_ast_builder::qualified_name(ctx, b.assoc));
+    let raw = HirTy::RawExistential {
+        bounds: vec![HirTy::Protocol {
+            entity: protocol,
+            args: Vec::new(),
+            span: span.clone(),
+        }],
+        bindings,
+        span: span.clone(),
+    };
+    HirTy::Struct {
+        entity: box_entity,
+        args: fill_type_arg_defaults(ctx, root, box_entity, vec![raw]),
+        span: span.clone(),
+    }
+}
+
+/// The box entity of `any[B] P` (or the default box). `B` is written
+/// unapplied, so it resolves as a path, not through type lowering (which
+/// would demand its type arguments). E404 for a malformed box argument.
+fn resolve_existential_box(
+    ctx: &QueryContext<'_>,
+    owner: Entity,
+    root: Entity,
+    box_ty: Option<&AstType>,
+    bounds: &[AnyBound],
+    span: &Span,
+) -> Option<Entity> {
+    let Some(box_ty) = box_ty else {
+        let found = ctx.query(ResolveBuiltin {
+            builtin: Builtin::AnyBox,
+            root,
+        });
+        if found.is_none() {
+            ctx.accumulate(
+                Diagnostic::error()
+                    .with_code("E141")
+                    .with_message("AnyBox is not defined")
+                    .with_labels(vec![Label::primary(span.file_id, span.range())])
+                    .with_notes(vec![
+                        "'any P' needs the standard library's default box; is the standard \
+                         library imported? Or name a box: 'any[B] P'"
+                            .to_string(),
+                    ]),
+            );
+        }
+        return found;
+    };
+    let AstType::Named {
+        segments,
+        span: box_span,
+    } = box_ty
+    else {
+        report_bad_box(
+            ctx,
+            ast_type_span(box_ty),
+            "the box in 'any[...]' must name a box type",
+        );
+        return None;
+    };
+    if segments.iter().any(|s| !s.type_args.is_empty()) {
+        let bare = AstType::Named {
+            segments: segments
+                .iter()
+                .map(|s| PathSegment {
+                    type_args: Vec::new(),
+                    ..s.clone()
+                })
+                .collect(),
+            span: box_span.clone(),
+        };
+        let suggestion = kestrel_ast::pretty::format_type(&AstType::Any {
+            box_ty: Some(Box::new(bare)),
+            bounds: bounds.to_vec(),
+            span: span.clone(),
+        });
+        report_bad_box(
+            ctx,
+            box_span.clone(),
+            &format!("the box in 'any[...]' is written without type arguments: '{suggestion}'"),
+        );
+        return None;
+    }
+    let names = segments.iter().map(|s| s.name.clone()).collect();
+    match ctx.query(ResolveTypePath {
+        segments: names,
+        context: owner,
+        root,
+    }) {
+        TypeResolution::Found(entity) => Some(entity),
+        // Let the ordinary path lowering report the unknown or non-type name.
+        _ => {
+            lower_named_type(ctx, owner, root, segments, box_span);
+            None
+        },
+    }
+}
+
+fn report_bad_box(ctx: &QueryContext<'_>, span: Span, message: &str) {
+    ctx.accumulate(
+        Diagnostic::error()
+            .with_code("E404")
+            .with_message(message.to_string())
+            .with_labels(vec![Label::primary(span.file_id, span.range())]),
+    );
+}
+
+/// E154: an `any` bound must be a protocol.
+fn report_non_protocol_any_bound(ctx: &QueryContext<'_>, bound: &AstType) {
+    let span = ast_type_span(bound);
+    let name = kestrel_ast::pretty::format_type(bound);
+    ctx.accumulate(
+        Diagnostic::error()
+            .with_code("E154")
+            .with_message(format!("'{name}' in an 'any' bound is not a protocol"))
+            .with_labels(vec![
+                Label::primary(span.file_id, span.range()).with_message("expected a protocol"),
+            ]),
+    );
+}
+
+/// Resolve `Item = Int64` pins against the protocol's associated types
+/// (its own and inherited). E150 for a name that isn't one; `None` then.
+fn lower_assoc_bindings(
+    ctx: &QueryContext<'_>,
+    owner: Entity,
+    root: Entity,
+    protocol: Entity,
+    pins: &[AssocTypeBinding],
+) -> Option<Vec<HirAssocBinding>> {
+    if pins.is_empty() {
+        return Some(Vec::new());
+    }
+    let assoc_types = ctx.query(ProtocolAssociatedTypes { protocol, root });
+    let mut out = Vec::with_capacity(pins.len());
+    let mut ok = true;
+    for pin in pins {
+        let assoc = assoc_types
+            .iter()
+            .map(|m| m.entity)
+            .find(|&e| ctx.get::<Name>(e).is_some_and(|n| n.0 == pin.name));
+        let Some(assoc) = assoc else {
+            let protocol_name = ctx
+                .get::<Name>(protocol)
+                .map_or_else(|| "protocol".to_string(), |n| n.0.clone());
+            ctx.accumulate(
+                Diagnostic::error()
+                    .with_code("E150")
+                    .with_message(format!(
+                        "'{protocol_name}' has no associated type named '{}'",
+                        pin.name
+                    ))
+                    .with_labels(vec![Label::primary(pin.span.file_id, pin.span.range())]),
+            );
+            ok = false;
+            continue;
+        };
+        out.push(HirAssocBinding {
+            assoc,
+            ty: lower_ast_type(ctx, owner, root, &pin.ty),
+        });
+    }
+    ok.then_some(out)
 }
 
 /// Build a HirTy for a resolved entity, dispatching on NodeKind.
@@ -479,7 +937,9 @@ fn build_assoc_projection_base(
             segments: prefix_segments.to_vec(),
             span: prefix_span,
         };
-        lower_ast_type(ctx, owner, root, &prefix)
+        // The prefix may name the protocol itself (`Iterator.Item`), which
+        // is a bound-like use, not a value type — no E144.
+        lower_bound_type(ctx, owner, root, &prefix)
     } else {
         // Bare `Item` inside the protocol — base is Self.
         lower_self_hir_ty(ctx, owner, root, span).unwrap_or_else(|| HirTy::Error(span.clone()))
@@ -517,7 +977,9 @@ fn lower_self_hir_ty(
                 // type parameters are visible.
                 let target = ctx.get::<ExtensionTarget>(entity)?;
                 let target_ast = target.0.clone();
-                let mut ty = lower_ast_type(ctx, entity, root, &target_ast);
+                // A protocol target (`extend Iterator`) names the protocol
+                // itself, so it lowers like a bound, without E144.
+                let mut ty = lower_bound_type(ctx, entity, root, &target_ast);
                 // Override the span so diagnostics point at the `Self` use site
                 // rather than the extension header.
                 override_span(&mut ty, span);
@@ -583,6 +1045,7 @@ fn override_span(ty: &mut HirTy, span: &Span) {
         | HirTy::Infer(s)
         | HirTy::Never(s)
         | HirTy::Opaque { span: s, .. }
+        | HirTy::RawExistential { span: s, .. }
         | HirTy::Ref { span: s, .. } => *s = span.clone(),
     }
 }
@@ -595,8 +1058,10 @@ fn override_span(ty: &mut HirTy, span: &Span) {
 /// generic arg, function-type param/return) structurally as it descends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RefPosition {
-    /// Parameter position — the one PERMANENT rejection (references-gaps.md
-    /// §10.6): conventions are the only parameter spelling, forever.
+    /// Parameter position. A param may spell its access mode with a ref
+    /// type (`x: &T`) instead of a keyword — the AST builder strips that ref
+    /// from the written type — so a ref still here was combined with
+    /// `mutating` / `consuming`, or came through a type alias.
     Param,
     /// Return position — carved out (made legal) in stage 1.
     Return,
@@ -617,10 +1082,9 @@ pub enum RefPosition {
 impl RefPosition {
     fn code_and_message(self) -> (&'static str, &'static str) {
         match self {
-            // Permanent rule — worded as "are not", never "not yet".
             RefPosition::Param => (
                 "E480",
-                "parameters are not reference-typed; spell the convention instead — `x: T` borrows, `mutating x: T` mutably borrows",
+                "a reference-typed parameter must be written `x: &T` or `x: &mutating T`: without a `mutating` / `consuming` keyword, and not through a type alias",
             ),
             RefPosition::Return => ("E481", "reference return types are not supported yet"),
             RefPosition::Binding => ("E482", "references cannot be stored in bindings"),
@@ -787,6 +1251,26 @@ pub fn reject_ref_types(
             not_copyable,
             span,
         },
+        // Protocol bounds and pinned associated types are Strict, like
+        // protocol type args.
+        HirTy::RawExistential {
+            bounds,
+            bindings,
+            span,
+        } => HirTy::RawExistential {
+            bounds: bounds
+                .into_iter()
+                .map(|b| reject_ref_types(ctx, b, RefPosition::Other, RefPolicy::Strict))
+                .collect(),
+            bindings: bindings
+                .into_iter()
+                .map(|b| HirAssocBinding {
+                    assoc: b.assoc,
+                    ty: reject_binding_refs(ctx, b.assoc, b.ty),
+                })
+                .collect(),
+            span,
+        },
         leaf @ (HirTy::Param(..)
         | HirTy::AbstractAssoc { .. }
         | HirTy::SelfType(..)
@@ -794,6 +1278,43 @@ pub fn reject_ref_types(
         | HirTy::Infer(_)
         | HirTy::Error(_)) => leaf,
     }
+}
+
+/// A pinned associated type is Strict, except a calling protocol's `Args`
+/// tuple: its elements are an erased closure's parameters, and a borrowed /
+/// `mutating` parameter is a `&T` / `&mutating T` element (as for a
+/// function type's parameters, refs there are conventions, not stored refs).
+fn reject_binding_refs(ctx: &QueryContext<'_>, assoc: Entity, ty: HirTy) -> HirTy {
+    let is_args =
+        ctx.query(kestrel_name_res::EntityBuiltin { entity: assoc }) == Some(Builtin::CallableArgs);
+    let HirTy::Tuple(elems, span) = ty else {
+        return reject_ref_types(ctx, ty, RefPosition::GenericArg, RefPolicy::Strict);
+    };
+    if !is_args {
+        let ty = HirTy::Tuple(elems, span);
+        return reject_ref_types(ctx, ty, RefPosition::GenericArg, RefPolicy::Strict);
+    }
+    let elems = elems
+        .into_iter()
+        .map(|e| match e {
+            HirTy::Ref {
+                inner,
+                mutating,
+                span,
+            } if !matches!(*inner, HirTy::Ref { .. }) => HirTy::Ref {
+                inner: Box::new(reject_ref_types(
+                    ctx,
+                    *inner,
+                    RefPosition::Param,
+                    RefPolicy::Strict,
+                )),
+                mutating,
+                span,
+            },
+            e => reject_ref_types(ctx, e, RefPosition::Param, RefPolicy::Strict),
+        })
+        .collect();
+    HirTy::Tuple(elems, span)
 }
 
 fn reject_ref_args(ctx: &QueryContext<'_>, args: Vec<HirTy>, policy: RefPolicy) -> Vec<HirTy> {
@@ -874,36 +1395,53 @@ fn lower_sugar_type(
         .map(|t| lower_ast_type(ctx, owner, root, t))
         .collect();
 
-    if let Some(entity) = kestrel_name_res::resolve_sugar_type(ctx, owner, root, builtin, name) {
-        let args = fill_type_arg_defaults(ctx, root, entity, lowered_args);
-        // Dispatch by NodeKind — Optional is an enum, Array/Dictionary are structs.
-        match ctx.get::<NodeKind>(entity).cloned() {
-            Some(NodeKind::Enum) => HirTy::Enum {
-                entity,
-                args,
-                span: span.clone(),
-            },
-            Some(NodeKind::Protocol) => HirTy::Protocol {
-                entity,
-                args,
-                span: span.clone(),
-            },
-            _ => HirTy::Struct {
-                entity,
-                args,
-                span: span.clone(),
-            },
-        }
-    } else {
-        ctx.accumulate(
-            Diagnostic::error()
-                .with_code("E141")
-                .with_message(format!("{name} is not defined"))
-                .with_labels(vec![Label::primary(span.file_id, span.range())])
-                .with_notes(vec!["is the standard library imported?".to_string()]),
-        );
-        HirTy::Error(span.clone())
+    match kestrel_name_res::resolve_sugar_type(ctx, root, builtin) {
+        Some(entity) => {
+            let args = fill_type_arg_defaults(ctx, root, entity, lowered_args);
+            nominal_hir_ty(ctx, entity, args, span)
+        },
+        None => undefined_lang_type(ctx, name, span),
     }
+}
+
+/// A compiler-generated reference to a lang item by its `@builtin` tag
+/// (`AstType::Builtin`). No path is looked up, so nothing can shadow it.
+fn lower_builtin_type(
+    ctx: &QueryContext<'_>,
+    root: Entity,
+    builtin: Builtin,
+    span: &Span,
+) -> HirTy {
+    match ctx.query(kestrel_name_res::ResolveBuiltin { builtin, root }) {
+        Some(entity) => {
+            let args = fill_type_arg_defaults(ctx, root, entity, Vec::new());
+            nominal_hir_ty(ctx, entity, args, span)
+        },
+        None => undefined_lang_type(ctx, builtin.name(), span),
+    }
+}
+
+/// The HIR type naming nominal `entity`, by its kind: Optional is an enum,
+/// Array/Dictionary are structs, `Copyable` is a protocol.
+fn nominal_hir_ty(ctx: &QueryContext<'_>, entity: Entity, args: Vec<HirTy>, span: &Span) -> HirTy {
+    let span = span.clone();
+    match ctx.get::<NodeKind>(entity).cloned() {
+        Some(NodeKind::Enum) => HirTy::Enum { entity, args, span },
+        Some(NodeKind::Protocol) => HirTy::Protocol { entity, args, span },
+        _ => HirTy::Struct { entity, args, span },
+    }
+}
+
+/// E141: a type the language names (sugar or a lang item) has no declaration.
+fn undefined_lang_type(ctx: &QueryContext<'_>, name: &str, span: &Span) -> HirTy {
+    ctx.accumulate(
+        Diagnostic::error()
+            .with_code("E141")
+            .with_message(format!("{name} is not defined"))
+            .with_labels(vec![Label::primary(span.file_id, span.range())])
+            .with_notes(vec!["is the standard library imported?".to_string()]),
+    );
+    HirTy::Error(span.clone())
 }
 
 /// Fill in default type arguments for type parameters beyond user-provided args.
@@ -954,6 +1492,39 @@ impl LowerCtx<'_> {
         let lowered = lower_ast_type(self.ctx, self.owner, self.root, ty);
         reject_ref_types(self.ctx, lowered, pos, RefPolicy::AllowAggregate)
     }
+}
+
+/// A conformance's protocol arguments — the `written` ones lowered in the
+/// declaring `source`'s scope, then each remaining protocol type param's
+/// declared default (`: Addable` is `: Addable[Self]`, `: LeftShift` is
+/// `: LeftShift[Int64]`). A default's `Self` stays `HirTy::SelfType(protocol)`
+/// for the caller to read as the conformer. Stops at the first param with
+/// neither. THE one place conformance args are completed with defaults.
+pub fn conformance_protocol_args(
+    ctx: &QueryContext<'_>,
+    root: Entity,
+    protocol: Entity,
+    source: Entity,
+    written: &[AstType],
+) -> Vec<HirTy> {
+    let mut args: Vec<HirTy> = written
+        .iter()
+        .map(|ast| lower_ast_type(ctx, source, root, ast))
+        .collect();
+    let params = ctx
+        .get::<kestrel_ast_builder::TypeParams>(protocol)
+        .map(|tp| tp.0.clone())
+        .unwrap_or_default();
+    for &param in params.iter().skip(args.len()) {
+        let Some(default) = ctx.query(LowerTypeAnnotation {
+            entity: param,
+            root,
+        }) else {
+            break;
+        };
+        args.push(default);
+    }
+    args
 }
 
 // ===== Queries =====
@@ -1076,8 +1647,13 @@ impl QueryFn for LowerTypeAnnotation {
         // stage 2b accepts aggregate positions everywhere EXCEPT alias
         // RHS / other annotations, which stay Strict).
         let (pos, policy) = match nk {
+            // A failable member's ref accessor lends `Optional[&T]`.
             Some(
-                NodeKind::Function | NodeKind::Initializer | NodeKind::Subscript | NodeKind::Deinit,
+                NodeKind::Function
+                | NodeKind::Initializer
+                | NodeKind::Subscript
+                | NodeKind::Deinit
+                | NodeKind::RefAccessor,
             ) => (RefPosition::Return, RefPolicy::AllowAggregate),
             Some(NodeKind::Field | NodeKind::EnumCase) => {
                 (RefPosition::Field, RefPolicy::AllowAggregate)
@@ -1174,6 +1750,20 @@ pub struct PlaceAccessorInfo {
     pub mutating_ref_accessor: Option<Entity>,
 }
 
+impl PlaceAccessorInfo {
+    /// The accessor a FAILABLE member's read calls. A read that a
+    /// `&mutating` payload binder writes through (`if let .Some(&mutating
+    /// v) = b.first`) takes the `mutating ref` (`Optional[&mutating T]`);
+    /// every other read takes `ref`. A missing `mutating ref` falls back to
+    /// `ref`, and analyze rejects the binder (E210).
+    pub fn failable_read_accessor(&self, mutating: bool) -> Option<Entity> {
+        match (mutating, self.mutating_ref_accessor) {
+            (true, Some(accessor)) => Some(accessor),
+            _ => self.ref_accessor,
+        }
+    }
+}
+
 /// Query: the place-accessor children of a Subscript/Field member.
 ///
 /// THE single discovery source for provider routing — type inference (read
@@ -1262,6 +1852,8 @@ impl QueryFn for LowerCallableTypes {
 ///
 /// For `extend Box[lang.i64]`, returns `Some(vec![HirTy for i64])`.
 /// For `extend Box` (no type args), returns `Some(vec![])`.
+/// Written args are padded with the target's declared defaults
+/// (`extend Array[T]` lowers to `[T, GlobalAllocator]`).
 /// Returns None if the entity has no ExtensionTarget component.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct LowerExtensionTargetTypeArgs {
@@ -1289,18 +1881,20 @@ impl QueryFn for LowerExtensionTargetTypeArgs {
             return Some(vec![lowered]);
         }
         // Sugar targets (`extend [T]`, `extend T?`, `extend [K: V]`) carry
-        // their type arguments inline.
+        // their type arguments inline, and so does a tuple target
+        // (`extend (X, Y)`: the elements are `lang.(,)`'s args).
         let sugar_args: Option<Vec<&AstType>> = match &target.0 {
+            AstType::Tuple(elems, _) => Some(elems.iter().collect()),
             AstType::Array(elem, _) | AstType::Optional(elem, _) => Some(vec![elem.as_ref()]),
             AstType::Dictionary(key, val, _) => Some(vec![key.as_ref(), val.as_ref()]),
             _ => None,
         };
         if let Some(args) = sugar_args {
-            return Some(
-                args.into_iter()
-                    .map(|a| lower_ast_type(ctx, self.extension, self.root, a))
-                    .collect(),
-            );
+            let lowered = args
+                .into_iter()
+                .map(|a| lower_ast_type(ctx, self.extension, self.root, a))
+                .collect();
+            return Some(self.fill_defaults(ctx, lowered));
         }
         let AstType::Named { segments, .. } = &target.0 else {
             return Some(vec![]);
@@ -1312,7 +1906,7 @@ impl QueryFn for LowerExtensionTargetTypeArgs {
         };
 
         if last_seg.type_args.is_empty() {
-            return Some(vec![]);
+            return Some(self.bare_target_args(ctx));
         }
 
         // If the target's arity is known and the extension provides too many
@@ -1345,7 +1939,60 @@ impl QueryFn for LowerExtensionTargetTypeArgs {
                 }
             })
             .collect();
-        Some(args)
+        Some(self.fill_defaults(ctx, args))
+    }
+}
+
+impl LowerExtensionTargetTypeArgs {
+    /// Args for a bare target (`extend String`, `extend Dictionary`): its
+    /// defaulted params take their defaults, as when some args are written,
+    /// so `extend String` is `extend String[GlobalAllocator]` (Rust's rule).
+    /// The params before them stay open, as the target's own params.
+    /// Empty when nothing is defaulted: the extension covers every
+    /// instantiation (`extend Range`).
+    fn bare_target_args(&self, ctx: &QueryContext<'_>) -> Vec<HirTy> {
+        let Some(target) = ctx.query(ExtensionTargetEntity {
+            extension: self.extension,
+            root: self.root,
+        }) else {
+            return vec![];
+        };
+        let params = ctx
+            .get::<TypeParams>(target)
+            .map(|tp| tp.0.clone())
+            .unwrap_or_default();
+        let has_default = |&p: &Entity| {
+            ctx.query(LowerTypeAnnotation {
+                entity: p,
+                root: self.root,
+            })
+            .is_some()
+        };
+        let Some(first_default) = params.iter().position(has_default) else {
+            return vec![];
+        };
+        let Some(written) = ctx.get::<ExtensionTarget>(self.extension) else {
+            return vec![];
+        };
+        let span = ast_type_span(&written.0);
+        let open = params[..first_default]
+            .iter()
+            .map(|&p| HirTy::Param(p, span.clone()))
+            .collect();
+        fill_type_arg_defaults(ctx, self.root, target, open)
+    }
+
+    /// Pads written args with the target's trailing type-param defaults, so
+    /// `extend Array[T]` extends `Array[T, GlobalAllocator]` (Rust's rule):
+    /// an extension that names some args means the defaults for the rest.
+    fn fill_defaults(&self, ctx: &QueryContext<'_>, args: Vec<HirTy>) -> Vec<HirTy> {
+        let Some(target) = ctx.query(ExtensionTargetEntity {
+            extension: self.extension,
+            root: self.root,
+        }) else {
+            return args;
+        };
+        fill_type_arg_defaults(ctx, self.root, target, args)
     }
 }
 
@@ -1354,11 +2001,14 @@ impl QueryFn for LowerExtensionTargetTypeArgs {
 /// Entity comparison is the source of truth; the last-segment string match is
 /// a fallback for stdlib-less fixtures where the builtin entity isn't
 /// registered (mirrors `nominal_copy_semantics_impl` in kestrel-semantics).
-fn negative_bound_is_copyable(
+/// Whether the negative bound `neg` names the implicit builtin `builtin`
+/// (`Copyable` or `Static`).
+fn negative_bound_is(
     ctx: &QueryContext<'_>,
     owner: Entity,
     root: Entity,
     neg: &AstType,
+    builtin: Builtin,
 ) -> bool {
     let AstType::Named { segments, .. } = neg else {
         return false;
@@ -1369,12 +2019,9 @@ fn negative_bound_is_copyable(
         context: owner,
         root,
     }) {
-        return ctx.query(ResolveBuiltin {
-            builtin: Builtin::Copyable,
-            root,
-        }) == Some(entity);
+        return ctx.query(ResolveBuiltin { builtin, root }) == Some(entity);
     }
-    segments.last().is_some_and(|s| s.name == "Copyable")
+    segments.last().is_some_and(|s| s.name == builtin.name())
 }
 
 fn ast_type_span(ty: &AstType) -> Span {
@@ -1390,6 +2037,8 @@ fn ast_type_span(ty: &AstType) -> Span {
         | AstType::Never(span)
         | AstType::Inferred(span)
         | AstType::Some { span, .. }
+        | AstType::Any { span, .. }
+        | AstType::Builtin(_, span)
         | AstType::Ref { span, .. } => span.clone(),
     }
 }
@@ -1419,7 +2068,7 @@ fn nested_type_capturing_param(
             // own parameter, so the extension stands in for the binder.
             Some(NodeKind::Extension) => {
                 let lhs = ctx.query(kestrel_name_res::ExtensionLhsParams { extension: e, root });
-                if lhs.contains(&param) {
+                if lhs.iter().any(|&(_, p)| p == param) {
                     return nested;
                 }
             },

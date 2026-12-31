@@ -8,363 +8,418 @@
 //! also serializes access — which we'd need anyway since hECS is
 //! single-threaded internally.
 //!
-//! Invalidation policy: stdlib loads once and is never touched again.
-//! On user-side changes, only files whose content actually changed (or
-//! were added/removed) are despawned and rebuilt. Unchanged files keep
-//! their entities and cached query results — downstream queries (infer,
-//! analyze) get automatic cache hits for bodies that didn't change.
+//! ## Invalidation
+//!
+//! Before each job the worker brings its `Compiler` to the job's source
+//! snapshot: files that changed, appeared or went away are despawned and
+//! rebuilt, in the std as in user code. Every other file keeps its entities
+//! and cached query results, so downstream queries (infer, analyze) hit the
+//! cache for bodies that didn't change.
+//!
+//! ## Scheduling
+//!
+//! Two kinds of work share the thread:
+//!
+//! - **Requests** ([`CompilerHandle::with_compiler`]) answer something the
+//!   user is waiting for. They run in order, ahead of any check. One whose
+//!   caller has gone away (the client cancelled it) is skipped.
+//! - **The check** ([`CompilerHandle::check`]) recomputes diagnostics. There is
+//!   at most one: a newer check replaces an older one, running or not. It
+//!   polls [`Preempt`] between bodies and steps aside for requests, then
+//!   starts over; what it had finished is in the query cache, so starting
+//!   over costs little and always gets further than the last time.
 
-use std::collections::HashMap;
+use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use kestrel_compiler::Compiler;
 use kestrel_hecs::Entity;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::oneshot;
 
-/// A unit of work to run against the persistent `Compiler`. Runs on the
-/// worker thread; closes over its own `oneshot::Sender` to deliver the
-/// typed reply.
-type Job = Box<dyn FnOnce(&Compiler, &HashMap<String, Entity>) + Send>;
+use crate::sources::{Origin, Sources};
 
+/// A one-shot unit of work. Closes over its own `oneshot::Sender`.
 struct Request {
-    /// Stdlib paths + text. Used only on the first request (and on any
-    /// later request that finds the stdlib has changed — see
-    /// [`sync_stdlib`]).
-    stdlib_sources: Arc<HashMap<String, String>>,
-    /// User paths + text for this request.
-    user_sources: Arc<HashMap<String, String>>,
-    job: Job,
+    sources: Sources,
+    job: Box<dyn FnOnce(&Compiler) + Send>,
+    /// Whether nobody is waiting for the answer any more.
+    abandoned: Box<dyn Fn() -> bool + Send>,
 }
 
-/// A clonable, `Send + Sync` handle to the worker thread. Hold one per
-/// `Backend` and clone it into handler tasks.
+/// The diagnostics pass. `run` returns `false` when it stopped early.
+struct Check {
+    sources: Sources,
+    run: Box<dyn FnMut(&Compiler, &Preempt) -> bool + Send>,
+    abandoned: Box<dyn Fn() -> bool + Send>,
+}
+
+enum Work {
+    Request(Request),
+    Check(Check),
+}
+
+#[derive(Default)]
+struct Queue {
+    requests: VecDeque<Request>,
+    check: Option<Check>,
+    closed: bool,
+}
+
+#[derive(Default)]
+struct Shared {
+    queue: Mutex<Queue>,
+    ready: Condvar,
+}
+
+impl Shared {
+    /// Jobs run outside the lock, so a poisoned queue is still consistent.
+    fn lock(&self) -> MutexGuard<'_, Queue> {
+        self.queue.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn submit(&self, add: impl FnOnce(&mut Queue)) {
+        add(&mut self.lock());
+        self.ready.notify_one();
+    }
+
+    /// The next thing to do, blocking until there is one. `None` once every
+    /// handle is gone.
+    fn next(&self) -> Option<Work> {
+        let mut queue = self.lock();
+        loop {
+            if queue.closed {
+                return None;
+            }
+            if let Some(request) = queue.requests.pop_front() {
+                return Some(Work::Request(request));
+            }
+            if let Some(check) = queue.check.take() {
+                return Some(Work::Check(check));
+            }
+            queue = self
+                .ready
+                .wait(queue)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    /// Put back a check that stepped aside, unless a newer one is queued.
+    fn resume_later(&self, check: Check) {
+        self.lock().check.get_or_insert(check);
+    }
+}
+
+/// Tells a running check whether to step aside.
+pub struct Preempt<'a> {
+    shared: Option<&'a Shared>,
+}
+
+impl Preempt<'_> {
+    /// For running a check outside the worker, to completion.
+    pub const NEVER: Preempt<'static> = Preempt { shared: None };
+
+    pub fn requested(&self) -> bool {
+        self.shared.is_some_and(|shared| {
+            let queue = shared.lock();
+            queue.closed || !queue.requests.is_empty() || queue.check.is_some()
+        })
+    }
+}
+
+/// Closes the queue when the last handle is dropped, which ends the worker.
+struct Closer(Arc<Shared>);
+
+impl Drop for Closer {
+    fn drop(&mut self) {
+        self.0.submit(|queue| queue.closed = true);
+    }
+}
+
+/// A clonable, `Send + Sync` handle to the worker thread.
 #[derive(Clone)]
 pub struct CompilerHandle {
-    tx: mpsc::UnboundedSender<Request>,
+    worker: Arc<Closer>,
 }
 
 impl CompilerHandle {
     /// Spawn the worker thread and return its handle.
     ///
-    /// The worker survives until the last `CompilerHandle` is dropped
-    /// (the channel closes and the worker loop exits).
-    pub fn spawn() -> Self {
-        let (tx, rx) = mpsc::unbounded_channel();
+    /// `on_panic` hears about a job that panicked; the worker carries on.
+    pub fn spawn_reporting(on_panic: impl Fn(String) + Send + 'static) -> Self {
+        let shared = Arc::new(Shared::default());
+        let queue = shared.clone();
         std::thread::Builder::new()
             .name("kestrel-compiler-worker".into())
             .stack_size(kestrel_compiler::COMPILER_STACK_SIZE)
-            .spawn(move || run_worker(rx))
+            .spawn(move || run_worker(&queue, on_panic))
             .expect("failed to spawn compiler worker");
-        Self { tx }
+        Self {
+            worker: Arc::new(Closer(shared)),
+        }
     }
 
-    /// Run `f` against the persistent `Compiler`, syncing it to the
-    /// given source state first. Returns `None` if the worker has
-    /// shut down or the reply channel was dropped before the closure
-    /// finished.
-    ///
-    /// The closure runs on the worker thread, so it does not need to
-    /// be `Sync`. Captures and the return value must be `Send` because
-    /// they cross thread boundaries via the channel.
-    pub async fn with_compiler<R, F>(
-        &self,
-        stdlib_sources: Arc<HashMap<String, String>>,
-        user_sources: Arc<HashMap<String, String>>,
-        f: F,
-    ) -> Option<R>
+    pub fn spawn() -> Self {
+        Self::spawn_reporting(|_| {})
+    }
+
+    /// Run `f` against the persistent `Compiler`, synced to `sources`.
+    /// `None` if the worker has shut down or `f` panicked.
+    pub async fn with_compiler<R, F>(&self, sources: Sources, f: F) -> Option<R>
     where
         R: Send + 'static,
-        F: FnOnce(&Compiler, &HashMap<String, Entity>) -> R + Send + 'static,
+        F: FnOnce(&Compiler) -> R + Send + 'static,
     {
-        let (reply_tx, reply_rx) = oneshot::channel::<R>();
-        let job: Job = Box::new(move |c, by_path| {
-            let result = f(c, by_path);
-            let _ = reply_tx.send(result);
+        let (reply, answer) = oneshot::channel::<R>();
+        // Shared by the job (which consumes it) and the abandoned test.
+        let reply = Arc::new(Mutex::new(Some(reply)));
+        let waiting = reply.clone();
+        self.worker.0.submit(|queue| {
+            queue.requests.push_back(Request {
+                sources,
+                job: Box::new(move |compiler| send_reply(&reply, f(compiler))),
+                abandoned: Box::new(move || is_abandoned(&waiting)),
+            });
         });
-        if self
-            .tx
-            .send(Request {
-                stdlib_sources,
-                user_sources,
-                job,
-            })
-            .is_err()
-        {
-            return None;
-        }
-        reply_rx.await.ok()
+        answer.await.ok()
     }
+
+    /// Run the diagnostics pass `f` when no request is waiting. `f` returns
+    /// `None` when [`Preempt::requested`] made it stop, and is called again
+    /// later. `None` if a newer check replaced this one, or `f` panicked.
+    pub async fn check<R, F>(&self, sources: Sources, mut f: F) -> Option<R>
+    where
+        R: Send + 'static,
+        F: FnMut(&Compiler, &Preempt) -> Option<R> + Send + 'static,
+    {
+        let (reply, answer) = oneshot::channel::<R>();
+        let reply = Arc::new(Mutex::new(Some(reply)));
+        let waiting = reply.clone();
+        self.worker.0.submit(|queue| {
+            queue.check = Some(Check {
+                sources,
+                run: Box::new(move |compiler, preempt| {
+                    let result = f(compiler, preempt);
+                    let finished = result.is_some();
+                    if let Some(result) = result {
+                        send_reply(&reply, result);
+                    }
+                    finished
+                }),
+                abandoned: Box::new(move || is_abandoned(&waiting)),
+            });
+        });
+        answer.await.ok()
+    }
+}
+
+type Reply<R> = Arc<Mutex<Option<oneshot::Sender<R>>>>;
+
+fn send_reply<R>(reply: &Reply<R>, result: R) {
+    let sender = reply.lock().unwrap_or_else(PoisonError::into_inner).take();
+    if let Some(sender) = sender {
+        let _ = sender.send(result);
+    }
+}
+
+fn is_abandoned<R>(reply: &Reply<R>) -> bool {
+    reply
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        .is_none_or(oneshot::Sender::is_closed)
 }
 
 /// Worker-thread state. Lives for the lifetime of the worker.
 struct WorkerState {
     compiler: Compiler,
-    by_path: HashMap<String, Entity>,
-    /// Last stdlib snapshot we built. Used to detect stdlib changes
-    /// (rare — only on `kestrel.stdlibPath` config edits).
-    stdlib_text: HashMap<String, String>,
-    /// Last user snapshot we built. Used to detect any user-side
-    /// change (path set or content).
-    user_text: HashMap<String, String>,
+    /// The snapshot `compiler` holds.
+    sources: Sources,
 }
 
 impl WorkerState {
     fn fresh() -> Self {
         Self {
             compiler: Compiler::new(),
-            by_path: HashMap::new(),
-            stdlib_text: HashMap::new(),
-            user_text: HashMap::new(),
+            sources: Sources::default(),
+        }
+    }
+
+    /// Bring the compiler to `sources`, rebuilding only what differs.
+    fn sync(&mut self, sources: &Sources) {
+        if self.sources.is_same_snapshot(sources) {
+            return;
+        }
+
+        let stale: Vec<Entity> = self
+            .sources
+            .iter()
+            .filter(|(path, old)| sources.file(path).is_none_or(|new| !new.same_as(old)))
+            .filter_map(|(path, _)| self.compiler.files().get(path).copied())
+            .collect();
+        let mut to_build: Vec<_> = sources
+            .iter()
+            .filter(|(path, new)| self.sources.file(path).is_none_or(|old| !old.same_as(new)))
+            .collect();
+        self.sources = sources.clone();
+        if stale.is_empty() && to_build.is_empty() {
+            return;
+        }
+
+        for file in stale {
+            self.compiler.unbuild_file(file);
+        }
+        // One revision for the batch, so change tracking sees it as a unit.
+        self.compiler.begin_revision();
+        // The std first, then by path: the order must not depend on the map.
+        to_build.sort_by_key(|(path, file)| (file.origin, *path));
+        for (path, file) in to_build {
+            let text = file.index.text().to_string();
+            let entity = match file.origin {
+                Origin::Std => self.compiler.set_std_source(path, text),
+                Origin::Package | Origin::User => self.compiler.set_source(path, text),
+            };
+            self.compiler.build(entity);
         }
     }
 }
 
-fn run_worker(mut rx: mpsc::UnboundedReceiver<Request>) {
+fn run_worker(shared: &Shared, on_panic: impl Fn(String)) {
     let mut state = WorkerState::fresh();
     let verify = kestrel_debug::is_enabled("lsp-verify");
-    while let Some(req) = rx.blocking_recv() {
-        // Stdlib drift is the rare case (config edit). When it
-        // happens, blow up the world entirely — there's no safe way
-        // to swap stdlib entities out from under cached queries.
-        let stdlib_reset = sync_stdlib(&mut state, &req.stdlib_sources);
-        sync_user(&mut state, &req.user_sources, stdlib_reset);
-        // Handler closures can panic (e.g. on unexpected compiler
-        // state). Catch and log rather than killing the worker — the
-        // oneshot reply_tx will be dropped, returning None to the
-        // caller, which every handler already handles gracefully.
-        if let Err(payload) = catch_unwind(AssertUnwindSafe(|| {
-            (req.job)(&state.compiler, &state.by_path);
-        })) {
-            let msg = match payload.downcast_ref::<&str>() {
-                Some(s) => (*s).to_string(),
-                None => match payload.downcast_ref::<String>() {
-                    Some(s) => s.clone(),
-                    None => "unknown panic".to_string(),
-                },
-            };
-            eprintln!("[kestrel-lsp] worker caught panic: {msg}");
+    while let Some(work) = shared.next() {
+        // A job can panic on unexpected compiler state. Report it rather than
+        // killing the worker: the caller's reply channel closes and it gets
+        // `None`, which every caller handles.
+        let outcome = catch_unwind(AssertUnwindSafe(|| run_work(&mut state, shared, work)));
+        if let Err(payload) = outcome {
+            on_panic(panic_message(&*payload));
         }
         if verify {
-            verify_against_fresh(&state, &req.stdlib_sources, &req.user_sources);
+            verify_against_fresh(&state);
         }
     }
 }
 
-/// Debug-only sanity check: build a fresh `Compiler` from the same
-/// source set, run the standard analysis pipeline on both, and log to
-/// stderr when their diagnostic outputs diverge. Off by default; gated
-/// by `KESTREL_DEBUG=lsp-verify`.
-///
-/// Catches gross drift (entities not cleaned up, accumulated state
-/// stuck across rebuilds) without needing per-call closure replay. If
-/// the diagnostic sets differ, the persistent path almost certainly
-/// has a bug.
-fn verify_against_fresh(
-    state: &WorkerState,
-    stdlib_sources: &HashMap<String, String>,
-    user_sources: &HashMap<String, String>,
-) {
-    use kestrel_compiler_driver::CompilerDriver;
-
-    let mut fresh = Compiler::new();
-    let mut all_paths: Vec<&String> = stdlib_sources.keys().chain(user_sources.keys()).collect();
-    all_paths.sort();
-    for path in all_paths {
-        let text = stdlib_sources
-            .get(path)
-            .or_else(|| user_sources.get(path))
-            .expect("path in one of the source maps");
-        let entity = fresh.set_source(path, text.clone());
-        fresh.build(entity);
+fn run_work(state: &mut WorkerState, shared: &Shared, work: Work) {
+    match work {
+        Work::Request(request) => {
+            if (request.abandoned)() {
+                return;
+            }
+            state.sync(&request.sources);
+            (request.job)(&state.compiler);
+        },
+        Work::Check(mut check) => {
+            // An edit asks for a check of its own, so one for older text is
+            // not worth going back for.
+            let outdated = check.sources.revision() < state.sources.revision();
+            if outdated || (check.abandoned)() {
+                return;
+            }
+            state.sync(&check.sources);
+            let preempt = Preempt {
+                shared: Some(shared),
+            };
+            if !(check.run)(&state.compiler, &preempt) {
+                shared.resume_later(check);
+            }
+        },
     }
-    let driver = CompilerDriver::new(&fresh);
+}
+
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    payload
+        .downcast_ref::<&str>()
+        .map(ToString::to_string)
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "unknown panic".to_string())
+}
+
+/// Every diagnostic message of `compiler`'s whole program, sorted.
+fn all_messages(compiler: &Compiler) -> Vec<String> {
+    let driver = kestrel_compiler_driver::CompilerDriver::new(compiler);
     let _ = driver.infer_all();
-    let _ = driver.analyze_all(false);
-    let fresh_diags = fresh.diagnostics();
+    let analyzed = driver.analyze_all(false).diagnostics;
+    let mut messages: Vec<String> = compiler
+        .diagnostics()
+        .into_iter()
+        .map(|d| d.message)
+        .chain(analyzed.into_iter().map(|d| d.message))
+        .collect();
+    messages.sort();
+    messages
+}
 
-    let driver = CompilerDriver::new(&state.compiler);
-    let _ = driver.infer_all();
-    let _ = driver.analyze_all(false);
-    let live_diags = state.compiler.diagnostics();
-
-    if live_diags.len() != fresh_diags.len() {
-        kestrel_debug::ktrace!(
-            "lsp-verify",
-            "diagnostic count mismatch: persistent={}, fresh={}",
-            live_diags.len(),
-            fresh_diags.len()
-        );
-        let mut live_msgs: Vec<String> = live_diags.iter().map(|d| d.message.clone()).collect();
-        let mut fresh_msgs: Vec<String> = fresh_diags.iter().map(|d| d.message.clone()).collect();
-        live_msgs.sort();
-        fresh_msgs.sort();
-        let only_live: Vec<&String> = live_msgs
-            .iter()
-            .filter(|m| !fresh_msgs.contains(m))
+/// Debug-only sanity check: build a fresh `Compiler` from the same source
+/// set, run the standard analysis pipeline on both, and trace when their
+/// diagnostics diverge. Off by default; gated by `KESTREL_DEBUG=lsp-verify`.
+///
+/// If the sets differ, the persistent path almost certainly has a bug:
+/// entities not cleaned up, or a stale memo.
+fn verify_against_fresh(state: &WorkerState) {
+    let mut fresh = WorkerState::fresh();
+    fresh.sync(&state.sources);
+    let fresh = all_messages(&fresh.compiler);
+    let live = all_messages(&state.compiler);
+    if live == fresh {
+        return;
+    }
+    let only_in = |a: &[String], b: &[String]| -> Vec<String> {
+        a.iter()
+            .filter(|m| !b.contains(m))
             .take(5)
-            .collect();
-        let only_fresh: Vec<&String> = fresh_msgs
-            .iter()
-            .filter(|m| !live_msgs.contains(m))
-            .take(5)
-            .collect();
-        kestrel_debug::ktrace!("lsp-verify", "  only-persistent (≤5): {only_live:?}");
-        kestrel_debug::ktrace!("lsp-verify", "  only-fresh      (≤5): {only_fresh:?}");
-    }
-}
-
-/// Ensure the persistent `Compiler` reflects `stdlib_sources`. Returns
-/// `true` if a full reset happened (caller must treat user code as
-/// gone too).
-///
-/// Stdlib is normally loaded once on the first request. If the
-/// configured stdlib changes mid-session (rare), we drop the entire
-/// world and start over rather than try to surgically swap entities.
-fn sync_stdlib(state: &mut WorkerState, stdlib_sources: &HashMap<String, String>) -> bool {
-    if state.stdlib_text == *stdlib_sources && !state.stdlib_text.is_empty() {
-        return false;
-    }
-    if state.stdlib_text.is_empty() && stdlib_sources.is_empty() {
-        // No stdlib configured — fine, just skip.
-        return false;
-    }
-
-    // Either first load or stdlib actually changed: rebuild from a
-    // fresh `Compiler`. Cheaper to rebuild from scratch than to try to
-    // surgically swap stdlib entities — and stdlib edits are vanishingly
-    // rare.
-    let was_initialized = !state.stdlib_text.is_empty();
-    *state = WorkerState::fresh();
-
-    let mut paths: Vec<&String> = stdlib_sources.keys().collect();
-    paths.sort();
-    for path in paths {
-        let text = &stdlib_sources[path];
-        let entity = state.compiler.set_source(path, text.clone());
-        state.compiler.build(entity);
-        state.by_path.insert(path.clone(), entity);
-        state.stdlib_text.insert(path.clone(), text.clone());
-    }
-    was_initialized
-}
-
-/// Ensure the persistent `Compiler` reflects `user_sources`.
-///
-/// Incremental policy: only unbuild+rebuild files whose content
-/// actually changed, plus any files that were added or removed.
-/// Unchanged files keep their entities and cached query results.
-///
-/// `force_full_rebuild` is set by the caller when stdlib reset wiped
-/// everything — in that case we have no current state to compare, so
-/// we always rebuild.
-fn sync_user(
-    state: &mut WorkerState,
-    user_sources: &HashMap<String, String>,
-    force_full_rebuild: bool,
-) {
-    if !force_full_rebuild && state.user_text == *user_sources {
-        return;
-    }
-
-    if force_full_rebuild {
-        // Stdlib was reset — no surviving entities, rebuild everything.
-        let current_paths: Vec<String> = state.user_text.keys().cloned().collect();
-        rebuild_files(state, &current_paths, user_sources);
-        return;
-    }
-
-    // Compute the minimal set of paths that need unbuild+rebuild:
-    // 1. Removed: in current state but not in desired sources
-    // 2. Changed/added: content differs or path is new
-    let mut paths_to_unbuild: Vec<String> = Vec::new();
-    let mut paths_to_build: Vec<String> = Vec::new();
-
-    // Removed files
-    for path in state.user_text.keys() {
-        if !user_sources.contains_key(path) {
-            paths_to_unbuild.push(path.clone());
-        }
-    }
-
-    // Changed or added files
-    for (path, new_text) in user_sources {
-        match state.user_text.get(path) {
-            Some(old_text) if old_text == new_text => {
-                // Unchanged — skip, keep existing entity + cache
-            },
-            _ => {
-                // Changed content or new file
-                if state.user_text.contains_key(path) {
-                    paths_to_unbuild.push(path.clone());
-                }
-                paths_to_build.push(path.clone());
-            },
-        }
-    }
-
-    if paths_to_unbuild.is_empty() && paths_to_build.is_empty() {
-        return;
-    }
-
-    // Despawn invalidated file entities.
-    for path in &paths_to_unbuild {
-        if let Some(entity) = state.by_path.remove(path) {
-            state.compiler.unbuild_file(entity);
-        }
-        state.user_text.remove(path);
-    }
-
-    // Bump revision so change tracking sees this batch as a unit.
-    state.compiler.begin_revision();
-
-    // Build only the new/changed files in deterministic order.
-    paths_to_build.sort();
-    for path in &paths_to_build {
-        let text = &user_sources[path];
-        let entity = state.compiler.set_source(path, text.clone());
-        state.compiler.build(entity);
-        state.by_path.insert(path.clone(), entity);
-        state.user_text.insert(path.clone(), text.clone());
-    }
-}
-
-/// Full rebuild: despawn all `paths_to_unbuild`, then rebuild every
-/// file in `desired_user_sources`. Used only on forced full rebuilds
-/// (stdlib reset). The incremental path in [`sync_user`] handles
-/// partial rebuilds inline.
-fn rebuild_files(
-    state: &mut WorkerState,
-    paths_to_unbuild: &[String],
-    desired_user_sources: &HashMap<String, String>,
-) {
-    // Despawn old user file entities.
-    for path in paths_to_unbuild {
-        if let Some(entity) = state.by_path.remove(path) {
-            state.compiler.unbuild_file(entity);
-        }
-        state.user_text.remove(path);
-    }
-
-    // Bump revision so change tracking sees this batch as a unit.
-    state.compiler.begin_revision();
-
-    // Build user files in deterministic order.
-    let mut paths: Vec<&String> = desired_user_sources.keys().collect();
-    paths.sort();
-    for path in paths {
-        let text = &desired_user_sources[path];
-        let entity = state.compiler.set_source(path, text.clone());
-        state.compiler.build(entity);
-        state.by_path.insert(path.clone(), entity);
-        state.user_text.insert(path.clone(), text.clone());
-    }
+            .cloned()
+            .collect()
+    };
+    kestrel_debug::ktrace!(
+        "lsp-verify",
+        "diagnostics differ: persistent={}, fresh={}",
+        live.len(),
+        fresh.len()
+    );
+    kestrel_debug::ktrace!(
+        "lsp-verify",
+        "  only persistent: {:?}",
+        only_in(&live, &fresh)
+    );
+    kestrel_debug::ktrace!("lsp-verify", "  only fresh: {:?}", only_in(&fresh, &live));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sources::SourceFile;
     use kestrel_ast_builder::FileId;
+    use std::collections::HashMap;
+
+    type Files = HashMap<String, String>;
+
+    fn snapshot(stdlib: &Files, user: &Files) -> Sources {
+        let mut sources = Sources::default();
+        for (files, origin) in [(stdlib, Origin::Std), (user, Origin::User)] {
+            for (path, text) in files {
+                sources.insert(path.clone(), SourceFile::new(origin, text.as_str()));
+            }
+        }
+        sources
+    }
+
+    fn sync(state: &mut WorkerState, stdlib: &Files, user: &Files) {
+        state.sync(&snapshot(stdlib, user));
+    }
+
+    /// `f` on the worker, with the entity of each path.
+    async fn on_worker<R: Send + 'static>(
+        handle: &CompilerHandle,
+        stdlib: &Files,
+        user: &Files,
+        f: impl FnOnce(&Compiler, &HashMap<String, Entity>) -> R + Send + 'static,
+    ) -> Option<R> {
+        handle
+            .with_compiler(snapshot(stdlib, user), |c| f(c, c.files()))
+            .await
+    }
 
     fn arc_map(pairs: &[(&str, &str)]) -> Arc<HashMap<String, String>> {
         Arc::new(
@@ -375,19 +430,135 @@ mod tests {
         )
     }
 
+    /// A check that is running steps aside for a request and finishes after.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_request_overtakes_a_running_check() {
+        let handle = CompilerHandle::spawn();
+        let (started, wait_started) = oneshot::channel();
+        let mut started = Some(started);
+        let mut runs = 0;
+        let checker = handle.clone();
+        let check = tokio::spawn(async move {
+            checker
+                .check(Sources::default(), move |_, preempt| {
+                    runs += 1;
+                    if let Some(started) = started.take() {
+                        started.send(()).unwrap();
+                        while !preempt.requested() {
+                            std::thread::yield_now();
+                        }
+                        return None;
+                    }
+                    Some(runs)
+                })
+                .await
+        });
+        wait_started.await.unwrap();
+        let answer = handle.with_compiler(Sources::default(), |_| "hover").await;
+        assert_eq!(answer, Some("hover"));
+        assert_eq!(check.await.unwrap(), Some(2));
+    }
+
+    /// Only the newest check is worth finishing.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_newer_check_replaces_a_running_one() {
+        let handle = CompilerHandle::spawn();
+        let (started, wait_started) = oneshot::channel();
+        let mut started = Some(started);
+        let checker = handle.clone();
+        let old = tokio::spawn(async move {
+            checker
+                .check(Sources::default(), move |_, preempt| -> Option<&str> {
+                    if let Some(started) = started.take() {
+                        started.send(()).unwrap();
+                    }
+                    while !preempt.requested() {
+                        std::thread::yield_now();
+                    }
+                    None
+                })
+                .await
+        });
+        wait_started.await.unwrap();
+        let new = handle.check(Sources::default(), |_, _| Some("new")).await;
+        assert_eq!(new, Some("new"));
+        assert_eq!(old.await.unwrap(), None);
+    }
+
+    /// A request whose caller has gone away is not worth running.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_cancelled_request_is_skipped() {
+        let handle = CompilerHandle::spawn();
+        let (release, wait_release) = std::sync::mpsc::channel::<()>();
+        let (started, wait_started) = oneshot::channel::<()>();
+        let blocker = handle.clone();
+        let blocker = tokio::spawn(async move {
+            blocker
+                .with_compiler(Sources::default(), move |_| {
+                    started.send(()).unwrap();
+                    wait_release.recv().unwrap()
+                })
+                .await
+        });
+        // The worker must be busy before the request it should skip arrives.
+        wait_started.await.unwrap();
+        let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seen = ran.clone();
+        let cancelled = handle.with_compiler(Sources::default(), move |_| {
+            seen.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        // Queues the request, then drops it unanswered.
+        let _ = tokio::time::timeout(std::time::Duration::from_millis(10), cancelled).await;
+        release.send(()).unwrap();
+        blocker.await.unwrap();
+        handle.with_compiler(Sources::default(), |_| ()).await;
+        assert!(!ran.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_panic_is_reported_and_survived() {
+        let (report, reported) = std::sync::mpsc::channel();
+        let handle = CompilerHandle::spawn_reporting(move |m| report.send(m).unwrap());
+        let sources = Sources::default();
+        let none = handle
+            .with_compiler(sources.clone(), |_| -> () { panic!("boom") })
+            .await;
+        assert_eq!(none, None);
+        assert_eq!(reported.recv().unwrap(), "boom");
+        assert_eq!(handle.with_compiler(sources, |_| 1).await, Some(1));
+    }
+
+    /// Editing one std file must not rebuild the others.
+    #[test]
+    fn a_std_edit_rebuilds_one_file() {
+        let mut state = WorkerState::fresh();
+        let user = Files::new();
+        let std = |b: &str| -> Files {
+            [("/std/a.ks", "module std.a\n"), ("/std/b.ks", b)]
+                .into_iter()
+                .map(|(p, t)| (p.to_string(), t.to_string()))
+                .collect()
+        };
+        sync(&mut state, &std("module std.b\n"), &user);
+        let before = state.compiler.files().clone();
+        sync(&mut state, &std("module std.b\nstruct B {}\n"), &user);
+        let after = state.compiler.files();
+        assert_eq!(before["/std/a.ks"], after["/std/a.ks"]);
+        assert_ne!(before["/std/b.ks"], after["/std/b.ks"]);
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn first_request_loads_stdlib_and_user() {
         let handle = CompilerHandle::spawn();
         let stdlib = arc_map(&[]);
         let user = arc_map(&[("/u/main.ks", "module Main\nstruct A {}")]);
 
-        let count = handle
-            .with_compiler(stdlib, user, |compiler, by_path| {
-                assert!(by_path.contains_key("/u/main.ks"));
-                compiler.world().iter_component::<FileId>().count()
-            })
-            .await
-            .unwrap();
+        let count = on_worker(&handle, &stdlib, &user, |compiler, by_path| {
+            assert!(by_path.contains_key("/u/main.ks"));
+            compiler.world().iter_component::<FileId>().count()
+        })
+        .await
+        .unwrap();
         assert!(count > 0);
     }
 
@@ -399,16 +570,10 @@ mod tests {
         let stdlib = arc_map(&[]);
         let user = arc_map(&[("/u/main.ks", "module Main")]);
 
-        let e1: Entity = handle
-            .with_compiler(
-                stdlib.clone(),
-                user.clone(),
-                |_, by_path| by_path["/u/main.ks"],
-            )
+        let e1: Entity = on_worker(&handle, &stdlib, &user, |_, by_path| by_path["/u/main.ks"])
             .await
             .unwrap();
-        let e2: Entity = handle
-            .with_compiler(stdlib, user, |_, by_path| by_path["/u/main.ks"])
+        let e2: Entity = on_worker(&handle, &stdlib, &user, |_, by_path| by_path["/u/main.ks"])
             .await
             .unwrap();
         assert_eq!(e1, e2, "unchanged user must not rebuild file entity");
@@ -421,12 +586,10 @@ mod tests {
         let user_v1 = arc_map(&[("/u/m.ks", "module M")]);
         let user_v2 = arc_map(&[("/u/m.ks", "module M\nstruct B {}")]);
 
-        let e1: Entity = handle
-            .with_compiler(stdlib.clone(), user_v1, |_, b| b["/u/m.ks"])
+        let e1: Entity = on_worker(&handle, &stdlib, &user_v1, |_, b| b["/u/m.ks"])
             .await
             .unwrap();
-        let e2: Entity = handle
-            .with_compiler(stdlib, user_v2, |_, b| b["/u/m.ks"])
+        let e2: Entity = on_worker(&handle, &stdlib, &user_v2, |_, b| b["/u/m.ks"])
             .await
             .unwrap();
         assert_ne!(e1, e2, "changed user source must allocate a new entity");
@@ -443,14 +606,16 @@ mod tests {
             ("/u/b.ks", "module B\nstruct X {}"),
         ]);
 
-        let (ea1, eb1): (Entity, Entity) = handle
-            .with_compiler(stdlib.clone(), user_v1, |_, b| (b["/u/a.ks"], b["/u/b.ks"]))
-            .await
-            .unwrap();
-        let (ea2, eb2): (Entity, Entity) = handle
-            .with_compiler(stdlib, user_v2, |_, b| (b["/u/a.ks"], b["/u/b.ks"]))
-            .await
-            .unwrap();
+        let (ea1, eb1): (Entity, Entity) = on_worker(&handle, &stdlib, &user_v1, |_, b| {
+            (b["/u/a.ks"], b["/u/b.ks"])
+        })
+        .await
+        .unwrap();
+        let (ea2, eb2): (Entity, Entity) = on_worker(&handle, &stdlib, &user_v2, |_, b| {
+            (b["/u/a.ks"], b["/u/b.ks"])
+        })
+        .await
+        .unwrap();
         assert_eq!(ea1, ea2, "unchanged file A must keep its entity");
         assert_ne!(eb1, eb2, "changed file B must get a new entity");
     }
@@ -463,16 +628,14 @@ mod tests {
         // Remove b.ks, add c.ks
         let user_v2 = arc_map(&[("/u/a.ks", "module A"), ("/u/c.ks", "module C")]);
 
-        let ea1: Entity = handle
-            .with_compiler(stdlib.clone(), user_v1, |_, b| b["/u/a.ks"])
+        let ea1: Entity = on_worker(&handle, &stdlib, &user_v1, |_, b| b["/u/a.ks"])
             .await
             .unwrap();
-        let result: (Entity, bool) = handle
-            .with_compiler(stdlib, user_v2, |_, b| {
-                (b["/u/a.ks"], b.contains_key("/u/b.ks"))
-            })
-            .await
-            .unwrap();
+        let result: (Entity, bool) = on_worker(&handle, &stdlib, &user_v2, |_, b| {
+            (b["/u/a.ks"], b.contains_key("/u/b.ks"))
+        })
+        .await
+        .unwrap();
         assert_eq!(ea1, result.0, "unchanged file A must keep its entity");
         assert!(!result.1, "removed file B must be gone from by_path");
     }
@@ -486,20 +649,18 @@ mod tests {
         let stdlib = arc_map(&[]);
         let user = arc_map(&[("/u/m.ks", "module M\nstruct A {}\nstruct B {}")]);
 
-        let after1: u64 = handle
-            .with_compiler(stdlib.clone(), user.clone(), |c, b| {
-                let _ = c.parse(b["/u/m.ks"]);
-                c.query_exec_count()
-            })
-            .await
-            .unwrap();
-        let after2: u64 = handle
-            .with_compiler(stdlib, user, |c, b| {
-                let _ = c.parse(b["/u/m.ks"]);
-                c.query_exec_count()
-            })
-            .await
-            .unwrap();
+        let after1: u64 = on_worker(&handle, &stdlib, &user, |c, b| {
+            let _ = c.parse(b["/u/m.ks"]);
+            c.query_exec_count()
+        })
+        .await
+        .unwrap();
+        let after2: u64 = on_worker(&handle, &stdlib, &user, |c, b| {
+            let _ = c.parse(b["/u/m.ks"]);
+            c.query_exec_count()
+        })
+        .await
+        .unwrap();
         assert_eq!(
             after1, after2,
             "second identical call must hit the parse cache"
@@ -528,7 +689,7 @@ mod tests {
         // CLI-style: single revision.
         let cli_diags = {
             let mut c = Compiler::new();
-            c.load_dir(std_dir);
+            c.load_std_dir(std_dir);
             let e = c.set_source(user_path, user_src.into());
             c.build(e);
             let d = CompilerDriver::new(&c);
@@ -543,7 +704,7 @@ mod tests {
         // LSP-style: extra begin_revision() between stdlib and user.
         let lsp_diags = {
             let mut c = Compiler::new();
-            c.load_dir(std_dir);
+            c.load_std_dir(std_dir);
             c.begin_revision();
             let e = c.set_source(user_path, user_src.into());
             c.build(e);
@@ -563,8 +724,8 @@ mod tests {
     }
 
     /// Reproduce the actual LSP first-build flow against the same files
-    /// VS Code is opening: stdlib loaded via the worker's sync_stdlib,
-    /// then user file (lang/hello/main.ks) loaded via sync_user.
+    /// VS Code is opening: stdlib loaded via `WorkerState::sync`,
+    /// then user file (lang/hello/main.ks) the same way.
     /// Compare diagnostics with a CLI-style single-Compiler build.
     #[test]
     fn worker_first_build_matches_cli_for_hello() {
@@ -600,7 +761,7 @@ mod tests {
         // CLI-style baseline.
         let cli_diags = {
             let mut c = Compiler::new();
-            c.load_dir(std_dir);
+            c.load_std_dir(std_dir);
             let e = c.set_source(user_path, user_text.clone());
             c.build(e);
             let d = CompilerDriver::new(&c);
@@ -611,11 +772,10 @@ mod tests {
             msgs
         };
 
-        // Worker-style: route through sync_stdlib + sync_user.
+        // Worker-style: route through WorkerState::sync.
         let worker_diags = {
             let mut state = WorkerState::fresh();
-            sync_stdlib(&mut state, &stdlib_map);
-            sync_user(&mut state, &user_map, false);
+            sync(&mut state, &stdlib_map, &user_map);
             let d = CompilerDriver::new(&state.compiler);
             let _ = d.infer_all();
             let _ = d.analyze_all(false);
@@ -692,19 +852,19 @@ mod tests {
         };
 
         let mut state = WorkerState::fresh();
-        sync_stdlib(&mut state, &HashMap::new());
+        let no_std = Files::new();
 
         // Revision 1: everything resolves; populate the memos.
-        sync_user(&mut state, &sources(a_v1, c_v1), false);
+        sync(&mut state, &no_std, &sources(a_v1, c_v1));
         assert_eq!(full_check(&state), Vec::<String>::new());
 
         // Revision 2: rename in `a`, but only a parse-level request runs.
-        sync_user(&mut state, &sources(a_v2, c_v1), false);
-        let a = state.by_path["/tmp/a.ks"];
+        sync(&mut state, &no_std, &sources(a_v2, c_v1));
+        let a = state.compiler.files()["/tmp/a.ks"];
         let _ = state.compiler.parse(a);
 
         // Revision 3: an unrelated edit, then the full check.
-        sync_user(&mut state, &sources(a_v2, c_v2), false);
+        sync(&mut state, &no_std, &sources(a_v2, c_v2));
         let worker = full_check(&state);
 
         let fresh =
@@ -743,16 +903,16 @@ mod tests {
         };
 
         let mut state = WorkerState::fresh();
-        sync_stdlib(&mut state, &HashMap::new());
+        let no_std = Files::new();
         let both: HashMap<String, String> = [("/tmp/a.ks", a), ("/tmp/b.ks", b)]
             .into_iter()
             .map(|(p, t)| (p.to_string(), t.to_string()))
             .collect();
-        sync_user(&mut state, &both, false);
+        sync(&mut state, &no_std, &both);
         assert_eq!(full_check(&state), Vec::<String>::new());
 
         let only_b: HashMap<String, String> = [("/tmp/b.ks".to_string(), b.to_string())].into();
-        sync_user(&mut state, &only_b, false);
+        sync(&mut state, &no_std, &only_b);
         let worker = full_check(&state);
 
         let fresh = fresh_build_messages(&[("/tmp/b.ks", b)]);
@@ -774,12 +934,12 @@ mod tests {
         let v1 = "module a\nfunc ok() {}\nfunc bad() { nope() }\n";
         let v2 = "module a\nfunc ok() {}\n";
         let mut state = WorkerState::fresh();
-        sync_stdlib(&mut state, &HashMap::new());
+        let no_std = Files::new();
 
-        sync_user(
+        sync(
             &mut state,
+            &no_std,
             &[("/tmp/a.ks".to_string(), v1.to_string())].into(),
-            false,
         );
         let before = full_check_messages(&state);
         assert!(
@@ -787,10 +947,10 @@ mod tests {
             "v1 should report the undefined name: {before:?}"
         );
 
-        sync_user(
+        sync(
             &mut state,
+            &no_std,
             &[("/tmp/a.ks".to_string(), v2.to_string())].into(),
-            false,
         );
         let worker = full_check_messages(&state);
         assert_eq!(
@@ -806,19 +966,19 @@ mod tests {
         let a = "module a\nfunc bad() { nope() }\n";
         let b = "module b\nfunc ok() {}\n";
         let mut state = WorkerState::fresh();
-        sync_stdlib(&mut state, &HashMap::new());
+        let no_std = Files::new();
 
         let both: HashMap<String, String> = [("/tmp/a.ks", a), ("/tmp/b.ks", b)]
             .into_iter()
             .map(|(p, t)| (p.to_string(), t.to_string()))
             .collect();
-        sync_user(&mut state, &both, false);
+        sync(&mut state, &no_std, &both);
         assert!(!full_check_messages(&state).is_empty());
 
-        sync_user(
+        sync(
             &mut state,
+            &no_std,
             &[("/tmp/b.ks".to_string(), b.to_string())].into(),
-            false,
         );
         assert_eq!(
             full_check_messages(&state),
@@ -881,15 +1041,14 @@ mod tests {
             );
         }
 
-        // Worker first build (v1) → edit to v2 → second sync_user.
+        // Worker first build (v1) → edit to v2 → second sync.
         let mut state = WorkerState::fresh();
-        sync_stdlib(&mut state, &stdlib_map);
         let mut user_v1: HashMap<String, String> = HashMap::new();
         user_v1.insert(user_path.clone(), v1.into());
-        sync_user(&mut state, &user_v1, false);
+        sync(&mut state, &stdlib_map, &user_v1);
         let mut user_v2: HashMap<String, String> = HashMap::new();
         user_v2.insert(user_path.clone(), v2.into());
-        sync_user(&mut state, &user_v2, false);
+        sync(&mut state, &stdlib_map, &user_v2);
         let driver = CompilerDriver::new(&state.compiler);
         let _ = driver.infer_all();
         let _ = driver.analyze_all(false);
@@ -903,7 +1062,7 @@ mod tests {
 
         // Fresh CLI build of v2.
         let mut fresh = Compiler::new();
-        fresh.load_dir(std_dir);
+        fresh.load_std_dir(std_dir);
         let e = fresh.set_source(&user_path, v2.into());
         fresh.build(e);
         let driver = CompilerDriver::new(&fresh);
@@ -935,14 +1094,13 @@ mod tests {
         let stdlib: HashMap<String, String> = HashMap::new();
         let mut user_v1 = HashMap::new();
         user_v1.insert("/u/m.ks".to_string(), "module M".to_string());
-        sync_stdlib(&mut state, &stdlib);
-        sync_user(&mut state, &user_v1, false);
-        verify_against_fresh(&state, &stdlib, &user_v1);
+        sync(&mut state, &stdlib, &user_v1);
+        verify_against_fresh(&state);
 
         let mut user_v2 = HashMap::new();
         user_v2.insert("/u/m.ks".to_string(), "module M\nstruct A {}".to_string());
-        sync_user(&mut state, &user_v2, false);
-        verify_against_fresh(&state, &stdlib, &user_v2);
+        sync(&mut state, &stdlib, &user_v2);
+        verify_against_fresh(&state);
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -954,12 +1112,10 @@ mod tests {
         let user_v1 = arc_map(&[("/u/m.ks", "module M")]);
         let user_v2 = arc_map(&[("/u/m.ks", "module M\nstruct U {}")]);
 
-        let std_entity_v1: Entity = handle
-            .with_compiler(stdlib.clone(), user_v1, |_, b| b["/std/core.ks"])
+        let std_entity_v1: Entity = on_worker(&handle, &stdlib, &user_v1, |_, b| b["/std/core.ks"])
             .await
             .unwrap();
-        let std_entity_v2: Entity = handle
-            .with_compiler(stdlib, user_v2, |_, b| b["/std/core.ks"])
+        let std_entity_v2: Entity = on_worker(&handle, &stdlib, &user_v2, |_, b| b["/std/core.ks"])
             .await
             .unwrap();
         assert_eq!(

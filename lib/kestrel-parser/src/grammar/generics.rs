@@ -5,7 +5,8 @@
 //! TypeParameter     = Name DefaultType?
 //! DefaultType       = '=' Ty               // a bare path, no type arguments
 //! ConformanceList   = ':' ConformanceItem (',' ConformanceItem)* ','?
-//! ConformanceItem   = NegativeConformance | Ty
+//! ConformanceItem   = NegativeConformance | UnsafeConformance | Ty
+//! UnsafeConformance = 'unsafe' Ty
 //! NegativeConformance = 'not' Ty
 //! WhereClause       = 'where' constraint (',' constraint)*
 //! constraint        = TypeEquality | TypeBound
@@ -69,6 +70,11 @@ pub(super) fn opt_conformance_list(p: &mut Parser<'_>) {
             p.bump(K::Not);
             ty(p);
             n.complete(p, K::NegativeConformance);
+        } else if p.at(K::Unsafe) {
+            let u = p.start();
+            p.bump(K::Unsafe);
+            ty(p);
+            u.complete(p, K::UnsafeConformance);
         } else {
             ty(p);
         }
@@ -79,6 +85,7 @@ pub(super) fn opt_conformance_list(p: &mut Parser<'_>) {
         // Trailing comma: the list ends at whatever cannot start a type.
         if !p.at_any(&[
             K::Not,
+            K::Unsafe,
             K::Identifier,
             K::LParen,
             K::LBracket,
@@ -183,8 +190,13 @@ pub(super) fn wpath(p: &mut Parser<'_>) {
     m.complete(p, K::Path);
 }
 
-/// A where-clause bound: `Path` followed by optional `[args]`.
+/// A where-clause bound: `Path` followed by optional `[args]`, or a
+/// function-type bound (`(A) -> R`).
 fn wbound(p: &mut Parser<'_>) {
+    if super::types::at_fn_bound(p) {
+        super::types::fn_bound(p);
+        return;
+    }
     wpath(p);
     if p.at(K::LBracket) {
         wtype_args(p);

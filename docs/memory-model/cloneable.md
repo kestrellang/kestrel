@@ -105,7 +105,21 @@ struct Document {
 // Document is implicitly Cloneable; `let b = a;` clones `title`, copies `pages`.
 ```
 
-Declare the conformance explicitly **only when you want to hand-write `clone()`** — and then you must implement it (a bare `struct Document: Cloneable { ... }` without a `clone()` body is a missing-requirement error, E454):
+That synthesized clone runs on implicit copies only. To call `clone()` by name, or to pass the type where a `Cloneable` bound is required, derive the conformance:
+
+```kestrel
+@derive(Cloneable)
+struct Document {
+    var title: String
+    var pages: Int64
+}
+
+let b = a.clone();        // clones `title`, copies `pages`
+```
+
+A derived `clone()` copies every field or payload the same way, so each field must be `Copyable` (a `Cloneable` field is cloned by that copy). A type parameter a field mentions gets a `Copyable` bound, so `Box[Int64]` and `Box[String]` are both `Cloneable`. A `not Copyable` type can't derive it.
+
+Otherwise, declare the conformance explicitly **only when you want to hand-write `clone()`** — and then you must implement it (a bare `struct Document: Cloneable { ... }` without a `clone()` body is a missing-requirement error, E454):
 
 ```kestrel
 struct Snapshot: Cloneable {
@@ -193,5 +207,5 @@ A conditionally-Copyable container (e.g. `Optional[T]`) is also conditionally *C
 
 - **Hidden cost**: `let b = a;` on a Cloneable type can be arbitrarily expensive. This is the accepted trade-off for value semantics; know your types.
 - **`clone()` is infallible** — it returns `Self`, not a `Result`. For fallible duplication provide a separate `tryClone() -> Self throws E` method.
-- **Clone/deinit symmetry**: a type with a `deinit` that releases a resource must either be `not Copyable` or make its duplication safe. Note that types with `deinit` and only-Copyable fields remain bitwise-Copyable — the compiler does not force `Cloneable` on them, so a `deinit` that frees a raw pointer field plus implicit copying is a double-free you must design away (wrap the pointer, or opt out with `not Copyable`).
+- **Clone/deinit symmetry**: a type with a `deinit` that releases a resource must either be `not Copyable` or make its duplication safe. A plain Copyable type with `deinit` is rejected (E514 `copyable_with_deinit`), so the choice is forced. For a Cloneable type, getting `clone()` right (duplicate the resource, don't share it) is still the author's responsibility.
 - **Explicit clone is always available**: `let b = a.clone();` and `let c = a;` behave identically for Cloneable types.

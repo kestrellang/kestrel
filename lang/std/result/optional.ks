@@ -2,11 +2,12 @@
 
 module std.result
 
-import std.core.(Equatable, Comparable, Ordering, Hashable, Hasher, Bool, ControlFlow, Tryable, FromResidual, FromValue, ExpressibleByNullLiteral, Coalesce, fatalError)
+import std.core.(Equatable, Comparable, Ordering, Hashable, Hasher, Bool, ControlFlow, Tryable, FromResidual, FromValue, ExpressibleByNullLiteral, Coalesce, OptionalChain, fatalError)
 import std.text.(String, StringBuilder, Formatter, FormatOptions, Formattable)
 import std.result.(Result)
 import std.numeric.(Int64, UInt8)
-import std.memory.(ArraySlice, Pointer, swap)
+import std.memory.(Pointer, swap)
+import std.collections.(Slice)
 import std.iter.(Iterator)
 
 /// A type-safe stand-in for nullable references — either `Some(value)` or
@@ -65,37 +66,6 @@ public enum Optional[T]: not Copyable where T: not Static {
     case None
 
     // ========================================================================
-    // CONSTRUCTORS
-    // ========================================================================
-
-    /// Wraps `value` in `.Some`. Rarely needed in practice — bare values
-    /// are promoted via `FromValue`, and `let x: Int64? = 42` does the
-    /// right thing.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// let opt = Optional.wrap(42);   // Some(42)
-    /// let opt: Int64? = 42;                 // identical, preferred
-    /// ```
-    public static func wrap(value: T) -> Optional[T] {
-        .Some(value)
-    }
-
-    /// Returns `.None`. Prefer the `null` literal — it works in any
-    /// optional context without naming the type parameter.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// let a = Optional[Int64].none();   // None
-    /// let b: Int64? = null;             // identical, preferred
-    /// ```
-    public static func none() -> Optional[T] {
-        .None
-    }
-
-    // ========================================================================
     // QUERY METHODS
     // ========================================================================
 
@@ -104,10 +74,10 @@ public enum Optional[T]: not Copyable where T: not Static {
     /// # Examples
     ///
     /// ```
-    /// Some(42).isSome();   // true
-    /// None.isSome();       // false
+    /// Some(42).isSome;   // true
+    /// None.isSome;       // false
     /// ```
-    public func isSome() -> Bool {
+    public var isSome: Bool {
         match self {
             .Some(_) => true,
             .None => false
@@ -115,7 +85,7 @@ public enum Optional[T]: not Copyable where T: not Static {
     }
 
     /// True when this is `.None`. The complement of `isSome`.
-    public func isNone() -> Bool {
+    public var isNone: Bool {
         match self {
             .Some(_) => false,
             .None => true
@@ -144,7 +114,7 @@ public enum Optional[T]: not Copyable where T: not Static {
     /// Some(-1).isSomeAnd(where: { it > 0 });    // false
     /// None.isSomeAnd(where: { it > 0 });        // false
     /// ```
-    public func isSomeAnd(where predicate: (T) -> Bool) -> Bool {
+    public func isSomeAnd(where predicate: some (&T) -> Bool) -> Bool {
         match self {
             .Some(value) => predicate(value),
             .None => false
@@ -222,7 +192,7 @@ public enum Optional[T]: not Copyable where T: not Static {
     /// Some(42).unwrap(orElse: { expensiveDefault() });   // 42, no call
     /// None.unwrap(orElse: { expensiveDefault() });       // calls fn
     /// ```
-    public consuming func unwrap(orElse defaultFn: () -> T) -> T {
+    public consuming func unwrap(orElse defaultFn: some () -> T) -> T {
         match self {
             .Some(value) => value,
             .None => defaultFn()
@@ -243,7 +213,7 @@ public enum Optional[T]: not Copyable where T: not Static {
     /// None.map { it * 2 };              // None
     /// Some("hello").map { it.len };     // Some(5)
     /// ```
-    public consuming func map[U](transform: (T) -> U) -> Optional[U] {
+    public consuming func map[U](transform: some (T) -> U) -> Optional[U] where U: not Static {
         match self {
             .Some(value) => .Some(transform(value)),
             .None => .None
@@ -258,11 +228,11 @@ public enum Optional[T]: not Copyable where T: not Static {
     /// ```
     /// func parse(s: String) -> Int64? { ... }
     ///
-    /// Some("42").flatMap(parse);    // Some(42)
-    /// Some("abc").flatMap(parse);   // None  (parse failed)
-    /// None.flatMap(parse);          // None
+    /// Some("42").andThen(parse);    // Some(42)
+    /// Some("abc").andThen(parse);   // None  (parse failed)
+    /// None.andThen(parse);          // None
     /// ```
-    public consuming func flatMap[U](transform: (T) -> Optional[U]) -> Optional[U] {
+    public consuming func andThen[U](transform: some (T) -> Optional[U]) -> Optional[U] where U: not Static {
         match self {
             .Some(value) => transform(value),
             .None => .None
@@ -279,7 +249,7 @@ public enum Optional[T]: not Copyable where T: not Static {
     /// Some(None).flatten();       // None
     /// None.flatten();             // None
     /// ```
-    public consuming func flatten[U]() -> Optional[U] where T = Optional[U] {
+    public consuming func flatten[U]() -> Optional[U] where T = Optional[U], U: not Static {
         match self {
             .Some(inner) => inner,
             .None => Optional[U].None
@@ -296,7 +266,7 @@ public enum Optional[T]: not Copyable where T: not Static {
     /// Some(3).filter(where: { it % 2 == 0 });   // None
     /// None.filter(where: { it % 2 == 0 });      // None
     /// ```
-    public consuming func filter(where predicate: (T) -> Bool) -> Optional[T] {
+    public consuming func filter(where predicate: some (&T) -> Bool) -> Optional[T] {
         match self {
             .Some(value) => {
                 if predicate(value) {
@@ -317,10 +287,10 @@ public enum Optional[T]: not Copyable where T: not Static {
     ///
     /// ```
     /// getUser(id)
-    ///     .inspect { print("Found: \{it.name}") }
+    ///     .inspect { print("Found: \(it.name)") }
     ///     .map { it.email };
     /// ```
-    public consuming func inspect(mutating fn: mutating (T) -> ()) -> Optional[T] {
+    public consuming func inspect(mutating fn: some mutating (&T) -> ()) -> Optional[T] {
         match self {
             .Some(value) => {
                 fn(value);
@@ -335,19 +305,35 @@ public enum Optional[T]: not Copyable where T: not Static {
     // ========================================================================
 
     /// Returns `other` when `self` is `Some`, otherwise `None`. `other` is
-    /// evaluated eagerly — use `flatMap` for lazy chaining.
+    /// evaluated eagerly — use `andThen` for lazy chaining.
     ///
     /// # Examples
     ///
     /// ```
-    /// Some(1).then(Some("a"));    // Some("a")
-    /// Some(1).then(None);         // None
-    /// None.then(Some("a"));       // None
+    /// Some(1).andValue(Some("a"));    // Some("a")
+    /// Some(1).andValue(None);         // None
+    /// None.andValue(Some("a"));       // None
     /// ```
-    public consuming func then[U](consuming other: Optional[U]) -> Optional[U] {
+    public consuming func andValue[U](consuming other: Optional[U]) -> Optional[U] where U: not Static {
         match self {
             .Some(_) => other,
             .None => .None
+        }
+    }
+
+    /// Returns `self` when `Some`, otherwise `other`. `other` is evaluated
+    /// eagerly — use `orElse` for a lazy fallback.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// Some(1).orValue(Some(2));   // Some(1)
+    /// None.orValue(Some(2));      // Some(2)
+    /// ```
+    public consuming func orValue(consuming other: Optional[T]) -> Optional[T] {
+        match self {
+            .Some(value) => .Some(value),
+            .None => other
         }
     }
 
@@ -365,7 +351,7 @@ public enum Optional[T]: not Copyable where T: not Static {
     /// // For unwrapping with a default, prefer ??:
     /// let value = optionalInt ?? 0;
     /// ```
-    public consuming func orElse(alternative: () -> Optional[T]) -> Optional[T] {
+    public consuming func orElse(alternative: some () -> Optional[T]) -> Optional[T] {
         match self {
             .Some(value) => .Some(value),
             .None => alternative()
@@ -401,7 +387,7 @@ public enum Optional[T]: not Copyable where T: not Static {
     /// Some(1).zip(with: None);        // None
     /// None.zip(with: Some("a"));      // None
     /// ```
-    public consuming func zip[U](consuming with other: Optional[U]) -> Optional[(T, U)] {
+    public consuming func zip[U](consuming with other: Optional[U]) -> Optional[(T, U)] where U: not Static {
         match (self, other) {
             (.Some(a), .Some(b)) => .Some((a, b)),
             _ => .None
@@ -436,7 +422,7 @@ public enum Optional[T]: not Copyable where T: not Static {
     /// Some(42).okOrElse { NotFoundError() };   // Ok(42), fn not called
     /// None.okOrElse { NotFoundError() };       // Err(NotFoundError())
     /// ```
-    public consuming func okOrElse[E](error: () -> E) -> Result[T, E] {
+    public consuming func okOrElse[E](error: some () -> E) -> Result[T, E] {
         match self {
             .Some(value) => .Ok(value),
             .None => .Err(error())
@@ -498,7 +484,7 @@ public enum Optional[T]: not Copyable where T: not Static {
     /// var opt2 = Some(42);
     /// opt2.take(where: { it < 0 });   // None;     opt2 is still Some(42)
     /// ```
-    public mutating func take(where predicate: (T) -> Bool) -> Optional[T] {
+    public mutating func take(where predicate: some (&T) -> Bool) -> Optional[T] where T: Copyable {
         match self {
             .Some(value) => {
                 if predicate(value) {
@@ -531,7 +517,7 @@ public enum Optional[T]: not Copyable where T: not Static {
     ///     print(value)   // never executes
     /// };
     /// ```
-    public consuming func iter() -> OptionalIterator[T] {
+    public consuming func iter() -> OptionalIterator[T] where T: Copyable {
         OptionalIterator(self)
     }
 }
@@ -544,13 +530,12 @@ public enum Optional[T]: not Copyable where T: not Static {
 /// non-Copyable payload (e.g. `File?`). It regains copy semantics only when the
 /// wrapped type is itself Copyable — so `Int64?` is Copyable while `Array?`
 /// stays move-only.
-extend Optional[T]: Copyable where T: Copyable { }
+extend Optional[T]: Copyable where T: Copyable {}
 
 /// Equatable when the inner type is — `None == None` is true, `Some(a) ==
 /// Some(b)` defers to `T.isEqual`, and a present value is never equal to
 /// `None`.
 extend Optional[T]: Equatable where T: Equatable {
-
     /// Structural equality on the optional. Backs `==`.
     ///
     /// # Examples
@@ -562,10 +547,14 @@ extend Optional[T]: Equatable where T: Equatable {
     /// None == None;         // true
     /// ```
     public func isEqual(to other: Optional[T]) -> Bool {
-        match (self, other) {
-            (.Some(a), .Some(b)) => a == b,
-            (.None, .None) => true,
-            _ => false
+        // Nested rather than `match (self, other)`: a tuple would move
+        // both borrowed operands (T may be non-Copyable).
+        match self {
+            .Some(a) => match other {
+                .Some(b) => a == b,
+                .None => false
+            },
+            .None => other.isNone
         }
     }
 
@@ -596,7 +585,6 @@ extend Optional[T]: Equatable where T: Equatable {
 /// less than every `Some`, so sorting `[Some(2), None, Some(1)]` gives
 /// `[None, Some(1), Some(2)]`.
 extend Optional[T]: Comparable where T: Comparable {
-
     /// Three-way compare. `None < Some(_)`; two `Some`s defer to the
     /// inner `compare`.
     ///
@@ -608,11 +596,13 @@ extend Optional[T]: Comparable where T: Comparable {
     /// Some(2) < Some(1);  // false
     /// ```
     public func compare(other: Optional[T]) -> Ordering {
-        match (self, other) {
-            (.None, .None) => .Equal,
-            (.None, .Some(_)) => .Less,
-            (.Some(_), .None) => .Greater,
-            (.Some(a), .Some(b)) => a.compare(b)
+        // Nested: a `(self, other)` tuple would move both borrowed operands.
+        match self {
+            .None => if other.isNone { .Equal } else { .Less },
+            .Some(a) => match other {
+                .None => .Greater,
+                .Some(b) => a.compare(b)
+            }
         }
     }
 }
@@ -624,21 +614,18 @@ extend Optional[T]: Comparable where T: Comparable {
 /// Hashable when the inner type is. The discriminant is mixed in first so
 /// `None` and `Some(0)` hash to different values.
 extend Optional[T]: Hashable where T: Hashable {
-
     /// Mixes a one-byte tag (`0` for `None`, `1` for `Some`) into the
     /// hasher, then defers to `T.hash` for the payload.
     public func hash[H](mutating into hasher: H) where H: Hasher {
         match self {
             .Some(value) => {
                 // Write 1 to indicate Some
-                let marker: Int64 = 1;
-                hasher.write(ArraySlice(pointer: Pointer(to: marker).asRaw().cast[UInt8](), count: 8));
+                hasher.write(uint64: 1);
                 value.hash(into: hasher)
             },
             .None => {
                 // Write 0 to indicate None
-                let marker: Int64 = 0;
-                hasher.write(ArraySlice(pointer: Pointer(to: marker).asRaw().cast[UInt8](), count: 8))
+                hasher.write(uint64: 0)
             }
         }
     }
@@ -658,7 +645,6 @@ extend Optional[T]: Hashable where T: Hashable {
 /// The conformance must be *declared*: a method merely named `clone()` does not
 /// make a type Cloneable, and the compiler no longer treats it as if it did.
 extend Optional[T]: Cloneable where T: Copyable {
-
     /// Returns an independent copy. For value types this is a shallow
     /// copy of the payload; for COW types, the underlying buffer is
     /// shared until first mutation.
@@ -747,12 +733,11 @@ extend Optional[T]: FromValue[T] {
 /// # Examples
 ///
 /// ```
-/// "\{Some(42)}";     // "Some(42)"
-/// "\{None}";         // "None"
-/// "\{Some(42):?}";   // "Optional.Some(42)"
+/// "\(Some(42))";     // "Some(42)"
+/// "\(None)";         // "None"
+/// "\(Some(42):?)";   // "Optional.Some(42)"
 /// ```
 extend Optional[T]: Formattable where T: Formattable {
-
     /// Renders `Some(...)` or `None`, forwarding `options` to the inner
     /// `format` for the payload.
     public func format(mutating into writer: some Formatter, options: FormatOptions = FormatOptions.default()) {
@@ -804,6 +789,40 @@ extend Optional[T]: Coalesce[T] {
             .Some(value) => value,
             .None => default()
         }
+    }
+}
+
+/// `OptionalChain` — backs the `?.` operator: the chain continues on the
+/// wrapped value, or is skipped on `None`.
+///
+/// # Examples
+///
+/// ```
+/// let len = name?.bytes.count;    // Int64?
+/// cache?.items.push(entry);       // mutates the payload in place
+/// ```
+extend Optional[T]: OptionalChain {
+    type Wrapped = T
+
+    /// A borrow of the wrapped value, for read-only chains.
+    public func chainBorrow() -> Optional[&T] {
+        self.asRef()
+    }
+
+    /// A mutable borrow of the wrapped value, for chains that mutate it.
+    public mutating func chainMutate() -> Optional[&mutating T] {
+        match self {
+            .Some(&mutating value) => {
+                let result: Optional[&mutating T] = .Some(value);
+                result
+            },
+            .None => .None
+        }
+    }
+
+    /// The wrapped value itself, for chains on a temporary.
+    public consuming func chainTake() -> Optional[T] {
+        self
     }
 }
 
@@ -863,3 +882,14 @@ public struct OptionalIterator[T]: Iterator where T: not Static {
 /// ```
 @builtin(.OptionalTypeOperator)
 public type OptionalTypeOperator[T] = Optional[T];
+
+/// Copies the payload out of a lent `Optional[&T]`. The compiler calls this
+/// when such a value is bound (`let f = b.first`): the binding owns a copy
+/// and stops borrowing the place, the same way binding a `&T` copies.
+@builtin(.DecayOptionalRef)
+func decayOptionalRef[T](optional: Optional[&T]) -> Optional[T] {
+    match optional {
+        .Some(r) => .Some(r),
+        .None => .None
+    }
+}

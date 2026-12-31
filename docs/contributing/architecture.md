@@ -127,18 +127,23 @@ The authoritative catalogue is `lib/kestrel-ast-builder/src/components.rs`.
 | `kestrel-type-infer` | Constraint-based inference; `InferBody` query, `Constraint` / `InferError` enums, `TypeResolver`. |
 | `kestrel-semantics` | Higher-level semantic queries: conformance resolution and polarity, protocol refinement, builtin-protocol identification, copy semantics. Used by infer/analyze. (Witness resolution lives in `kestrel-mir-lower`/codegen.) |
 | `kestrel-copy-fold` | Single source of truth for the Copyable / Cloneable / NotCopyable decision tree (`fold_members` + `instance_semantics`). Five layer adapters (semantics over `HirTy`, the solver over `TyKind`, analyze move tracking over `ResolvedTy`, MIR `ty_query` and `mono` over `TyId`) all route through it — never re-implement the fold. |
+| `kestrel-entail` | The one where-clause entailment kernel: "does `T` satisfy `P`?" and "do these `where` clauses hold?", three-valued (holds / fails / unknown). The solver, the analyzer and mono all route through it over their own type forms. |
+| `kestrel-structural` | The `Static` and `Sized` rules, computed from a type's shape and written once for every layer (HIR, solver, analyze, mono). |
 | `kestrel-analyze` | Analyzer framework + every concrete analyzer. |
 | `kestrel-pattern-matching` | Exhaustiveness checking. |
 | `kestrel-mir` | OSSA MIR types: `MirModule`, `FunctionDef`, `OssaBody`, `ValueId`, `Instruction`, `BasicBlock`, `Terminator`. SSA, not place-based (no `Place`/`Rvalue`/`Statement`). Also owns the MIR pass pipeline, monomorphization, type layout, and symbol mangling. |
 | `kestrel-mir-lower` | Entities + typed bodies → MIR via plain functions (entry: `lower_module`), not a query; its only query is `IsProtocolMethod`. |
-| `kestrel-codegen` | Tiny backend-agnostic crate: target configuration (`TargetConfig`). Layout and mangling now live in `kestrel-mir`. |
+| `kestrel-target` | The one compilation target (`TargetConfig`: triple, pointer width, `@platform` OS). Built once from `--target` or the host and read by the AST builder, MIR layout and both backends — never add a second copy. |
+| `kestrel-codegen` | Backend-agnostic codegen rules shared by Cranelift and LLVM, generic over each backend's scalar type (`ScalarModel`): MIR type → `TypeRepr` classification, ABI pass/return modes, field/tuple offset lookups. Put a rule here rather than in one backend, or `-O0` and `-O1` can disagree. Layout itself and mangling live in `kestrel-mir`. |
 | `kestrel-codegen-cranelift` | Cranelift backend (default): lowers the already-monomorphized OSSA MIR → machine code and links. |
 | `kestrel-codegen-llvm` | LLVM 18 backend (via inkwell): consumes the same monomorphized MIR and produces a linkable object file (plus optional textual LLVM IR). Selected by optimization level: `-O1`/`-O2` build with LLVM, `-O0` with Cranelift (`Backend::for_opt` in `src/main.rs`). |
 | `kestrel-compiler` | Low-level compiler / query engine. Owns the `World`. |
 | `kestrel-compiler-driver` | High-level orchestration used by the CLI and tests. |
 | `kestrel-debug` | Introspection utilities. |
 | `kestrel-doc` | Walks a compiled `World` and extracts public declarations into JSON for the rustdoc-style stdlib reference site. |
-| `kestrel-lsp` | Kestrel language server — LSP over stdio (tower-lsp). |
+| `kestrel-fmt` | Formats source from its CST. Shared by `kestrel fmt` and the language server. |
+| `kestrel-ide` | What a position means (names, calls, implementations) and fixes for diagnostics, free of any editor protocol. Shared by the language server and the CLI. |
+| `kestrel-lsp` | Kestrel language server — LSP over stdio (tower-lsp-server). |
 | `kestrel-reporting` | Diagnostic formatting (codespan-reporting wrapper). |
 | `kestrel-test-suite` | `.ks`-file test runner. Package name in `Cargo.toml` is `kestrel-test-suite`. |
 

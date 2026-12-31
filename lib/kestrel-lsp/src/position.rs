@@ -5,13 +5,15 @@
 //! on byte offsets. `LineIndex` precomputes line-start byte offsets for fast
 //! conversion in either direction.
 
-use tower_lsp::lsp_types::{Position, Range};
+use std::sync::Arc;
+
+use tower_lsp_server::ls_types::{Position, Range};
 
 /// Per-document index of line-start byte offsets, used to translate between
 /// LSP `Position` (UTF-16 line/col) and Kestrel `Span` (byte offsets).
 #[derive(Debug, Clone)]
 pub struct LineIndex {
-    text: String,
+    text: Arc<str>,
     /// Byte offset of the start of each line. Always begins with 0 and has
     /// `line_count + 1` entries — the last entry is `text.len()` so any
     /// offset can be located in `O(log n)`.
@@ -19,7 +21,8 @@ pub struct LineIndex {
 }
 
 impl LineIndex {
-    pub fn new(text: String) -> Self {
+    pub fn new(text: impl Into<Arc<str>>) -> Self {
+        let text = text.into();
         let mut line_starts = vec![0];
         for (i, b) in text.bytes().enumerate() {
             if b == b'\n' {

@@ -1,9 +1,8 @@
 [package]
 name = "crypto"
 version = "0.1.0"
-description = "Cryptographic hash functions for Kestrel"
+kestrel = ">=0.20"
+description = "Hashes, HMAC, KDFs, password hashing, AEAD, signatures and key agreement for Kestrel"
 author = "jkpdino"
 license = "MIT"
 repository = "https://github.com/kestrellang/kestrel"
-
-[dependencies]

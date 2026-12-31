@@ -18,7 +18,7 @@ func suffixed(consuming s: String) -> String { s + "!" }
 @main
 func main() -> lang.i64 {
     if wrap({ it + "b" }).isEqual(to: "ab") == false { return 1 }
-    let g: escaping () -> String = { wrap({ (s) in s + "c" }) };
+    let g: any () -> String = { wrap({ (s) in s + "c" }) };
     if g().isEqual(to: "ac") == false { return 2 }
     if wrap(suffixed).isEqual(to: "a!") == false { return 3 }
     0

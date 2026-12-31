@@ -303,19 +303,23 @@ fn name_of(world: &World, entity: Entity) -> String {
 }
 
 /// Bounds recovered for one synthetic `__opaque_N` type parameter, keyed
-/// by its name: the positive protocol bounds plus an optional negative
-/// (`not Copyable`) bound. Used to render the param back as `some P`.
+/// by its name: the positive protocol bounds plus any negative
+/// (`not Copyable`) bounds. Used to render the param back as `some P`.
 #[derive(Default)]
 struct OpaqueBounds {
     bounds: Vec<AstType>,
-    negative: Option<AstType>,
+    negatives: Vec<AstType>,
+    /// Function-type bounds as written (`some (A) -> R`). Their desugared
+    /// calling-protocol bound and `not Static` are compiler-built
+    /// (`AstType::Builtin`) and not shown.
+    functions: Vec<AstType>,
 }
 
 type OpaqueMap = HashMap<String, OpaqueBounds>;
 
 /// Invert `desugar_opaque_params`: find synthetic `__opaque_N` type
 /// params and pull their bounds out of the where clause so params can be
-/// rendered as the `some P [and not C]` the user actually wrote.
+/// rendered as the `some P [and not C …]` the user actually wrote.
 fn collect_opaque_resugar(world: &World, entity: Entity) -> OpaqueMap {
     let mut map = OpaqueMap::new();
     let Some(params) = world.get::<TypeParams>(entity) else {
@@ -348,7 +352,16 @@ fn collect_opaque_resugar(world: &World, entity: Entity) -> OpaqueMap {
                     if let Some(n) = single_segment_name(subject)
                         && let Some(info) = map.get_mut(n)
                     {
-                        info.negative = Some(protocol.clone());
+                        info.negatives.push(protocol.clone());
+                    }
+                },
+                WhereConstraint::CallableSignature {
+                    subject, written, ..
+                } => {
+                    if let Some(n) = single_segment_name(subject)
+                        && let Some(info) = map.get_mut(n)
+                    {
+                        info.functions.push(written.clone());
                     }
                 },
                 WhereConstraint::Equality { .. } => {},
@@ -375,6 +388,7 @@ fn constrains_opaque(c: &WhereConstraint, opaque: &OpaqueMap) -> bool {
     let subject = match c {
         WhereConstraint::Bound { subject, .. } => subject,
         WhereConstraint::NegativeBound { subject, .. } => subject,
+        WhereConstraint::CallableSignature { subject, .. } => subject,
         WhereConstraint::Equality { lhs, .. } => lhs,
     };
     single_segment_name(subject).is_some_and(|n| opaque.contains_key(n))
@@ -401,7 +415,11 @@ fn param_str(p: &AstParam, hide_bind: bool, opaque: &OpaqueMap) -> String {
     // `is_mut` on AstParam encodes the `mutating` (or `consuming`)
     // access-mode keyword from the source. Render it back as written —
     // `mut` is Rust syntax, not Kestrel.
-    let mods = if p.is_consuming {
+    // A ref-typed param (`x: &T` / `x: &mutating T`) is stored as a borrow
+    // of `T` with `by_ref` set; render the ref it was written with.
+    let mods = if p.by_ref {
+        if p.is_mut { "&mutating " } else { "&" }
+    } else if p.is_consuming {
         "consuming "
     } else if p.is_mut {
         "mutating "
@@ -468,16 +486,25 @@ fn push_accessors(s: &mut String, world: &World, entity: Entity) {
 /// reference back to its `some P [and not C]` surface form.
 fn param_ty(t: &AstType, opaque: &OpaqueMap) -> String {
     if let Some(info) = single_segment_name(t).and_then(|n| opaque.get(n)) {
-        let b: Vec<_> = info.bounds.iter().map(ty).collect();
+        let written = |t: &&AstType| !matches!(t, AstType::Builtin(..));
+        let b: Vec<_> = info
+            .functions
+            .iter()
+            .chain(info.bounds.iter().filter(written))
+            .map(ty)
+            .collect();
         let head = if b.is_empty() {
             "_".into()
         } else {
             b.join(" and ")
         };
-        return match &info.negative {
-            Some(neg) => format!("some {} and not {}", head, ty(neg)),
-            None => format!("some {}", head),
-        };
+        let negs: String = info
+            .negatives
+            .iter()
+            .filter(written)
+            .map(|n| format!(" and not {}", ty(n)))
+            .collect();
+        return format!("some {head}{negs}");
     }
     ty(t)
 }
@@ -536,6 +563,9 @@ fn where_clause_str_filtered(world: &World, entity: Entity, opaque: &OpaqueMap) 
                 WhereConstraint::NegativeBound {
                     subject, protocol, ..
                 } => format!("{}: not {}", ty(subject), ty(protocol)),
+                WhereConstraint::CallableSignature {
+                    subject, written, ..
+                } => format!("{}: {}", ty(subject), ty(written)),
             })
             .collect();
     if parts.is_empty() {

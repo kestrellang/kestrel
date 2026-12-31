@@ -1,4 +1,5 @@
 // test: execution
+// expect-stdout: ok
 // backends: cranelift,llvm
 // stdlib: true
 
@@ -18,12 +19,10 @@ func main() {
     if pair.0 != 1 {
         fatalError("tuple through Static bound broke");
     }
-    let double: escaping (Int64) -> Int64 = { (n: Int64) in n * 2 };
+    let double: any (Int64) -> Int64 = { (n: Int64) in n * 2 };
     let f = requireStatic(double);
     if f(21) != 42 {
         fatalError("closure through Static bound broke");
     }
     print("ok");
 }
-
-// CHECK: ok

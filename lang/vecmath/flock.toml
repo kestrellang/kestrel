@@ -1,0 +1,8 @@
+[package]
+name = "vecmath"
+version = "0.1.0"
+kestrel = ">=0.20"
+description = "Float32 vectors and matrices for graphics, laid out for GPUs"
+author = "jkpdino"
+license = "MIT"
+repository = "https://github.com/kestrellang/kestrel"

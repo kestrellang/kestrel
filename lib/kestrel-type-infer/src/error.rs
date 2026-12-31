@@ -43,6 +43,10 @@ pub enum InferError {
         name: String,
         is_call: bool,
         span: Span,
+        /// The pointee also searched when `receiver` is an `Indirection`
+        /// wrapper that peeled (`rc.missing` on an `RcBox[Account]`): the
+        /// message names the receiver as written, then this.
+        searched_pointee: Option<TyVar>,
     },
 
     /// Multiple candidates for a member — ambiguous.
@@ -63,6 +67,15 @@ pub enum InferError {
         receiver: TyVar,
         name: String,
         visibility: Vis,
+        span: Span,
+    },
+
+    /// The member is (or implements) a `@sugarOnly` requirement of
+    /// `protocol`, and is named outside that protocol's module.
+    SugarOnlyMember {
+        receiver: TyVar,
+        name: String,
+        protocol: String,
         span: Span,
     },
 
@@ -93,6 +106,11 @@ pub enum InferError {
     /// bind the value first (`let x = ...`) to store the decayed copy.
     RefInTypeArgument { span: Span },
 
+    /// E156: an assignment whose target is unsized (`xs(1..<3) = ys`, a
+    /// `Slice[T]` place). A slice can't be assigned as a whole; copy into it
+    /// (`assign(from:)`) or resize the owner (`replaceSubrange`).
+    UnsizedAssign { target: TyVar, span: Span },
+
     /// Error propagated from HIR (HirExpr::Error, HirPat::Error, etc.)
     FromHir { span: Span },
 
@@ -110,10 +128,20 @@ pub enum InferError {
         span: Span,
     },
 
-    /// Wrong argument label in a call.
+    /// Wrong argument label in a call. `got_is_param_name`: the label is the
+    /// internal name of a one-name (so unlabeled) parameter, e.g.
+    /// `joined(separator: ",")` against `func joined(separator: String)`.
     LabelMismatch {
         expected: Option<String>,
         got: Option<String>,
+        got_is_param_name: bool,
+        span: Span,
+    },
+
+    /// E113: an unlabeled trailing closure could fill more than one
+    /// closure-typed parameter (labels in `candidates`, `None` = unlabeled).
+    AmbiguousTrailingClosure {
+        candidates: Vec<Option<String>>,
         span: Span,
     },
 
@@ -156,8 +184,56 @@ pub enum InferError {
         span: Span,
     },
 
+    /// Memberwise init call leaves out a field that has no default.
+    /// Emitted for `S(a: 1)` when `S` has fields `a`, `c` and `c` has none.
+    MemberwiseInitMissing {
+        struct_name: String,
+        field: String,
+        span: Span,
+    },
+
+    /// Memberwise init argument that no remaining field takes: an unknown
+    /// label, or one out of declaration order (`S(a: 1, c: 2, b: 3)`).
+    MemberwiseInitUnexpected {
+        struct_name: String,
+        label: Option<String>,
+        span: Span,
+    },
+
     /// Implicit `it` parameter used in a context expecting != 1 parameter.
     ItWrongArity { expected: usize, span: Span },
+
+    /// E147: an existential converted into an existential with a different
+    /// box. Boxes are never interconverted (existentials design §4). The
+    /// types are described when the error is raised.
+    ExistentialBoxMismatch {
+        from: String,
+        to: String,
+        span: Span,
+    },
+
+    /// E145: a requirement that can't be called through an existential
+    /// (static, generic, `Self`-using, or naming an unbound associated
+    /// type). `message` is complete; it names the member and the reason.
+    NotDispatchable { message: String, span: Span },
+
+    /// E146: an existential passed where `T: P` is needed, but `any P: P`
+    /// doesn't hold. `message` names the blocking requirement.
+    NotSelfConforming { message: String, span: Span },
+
+    /// E148: the existential's box doesn't grant the access a call needs
+    /// (`consuming` without `ConsumingIndirection`, `mutating` without
+    /// `MutableIndirection`). `message` is complete.
+    ExistentialAccess { message: String, span: Span },
+
+    /// E151: a value converted to `any P[A = X]` whose own `A` is not `X`.
+    ExistentialBindingMismatch {
+        from: String,
+        to: String,
+        assoc: String,
+        actual: String,
+        span: Span,
+    },
 
     /// A literal of a given kind can't be accepted by the target type.
     /// Emitted when an unresolved literal TyVar meets a concrete type that
@@ -180,8 +256,9 @@ pub enum InferError {
     /// require the user to annotate — either at the call (`f[T, U](...)`)
     /// or at the binding (`let x: Result[T, U] = f(...)`).
     UnresolvedTypeParam {
-        /// The TypeParameter entity whose name is shown in the diagnostic.
-        param: Entity,
+        /// The TypeParameter entity whose name is shown in the diagnostic;
+        /// `None` for a slot with no nameable param.
+        param: Option<Entity>,
         /// The call site's span — used as the diagnostic's primary label.
         span: Span,
     },
@@ -226,6 +303,19 @@ pub enum InferError {
         span: Span,
     },
 
+    /// `a?.b` on a type that does not conform to `OptionalChain` (E157). The
+    /// `DoesNotConform` for that protocol, reworded for the operator.
+    OptionalChainNotConforming { ty: TyVar, span: Span },
+
+    /// A failed `x |> rhs`, reworded with a fix-it for the right side's
+    /// shape (`pipe::reword_pipe_errors`). Keeps the replaced error's code.
+    PipeFixIt {
+        code: &'static str,
+        message: String,
+        note: String,
+        span: Span,
+    },
+
     /// Circular opaque type inference: the concrete type behind `some P`
     /// is itself another `some P` from a mutually recursive call, so no
     /// concrete type can be determined.
@@ -237,10 +327,12 @@ pub enum InferError {
     /// `and not Copyable` negative bound.
     OpaqueUnderlierNotCopyable { concrete: TyVar, span: Span },
 
-    /// A `mutating` closure was passed where a non-mutating (`Borrow`/
-    /// `Consuming`) closure parameter is expected — the callee never lends a
-    /// mutable place, so the closure's write access can't be honored (#106).
-    ConventionMismatch { span: Span },
+    /// A function value's `mutating` parameters don't line up with the
+    /// expected function type's. `expected_mutating: false`: a `mutating`
+    /// closure where the callee never lends a mutable place, so its write
+    /// access can't be honored (#106). `true`: a by-value parameter where
+    /// the callee lends a place, which the value's ABI can't take.
+    ConventionMismatch { span: Span, expected_mutating: bool },
 
     /// E624 — a closure value's kind does not pass where the expected kind is
     /// required (the directional passing table in closures.md, "Passing: What
@@ -248,31 +340,25 @@ pub enum InferError {
     /// kind/convention pairing is E625 (a DeclCheck) and calling a
     /// `mutating`-kind closure non-exclusively is the E203 mutability family.
     KindMismatch {
-        expected: kestrel_ast::FnTypeKind,
-        actual: kestrel_ast::FnTypeKind,
+        expected: kestrel_ast::ClosureForm,
+        actual: kestrel_ast::ClosureForm,
         span: Span,
     },
 }
 
-/// Human wording for a closure kind in a diagnostic — "a normal closure",
-/// "a 'mutating' closure". Single source of truth for E624's message and its
-/// four mirrors.
-pub fn describe_fn_kind(kind: kestrel_ast::FnTypeKind) -> String {
-    match kind {
-        kestrel_ast::FnTypeKind::Normal => "a normal closure".into(),
-        kestrel_ast::FnTypeKind::Escaping => "an 'escaping' closure".into(),
-        // `keyword()` is the single source of truth for the spelling.
-        other => format!("a '{}' closure", other.keyword().unwrap_or("")),
-    }
-}
-
-/// Spelling of a visibility keyword in a diagnostic.
-fn vis_label(v: &Vis) -> &'static str {
-    match v {
-        Vis::Public => "public",
-        Vis::Internal => "internal",
-        Vis::Fileprivate => "fileprivate",
-        Vis::Private => "private",
+/// Human wording for a closure form in a diagnostic — "a normal closure",
+/// "a 'mutating' closure", "an 'any mutating' closure". Single source of
+/// truth for E624's message and its mirrors.
+pub fn describe_fn_kind(form: kestrel_ast::ClosureForm) -> String {
+    use kestrel_ast::FnTypeKind::*;
+    match (form.tier, form.erased) {
+        (C, _) => "a C function".into(),
+        (Normal, true) => "an 'any' closure".into(),
+        (Mutating, true) => "an 'any mutating' closure".into(),
+        (Consuming, true) => "an 'any consuming' closure".into(),
+        (Normal, false) => "a normal closure".into(),
+        (Mutating, false) => "a 'mutating' closure".into(),
+        (Consuming, false) => "a 'some consuming' closure".into(),
     }
 }
 
@@ -280,39 +366,44 @@ fn vis_label(v: &Vis) -> &'static str {
 /// expected slot needs and the source cannot supply. Mirrors the rejected
 /// cells of the passing table in docs/design/closures.md.
 fn kind_mismatch_note(
-    expected: kestrel_ast::FnTypeKind,
-    actual: kestrel_ast::FnTypeKind,
+    expected: kestrel_ast::ClosureForm,
+    actual: kestrel_ast::ClosureForm,
 ) -> String {
     use kestrel_ast::FnTypeKind::*;
-    match (actual, expected) {
-        // Frame views are not owned environments and cannot leave the frame.
-        (Normal | Mutating, Consuming) => {
-            "a frame-view closure does not own its captures; a 'consuming' slot needs an owned \
-             environment"
-                .into()
-        },
-        (Normal | Mutating, Escaping) => {
-            "a frame-view closure is frame-bound and can never flow into an 'escaping' slot".into()
-        },
-        // Exclusive-call values do not weaken to shared calls.
-        (Mutating, Normal) => {
-            "a 'mutating' closure's calls are exclusive, so it cannot be used where shared calls \
-             are allowed"
-                .into()
-        },
-        // One-shot values fit nothing else.
-        (Consuming, _) => {
-            "a 'consuming' closure runs exactly once and is uniquely owned; it fits only a \
-             'consuming' slot"
-                .into()
-        },
-        // Shared handles are not exclusive.
-        (Escaping, Mutating) => {
-            "an 'escaping' closure is shared (aliases may exist), so its calls are not exclusive"
-                .into()
-        },
-        _ => "see the closure passing table in the language reference".into(),
+    let view = |f: kestrel_ast::ClosureForm| !f.erased && matches!(f.tier, Normal | Mutating);
+    // Only a named `@export(.C)` / `@extern(.C)` function has a C address.
+    if expected.tier == C {
+        return "a closure has no C address; name an '@export(.C)' function instead".into();
     }
+    if actual.tier == C {
+        return "a C function can't be used as a Kestrel closure yet".into();
+    }
+    // Frame views are not owned environments and cannot leave the frame.
+    if view(actual) && expected.erased && expected.tier == Consuming {
+        return "a frame-view closure does not own its captures; an 'any consuming' slot needs \
+                an owned environment"
+            .into();
+    }
+    if view(actual) && expected.erased {
+        return "a frame-view closure is frame-bound and can never be boxed into an 'any' slot"
+            .into();
+    }
+    // One-shot values fit nothing else.
+    if actual.tier == Consuming {
+        return "a one-shot closure runs exactly once and is uniquely owned; it fits only a \
+                one-shot slot"
+            .into();
+    }
+    // Exclusive-call values do not weaken to shared calls.
+    if actual.tier == Mutating && expected.tier != Mutating {
+        return format!(
+            "{}'s calls are exclusive, so it cannot be used where shared calls are allowed",
+            describe_fn_kind(actual)
+                .trim_start_matches("a ")
+                .trim_start_matches("an ")
+        );
+    }
+    "see the closure passing table in the language reference".into()
 }
 
 /// The user-facing rendering of an `InferError`: its code, headline message,
@@ -365,7 +456,13 @@ impl InferError {
 
         match self {
             Self::TypeMismatch { reason, .. } => {
-                let mut r = detailed("type mismatch".into());
+                let headline = match reason {
+                    Reason::OrPatternBinding { name, .. } => {
+                        format!("variable '{name}' has different types in or-pattern alternatives")
+                    },
+                    _ => "type mismatch".into(),
+                };
+                let mut r = detailed(headline);
                 reason.explain(&mut r);
                 r
             },
@@ -393,8 +490,13 @@ impl InferError {
                 name, visibility, ..
             } => detailed(format!(
                 "member '{name}' is {} and not accessible from this scope",
-                vis_label(visibility)
+                visibility.keyword()
             )),
+
+            Self::SugarOnlyMember { name, protocol, .. } => labeled(
+                format!("'{name}' can only be used through its syntax"),
+                format!("'{name}' is a sugar-only requirement of '{protocol}'"),
+            ),
 
             Self::MemberIsStatic { name, .. } => labeled(
                 format!("'{name}' is a static member and cannot be used on an instance"),
@@ -425,7 +527,39 @@ impl InferError {
                 "wrong number of arguments: expected {expected}, got {got}"
             )),
 
+            Self::LabelMismatch {
+                got: Some(name),
+                got_is_param_name: true,
+                ..
+            } => RenderedInferError {
+                code: self.code(),
+                message: format!("'{name}' is the parameter's name, not an argument label"),
+                label: Some(format!("remove `{name}:`")),
+                notes: vec![format!(
+                    "a parameter declared with one name takes no label; to give it one, \
+                     declare it with two names: `<label> {name}: T`"
+                )],
+                secondary: Vec::new(),
+            },
+
             Self::LabelMismatch { .. } => detailed("wrong argument label".into()),
+
+            Self::AmbiguousTrailingClosure { candidates, .. } => {
+                let names: Vec<String> = candidates
+                    .iter()
+                    .map(|l| match l {
+                        Some(l) => format!("`{l}:`"),
+                        None => "the unlabeled parameter".into(),
+                    })
+                    .collect();
+                labeled(
+                    format!(
+                        "ambiguous trailing closure: it could fill {}",
+                        names.join(" or ")
+                    ),
+                    "pass it inside the parentheses with its label".into(),
+                )
+            },
 
             Self::InstanceMethodAsStatic { name, .. } => {
                 detailed(format!("instance method '{name}' cannot be called on a type"))
@@ -481,6 +615,60 @@ impl InferError {
                 )
             },
 
+            Self::MemberwiseInitMissing {
+                struct_name, field, ..
+            } => labeled(
+                format!("missing argument for field '{field}' of struct '{struct_name}'"),
+                format!("'{field}' has no default"),
+            ),
+
+            Self::MemberwiseInitUnexpected {
+                struct_name, label, ..
+            } => {
+                let desc = label
+                    .as_deref()
+                    .map(|s| format!("'{s}'"))
+                    .unwrap_or_else(|| "unlabeled".into());
+                labeled(
+                    format!(
+                        "no remaining field of struct '{struct_name}' takes the {desc} argument"
+                    ),
+                    "arguments must name fields, in declaration order".to_string(),
+                )
+            },
+
+            Self::ExistentialBoxMismatch { from, to, .. } => labeled(
+                format!(
+                    "cannot convert '{from}' to '{to}': existentials in different boxes are \
+                     different types"
+                ),
+                format!("this is '{from}'"),
+            ),
+
+            Self::NotDispatchable { message, .. } => labeled(
+                message.clone(),
+                "not callable through an existential".into(),
+            ),
+
+            Self::ExistentialAccess { message, .. } => {
+                labeled(message.clone(), "the box does not allow this".into())
+            },
+
+            Self::NotSelfConforming { message, .. } => {
+                labeled(message.clone(), "an existential is needed to conform here".into())
+            },
+
+            Self::ExistentialBindingMismatch {
+                from,
+                to,
+                assoc,
+                actual,
+                ..
+            } => labeled(
+                format!("cannot convert '{from}' to '{to}': its '{assoc}' is '{actual}'"),
+                format!("'{from}.{assoc}' is '{actual}'"),
+            ),
+
             Self::ItWrongArity { expected, .. } => labeled(
                 "implicit 'it' parameter requires single-parameter context".into(),
                 format!("expected {expected} parameter(s)"),
@@ -533,6 +721,24 @@ impl InferError {
                 secondary: Vec::new(),
             },
 
+            Self::OptionalChainNotConforming { .. } => RenderedInferError {
+                code: self.code(),
+                message: format!(
+                    "`?.` requires a type that conforms to `OptionalChain`, found `{detail}`"
+                ),
+                label: Some("this has no payload to chain on".into()),
+                notes: vec!["use `.` for a non-optional value".into()],
+                secondary: Vec::new(),
+            },
+
+            Self::PipeFixIt { message, note, .. } => RenderedInferError {
+                code: self.code(),
+                message: message.clone(),
+                label: Some("this pipe".into()),
+                notes: vec![note.clone()],
+                secondary: Vec::new(),
+            },
+
             Self::CircularOpaqueReturn { .. } => RenderedInferError {
                 code: self.code(),
                 message: "circular opaque return type".into(),
@@ -553,10 +759,26 @@ impl InferError {
                 secondary: Vec::new(),
             },
 
-            Self::ConventionMismatch { .. } => labeled(
+            Self::ConventionMismatch {
+                expected_mutating: false,
+                ..
+            } => labeled(
                 "convention mismatch: cannot pass a mutating closure where a non-mutating parameter is expected".into(),
                 "mutating closure not allowed here".into(),
             ),
+
+            Self::ConventionMismatch {
+                expected_mutating: true,
+                ..
+            } => RenderedInferError {
+                code: self.code(),
+                message: "convention mismatch: cannot pass a function with a by-value parameter where a mutating parameter is expected".into(),
+                label: Some("takes this parameter by value".into()),
+                notes: vec![
+                    "wrap it in a closure to call it from a mutating slot: `{ (x) in f(x) }`".into(),
+                ],
+                secondary: Vec::new(),
+            },
 
             // E624: the closure passing table (closures.md "Passing: What Fits
             // Where"). ONLY the table reports here — the signature-level
@@ -601,6 +823,18 @@ impl InferError {
                 ],
                 secondary: Vec::new(),
             },
+
+            Self::UnsizedAssign { .. } => RenderedInferError {
+                code: self.code(),
+                message: "a slice cannot be assigned as a whole".into(),
+                label: Some("this place is unsized".into()),
+                notes: vec![
+                    "copy into it with `.assign(from: other)` (the lengths must match), or \
+                     resize the owner with `replaceSubrange`"
+                        .into(),
+                ],
+                secondary: Vec::new(),
+            },
         }
     }
 
@@ -634,15 +868,23 @@ impl InferError {
             Self::CannotInferType { .. } | Self::UnresolvedTypeParam { .. } => "E105",
             Self::DoesNotConform { .. } => "E107",
             Self::ItWrongArity { .. } => "E108",
+            Self::NotDispatchable { .. } => "E145",
+            Self::NotSelfConforming { .. } => "E146",
+            Self::ExistentialBoxMismatch { .. } => "E147",
+            Self::ExistentialAccess { .. } => "E148",
+            Self::ExistentialBindingMismatch { .. } => "E151",
             Self::TypeMismatch { .. } | Self::ConventionMismatch { .. } => "E109",
             Self::ArgCountMismatch { .. }
             | Self::LabelMismatch { .. }
+            | Self::AmbiguousTrailingClosure { .. }
             | Self::MemberwiseInitArity { .. }
             | Self::MemberwiseInitLabel { .. }
+            | Self::MemberwiseInitMissing { .. }
+            | Self::MemberwiseInitUnexpected { .. }
             | Self::NoMatchingOverload { .. }
             | Self::TypeArgCountMismatch { .. } => "E113",
             Self::LiteralNotAccepted { .. } => "E114",
-            Self::MemberNotVisible { .. } => "E115",
+            Self::MemberNotVisible { .. } | Self::SugarOnlyMember { .. } => "E115",
             Self::MemberIsStatic { .. }
             | Self::InstanceMethodAsStatic { .. }
             | Self::TypeParamAsValue { .. }
@@ -650,9 +892,12 @@ impl InferError {
             Self::InfiniteType { .. } => "E117",
             Self::TypeMustBeKnown { .. } => "E106",
             Self::CircularOpaqueReturn { .. } | Self::OpaqueUnderlierNotCopyable { .. } => "E118",
+            Self::OptionalChainNotConforming { .. } => "E157",
+            Self::PipeFixIt { code, .. } => code,
             Self::KindMismatch { .. } => "E624",
             Self::RefFunctionAsValue { .. } => "E491",
             Self::RefInTypeArgument { .. } => "E492",
+            Self::UnsizedAssign { .. } => "E156",
             Self::FromHir { .. } => "E100",
         }
     }
@@ -661,9 +906,12 @@ impl InferError {
     pub fn mentioned_types(&self) -> Vec<TyVar> {
         match self {
             Self::TypeMismatch { expected, got, .. } => vec![*expected, *got],
-            Self::DoesNotConform { ty, .. } => vec![*ty],
+            Self::DoesNotConform { ty, .. } | Self::OptionalChainNotConforming { ty, .. } => {
+                vec![*ty]
+            },
             Self::NoMember { receiver, .. }
             | Self::MemberNotVisible { receiver, .. }
+            | Self::SugarOnlyMember { receiver, .. }
             | Self::MemberIsStatic { receiver, .. } => vec![*receiver],
             Self::AmbiguousMember { receiver, .. } => receiver.iter().copied().collect(),
             Self::NoAssociatedType { container, .. } => vec![*container],
@@ -679,6 +927,7 @@ impl InferError {
             | Self::NoMember { span, .. }
             | Self::AmbiguousMember { span, .. }
             | Self::MemberNotVisible { span, .. }
+            | Self::SugarOnlyMember { span, .. }
             | Self::MemberIsStatic { span, .. }
             | Self::NoAssociatedType { span, .. }
             | Self::InfiniteType { span }
@@ -686,6 +935,7 @@ impl InferError {
             | Self::ImplicitMemberNotFound { span, .. }
             | Self::ArgCountMismatch { span, .. }
             | Self::LabelMismatch { span, .. }
+            | Self::AmbiguousTrailingClosure { span, .. }
             | Self::InstanceMethodAsStatic { span, .. }
             | Self::TypeParamAsValue { span }
             | Self::TypeMustBeKnown { span, .. }
@@ -693,7 +943,14 @@ impl InferError {
             | Self::NoMatchingOverload { span, .. }
             | Self::MemberwiseInitArity { span, .. }
             | Self::MemberwiseInitLabel { span, .. }
+            | Self::MemberwiseInitMissing { span, .. }
+            | Self::MemberwiseInitUnexpected { span, .. }
             | Self::ItWrongArity { span, .. }
+            | Self::ExistentialBoxMismatch { span, .. }
+            | Self::NotDispatchable { span, .. }
+            | Self::ExistentialAccess { span, .. }
+            | Self::NotSelfConforming { span, .. }
+            | Self::ExistentialBindingMismatch { span, .. }
             | Self::LiteralNotAccepted { span, .. }
             | Self::UnresolvedTypeParam { span, .. }
             | Self::CannotInferType { span, .. }
@@ -702,10 +959,13 @@ impl InferError {
             | Self::MemberAccessOnPrimitive { span, .. }
             | Self::MethodNotCalled { span, .. }
             | Self::CircularOpaqueReturn { span }
+            | Self::OptionalChainNotConforming { span, .. }
+            | Self::PipeFixIt { span, .. }
             | Self::OpaqueUnderlierNotCopyable { span, .. }
             | Self::RefFunctionAsValue { span }
             | Self::RefInTypeArgument { span }
-            | Self::ConventionMismatch { span }
+            | Self::UnsizedAssign { span, .. }
+            | Self::ConventionMismatch { span, .. }
             | Self::KindMismatch { span, .. } => span,
         }
     }
@@ -730,9 +990,52 @@ impl Reason {
             Reason::FirstArm(s) => (s, "expected because the first branch has this type"),
             Reason::Element(s) => (s, "expected because the first element has this type"),
             Reason::Assign(s) => (s, "expected because of the type of this target"),
+            Reason::OrPatternBinding { name, first } => {
+                if !first.is_synthetic() {
+                    r.secondary.push((
+                        first.clone(),
+                        format!("'{name}' has this type in the first alternative"),
+                    ));
+                }
+                return;
+            },
         };
         if !span.is_synthetic() {
             r.secondary.push((span.clone(), text.into()));
         }
+    }
+}
+
+/// The error for naming a `@sugarOnly` `requirement` (or a witness of it) as
+/// `name` outside its protocol's module.
+pub(crate) fn sugar_only_error(
+    qctx: &kestrel_hecs::QueryContext<'_>,
+    requirement: kestrel_hecs::Entity,
+    name: &str,
+    receiver: TyVar,
+    span: &Span,
+) -> InferError {
+    let protocol = qctx
+        .parent_of(requirement)
+        .and_then(|p| qctx.get::<kestrel_ast_builder::Name>(p))
+        .map(|n| n.0.clone())
+        .unwrap_or_default();
+    // A nameless init reads better with its labels: `init(intLiteral:)`.
+    let name = match qctx.get::<kestrel_ast_builder::Callable>(requirement) {
+        Some(c) if name == "init" => {
+            let labels: String = c
+                .params
+                .iter()
+                .map(|p| format!("{}:", p.label.as_deref().unwrap_or("_")))
+                .collect();
+            format!("init({labels})")
+        },
+        _ => name.to_string(),
+    };
+    InferError::SugarOnlyMember {
+        receiver,
+        name,
+        protocol,
+        span: span.clone(),
     }
 }

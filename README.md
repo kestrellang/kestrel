@@ -14,52 +14,34 @@ Clean syntax. Powerful types. Deterministic memory.
 <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-green" alt="License"></a>
 </p>
 
-<p align="center">
-<img src="docs/images/lsp-completions.png" alt="LSP Completions" width="600">
-</p>
+<table align="center">
+<tr>
+<td align="center"><img src="docs/images/kestrelcraft.jpeg" alt="Kestrelcraft, a voxel sandbox drawn with wgpu" width="400"><br><sub><a href="examples/aerie">Kestrelcraft</a> · wgpu</sub></td>
+<td align="center"><img src="docs/images/wgpu-scene.png" alt="An instanced, lit 3D scene" width="400"><br><sub><a href="examples/wgpu_scene">wgpu scene</a></sub></td>
+</tr>
+<tr>
+<td align="center"><img src="docs/images/tui-dashboard.png" alt="A terminal dashboard built with tui" width="400"><br><sub><a href="lang/tui">tui</a> dashboard</sub></td>
+<td align="center"><img src="docs/images/flock-browse.png" alt="Flock's package browser" width="400"><br><sub><a href="lang/flock">flock</a> package browser</sub></td>
+</tr>
+<tr>
+<td align="center" colspan="2"><img src="docs/images/lsp-completions.png" alt="Completions from kestrel-lsp in VS Code" width="600"><br><sub><a href="#editor-support">kestrel-lsp</a> in VS Code</sub></td>
+</tr>
+</table>
 
-<p align="center">
-<img src="docs/images/weather.jpeg" alt="Weather Dashboard" width="260">
-<img src="docs/images/pokedex.jpeg" alt="Pokédex" width="260">
-<img src="docs/images/apod.jpeg" alt="APOD Viewer" width="260">
-</p>
-<table align="center"><tr>
-<td align="center" valign="middle"><img src="docs/images/wordle.jpeg" alt="Wordle" width="260"></td>
-<td align="center" valign="middle"><img src="docs/images/life.png" alt="Game of Life" width="260"></td>
-</tr></table>
+Kestrel is a compiled language with deterministic memory management: no garbage collector and no borrow checker. It builds native code with Cranelift (fast debug builds) or LLVM (optimized builds), and its toolchain, package manager and libraries are written almost entirely in Kestrel.
 
-## What is Kestrel?
-
-Kestrel is a compiled programming language with deterministic memory management — no garbage collector, no borrow checker. It compiles to native code via Cranelift (default) or LLVM and ships with a full ecosystem: package manager, web framework, HTTP client, VS Code extension, and more — many written in Kestrel itself.
-
-Currently in its first preview release, Kestrel can be used to write 2D games, CLI tools, and web apps.
-
-> **See it live:** [wall.kestrel-lang.com](https://wall.kestrel-lang.com) is a public community sticky-note wall built entirely in Kestrel — Perch backend, SQLite, and an htmx frontend.
+> **See it live:** [wall.kestrel-lang.com](https://wall.kestrel-lang.com) is a community sticky-note wall built in Kestrel with Perch, SQLite and htmx.
 
 ## Quick Start
 
 ```bash
-# Install Kestrel
 curl -fsSL https://kestrel-lang.com/install | sh
 
-# Compile and run a program
-kestrel build hello.ks && ./hello
-
-# Or use Flock (package manager)
-mkdir myproject && cd myproject && flock init && flock run
+mkdir hello && cd hello
+flock init && flock run
 ```
 
-Or [build from source](#building-from-source) if you prefer.
-
-## Contents
-
-- [A Taste of Kestrel](#a-taste-of-kestrel)
-- [Features](#features)
-- [Ecosystem](#ecosystem)
-- [Examples](#examples)
-- [Editor Support](#editor-support)
-- [Standard Library](#standard-library)
-- [Building from Source](#building-from-source)
+Or [build from source](#building-from-source).
 
 ## A Taste of Kestrel
 
@@ -84,7 +66,7 @@ struct Order {
             .Light => "light",
             .Dark => "dark",
             .Custom(name) => name
-        }
+        };
         "\(self.drink) (\(roast)) — $\(self.price / 100)"
     }
 }
@@ -96,123 +78,61 @@ func main() {
         Order(drink: "Oat Latte", roast: .Light, shots: 3),
     ];
 
-    orders.filter { it.shots > 2 }.forEach { println(it.receipt()) };
+    orders.iter().filter { it.shots > 2 }.forEach { println(it.receipt()) };
 }
 ```
 
 ## Features
 
-### Type System
+- **Value semantics without a GC.** Copy-on-assignment, move-only `not Copyable` types, RAII via `deinit`, and `&T` references checked at compile time with no lifetime annotations.
+- **Protocols and generics.** Monomorphized generics, associated types, extensions, conditional conformance, `@derive`, and both `some P` (static) and `any P` (boxed) types.
+- **Enums and pattern matching.** Associated values, `indirect` recursive enums, exhaustive `match`.
+- **Closures that say how they capture.** Plain closures borrow, `mutating` ones write back, `any` ones own their state, and `some (T) -> U` parameters take any callable without boxing.
+- **Errors as values.** `throws` / `try` over `Result`, plus optional chaining (`a?.b`), the pipe operator (`x |> f`) and placeholder arguments (`f(_, 1)`).
+- **A batteries-included std.** Collections, text, files, streams, networking, processes and time, all auto-imported. See the [reference](https://kestrel-lang.com/reference/stdlib).
+- **C interop.** `@extern(.C)` to call native libraries, and `--target wasm64-unknown-emscripten` for the browser.
 
-- **Protocols and extensions** — polymorphism with retroactive conformance
-- **Monomorphized generics** — zero-cost abstractions with `where` clause constraints
-- **Algebraic data types** — enums with associated values and exhaustive pattern matching
-- **Type inference** — bidirectional constraint-based inference
-
-### Memory Model
-
-- **Value semantics** — copy-on-assignment, `not Copyable` for move-only types
-- **References** — `&T` borrowed views with compile-time escape checking — no lifetime annotations, ever
-- **Copy-on-write collections** — Array, Dictionary, Set
-- **RAII** — deterministic cleanup via `deinit`
-- **No GC, no borrow checker** — ownership is simple and predictable
-
-### Ergonomics
-
-- **Error handling** — `throws` / `try` sugar over `Result[T, E]`
-- **Closures** — trailing closure syntax, implicit `it` parameter
-- **String interpolation** — `"\(expr)"` via the Formattable protocol
-- **Iterators** — `for`-`in` loops with 20+ adapters (map, filter, zip, scan, take, ...)
-- **C interop** — `@extern(.C)` for calling C functions and linking native libraries
-- **Parameter labels** — named parameters for readable call sites
-- **Flexible entry points** — mark any function `@main`; return `ExitCode`, an integer, `()`, or a throwing `Result` via the `Exitable` protocol
+The [language guide](docs/language/) covers each feature in depth.
 
 ## Ecosystem
 
-Kestrel ships with **Flock**, a package manager written in Kestrel:
+**Flock** builds, tests, publishes and installs packages; **Jessup** installs and switches toolchains (`jessup install nightly`). Some of the packages in [`lang/`](lang/):
 
-```bash
-mkdir myproject && cd myproject
-flock init && flock run
-```
-
-Install tools globally with `flock install` — it builds optimized binaries (pass `--debug` to opt out) and drops them into `~/.flock/bin`:
-
-```bash
-flock install <org>/<pkg>   # install from the registry
-flock install               # install the current package's binaries
-```
-
-See the [Flock README](lang/flock/README.md) for the full command reference.
-
-Available packages:
-
-| Package | Description |
+| | |
 | --- | --- |
-| [kestrel/perch](https://kestrel-lang.com/flock/kestrel/perch) | Web framework — routing, middleware, generic context |
-| [kestrel/swoop](https://kestrel-lang.com/flock/kestrel/swoop) | HTTP/HTTPS client |
-| [kestrel/clutch](https://kestrel-lang.com/flock/kestrel/clutch) | CLI argument parser |
-| [kestrel/quill](https://kestrel-lang.com/flock/kestrel/quill) | Serialization framework |
-| [kestrel/quill-json](https://kestrel-lang.com/flock/kestrel/quill-json) | JSON support for Quill |
-| [kestrel/quill-toml](https://kestrel-lang.com/flock/kestrel/quill-toml) | TOML support for Quill |
-| [kestrel/http](https://kestrel-lang.com/flock/kestrel/http) | Shared HTTP types |
-| [kestrel/plume](https://kestrel-lang.com/flock/kestrel/plume) | Template engine |
-| [kestrel/talon-sqlite](https://kestrel-lang.com/flock/kestrel/talon-sqlite) | SQLite Wrapper |
-| [kestrel/uuid](https://kestrel-lang.com/flock/kestrel/uuid) | UUID Type |
-| [kestrel/html-builder](https://kestrel-lang.com/flock/kestrel/html-builder) | HTML DSL |
-| [kestrel/sdl](https://kestrel-lang.com/flock/kestrel/sdl) | SDL Bindings |
-| [kestrel/crypto](https://kestrel-lang.com/flock/kestrel/crypto) | Crypto primitives |
-| [kestrel/datetime](https://kestrel-lang.com/flock/kestrel/datetime) | Datetime library |
+| **Web** | [perch](lang/perch) (server framework), [swoop](lang/swoop) (HTTP client), [html-builder](lang/html-builder) |
+| **Data** | [quill](lang/quill) with JSON, TOML, YAML, CSV, MessagePack and CBOR formats; [talon-sqlite](lang/talon-sqlite) |
+| **Terminal** | [clutch](lang/clutch) (CLI parsing), [tui](lang/tui), [ansi](lang/ansi) |
+| **Graphics** | [wgpu](lang/wgpu), [sdl](lang/sdl), [images](lang/images) with a dozen codecs |
+| **Utilities** | [regex](lang/regex), [datetime](lang/datetime), [bignum](lang/bignum), [containers](lang/containers), [deflate](lang/deflate), [zstd](lang/zstd) |
+| **Security** | [crypto](lang/crypto), [jwt](lang/jwt) and [jwks](lang/jwks), [x509](lang/x509), [otp](lang/otp) |
 
-Also included: **Jessup** (toolchain version manager, like rustup).
+See [all packages](docs/packages.md).
 
 ## Examples
 
-| Example | Description | Complexity |
-| --- | --- | --- |
-| [Notes App](examples/notes-frontend/) | Full-stack web app with htmx, perch backend, and SQLite database | Advanced |
-| [Weather Dashboard](examples/weather) | Full-stack web app with Perch, htmx, and Open-Meteo API | Advanced |
-| [Pokédex](examples/pokedex) | Kanto Pokédex using PokéAPI, Perch, and Plume | Advanced |
-| [Wordle](examples/wordle) | Wordle clone with shareable URL state | Intermediate |
-| [APOD](examples/apod) | NASA Astronomy Picture of the Day viewer | Intermediate |
-| [Counter](examples/counter) | HTMX counter app with Perch | Beginner |
-| [Game of Life](examples/life) | Conway's Game of Life with SDL2 | Intermediate |
-| [Breakout](examples/breakout) | Terminal brick breaker with Iterator-based game loop | Intermediate |
-| [Snake](examples/snake) | Terminal snake with RAII terminal management | Intermediate |
-| [Pong](examples/pong) | Terminal pong with AI opponent | Intermediate |
-| [SDL Pong](examples/sdl_pong) | Graphical pong via SDL2 FFI bindings | Intermediate |
+Full programs live in [`examples/`](examples/): web apps ([weather](examples/weather), [Pokédex](examples/pokedex), [notes](examples/notes-frontend)), games ([Kestrelcraft](examples/aerie), [Game of Life](examples/life), [Breakout](examples/breakout), [Snake](examples/snake)), GPU samples (`examples/wgpu_*`), [232 Rosetta Code tasks](examples/rosetta), and the [Benchmarks Game](examples/benchmarks-game).
 
 ## Editor Support
 
-Kestrel ships with a language server (`kestrel-lsp`) with diagnostics, completions, go-to-definition, rename, and more. Install the [VS Code extension](https://github.com/kestrellang/vscode-kestrel) to get started.
-
-<p align="center">
-<img src="docs/images/lsp-editor.png" alt="Kestrel in VS Code" width="600">
-</p>
-
-## Standard Library
-
-All public stdlib types are auto-imported — no `import` statements needed. See the full [Standard Library Reference](https://kestrel-lang.com/reference/stdlib).
+`kestrel-lsp` provides diagnostics, completions, go-to-definition and rename. Install the [VS Code extension](https://github.com/kestrellang/vscode-kestrel) to use it.
 
 ## Status
 
-Kestrel is in early preview — expect breaking changes between releases.
-
-- **macOS** is the primary platform; **Linux** is supported but less tested
-- **Two codegen backends** — Cranelift for unoptimized builds (`-O0`, fast compiles) and LLVM 18 for optimized builds (`-O1`, `-O2`)
-- **Optimized builds** — `kestrel build -O 2` for release binaries; `flock install` builds optimized by default
-- **Windows** is not currently supported
+Kestrel is in preview, so expect breaking changes. The latest release is 0.17, and the `nightly` branch is 0.20 (see the [roadmap](ROADMAP.md)). macOS is the primary platform, Linux is supported, and Windows is not yet.
 
 ## Building from Source
 
-Requires Rust 2024 edition (1.85+).
+You need Rust (pinned in `rust-toolchain.toml`) and LLVM 18 with its development files (`brew install llvm@18`, or `llvm-18-dev` on Debian and Ubuntu). If the build can't find LLVM, set `LLVM_SYS_181_PREFIX`, for example to `/usr/lib/llvm-18`.
 
 ```bash
-git clone https://github.com/kestrellang/kestrel
-cd kestrel
-cargo install --path .
+git clone https://github.com/kestrellang/kestrel && cd kestrel
+cargo build --release --bin kestrel
+lang/flock/bootstrap.sh          # flock is written in Kestrel
 ```
+
+Development happens on `nightly`; see [CONTRIBUTING.md](CONTRIBUTING.md) and the [docs](docs/README.md).
 
 ## License
 
-Apache-2.0 — see [LICENSE](LICENSE).
+Apache-2.0. See [LICENSE](LICENSE).

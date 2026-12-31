@@ -4,7 +4,7 @@
 //! during constraint generation and consumed by the fixpoint solver.
 
 use kestrel_ast_builder::AstParam;
-use kestrel_ast_builder::arg_binding::{BindParam, binds};
+use kestrel_ast_builder::arg_binding::{BindArg, BindParam, binds};
 use kestrel_hecs::Entity;
 use kestrel_hir::body::HirExprId;
 use kestrel_hir::ty::HirTy;
@@ -25,6 +25,11 @@ use crate::ty::TyVar;
 pub enum ConformsOrigin {
     Expr,
     TypeArg,
+    /// An `Expr` obligation on a compound assignment's member place
+    /// (`d(k) += 1`), carrying that place. When it resolves to a failable
+    /// or throwing member, the analyzer reports E214, so it poisons silently
+    /// instead of adding E107.
+    CompoundPlace(kestrel_hir::body::HirExprId),
 }
 
 /// Which associated type an `Associated` constraint projects (G29).
@@ -73,6 +78,9 @@ pub enum Reason {
     Element(Span),
     /// The target of an assignment.
     Assign(Span),
+    /// A later or-pattern alternative binds `name`, which the first
+    /// alternative (declared at `first`) already bound at another type.
+    OrPatternBinding { name: String, first: Span },
 }
 
 /// A type constraint emitted during constraint generation.
@@ -143,6 +151,21 @@ pub enum Constraint {
         target: TyVar,
         expr: HirExprId,
         span: Span,
+    },
+
+    /// `arg → elem` — one argument of `f(x)` called through a calling
+    /// protocol, into its slot of `f.Args`. A `&T` / `&mutating T` slot (a
+    /// `mutating` or borrowed parameter) takes a VALUE argument as the
+    /// place it borrows: the argument coerces to the pointee and is recorded
+    /// in `callable_ref_args` for MIR. A ref argument, or a non-ref slot, is a
+    /// plain Coerce. DEFERS while the slot is unresolved (it is known only
+    /// once `Args` projects).
+    CallableArg {
+        arg: TyVar,
+        elem: TyVar,
+        expr: HirExprId,
+        span: Span,
+        reason: Reason,
     },
 
     /// `ty : Protocol` — protocol conformance.
@@ -238,6 +261,9 @@ pub enum Constraint {
     ImplicitPat {
         scrutinee: TyVar,
         name: String,
+        /// The case itself, for a qualified / desugared `HirPat::Variant`:
+        /// matched by identity on the scrutinee's enum, never by `name`.
+        case: Option<Entity>,
         /// TyVars for each sub-pattern binding (one per payload field).
         arg_tys: Vec<TyVar>,
         /// Each sub-pattern's label (`.A(x: a)`), checked against the case.
@@ -291,15 +317,6 @@ pub enum Constraint {
         span: Span,
     },
 
-    /// Links a string interpolation's result type to its accumulator type.
-    /// Deferred until result_tv is concrete, then resolves the accumulator
-    /// via `ExpressibleByStringInterpolation::Interpolation`.
-    InterpolationLink {
-        result_tv: TyVar,
-        acc_tv: TyVar,
-        span: Span,
-    },
-
     /// A member was committed while its applicability was still `Unknown`
     /// (bidi design §5.1 step 6): the receiver had an open var, so the
     /// extension's where clauses (or the protocol conformance it was reached
@@ -335,15 +352,23 @@ pub struct CallArg {
     pub label: Option<String>,
     pub ty: TyVar,
     pub value: HirExprId,
+    /// An unlabeled trailing closure (from `HirCallArg::trailing_closure`).
+    pub trailing_closure: bool,
+}
+
+impl<'a> From<&'a CallArg> for BindArg<'a> {
+    fn from(a: &'a CallArg) -> Self {
+        BindArg {
+            label: a.label.as_deref(),
+            trailing_closure: a.trailing_closure,
+        }
+    }
 }
 
 /// Check if call arg labels can bind to a callable's params. Arguments bind in
 /// declaration order with defaulted params skippable anywhere (not just
 /// trailing). Single source of truth: `kestrel_ast_builder::arg_binding`.
-pub fn labels_match(params: &[AstParam], arg_labels: &[Option<&str>]) -> bool {
-    let bind_params: Vec<BindParam> = params
-        .iter()
-        .map(|p| BindParam::new(p.label.as_deref(), p.default_entity.is_some()))
-        .collect();
+pub fn labels_match(params: &[AstParam], arg_labels: &[BindArg<'_>]) -> bool {
+    let bind_params: Vec<BindParam> = params.iter().map(BindParam::of).collect();
     binds(&bind_params, arg_labels)
 }

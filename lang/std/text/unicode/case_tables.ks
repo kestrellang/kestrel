@@ -234,65 +234,65 @@ let TITLE_EXPANSIONS: std.collections.Array[(Int32, Int32, Int32, Int32, Int32)]
 /// toUppercase('ß')           // 'S' — see uppercaseExpansion for "SS"
 /// toUppercase('1')           // '1' — no mapping
 /// ```
-public func toUppercase(c: Char) -> Char {
+internal func toUppercase(c: Char) -> Char {
     let cp = c.value();
     // ASCII fast path
     if cp >= 97 and cp <= 122 {
         return Char(unchecked: cp - 32)
     }
     if cp > 0x10FFFF { return c }
-    let blockIdx = UPPER_STAGE1(unchecked: Int64(from: cp.shiftRight(by: 8)));
+    let blockIdx = unsafe UPPER_STAGE1(unchecked: Int64(from: cp.shiftRight(by: 8)));
     let stage2_idx = Int64(from: blockIdx).multiply(256).add(Int64(from: cp.bitwiseAnd(UInt32(intLiteral: 0xFF))));
-    let delta = UPPER_STAGE2(unchecked: stage2_idx);
+    let delta = unsafe UPPER_STAGE2(unchecked: stage2_idx);
     if delta == 0 { return c }
-    Char(unchecked: UInt32(from: Int64(from: cp).add(Int64(from: delta))))
+    Char(unchecked: UInt32(truncating: Int64(from: cp).add(Int64(from: delta))))
 }
 
 /// Single-codepoint lowercase mapping for `c`. Same caveats as
-/// `toUppercase`: codepoints with multi-char lowercase forms return
+/// `Char.uppercased()`: codepoints with multi-char lowercase forms return
 /// only the first codepoint — see `lowercaseExpansion`.
-public func toLowercase(c: Char) -> Char {
+internal func toLowercase(c: Char) -> Char {
     let cp = c.value();
     // ASCII fast path
     if cp >= 65 and cp <= 90 {
         return Char(unchecked: cp + 32)
     }
     if cp > 0x10FFFF { return c }
-    let blockIdx = LOWER_STAGE1(unchecked: Int64(from: cp.shiftRight(by: 8)));
+    let blockIdx = unsafe LOWER_STAGE1(unchecked: Int64(from: cp.shiftRight(by: 8)));
     let stage2_idx = Int64(from: blockIdx).multiply(256).add(Int64(from: cp.bitwiseAnd(UInt32(intLiteral: 0xFF))));
-    let delta = LOWER_STAGE2(unchecked: stage2_idx);
+    let delta = unsafe LOWER_STAGE2(unchecked: stage2_idx);
     if delta == 0 { return c }
-    Char(unchecked: UInt32(from: Int64(from: cp).add(Int64(from: delta))))
+    Char(unchecked: UInt32(truncating: Int64(from: cp).add(Int64(from: delta))))
 }
 
 /// Single-codepoint titlecase mapping for `c`. Differs from
-/// `toUppercase` only for the codepoints (mostly Greek/Croatian
+/// `Char.uppercased()` only for the codepoints (mostly Greek/Croatian
 /// digraphs) where Unicode defines a distinct "Title" form. Multi-char
 /// expansions live in `titlecaseExpansion`.
-public func toTitlecase(c: Char) -> Char {
+internal func toTitlecase(c: Char) -> Char {
     let cp = c.value();
     // ASCII fast path (same as uppercase)
     if cp >= 97 and cp <= 122 {
         return Char(unchecked: cp - 32)
     }
     if cp > 0x10FFFF { return c }
-    let blockIdx = TITLE_STAGE1(unchecked: Int64(from: cp.shiftRight(by: 8)));
+    let blockIdx = unsafe TITLE_STAGE1(unchecked: Int64(from: cp.shiftRight(by: 8)));
     let stage2_idx = Int64(from: blockIdx).multiply(256).add(Int64(from: cp.bitwiseAnd(UInt32(intLiteral: 0xFF))));
-    let delta = TITLE_STAGE2(unchecked: stage2_idx);
+    let delta = unsafe TITLE_STAGE2(unchecked: stage2_idx);
     if delta == 0 { return c }
-    Char(unchecked: UInt32(from: Int64(from: cp).add(Int64(from: delta))))
+    Char(unchecked: UInt32(truncating: Int64(from: cp).add(Int64(from: delta))))
 }
 
 /// `true` iff uppercasing `c` produces more than one codepoint.
 /// Linear scan over `UPPER_EXPANSIONS` (~100 entries); fine for
 /// per-character calls in normal text but quadratic if applied to a
 /// large codepoint set.
-public func hasUppercaseExpansion(c: Char) -> Bool {
+internal func hasUppercaseExpansion(c: Char) -> Bool {
     let cp = c.value();
     var i: Int64 = 0;
     while i < UPPER_EXPANSIONS_COUNT {
-        let entry = UPPER_EXPANSIONS(unchecked: i);
-        if UInt32(from: entry.0) == cp { return true }
+        let entry = unsafe UPPER_EXPANSIONS(unchecked: i);
+        if UInt32(truncating: entry.0) == cp { return true }
         i = i + 1
     }
     false
@@ -300,7 +300,7 @@ public func hasUppercaseExpansion(c: Char) -> Bool {
 
 /// Full Unicode uppercase expansion for `c` as a `String`. Returns the
 /// empty string when `c` has no multi-codepoint expansion — pair with
-/// `hasUppercaseExpansion` (or call `toUppercase` instead) to avoid the
+/// `hasUppercaseExpansion` (or call `Char.uppercased()` instead) to avoid the
 /// scan when you only need the single-codepoint form.
 ///
 /// # Examples
@@ -308,18 +308,18 @@ public func hasUppercaseExpansion(c: Char) -> Bool {
 /// ```
 /// uppercaseExpansion('ß')          // "SS"
 /// uppercaseExpansion('ﬁ')          // "FI"
-/// uppercaseExpansion('a')          // ""  (use toUppercase for 'A')
+/// uppercaseExpansion('a')          // ""  (use uppercased() for 'A')
 /// ```
-public func uppercaseExpansion(c: Char) -> String {
+internal func uppercaseExpansion(c: Char) -> String {
     let cp = c.value();
     var i: Int64 = 0;
     while i < UPPER_EXPANSIONS_COUNT {
-        let entry = UPPER_EXPANSIONS(unchecked: i);
-        if UInt32(from: entry.0) == cp {
+        let entry = unsafe UPPER_EXPANSIONS(unchecked: i);
+        if UInt32(truncating: entry.0) == cp {
             var result = String();
-            result.append(char: Char(unchecked: UInt32(from: entry.2)));
-            if entry.1 >= 2 { result.append(char: Char(unchecked: UInt32(from: entry.3))) }
-            if entry.1 >= 3 { result.append(char: Char(unchecked: UInt32(from: entry.4))) }
+            result.append(char: Char(unchecked: UInt32(truncating: entry.2)));
+            if entry.1 >= 2 { result.append(char: Char(unchecked: UInt32(truncating: entry.3))) }
+            if entry.1 >= 3 { result.append(char: Char(unchecked: UInt32(truncating: entry.4))) }
             return result
         }
         i = i + 1
@@ -329,12 +329,12 @@ public func uppercaseExpansion(c: Char) -> String {
 
 /// `true` iff lowercasing `c` produces more than one codepoint.
 /// Same scan caveats as `hasUppercaseExpansion`.
-public func hasLowercaseExpansion(c: Char) -> Bool {
+internal func hasLowercaseExpansion(c: Char) -> Bool {
     let cp = c.value();
     var i: Int64 = 0;
     while i < LOWER_EXPANSIONS_COUNT {
-        let entry = LOWER_EXPANSIONS(unchecked: i);
-        if UInt32(from: entry.0) == cp { return true }
+        let entry = unsafe LOWER_EXPANSIONS(unchecked: i);
+        if UInt32(truncating: entry.0) == cp { return true }
         i = i + 1
     }
     false
@@ -343,16 +343,16 @@ public func hasLowercaseExpansion(c: Char) -> Bool {
 /// Full Unicode lowercase expansion for `c`. Empty string when no
 /// multi-codepoint expansion applies — see `uppercaseExpansion` for
 /// the same shape.
-public func lowercaseExpansion(c: Char) -> String {
+internal func lowercaseExpansion(c: Char) -> String {
     let cp = c.value();
     var i: Int64 = 0;
     while i < LOWER_EXPANSIONS_COUNT {
-        let entry = LOWER_EXPANSIONS(unchecked: i);
-        if UInt32(from: entry.0) == cp {
+        let entry = unsafe LOWER_EXPANSIONS(unchecked: i);
+        if UInt32(truncating: entry.0) == cp {
             var result = String();
-            result.append(char: Char(unchecked: UInt32(from: entry.2)));
-            if entry.1 >= 2 { result.append(char: Char(unchecked: UInt32(from: entry.3))) }
-            if entry.1 >= 3 { result.append(char: Char(unchecked: UInt32(from: entry.4))) }
+            result.append(char: Char(unchecked: UInt32(truncating: entry.2)));
+            if entry.1 >= 2 { result.append(char: Char(unchecked: UInt32(truncating: entry.3))) }
+            if entry.1 >= 3 { result.append(char: Char(unchecked: UInt32(truncating: entry.4))) }
             return result
         }
         i = i + 1
@@ -361,12 +361,12 @@ public func lowercaseExpansion(c: Char) -> String {
 }
 
 /// `true` iff titlecasing `c` produces more than one codepoint.
-public func hasTitlecaseExpansion(c: Char) -> Bool {
+internal func hasTitlecaseExpansion(c: Char) -> Bool {
     let cp = c.value();
     var i: Int64 = 0;
     while i < TITLE_EXPANSIONS_COUNT {
-        let entry = TITLE_EXPANSIONS(unchecked: i);
-        if UInt32(from: entry.0) == cp { return true }
+        let entry = unsafe TITLE_EXPANSIONS(unchecked: i);
+        if UInt32(truncating: entry.0) == cp { return true }
         i = i + 1
     }
     false
@@ -374,16 +374,16 @@ public func hasTitlecaseExpansion(c: Char) -> Bool {
 
 /// Full Unicode titlecase expansion for `c`. Empty string when no
 /// multi-codepoint expansion applies.
-public func titlecaseExpansion(c: Char) -> String {
+internal func titlecaseExpansion(c: Char) -> String {
     let cp = c.value();
     var i: Int64 = 0;
     while i < TITLE_EXPANSIONS_COUNT {
-        let entry = TITLE_EXPANSIONS(unchecked: i);
-        if UInt32(from: entry.0) == cp {
+        let entry = unsafe TITLE_EXPANSIONS(unchecked: i);
+        if UInt32(truncating: entry.0) == cp {
             var result = String();
-            result.append(char: Char(unchecked: UInt32(from: entry.2)));
-            if entry.1 >= 2 { result.append(char: Char(unchecked: UInt32(from: entry.3))) }
-            if entry.1 >= 3 { result.append(char: Char(unchecked: UInt32(from: entry.4))) }
+            result.append(char: Char(unchecked: UInt32(truncating: entry.2)));
+            if entry.1 >= 2 { result.append(char: Char(unchecked: UInt32(truncating: entry.3))) }
+            if entry.1 >= 3 { result.append(char: Char(unchecked: UInt32(truncating: entry.4))) }
             return result
         }
         i = i + 1

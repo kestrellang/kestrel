@@ -210,6 +210,17 @@ fn errors_are_sorted_and_deduplicated() {
 }
 
 #[test]
+fn enum_body_accepts_deinit() {
+    // Enums may declare `deinit` like structs (E423 / E514 then apply).
+    let tree = parse_ok("enum Handle: not Copyable {\n    case open(Int64)\n    deinit { }\n}\n");
+    let deinits = tree
+        .descendants()
+        .filter(|n| n.kind() == SyntaxKind::DeinitDeclaration)
+        .count();
+    assert_eq!(deinits, 1);
+}
+
+#[test]
 fn struct_body_recovers_per_member() {
     let result = parse("struct S {\n    var a: Int64;\n    ???\n    var b: Int64;\n}\n");
     assert_eq!(result.errors.len(), 1, "{:?}", result.errors);
