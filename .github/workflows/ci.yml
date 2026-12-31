@@ -61,7 +61,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-26]
+        os: [ubuntu-24.04, macos-26] # the images _release-build.yml uses
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
