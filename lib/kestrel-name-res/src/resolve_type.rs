@@ -214,12 +214,14 @@ fn resolve_first_segment(
 
     if segments.len() == 1 {
         // Single segment must be a type
-        return Err(match find_type_entity(ctx, &entities)
-            .or_else(|| type_behind_values(ctx, first, &entities, root))
-        {
-            Some(e) => TypeResolution::Found(e),
-            None => TypeResolution::NotAType(entities[0]),
-        });
+        return Err(
+            match find_type_entity(ctx, &entities)
+                .or_else(|| type_behind_values(ctx, first, &entities, root))
+            {
+                Some(e) => TypeResolution::Found(e),
+                None => TypeResolution::NotAType(entities[0]),
+            },
+        );
     }
 
     // Multi-segment: first can be a module or type, prefer types
