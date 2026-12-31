@@ -1,4 +1,4 @@
-# images-webp
+# images/webp
 
 WebP decoding and lossless encoding for [`images`](../images), in pure Kestrel: lossy (VP8) and lossless (VP8L) stills and animations, with alpha.
 

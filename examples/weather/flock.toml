@@ -7,6 +7,6 @@ description = "Weather dashboard using Open-Meteo API"
 perch = { path = "../../lang/perch" }
 swoop = { path = "../../lang/swoop" }
 quill = { path = "../../lang/quill" }
-quill-json = { path = "../../lang/quill-json" }
+"quill/json" = { path = "../../lang/quill-json" }
 plume = { path = "../../lang/plume" }
 http = { path = "../../lang/http" }

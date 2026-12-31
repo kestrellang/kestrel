@@ -176,6 +176,8 @@ public struct PackageDetails: Cloneable {
     public var description: String?
     public var license: String?
     public var repository: String?
+    /// The `org/pkg` this package was renamed to, when the store reports one.
+    public var renamedTo: String?
 
     public init(name name: String, store store: String, versions versions: Array[VersionEntry]) {
         self.name = name;
@@ -184,6 +186,7 @@ public struct PackageDetails: Cloneable {
         self.description = null;
         self.license = null;
         self.repository = null;
+        self.renamedTo = null;
     }
 
     public func clone() -> PackageDetails {
@@ -191,6 +194,7 @@ public struct PackageDetails: Cloneable {
         d.description = self.description.clone();
         d.license = self.license.clone();
         d.repository = self.repository.clone();
+        d.renamedTo = self.renamedTo.clone();
         d
     }
 }
@@ -220,6 +224,7 @@ extend Store {
                 details.description = stringField(json, "description");
                 details.license = stringField(json, "license");
                 details.repository = stringField(json, "repository");
+                details.renamedTo = stringField(json, "renamed_to").map({ "\(org)/\(it)" });
                 if let some list = json.value(for: "versions").andThen({ it.asArray() }) {
                     for item in list {
                         // Either "1.2.0" or {"version": "1.2.0", "checksum": ...}.
@@ -401,8 +406,7 @@ extend Store {
                 var results = Array[PackageSummary]();
                 let needle = query.lowercased();
                 for org in entryNames(root) {
-                    for pkg in entryNames(joinPath(base: root, rel: org)) {
-                        let name = "\(org)/\(pkg)";
+                    for name in packagesUnder(root, org) {
                         guard let some details = try self.details(of: name) else { continue }
                         guard let some newest = details.versions.first else { continue }
                         let description = newest.description ?? "";
@@ -634,6 +638,20 @@ func versionEntryValue(entry: VersionEntry) -> Value {
 /// `entries` sorted newest version first.
 func newestFirst(entries: Array[VersionEntry]) -> Array[VersionEntry] {
     entries.sorted(by: { a, b in a.version > b.version })
+}
+
+/// The packages in `<root>/<org>`: `org/pkg`, then any `org/pkg/sub` (whether
+/// or not `org/pkg` is a package itself).
+func packagesUnder(root: String, org: String) -> Array[String] {
+    var names = Array[String]();
+    for pkg in entryNames(joinPath(base: root, rel: org)) {
+        let name = "\(org)/\(pkg)";
+        names.append(name.clone());
+        for sub in entryNames(joinPath(base: root, rel: name)) {
+            if Path(joinPath(base: root, rel: "\(name)/\(sub)/index.jsonl")).exists() { names.append("\(name)/\(sub)"); }
+        }
+    }
+    names
 }
 
 /// The non-hidden names in a directory, sorted; empty if it can't be read.

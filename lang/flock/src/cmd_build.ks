@@ -12,7 +12,7 @@ import flock.discover.(BinTarget, discoverTests)
 import flock.process.(runProgram)
 import flock.store.(StoreSet)
 import flock.cache.(fetchPackage)
-import flock.registry.(isRegistryName)
+import flock.registry.(isRegistryName, shortName, directoryName)
 import flock.manifest.(readManifest)
 import flock.source.(ResolvedPackage)
 import semver.(Version, VersionReq)
@@ -270,7 +270,7 @@ func installProject(target: String?, offline offline: Bool) -> Project throws Fl
     let fetched = try fetchPackage(store, name, version: version, expected: checksum, offline: offline, direct: true, compiler: compilerVersion());
     var project = try projectAt(fetched.dir);
     // Keep the lock and build files out of the shared cache directory.
-    project.lockDir = joinPath(base: flockHome(), rel: "install/\(name.replaced("/", with: "-"))");
+    project.lockDir = joinPath(base: flockHome(), rel: "install/\(directoryName(name))");
     if let .Err(e) = Directory.createAll(Path(project.lockDir)) {
         throw FlockError.IoError("cannot create \(project.lockDir): \(e)")
     }
@@ -310,7 +310,7 @@ public func selectBin(bins: Array[BinTarget], name: String?, packageName package
     }
     if bins.count == 1 { return .Ok(bins(0).clone()) }
     for b in bins {
-        if b.name == packageName { return .Ok(b.clone()) }
+        if b.name == shortName(packageName) { return .Ok(b.clone()) }
     }
     .Err(FlockError.AmbiguousBinary(bins.map({ it.name.clone() }).joined(by: ", ")))
 }

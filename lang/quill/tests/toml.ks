@@ -1,4 +1,4 @@
-// quill-toml checks: the TOML 1.0 grammar, redefinition errors, and
+// quill/toml checks: the TOML 1.0 grammar, redefinition errors, and
 // emit/parse round trips. Prints one PASS/FAIL line per check.
 
 module quill.tests.toml

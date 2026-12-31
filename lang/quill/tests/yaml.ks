@@ -1,4 +1,4 @@
-// quill-yaml checks: block and flow structure, scalars and the core
+// quill/yaml checks: block and flow structure, scalars and the core
 // schema, block scalars, anchors, error positions, and the emitter.
 // Prints one PASS/FAIL line per check.
 

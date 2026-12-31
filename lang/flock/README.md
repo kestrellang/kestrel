@@ -28,7 +28,7 @@ package browser (below). Every command takes `--help`.
 | `flock run [-- args]` | Build and run a binary; its exit code becomes flock's |
 | `flock check` | Type-check without building |
 | `flock test [filter]` | Build and run each `tests/*.ks` with an `@main`; `[dev-dependencies]` are available |
-| `flock add <pkg>…` | Add dependencies: `org/pkg`, `org/pkg@^1.2`, a bare `pkg` (looked up in the stores), or a directory. `--dev`, `--store <name>` |
+| `flock add <pkg>…` | Add dependencies: `org/pkg`, `org/pkg@^1.2`, `org/images/jpeg`, a bare `pkg` (looked up in the stores), or a directory. `--dev`, `--store <name>` |
 | `flock remove <pkg>…` | Remove dependencies |
 | `flock update [pkg…]` | Move locked versions to the newest the requirements allow |
 | `flock tree` / `flock outdated` | Show the dependency tree / dependencies with newer versions |
@@ -139,6 +139,7 @@ author = "you"
 license = "MIT"
 toolchain = "nightly"     # optional: jessup runs this toolchain here
 kestrel = ">=0.17"        # optional: the compilers this package builds with
+renamed-from = "old-name" # optional: what this package was called before
 
 [dependencies]
 "kestrel/quill" = "^0.1"
@@ -242,6 +243,22 @@ Package archives are `.tar.gz`. flock packs and unpacks them itself, using
 the `tar` and `deflate` packages, so no `tar` binary is needed, and talks to
 stores with `swoop`, so no `curl` either. Unpacking refuses entries that
 would land outside the package's cache directory.
+
+### Package names
+
+A name is lowercase letters, digits, `-` and `_`. A package that belongs with
+another can put that one's name first, with a slash: `name = "images/jpeg"`
+is published as `kestrel/images/jpeg`. The part after the slash starts with a
+letter. The org is always the first part, and the slash grants nothing: anyone
+in the org can publish either package, and `images/jpeg` doesn't depend on
+`images` unless it says so. A binary from `src/main.ks` is named after the
+last part.
+
+To rename a package, publish it under the new name with `renamed-from` set to
+the old one. The registry then leaves the old name out of searches and points
+it to the new one, and its versions still install. A build can't have both
+names, so when other packages depend on it, give those a new minor or major
+version too.
 
 ## Tests
 

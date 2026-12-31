@@ -9,6 +9,7 @@ import flock.context.(currentDir)
 import flock.cmd_build.(singleProject)
 import flock.edit.(tomlString)
 import flock.process.(runProgram, programExists, openInBrowser)
+import flock.registry.(shortName)
 import clutch.output.(status, detail, warning, isInteractive)
 
 /// What `flock init` asks for.
@@ -96,7 +97,7 @@ func initIn(dir: String, options: InitOptions) -> () throws FlockError {
     }
     let gitignore = joinPath(base: dir, rel: ".gitignore");
     if not Path(gitignore).exists() {
-        let ignored = if lib { "/target\n" } else { "/target\n/\(name)\n" };
+        let ignored = if lib { "/target\n" } else { "/target\n/\(shortName(name))\n" };
         let _ = File.writeText(Path(gitignore), ignored);
     }
     status("Created", "\(if lib { "library" } else { "binary" }) package \(name) (flock.toml, src/\(file))");
@@ -111,12 +112,13 @@ func ask(question: String, fallback: String) -> String {
     }
 }
 
-/// `name` as a module name: anything but letters, digits and `_` becomes `_`.
+/// `name` as a module name: `/` becomes `.` (`images/jpeg` is `images.jpeg`),
+/// and anything else but letters, digits and `_` becomes `_`.
 public func moduleName(name: String) -> String {
     var out = String();
     for c in name.chars {
         let ok = (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or c == '_';
-        out.append(char: if ok { c } else { '_' });
+        out.append(char: if ok { c } else if c == '/' { '.' } else { '_' });
     }
     if out.isEmpty { "pkg" } else { out }
 }

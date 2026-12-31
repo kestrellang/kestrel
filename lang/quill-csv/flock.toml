@@ -1,6 +1,7 @@
 [package]
-name = "quill-csv"
+name = "quill/csv"
 version = "0.1.0"
+renamed-from = "quill-csv"
 kestrel = ">=0.20"
 description = "CSV and TSV support for quill"
 author = "jkpdino"

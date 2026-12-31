@@ -52,6 +52,7 @@ public func infoCommand(name: String, store store: String?) -> () throws FlockEr
     heading.append("  ·  store \(details.store)");
     println(heading);
     if let some d = details.description { println("  \(d)"); }
+    if let some r = details.renamedTo { println("  renamed to: \(r)"); }
     if let some r = details.repository { println("  repository: \(r)"); }
     if let some k = newest.kestrel { println("  needs kestrel: \(k)"); }
     var shown = Array[String]();
@@ -64,7 +65,7 @@ public func infoCommand(name: String, store store: String?) -> () throws FlockEr
         let deps = newest.dependencies.map({ "\(it.0) \(it.1)" }).joined(by: ", ");
         println("  depends on: \(deps)");
     }
-    println("  add it: flock add \(details.name)");
+    println("  add it: flock add \(details.renamedTo ?? details.name)");
     .Ok(())
 }
 

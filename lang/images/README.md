@@ -80,7 +80,7 @@ let image = try Image[Rgba8].load(path: "cat.webp", formats: formats);
 - **Orientation:** EXIF orientation is read and recorded on `RawImage`; `Image[P]` helpers apply it.
 - **Safety:** `DecodeOptions.maxPixels` (default 100 million) and `maxMetadataBytes` guard against decompression bombs.
 
-JPEG, GIF, WebP, TIFF, PNM, TGA, Radiance HDR, OpenEXR and DDS decoding and encoding (lossless only for WebP), and PSD decoding, are in [`images-jpeg`](../images-jpeg), [`images-gif`](../images-gif), [`images-webp`](../images-webp), [`images-tiff`](../images-tiff), [`images-pnm`](../images-pnm), [`images-tga`](../images-tga), [`images-hdr`](../images-hdr), [`images-exr`](../images-exr), [`images-dds`](../images-dds) and [`images-psd`](../images-psd). [`images-heif`](../images-heif) (AVIF, HEIC) and [`images-jxl`](../images-jxl) describe their images through `ImageInfo.probe` but can't decode pixels yet. Not yet: planar YCbCr conversion, and a streaming encoder.
+JPEG, GIF, WebP, TIFF, PNM, TGA, Radiance HDR, OpenEXR and DDS decoding and encoding (lossless only for WebP), and PSD decoding, are in [`images/jpeg`](../images-jpeg), [`images/gif`](../images-gif), [`images/webp`](../images-webp), [`images/tiff`](../images-tiff), [`images/pnm`](../images-pnm), [`images/tga`](../images-tga), [`images/hdr`](../images-hdr), [`images/exr`](../images-exr), [`images/dds`](../images-dds) and [`images/psd`](../images-psd). [`images/heif`](../images-heif) (AVIF, HEIC) and [`images/jxl`](../images-jxl) describe their images through `ImageInfo.probe` but can't decode pixels yet. Not yet: planar YCbCr conversion, and a streaming encoder.
 
 ## Performance
 

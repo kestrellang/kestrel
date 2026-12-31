@@ -1,4 +1,4 @@
-# images-gif
+# images/gif
 
 GIF decoding and encoding for [`images`](../images), in pure Kestrel: still images and animations.
 

@@ -6,7 +6,7 @@ HTTP client library for Kestrel with a fluent, immutable API.
 
 ```toml
 [dependencies]
-"kestrel/swoop" = "^0.4.0"
+"kestrel/swoop" = "^0.5.0"
 ```
 
 Requires OpenSSL 3.x for HTTPS support. On macOS: `brew install openssl@3`

@@ -14,7 +14,7 @@ import flock.manifest.(readManifest)
 import flock.lock.(LockFile, LockEntry)
 import flock.store.(Store, StoreSet, PackageSummary)
 import flock.edit.(setEntry, removeEntry, tomlString)
-import flock.registry.(isRegistryName)
+import flock.registry.(isRegistryName, splitPackageName)
 import semver.(Version, VersionReq)
 import clutch.output.(status, statusQuiet, detail, warning, help, printTable, isInteractive)
 
@@ -94,6 +94,9 @@ func dependencyFor(spec: String, project: Project, stores: StoreSet, options: Ad
         if let some s = suggestion { help("did you mean \(s)?"); }
         throw FlockError.DependencyNotFound("\(name) isn't in \(place)")
     }
+    if let .Ok(some details) = store.details(of: name) {
+        if let some new = details.renamedTo { warning("\(name) is now \(new), which gets the new versions"); }
+    }
     let requirement = match req {
         some r => {
             let parsed = try VersionReq.parse(r);
@@ -126,8 +129,8 @@ func dependencyFor(spec: String, project: Project, stores: StoreSet, options: Ad
 func lookUpOrg(pkg: String, stores: StoreSet, pinned: String?) -> String throws FlockError {
     var matches = Array[PackageSummary]();
     for result in searchAll(pkg, stores, pinned) {
-        let parts = result.name.split(by: "/").collect();
-        if parts.count == 2 and parts(1) == pkg { matches.append(result.clone()); }
+        guard let some (_, name) = splitPackageName(name: result.name) else { continue }
+        if name == pkg { matches.append(result.clone()); }
     }
     if matches.isEmpty {
         throw FlockError.DependencyNotFound("no package named \(pkg) in any store (registry packages are named org/pkg)")
@@ -151,7 +154,8 @@ func lookUpOrg(pkg: String, stores: StoreSet, pinned: String?) -> String throws 
     }
 }
 
-/// A close package name for a typo, from a search on the package part.
+/// A close package name for a typo, from a search on the package part. A
+/// name that only lacks its org (`images/jpeg`) counts as the closest.
 func suggest(name: String, stores: StoreSet) -> String? {
     let parts = name.split(by: "/").collect();
     let pkg = parts.last.map({ it.toOwned() }) ?? name.clone();
@@ -160,7 +164,7 @@ func suggest(name: String, stores: StoreSet) -> String? {
     var best: String? = null;
     var bestScore = Int64.maxValue;
     for r in results {
-        let score = editDistance(name, r.name);
+        let score = if r.name.ends(with: "/\(name)") { 0 } else { editDistance(name, r.name) };
         if score < bestScore { bestScore = score; best = .Some(r.name.clone()); }
     }
     if bestScore <= 3 { best } else { null }
