@@ -1253,7 +1253,10 @@ pub(crate) fn describe_error(ctx: &InferCtx<'_>, err: &InferError) -> String {
 fn describe_operator_hook(ctx: &InferCtx<'_>, ty: TyVar, protocol: Entity) -> Option<String> {
     use kestrel_hir::builtin::Builtin;
     let is = |b: Builtin| ctx.resolver.builtin(b) == Some(protocol);
-    let is_param = matches!(ctx.slot(ctx.resolve(ty)), TySlot::Resolved(TyKind::Param { .. }));
+    let is_param = matches!(
+        ctx.slot(ctx.resolve(ty)),
+        TySlot::Resolved(TyKind::Param { .. })
+    );
     if is_param && (is(Builtin::EqualsOperatorProtocol) || is(Builtin::NotEqualsOperatorProtocol)) {
         return Some("'==' and '!=' need 'where T: Equatable'".into());
     }
@@ -1269,6 +1272,17 @@ fn describe_operator_hook(ctx: &InferCtx<'_>, ty: TyVar, protocol: Entity) -> Op
         && nominal_entity(ctx, ty).is_some_and(|e| ctx.resolver.builtin(Builtin::Bool) == Some(e))
     {
         return Some("'!' is bitwise not; negate a Bool with 'not'".into());
+    }
+    // `Set(from: xs.iter())`: an Iterator is deliberately not Iterable.
+    if is(Builtin::IterableProtocol)
+        && let Some(iterator) = ctx.resolver.builtin(Builtin::IteratorProtocol)
+        && let TySlot::Resolved(kind) = ctx.slot(ctx.resolve(ty))
+        && ctx.resolver.conforms_to(kind, iterator)
+    {
+        return Some(
+            "an Iterator is not Iterable; pass the collection itself instead of its 'iter()'"
+                .into(),
+        );
     }
     if is(Builtin::CoalesceOperatorProtocol) {
         return Some("'??' needs an Optional or a Result on its left".into());

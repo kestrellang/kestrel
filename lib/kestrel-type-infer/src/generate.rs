@@ -495,6 +495,7 @@ fn gen_expr(ctx: &mut InferCtx<'_>, hir: &HirBody, id: HirExprId) -> TyVar {
                                 .get::<Name>(*entity)
                                 .map(|n| n.0.clone())
                                 .unwrap_or_else(|| "<fn>".into()),
+                            candidates: Vec::new(),
                             span,
                         },
                     };
@@ -2270,7 +2271,8 @@ fn gen_struct_init(
             // parameter's name" error a function call does.
             let lone_param_name_label = match inits.as_slice() {
                 [init] => qctx.get::<Callable>(*init).and_then(|callable| {
-                    let params: Vec<BindParam> = callable.params.iter().map(BindParam::of).collect();
+                    let params: Vec<BindParam> =
+                        callable.params.iter().map(BindParam::of).collect();
                     match bind_arguments(&params, &arg_labels) {
                         Err(BindError::LabelMismatch {
                             arg_label,
@@ -2300,10 +2302,19 @@ fn gen_struct_init(
                 .get::<Name>(struct_entity)
                 .map(|n| n.0.clone())
                 .unwrap_or_else(|| "<struct>".into());
-            ctx.report_error(lone_param_name_label.unwrap_or(InferError::NoMatchingOverload {
-                name,
-                span: span.clone(),
-            }));
+            let candidates = overload_spellings(qctx, &name, &inits);
+            let error = ctx.report_error(lone_param_name_label.unwrap_or(
+                InferError::NoMatchingOverload {
+                    name,
+                    candidates,
+                    span: span.clone(),
+                },
+            ));
+            // Nothing pins the type's arguments now; mark them erroneous so
+            // its where-clause bounds (`T: Hashable`) don't report `_` too.
+            for &arg in &fresh_args {
+                ctx.equal(arg, error, span.clone());
+            }
         } else {
             // Multiple label matches — emit Member constraint.
             // resolve_member will detect the ambiguity and try protocol-based
@@ -2336,6 +2347,7 @@ fn gen_struct_init(
             .unwrap_or_else(|| "<enum>".into());
         ctx.report_error(InferError::NoMatchingOverload {
             name,
+            candidates: Vec::new(),
             span: span.clone(),
         });
     } else {
@@ -4959,4 +4971,28 @@ pub(crate) fn mark_declared_mutating_params(ctx: &mut InferCtx<'_>, fn_tv: TyVar
     for index in mutating {
         ctx.set_fn_param_convention(fn_tv, index, kestrel_ast::ParamConvention::MutBorrow);
     }
+}
+
+/// How the overloads in `callables` are called, for a "no matching overload"
+/// note: `Set(from:)`, with `_` for an unlabeled argument. Lists at most six.
+fn overload_spellings(
+    qctx: &kestrel_hecs::QueryContext<'_>,
+    name: &str,
+    callables: &[Entity],
+) -> Vec<String> {
+    let mut spellings: Vec<String> = callables
+        .iter()
+        .filter_map(|&e| qctx.get::<Callable>(e))
+        .map(|callable| {
+            let args: Vec<String> = callable
+                .params
+                .iter()
+                .map(|p| p.label.as_deref().map_or("_:".into(), |l| format!("{l}:")))
+                .collect();
+            format!("`{name}({})`", args.concat())
+        })
+        .collect();
+    spellings.dedup();
+    spellings.truncate(6);
+    spellings
 }

@@ -164,7 +164,12 @@ pub enum InferError {
     },
 
     /// No overload matches the call's labels/arity (e.g., enum case with wrong labels).
-    NoMatchingOverload { name: String, span: Span },
+    /// `candidates` spells the overloads' labels (`Set(from:)`) for a note.
+    NoMatchingOverload {
+        name: String,
+        candidates: Vec<String>,
+        span: Span,
+    },
 
     /// Memberwise init call has wrong number of arguments for the struct's fields.
     /// Emitted for `Point(x: 1)` when `Point` has two fields.
@@ -581,8 +586,14 @@ impl InferError {
                 format!("too many type arguments: expected {expected}, got {got}")
             }),
 
-            Self::NoMatchingOverload { name, .. } => {
-                detailed(format!("no matching overload for '{name}'"))
+            Self::NoMatchingOverload {
+                name, candidates, ..
+            } => RenderedInferError {
+                notes: match candidates.as_slice() {
+                    [] => Vec::new(),
+                    all => vec![format!("candidates: {}", all.join(", "))],
+                },
+                ..detailed(format!("no matching overload for '{name}'"))
             },
 
             Self::MemberwiseInitArity {
