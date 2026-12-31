@@ -708,7 +708,7 @@ public struct UInt8:
     ///
     /// Traps on division by zero (LLVM `udiv`/`sdiv` are UB on zero — the
     /// process aborts before producing a result).
-    public consuming func divide(consuming other: UInt8) -> UInt8 { UInt8(raw: lang.i8_unsigned_div(self.raw, other.raw)) }
+    public consuming func divide(consuming other: UInt8) -> UInt8 { if other == 0 { fatalError("division by zero: UInt8 /") } UInt8(raw: lang.i8_unsigned_div(self.raw, other.raw)) }
 
     /// `self % other` — truncated remainder; the result has the sign of
     /// `self` for signed types.
@@ -716,7 +716,7 @@ public struct UInt8:
     /// # Errors
     ///
     /// Traps on division by zero, like `divide`.
-    public consuming func remainder(consuming other: UInt8) -> UInt8 { UInt8(raw: lang.i8_unsigned_rem(self.raw, other.raw)) }
+    public consuming func remainder(consuming other: UInt8) -> UInt8 { if other == 0 { fatalError("division by zero: UInt8 %") } UInt8(raw: lang.i8_unsigned_rem(self.raw, other.raw)) }
 
     /// Euclidean modulo. For unsigned types this is the same as `%`
     /// (`remainder`); it exists so generic code can use one name.
