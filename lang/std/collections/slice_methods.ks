@@ -421,7 +421,7 @@ extend Slice[T] where T: Copyable {
     ///
     /// ```
     /// [1, 2, 3].map { it * 2 };       // [2, 4, 6]
-    /// [1, 2, 3].map { it.format() };  // ["1", "2", "3"]
+    /// [1, 2, 3].map { it.formatted() };  // ["1", "2", "3"]
     /// ```
     public func map[U](transform: (T) -> U) -> Array[U] {
         let s = self.asUnsafeSlice();
@@ -787,8 +787,8 @@ extend Slice[T] where T: Formattable, T: Copyable {
     /// # Examples
     ///
     /// ```
-    /// [1, 2, 3].format();  // "[1, 2, 3]"
-    /// [].format();          // "[]"
+    /// [1, 2, 3].formatted();  // "[1, 2, 3]"
+    /// Array[Int64]().formatted();  // "[]"
     /// ```
     public func format(mutating into writer: some Formatter, options: FormatOptions = FormatOptions.default()) {
         writer.append(char: '[');

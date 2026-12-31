@@ -27,8 +27,8 @@ names.append("Bob");
 let copy = names;      // O(1) — shares storage with `names`
 names.append("Carol"); // O(1) clone happens here, `copy` is unchanged
 
-for n in names.iter() { ... }
-let pivot = names.partition(by: { (n) in n.count > 3 });
+for n in names.iter() { print(n); }
+let pivot = names.partition(by: { (n) in n.bytes.count > 3 });
 ```
 
 ### Indexing
@@ -738,7 +738,7 @@ no copies, no clones. It borrows the array, so it can't outlive it.
 ```
 let words = ["alpha", "beta"];
 for w in words.refs() {
-    print(w.len());   // reads in place — no element copy
+    print(w.bytes.count);   // reads in place — no element copy
 }
 ```
 
@@ -1218,7 +1218,7 @@ original unchanged.
 
 ```
 let words = ["hi", "hello", "hey"];
-let byLen = words.sorted(byKey: { (w) in w.count });
+let byLen = words.sorted(byKey: { (w) in w.bytes.count });
 ```
 
 _Defined in `lang/std/collections/array.ks`._
@@ -1570,36 +1570,8 @@ _Conditional: `where T: Copyable`._
 ## struct `ArrayBuilder`
 
 ```kestrel
-public struct ArrayBuilder[T, A = GlobalAllocator] where A: Allocator { /* private fields */ }
+public struct ArrayBuilder[T, A = GlobalAllocator]: not Copyable where A: Allocator, T: Copyable, A: Copyable { /* private fields */ }
 ```
-
-Write-only buffer for efficient array construction. No COW, no
-`RcBox`, no `isUnique` checks — every append writes directly through
-the pointer.
-
-`build()` transfers ownership of the buffer into a new `Array[T]`
-without copying. The builder resets to empty and can be reused.
-
-### Examples
-
-```
-var b = ArrayBuilder[Int64](capacity: 3);
-b.append(1);
-b.append(2);
-b.append(3);
-let arr = b.build();   // [1, 2, 3], zero-copy
-```
-
-### Representation
-
-`(ptr: Pointer[T], len: Int64, cap: Int64)`.
-
-### Memory Model
-
-Owns its buffer directly — no reference counting during
-construction. `build()` donates the buffer to an `Array[T]` and
-leaves the builder empty. `deinit` frees the buffer if `build()`
-was never called.
 
 _Defined in `lang/std/collections/builder.ks`._
 
@@ -4015,8 +3987,8 @@ passing `options` to each key and value's `format`.
 ##### Examples
 
 ```
-["a": 1, "b": 2].format();  // "{a: 1, b: 2}"  — order unspecified
-Dictionary[String, Int64]().format();  // "{}"
+["a": 1, "b": 2].formatted();  // "{a: 1, b: 2}"  — order unspecified
+Dictionary[String, Int64]().formatted();  // "{}"
 "\(["a": 1, "b": 2])";      // "{a: 1, b: 2}"  via interpolation
 ```
 
@@ -6227,13 +6199,13 @@ associative-style storage, see `Array[T]` and `Dictionary[K, V]`.
 ### Examples
 
 ```
-var fruits: Set = ["apple", "banana", "cherry"];
+var fruits: Set[String] = ["apple", "banana", "cherry"];
 fruits.insert("date");
 fruits.contains("apple");   // true
 fruits.remove("banana");
 
-let a: Set = [1, 2, 3];
-let b: Set = [3, 4, 5];
+let a: Set[Int64] = [1, 2, 3];
+let b: Set[Int64] = [3, 4, 5];
 a.union(b);                  // {1, 2, 3, 4, 5}
 a.intersection(b);           // {3}
 a.isSubset(of: b);           // false
@@ -6246,7 +6218,7 @@ you want via the type annotation:
 
 ```
 let empty: Set[Int64] = [];
-let numbers: Set = [1, 2, 3];
+let numbers: Set[Int64] = [1, 2, 3];
 let strings: Set[String] = ["a", "b", "c"];
 ```
 
@@ -6305,9 +6277,9 @@ array (currently 8 slots). For pre-sized creation, use
 ##### Examples
 
 ```
-let set = Set[String]();
-set.isEmpty;   // true
-set.capacity;  // 0
+let s = Set[String]();
+s.isEmpty;   // true
+s.capacity;  // 0
 ```
 
 _Defined in `lang/std/collections/set.ks`._
@@ -6330,7 +6302,7 @@ inserts arrive — for sized sources, follow up with
 
 ```
 let arr = [1, 2, 2, 3, 3, 3];
-let set = Set(from: arr);    // {1, 2, 3}
+let s = Set(from: arr);    // {1, 2, 3}
 let r   = Set(from: 1..<4);  // {1, 2, 3}
 ```
 
@@ -6372,9 +6344,9 @@ allocation failure.
 ##### Examples
 
 ```
-var set = Set[String](capacity: 1000);
-set.capacity;  // 1024
-set.count;     // 0
+var s = Set[String](capacity: 1000);
+s.capacity;  // 1024
+s.count;     // 0
 ```
 
 _Defined in `lang/std/collections/set.ks`._
@@ -6405,8 +6377,8 @@ Short-circuits on the first failure. Dual of
 ##### Examples
 
 ```
-Set([2, 4, 6]).all { (x) in x % 2 == 0 };  // true
-Set([1, 2, 4]).all { (x) in x % 2 == 0 };  // false
+Set(from: [2, 4, 6]).all { (x) in x % 2 == 0 };  // true
+Set(from: [1, 2, 4]).all { (x) in x % 2 == 0 };  // false
 Set[Int64]().all { (x) in false };           // true (vacuous)
 ```
 
@@ -6437,7 +6409,7 @@ Short-circuits.
 ##### Examples
 
 ```
-Set([1, 2, 3]).any { (x) in x > 2 };  // true
+Set(from: [1, 2, 3]).any { (x) in x > 2 };  // true
 Set[Int64]().any { (x) in true };     // false (empty)
 ```
 
@@ -6459,8 +6431,8 @@ pre-grow and `shrinkToFit()` to release excess.
 ##### Examples
 
 ```
-let set = Set[String](capacity: 100);
-set.capacity;  // 128
+let s = Set[String](capacity: 100);
+s.capacity;  // 128
 ```
 
 _Defined in `lang/std/collections/set.ks`._
@@ -6479,9 +6451,9 @@ Forwards to the dictionary's `clear()`. Follow with
 ##### Examples
 
 ```
-var set: Set = [1, 2, 3];
-set.clear();      // set == {}
-set.capacity;     // unchanged
+var s: Set[Int64] = [1, 2, 3];
+s.clear();      // s == {}
+s.capacity;     // unchanged
 ```
 
 _Defined in `lang/std/collections/set.ks`._
@@ -6502,8 +6474,8 @@ collapse.
 ##### Examples
 
 ```
-let set: Set = ["1", "two", "3"];
-let nums = set.compactMap { (s) in Int64.parse(s) };
+let s: Set[String] = ["1", "two", "3"];
+let nums = s.compactMap { (t) in Int64(parsing: t) };
 // {1, 3}  — "two" failed to parse
 ```
 
@@ -6523,9 +6495,9 @@ search use `contains { ... }`.
 ##### Examples
 
 ```
-let set: Set = [1, 2, 3];
-set.contains(2);  // true
-set.contains(5);  // false
+let s: Set[Int64] = [1, 2, 3];
+s.contains(2);  // true
+s.contains(5);  // false
 ```
 
 _Defined in `lang/std/collections/set.ks`._
@@ -6545,8 +6517,8 @@ symmetry with `Array`.
 ##### Examples
 
 ```
-Set([1, 2, 3]).contains { (x) in x > 2 };  // true
-Set([1, 2, 3]).contains { (x) in x > 5 };  // false
+Set(from: [1, 2, 3]).contains(where: { (x) in x > 2 });  // true
+Set(from: [1, 2, 3]).contains(where: { (x) in x > 5 });  // false
 ```
 
 _Defined in `lang/std/collections/set.ks`._
@@ -6564,7 +6536,7 @@ Forwards to the backing dictionary's `count`.
 ##### Examples
 
 ```
-Set([1, 2, 3]).count;   // 3
+Set(from: [1, 2, 3]).count;   // 3
 Set[Int64]().count;     // 0
 ```
 
@@ -6585,7 +6557,7 @@ Linear scan, no short-circuit. For just a presence check use
 ##### Examples
 
 ```
-Set([1, 2, 3, 4, 5]).countItems { (x) in x % 2 == 0 };  // 2
+Set(from: [1, 2, 3, 4, 5]).countItems { (x) in x % 2 == 0 };  // 2
 Set[Int64]().countItems { (x) in true };                // 0
 ```
 
@@ -6608,7 +6580,7 @@ mutations.
 ##### Examples
 
 ```
-let a: Set = [[1, 2], [3, 4]];  // Set of arrays
+let a: Set[Array[Int64]] = [[1, 2], [3, 4]];  // Set of arrays
 let b = a.deepClone();          // fully independent copy
 ```
 
@@ -6641,8 +6613,8 @@ to `b.difference(a)`.
 ##### Examples
 
 ```
-let a: Set = [1, 2, 3];
-let b: Set = [2, 3, 4];
+let a: Set[Int64] = [1, 2, 3];
+let b: Set[Int64] = [2, 3, 4];
 a.difference(b);  // {1}
 b.difference(a);  // {4}
 ```
@@ -6665,8 +6637,8 @@ set; for in-place filtering use `retain` or
 ##### Examples
 
 ```
-let set: Set = [1, 2, 3, 4, 5];
-let evens = set.filter { (x) in x % 2 == 0 };  // {2, 4}
+let s: Set[Int64] = [1, 2, 3, 4, 5];
+let evens = s.filter { (x) in x % 2 == 0 };  // {2, 4}
 ```
 
 _Defined in `lang/std/collections/set.ks`._
@@ -6686,9 +6658,9 @@ elements. Short-circuits on the first match.
 ##### Examples
 
 ```
-let set: Set = [1, 2, 3, 4, 5];
-set.find { (x) in x > 3 };   // Some(4) or Some(5)
-set.find { (x) in x > 99 };  // None
+let s: Set[Int64] = [1, 2, 3, 4, 5];
+s.find { (x) in x > 3 };   // Some(4) or Some(5)
+s.find { (x) in x > 99 };  // None
 ```
 
 _Defined in `lang/std/collections/set.ks`._
@@ -6709,8 +6681,8 @@ across sub-sets collapse, as with all set operations.
 ##### Examples
 
 ```
-let set: Set = [1, 2];
-let expanded = set.flatMap { (x) in Set([x, x * 10]) };
+let s: Set[Int64] = [1, 2];
+let expanded = s.flatMap { (x) in Set(from: [x, x * 10]) };
 // {1, 10, 2, 20}
 ```
 
@@ -6731,8 +6703,8 @@ minus other".
 ##### Examples
 
 ```
-var a: Set = [1, 2, 3];
-let b: Set = [2, 3, 4];
+var a: Set[Int64] = [1, 2, 3];
+let b: Set[Int64] = [2, 3, 4];
 a.formDifference(b);  // a == {1}
 ```
 
@@ -6754,8 +6726,8 @@ Mutating mirror of `intersection(...)`. Iterates over
 ##### Examples
 
 ```
-var a: Set = [1, 2, 3];
-let b: Set = [2, 3, 4];
+var a: Set[Int64] = [1, 2, 3];
+let b: Set[Int64] = [2, 3, 4];
 a.formIntersection(b);  // a == {2, 3}
 ```
 
@@ -6777,8 +6749,8 @@ removes shared elements, then inserts elements unique to
 ##### Examples
 
 ```
-var a: Set = [1, 2, 3];
-let b: Set = [2, 3, 4];
+var a: Set[Int64] = [1, 2, 3];
+let b: Set[Int64] = [2, 3, 4];
 a.formSymmetricDifference(b);  // a == {1, 4}
 ```
 
@@ -6798,8 +6770,8 @@ chain calls or use `insert(contentsOf:)` over the elements.
 ##### Examples
 
 ```
-var a: Set = [1, 2];
-let b: Set = [2, 3];
+var a: Set[Int64] = [1, 2];
+let b: Set[Int64] = [2, 3];
 a.formUnion(b);  // a == {1, 2, 3}
 ```
 
@@ -6832,9 +6804,9 @@ trigger a dictionary resize and COW. For bulk inserts, see
 ##### Examples
 
 ```
-var set: Set = [1, 2];
-set.insert(3);  // true; set == {1, 2, 3}
-set.insert(2);  // false; already present
+var s: Set[Int64] = [1, 2];
+s.insert(3);  // true; s == {1, 2, 3}
+s.insert(2);  // false; already present
 ```
 
 _Defined in `lang/std/collections/set.ks`._
@@ -6855,9 +6827,9 @@ reads more naturally.
 ##### Examples
 
 ```
-var set: Set = [1, 2];
-set.insert(contentsOf: [3, 4, 5]);  // {1, 2, 3, 4, 5}
-set.insert(contentsOf: 5..<8);      // {1, 2, 3, 4, 5, 6, 7}
+var s: Set[Int64] = [1, 2];
+s.insert(contentsOf: [3, 4, 5]);  // {1, 2, 3, 4, 5}
+s.insert(contentsOf: 5..<8);      // {1, 2, 3, 4, 5, 6, 7}
 ```
 
 _Defined in `lang/std/collections/set.ks`._
@@ -6878,8 +6850,8 @@ receiver if it matters.
 ##### Examples
 
 ```
-let a: Set = [1, 2, 3];
-let b: Set = [2, 3, 4];
+let a: Set[Int64] = [1, 2, 3];
+let b: Set[Int64] = [2, 3, 4];
 a.intersection(b);  // {2, 3}
 ```
 
@@ -6900,9 +6872,9 @@ from anything, including each other.
 ##### Examples
 
 ```
-let a: Set = [1, 2];
-let b: Set = [3, 4];
-let c: Set = [2, 3];
+let a: Set[Int64] = [1, 2];
+let b: Set[Int64] = [3, 4];
+let c: Set[Int64] = [2, 3];
 a.isDisjoint(with: b);  // true
 a.isDisjoint(with: c);  // false (share 2)
 ```
@@ -6922,7 +6894,7 @@ public var isEmpty: Bool { get }
 
 ```
 Set[Int64]().isEmpty;   // true
-Set([1]).isEmpty;       // false
+Set(from: [1]).isEmpty;       // false
 ```
 
 _Defined in `lang/std/collections/set.ks`._
@@ -6942,8 +6914,8 @@ equal. Mirror of `isStrictSuperset(of:)`.
 ##### Examples
 
 ```
-let a: Set = [1, 2];
-let b: Set = [1, 2, 3];
+let a: Set[Int64] = [1, 2];
+let b: Set[Int64] = [1, 2, 3];
 a.isStrictSubset(of: b);  // true
 a.isStrictSubset(of: a);  // false (equal, not strict)
 ```
@@ -6964,8 +6936,8 @@ Strict (proper) superset. Mirror of `isStrictSubset(of:)`.
 ##### Examples
 
 ```
-let a: Set = [1, 2, 3];
-let b: Set = [1, 2];
+let a: Set[Int64] = [1, 2, 3];
+let b: Set[Int64] = [1, 2];
 a.isStrictSuperset(of: b);  // true
 a.isStrictSuperset(of: a);  // false (equal, not strict)
 ```
@@ -6988,8 +6960,8 @@ on the first missing element, and skips the inner scan when
 ##### Examples
 
 ```
-let a: Set = [1, 2];
-let b: Set = [1, 2, 3];
+let a: Set[Int64] = [1, 2];
+let b: Set[Int64] = [1, 2, 3];
 a.isSubset(of: b);  // true
 b.isSubset(of: a);  // false
 a.isSubset(of: a);  // true
@@ -7011,8 +6983,8 @@ Reflexive (a set is its own superset). Implemented as
 ##### Examples
 
 ```
-let a: Set = [1, 2, 3];
-let b: Set = [1, 2];
+let a: Set[Int64] = [1, 2, 3];
+let b: Set[Int64] = [1, 2];
 a.isSuperset(of: b);  // true
 b.isSuperset(of: a);  // false
 ```
@@ -7035,12 +7007,12 @@ elements to the same output, the result holds only one copy
 ##### Examples
 
 ```
-let set: Set = [1, 2, 3];
-let doubled = set.map { (x) in x * 2 };
+let s: Set[Int64] = [1, 2, 3];
+let doubled = s.map { (x) in x * 2 };
 // {2, 4, 6}
 
-let words: Set = ["Hello", "WORLD"];
-let lower = words.map { (s) in s.lowercase() };
+let words: Set[String] = ["Hello", "WORLD"];
+let lower = words.map { (w) in w.lowercased() };
 // {"hello", "world"} — even though both originals lowercase to distinct strings
 ```
 
@@ -7059,7 +7031,7 @@ Single linear pass. Mirror of `min()`.
 ##### Examples
 
 ```
-Set([3, 1, 4]).max();  // Some(4)
+Set(from: [3, 1, 4]).max();  // Some(4)
 Set[Int64]().max();    // None
 ```
 
@@ -7080,7 +7052,7 @@ elements compare equal anyway).
 ##### Examples
 
 ```
-Set([3, 1, 4]).min();  // Some(1)
+Set(from: [3, 1, 4]).min();  // Some(1)
 Set[Int64]().min();    // None
 ```
 
@@ -7105,9 +7077,9 @@ resize. Triggers COW only when an element is actually removed.
 ##### Examples
 
 ```
-var set: Set = [1, 2, 3];
-set.remove(2);  // .Some(2); set == {1, 3}
-set.remove(5);  // .None;    set unchanged
+var s: Set[Int64] = [1, 2, 3];
+s.remove(2);  // .Some(2); s == {1, 3}
+s.remove(5);  // .None;    s unchanged
 ```
 
 _Defined in `lang/std/collections/set.ks`._
@@ -7125,8 +7097,8 @@ Inverse of `retain { ... }`. Same two-pass structure.
 ##### Examples
 
 ```
-var set: Set = [1, 2, 3, 4, 5];
-set.removeAll { (x) in x % 2 == 0 };  // {1, 3, 5}
+var s: Set[Int64] = [1, 2, 3, 4, 5];
+s.removeAll { (x) in x % 2 == 0 };  // {1, 3, 5}
 ```
 
 _Defined in `lang/std/collections/set.ks`._
@@ -7148,8 +7120,8 @@ since it reinserts each element). Opposite of `shrinkToFit()`.
 ##### Examples
 
 ```
-var set = Set[String]();
-set.reserveCapacity(1000);
+var s = Set[String]();
+s.reserveCapacity(1000);
 // No reallocations for the first ~750 inserts.
 ```
 
@@ -7170,8 +7142,8 @@ anyway). Mirror is `removeAll { ... }`.
 ##### Examples
 
 ```
-var set: Set = [1, 2, 3, 4, 5];
-set.retain { (x) in x % 2 == 0 };  // {2, 4}
+var s: Set[Int64] = [1, 2, 3, 4, 5];
+s.retain { (x) in x % 2 == 0 };  // {2, 4}
 ```
 
 _Defined in `lang/std/collections/set.ks`._
@@ -7191,9 +7163,9 @@ large removals.
 ##### Examples
 
 ```
-var set = Set[String](capacity: 1000);
-set.insert("a");
-set.shrinkToFit();  // capacity drops toward count
+var s = Set[String](capacity: 1000);
+s.insert("a");
+s.shrinkToFit();  // capacity drops toward count
 ```
 
 _Defined in `lang/std/collections/set.ks`._
@@ -7212,7 +7184,7 @@ have already collapsed in the set, so the result has no repeats.
 ##### Examples
 
 ```
-Set([3, 1, 4, 1, 5]).sorted();  // [1, 3, 4, 5]
+Set(from: [3, 1, 4, 1, 5]).sorted();  // [1, 3, 4, 5]
 ```
 
 _Defined in `lang/std/collections/set.ks`._
@@ -7232,7 +7204,7 @@ etc. Linear in `count`.
 ##### Examples
 
 ```
-Set([1, 2, 3]).sum();  // 6
+Set(from: [1, 2, 3]).sum();  // 6
 Set[Int64]().sum();    // 0
 ```
 
@@ -7255,8 +7227,8 @@ the result.
 ##### Examples
 
 ```
-let a: Set = [1, 2, 3];
-let b: Set = [2, 3, 4];
+let a: Set[Int64] = [1, 2, 3];
+let b: Set[Int64] = [2, 3, 4];
 a.symmetricDifference(b);  // {1, 4}
 ```
 
@@ -7278,8 +7250,8 @@ For an ordering, follow with `Array.sort()` or
 ##### Examples
 
 ```
-let set: Set = [1, 2, 3];
-let arr = set.toArray();  // [1, 2, 3] in some order
+let s: Set[Int64] = [1, 2, 3];
+let arr = s.toArray();  // [1, 2, 3] in some order
 ```
 
 _Defined in `lang/std/collections/set.ks`._
@@ -7299,8 +7271,8 @@ Non-mutating mirror of `formUnion(...)`. Internally clones
 ##### Examples
 
 ```
-let a: Set = [1, 2, 3];
-let b: Set = [3, 4, 5];
+let a: Set[Int64] = [1, 2, 3];
+let b: Set[Int64] = [3, 4, 5];
 a.union(b);  // {1, 2, 3, 4, 5}
 ```
 
@@ -7343,8 +7315,9 @@ set while iterating.
 ##### Examples
 
 ```
-for item in set.iter() { print(item); }
-let arr = Array(from: set);
+let s: Set[Int64] = [1, 2, 3];
+for item in s.iter() { print(item); }
+let arr = Array(from: s);
 ```
 
 _Defined in `lang/std/collections/set.ks`._
@@ -7368,7 +7341,7 @@ an immediate eager copy, use `deepClone()` (in the
 ##### Examples
 
 ```
-let a: Set = [1, 2, 3];
+let a: Set[Int64] = [1, 2, 3];
 var b = a.clone();   // O(1), shares storage
 b.insert(4);         // b deep-copies here; a is unchanged
 ```
@@ -7395,8 +7368,8 @@ at the count check.
 ##### Examples
 
 ```
-Set([1, 2, 3]).isEqual(to: Set([3, 2, 1]));  // true
-Set([1, 2]).isEqual(to: Set([1, 2, 3]));     // false
+Set(from: [1, 2, 3]).isEqual(to: Set(from: [3, 2, 1]));  // true
+Set(from: [1, 2]).isEqual(to: Set(from: [1, 2, 3]));     // false
 ```
 
 _Defined in `lang/std/collections/set.ks`._
@@ -7423,8 +7396,8 @@ insertion order) produce equal hashes.
 
 ```
 var h = DefaultHasher();
-let s: Set = [1, 2, 3];
-s.hash(into: h);   // same digest as for a set built as [3, 2, 1]
+let s: Set[Int64] = [1, 2, 3];
+s.hash(into: h);   // same digest as for a s built as [3, 2, 1]
 ```
 
 _Defined in `lang/std/collections/set.ks`._
@@ -7445,9 +7418,8 @@ passing `options` to each element's `format`.
 ##### Examples
 
 ```
-Set([1, 2, 3]).format();  // "{1, 2, 3}" — order unspecified
-Set[Int64]().format();    // "{}"
-"\(Set([1, 2, 3]))";      // "{1, 2, 3}" via interpolation
+Set[Int64]().formatted();    // "{}"
+"\(Set(from: [1, 2, 3]))";      // "{1, 2, 3}" via interpolation
 ```
 
 _Defined in `lang/std/collections/set.ks`._
@@ -7472,8 +7444,8 @@ matches the underlying bucket layout and is unspecified.
 ### Examples
 
 ```
-let set: Set = [1, 2, 3];
-for item in set { print(item); }
+let s: Set[Int64] = [1, 2, 3];
+for item in s { print(item); }
 ```
 
 ### Representation
@@ -7527,7 +7499,7 @@ Once exhausted, the iterator stays exhausted.
 ##### Examples
 
 ```
-var it = Set([1, 2]).iter();
+var it = Set(from: [1, 2]).iter();
 it.next();  // Some(1)  — order unspecified
 it.next();  // Some(2)
 it.next();  // None
@@ -8184,7 +8156,7 @@ the lazy version that fuses into a chain, use `iter().map { ... }`.
 
 ```
 [1, 2, 3].map { it * 2 };       // [2, 4, 6]
-[1, 2, 3].map { it.format() };  // ["1", "2", "3"]
+[1, 2, 3].map { it.formatted() };  // ["1", "2", "3"]
 ```
 
 _Defined in `lang/std/collections/slice_methods.ks`._
@@ -8659,8 +8631,8 @@ Renders as `"[e1, e2, ...]"`. Empty collections render as `"[]"`.
 ##### Examples
 
 ```
-[1, 2, 3].format();  // "[1, 2, 3]"
-[].format();          // "[]"
+[1, 2, 3].formatted();  // "[1, 2, 3]"
+Array[Int64]().formatted();  // "[]"
 ```
 
 _Defined in `lang/std/collections/slice_methods.ks`._

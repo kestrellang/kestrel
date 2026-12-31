@@ -22,7 +22,7 @@ import std.core.(Defaultable)
 /// var alloc = SystemAllocator();
 /// if let .Some(p) = alloc.allocate(Layout.of[Int64]()) {
 ///     // ... use p ...
-///     alloc.deallocate(p, Layout.of[Int64]())
+///     unsafe { alloc.deallocate(p, Layout.of[Int64]()) }
 /// }
 /// ```
 public protocol Allocator {

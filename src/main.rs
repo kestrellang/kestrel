@@ -98,7 +98,7 @@ struct Globals {
     #[arg(short, long, global = true)]
     verbose: bool,
 
-    /// Path to standard library (overrides default `lang/std/`).
+    /// Path to the standard library (overrides `KESTREL_STD` and the default lookup).
     #[arg(long = "std", global = true, value_name = "PATH")]
     std_path: Option<String>,
 
@@ -176,7 +176,7 @@ struct DumpArgs {
     #[arg(long = "function", short = 'f')]
     function_filter: Option<String>,
 
-    /// For `mir`/`mir`: which pipeline stage to print (see `--list-stages`).
+    /// For `mir`: which pipeline stage to print (see `--list-stages`).
     /// Defaults to `verify`. `all` prints every stage.
     #[arg(long = "stage", short = 's', value_enum)]
     stage: Option<DumpStage>,

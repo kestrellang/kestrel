@@ -28,8 +28,8 @@ func greet() {
     // Function body
 }
 
-func add(a: lang.i64, b: lang.i64) -> lang.i64 {
-    lang.i64_add(a, b)
+func add(a: Int64, b: Int64) -> Int64 {
+    a + b
 }
 ```
 
@@ -48,12 +48,12 @@ func doSomething() -> () { }
 Return statements are optional for the last expression in a function body:
 
 ```kestrel
-func multiply(a: lang.i64, b: lang.i64) -> lang.i64 {
-    lang.i64_mul(a, b)  // Implicit return
+func multiply(a: Int64, b: Int64) -> Int64 {
+    a * b  // Implicit return
 }
 
-func divide(a: lang.i64, b: lang.i64) -> lang.i64 {
-    return lang.i64_div(a, b);  // Explicit return
+func divide(a: Int64, b: Int64) -> Int64 {
+    return a / b;  // Explicit return
 }
 ```
 
@@ -63,11 +63,11 @@ For functions whose body is a single expression, you can use the shorthand `= ex
 
 ```kestrel
 // Expression body (shorthand)
-func add(a: lang.i64, b: lang.i64) -> lang.i64 = lang.i64_add(a, b)
+func add(a: Int64, b: Int64) -> Int64 = a + b
 
 // Equivalent block body
-func add(a: lang.i64, b: lang.i64) -> lang.i64 {
-    lang.i64_add(a, b)
+func add(a: Int64, b: Int64) -> Int64 {
+    a + b
 }
 ```
 
@@ -78,24 +78,24 @@ Expression bodies are semantically equivalent to a block with a single trailing 
 func identity[T](x: T) -> T = x
 
 // With where clauses
-func double[T](x: T) -> T where T: Addable = x.add(x)
+func double[T](x: T) -> T where T: Addable, T: Copyable, T.Output = T = x + x
 
 // Instance methods
 struct Point {
-    let x: lang.i64
-    let y: lang.i64
+    let x: Int64
+    let y: Int64
 
-    func sum() -> lang.i64 = lang.i64_add(self.x, self.y)
+    func sum() -> Int64 = self.x + self.y
 }
 
 // Static methods
 struct Factory {
-    static func zero() -> lang.i64 = 0
+    static func zero() -> Int64 = 0
 }
 
 // Multiline expressions
-func max(a: lang.i64, b: lang.i64) -> lang.i64 =
-    if lang.i64_gt(a, b) { a }
+func max(a: Int64, b: Int64) -> Int64 =
+    if a > b { a }
     else { b }
 ```
 
@@ -111,9 +111,9 @@ func max(a: lang.i64, b: lang.i64) -> lang.i64 =
 Parameters are declared with a name and type:
 
 ```kestrel
-func process(value: lang.i64, count: lang.i64) -> lang.i64 {
+func process(value: Int64, count: Int64) -> Int64 {
     // Use value and count
-    lang.i64_mul(value, count)
+    value * count
 }
 ```
 
@@ -122,11 +122,11 @@ func process(value: lang.i64, count: lang.i64) -> lang.i64 {
 Parameters can have external labels used at the call site, separate from the internal name used in the function body:
 
 ```kestrel
-func send(to recipient: lang.str) {
+func send(to recipient: String) {
     // 'recipient' is the internal name
 }
 
-func send(from sender: lang.str) {
+func send(from sender: String) {
     // 'sender' is the internal name
 }
 
@@ -151,7 +151,7 @@ Kestrel has three parameter access modes that control how arguments are passed a
 The default mode. The function receives read-only access to the argument.
 
 ```kestrel
-func readPoint(p: Point) -> lang.i64 {
+func readPoint(p: Point) -> Int64 {
     p.x  // Can read
 }
 
@@ -201,7 +201,7 @@ reset(Point(x: 1, y: 2));  // Compile error
 The function takes ownership of the argument.
 
 ```kestrel
-func consume(consuming p: Point) -> lang.i64 {
+func consume(consuming p: Point) -> Int64 {
     p.x  // Can read and modify
 }
 
@@ -222,9 +222,9 @@ Rules:
 Access mode keywords come before the label (if present):
 
 ```kestrel
-func offset(mutating point p: Point, by delta: lang.i64) {
-    p.x = lang.i64_add(p.x, delta);
-    p.y = lang.i64_add(p.y, delta);
+func offset(mutating point p: Point, by delta: Int64) {
+    p.x = p.x + delta;
+    p.y = p.y + delta;
 }
 
 // Called as:
@@ -242,10 +242,10 @@ func identity[T](value: T) -> T {
 }
 
 // Explicit type arguments
-let x: lang.i64 = identity[lang.i64](42);
+let x: Int64 = identity[Int64](42);
 
 // Type inference (when possible)
-let y = identity(42);  // T inferred as lang.i64
+let y = identity(42);  // T inferred as Int64
 ```
 
 ### Multiple Type Parameters
@@ -255,7 +255,7 @@ func pair[A, B](a: A, b: B) -> (A, B) {
     (a, b)
 }
 
-let p = pair[lang.i64, lang.str](42, "hello");
+let p = pair[Int64, String](42, "hello");
 ```
 
 ### Generic Constraints
@@ -263,12 +263,9 @@ let p = pair[lang.i64, lang.str](42, "hello");
 Use `where` clauses to constrain type parameters to protocols:
 
 ```kestrel
-protocol Equatable {
-    func equals(other: Self) -> lang.i1
-}
-
-func areEqual[T](a: T, b: T) -> lang.i1 where T: Equatable {
-    a.equals(b)
+// Equatable is the std's `==` protocol
+func areEqual[T](a: T, b: T) -> Bool where T: Equatable {
+    a == b
 }
 ```
 
@@ -296,23 +293,23 @@ Functions can be overloaded by:
 
 ```kestrel
 func process() { }
-func process(x: lang.i64) { }
-func process(x: lang.i64, y: lang.i64) { }
+func process(x: Int64) { }
+func process(x: Int64, y: Int64) { }
 ```
 
 2. **Parameter labels**: Different external parameter names
 
 ```kestrel
-func send(to recipient: lang.str) { }
-func send(from sender: lang.str) { }
+func send(to recipient: String) { }
+func send(from sender: String) { }
 ```
 
 **Note**: Kestrel does **not** support overloading by parameter type alone (currently produces an error):
 
 ```kestrel
 // ERROR: duplicate function signature
-func convert(x: lang.i64) -> lang.str { "lang.i64" }
-func convert(x: lang.f64) -> lang.str { "float" }
+func convert(x: Int64) -> String { "Int64" }
+func convert(x: Float64) -> String { "float" }
 ```
 
 ## Methods
@@ -325,16 +322,16 @@ Methods are functions declared inside `struct`, `enum`, or `extend` blocks. Unli
 
 ```kestrel
 struct Counter {
-    var count: lang.i64
+    var count: Int64
 
     // CORRECT - self is implicit
-    func getValue() -> lang.i64 {
+    func getValue() -> Int64 {
         self.count
     }
 
     // WRONG - Do NOT write this:
-    // func getValue(self) -> lang.i64 { ... }
-    // func getValue(&self) -> lang.i64 { ... }
+    // func getValue(self) -> Int64 { ... }
+    // func getValue(&self) -> Int64 { ... }
 }
 ```
 
@@ -348,10 +345,10 @@ No modifier. The method has read-only access to `self`.
 
 ```kestrel
 struct Point {
-    var x: lang.i64
-    var y: lang.i64
+    var x: Int64
+    var y: Int64
 
-    func getX() -> lang.i64 {
+    func getX() -> Int64 {
         self.x  // Read-only access
     }
 }
@@ -363,10 +360,10 @@ Use the `mutating` keyword to allow modification of `self`.
 
 ```kestrel
 struct Counter {
-    var count: lang.i64
+    var count: Int64
 
     mutating func increment() {
-        self.count = lang.i64_add(self.count, 1);
+        self.count = self.count + 1;
     }
 }
 
@@ -385,9 +382,9 @@ Use the `consuming` keyword to take ownership of `self`.
 
 ```kestrel
 struct Container {
-    var value: lang.i64
+    var value: Int64
 
-    consuming func extract() -> lang.i64 {
+    consuming func extract() -> Int64 {
         self.value
     }
 }
@@ -404,7 +401,7 @@ Static methods are associated with the type, not an instance. They do not have a
 
 ```kestrel
 struct Counter {
-    var count: lang.i64
+    var count: Int64
 
     static func create() -> Counter {
         Counter(count: 0)
@@ -461,8 +458,8 @@ When a pipe fails, the error names the likely mistake:
 Functions can be declared inside other functions (though this is not commonly used):
 
 ```kestrel
-func outer() -> lang.i64 {
-    func inner() -> lang.i64 {
+func outer() -> Int64 {
+    func inner() -> Int64 {
         42
     }
     inner()
@@ -654,22 +651,22 @@ public func combine[T](
 
 ```kestrel
 struct Document {
-    var content: lang.str
-    var modified: lang.i1
+    var content: String
+    var modified: Bool
 
     // Borrowing method - read-only
-    func getContent() -> lang.str {
+    func getContent() -> String {
         self.content
     }
 
     // Mutating method - can modify
-    mutating func updateContent(to new: lang.str) {
+    mutating func updateContent(to new: String) {
         self.content = new;
         self.modified = true;
     }
 
     // Consuming method - takes ownership
-    consuming func finalize() -> lang.str {
+    consuming func finalize() -> String {
         self.content
     }
 
@@ -709,17 +706,17 @@ func useFFI() {
 
 ```kestrel
 struct Builder {
-    var value: lang.i64
+    var value: Int64
 
-    mutating func setValue(to v: lang.i64) {
+    mutating func setValue(to v: Int64) {
         self.value = v;
     }
 
-    mutating func multiply(by factor: lang.i64) {
-        self.value = lang.i64_mul(self.value, factor);
+    mutating func multiply(by factor: Int64) {
+        self.value = self.value * factor;
     }
 
-    consuming func build() -> lang.i64 {
+    consuming func build() -> Int64 {
         self.value
     }
 }

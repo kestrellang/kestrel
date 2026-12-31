@@ -104,7 +104,9 @@ In pipeline order. Every crate has a `docs/architecture.md`.
 | `kestrel-compiler-driver` | architecture |
 | `kestrel-reporting` | architecture |
 | `kestrel-doc` | architecture |
-| `kestrel-lsp` | architecture |
+| `kestrel-ide` | architecture |
+| `kestrel-lsp` | architecture, roadmap |
+| `kestrel-fmt` | architecture |
 | `kestrel-test-suite` | architecture |
 
 ## Writing Guidelines

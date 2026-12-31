@@ -42,9 +42,9 @@ import std.numeric.(UInt8, Int64, UInt64, Float32, Float64)
 ///
 /// ```
 /// // Bit twiddling
-/// (0b1010).countOnes      // 2
-/// (1).shiftLeft(by: 4)    // 16
-/// (-1).leadingZeros       // 0  (all bits set)
+/// (0b1010).countOnes;     // 2
+/// 1 << 4;                 // 16
+/// (-1).leadingZeros;      // 0  (all bits set)
 /// ```
 ///
 /// # Representation

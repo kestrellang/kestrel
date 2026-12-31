@@ -72,7 +72,7 @@ rejected:
 struct Token: not Copyable { let value: Int64; }
 
 func makeShape() -> some Shape {
-    Token(7)   // ERROR: opaque return type hides non-Copyable type 'Token';
+    Token(value: 7)   // ERROR: opaque return type hides non-Copyable type 'Token';
                //        add 'and not Copyable' to the return type
 }
 ```
@@ -84,7 +84,7 @@ assignment and re-use after a move is an error.
 
 ```kestrel
 func makeShape() -> some Shape and not Copyable {
-    Token(7)   // OK
+    Token(value: 7)   // OK
 }
 
 let s = makeShape();

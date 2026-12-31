@@ -27,13 +27,13 @@ The simplest form - adding methods to an existing type:
 
 ```kestrel
 struct Point {
-    var x: lang.i64
-    var y: lang.i64
+    var x: Int64
+    var y: Int64
 }
 
 extend Point {
-    func sum() -> lang.i64 {
-        lang.i64_add(self.x, self.y)
+    func sum() -> Int64 {
+        self.x + self.y
     }
 }
 ```
@@ -43,13 +43,13 @@ extend Point {
 Extensions can make types conform to protocols:
 
 ```kestrel
-protocol Hashable {
-    func hash() -> lang.i64
+protocol Digestible {
+    func digest() -> Int64
 }
 
-extend Point: Hashable {
-    func hash() -> lang.i64 {
-        lang.i64_add(self.x, self.y)
+extend Point: Digestible {
+    func digest() -> Int64 {
+        self.x + self.y
     }
 }
 ```
@@ -59,20 +59,20 @@ extend Point: Hashable {
 A single extension can add conformance to multiple protocols:
 
 ```kestrel
-protocol Hashable {
-    func hash() -> lang.i64
+protocol Digestible {
+    func digest() -> Int64
 }
 
 protocol Describable {
-    func describe() -> lang.str
+    func describe() -> String
 }
 
-extend Point: Hashable, Describable {
-    func hash() -> lang.i64 {
-        lang.i64_add(self.x, self.y)
+extend Point: Digestible, Describable {
+    func digest() -> Int64 {
+        self.x + self.y
     }
 
-    func describe() -> lang.str {
+    func describe() -> String {
         "a point"
     }
 }
@@ -108,10 +108,10 @@ Instance and static methods can be added:
 ```kestrel
 extend Point {
     // Instance method
-    func distance(other: Point) -> lang.i64 {
-        let dx = lang.i64_sub(self.x, other.x)
-        let dy = lang.i64_sub(self.y, other.y)
-        lang.i64_add(lang.i64_mul(dx, dx), lang.i64_mul(dy, dy))
+    func distance(other: Point) -> Int64 {
+        let dx = self.x - other.x
+        let dy = self.y - other.y
+        dx * dx + dy * dy
     }
 
     // Static method
@@ -135,8 +135,8 @@ Extensions can add computed properties but not stored properties:
 
 ```kestrel
 extend Point {
-    var magnitude: lang.i64 {
-        lang.i64_add(lang.i64_mul(self.x, self.x), lang.i64_mul(self.y, self.y))
+    var magnitude: Int64 {
+        self.x * self.x + self.y * self.y
     }
 }
 ```
@@ -149,7 +149,7 @@ Extensions can add subscript operations:
 
 ```kestrel
 extend Array[T] {
-    public subscript(safe index: lang.i64) -> Optional[T] {
+    public subscript(safe index: Int64) -> Optional[T] {
         get {
             if index >= 0 and index < self.count {
                 .Some(self.storage.buffer(unchecked: index))
@@ -176,9 +176,9 @@ protocol Factory {
 struct Maker { }
 
 extend Maker: Factory {
-    type Product = lang.i64
+    type Product = Int64
 
-    func make() -> lang.i64 {
+    func make() -> Int64 {
         1
     }
 }
@@ -204,21 +204,21 @@ extend Box[T] {
 }
 ```
 
-The method `read()` is available on `Box[lang.i64]`, `Box[lang.str]`, and all other instantiations.
+The method `read()` is available on `Box[Int64]`, `Box[String]`, and all other instantiations.
 
 ### Specialized Extensions
 
 Extend a generic type for specific type arguments:
 
 ```kestrel
-extend Box[lang.i64] {
-    func doubled() -> lang.i64 {
-        lang.i64_mul(self.value, 2)
+extend Box[Int64] {
+    func doubled() -> Int64 {
+        self.value * 2
     }
 }
 ```
 
-The `doubled()` method is only available on `Box[lang.i64]`, not on other instantiations like `Box[lang.str]`.
+The `doubled()` method is only available on `Box[Int64]`, not on other instantiations like `Box[String]`.
 
 ### Mixed Type Parameters
 
@@ -230,14 +230,14 @@ struct Pair[T, U] {
     var second: U
 }
 
-extend Pair[T, lang.i64] {
-    func getSecond() -> lang.i64 {
+extend Pair[T, Int64] {
+    func getSecond() -> Int64 {
         self.second
     }
 }
 ```
 
-This extension applies to `Pair[lang.str, lang.i64]` and `Pair[lang.i1, lang.i64]`, but not to `Pair[lang.str, lang.str]`.
+This extension applies to `Pair[String, Int64]` and `Pair[Bool, Int64]`, but not to `Pair[String, String]`.
 
 ### Declared Type Parameters
 
@@ -262,7 +262,7 @@ extend[T] Int64: ArrayIndex[T] {
 
 A few notes:
 
-- **Target args bind by position.** A name in a target argument slot binds the target's parameter *at that position*, whatever the parameter is called: `extend [U]` binds Array's element type as `U`, and `extend Pair[B, A]` binds Pair's first parameter as `B`. A name that already names a type in scope is that type instead (`extend Pair[T, lang.i64]` above).
+- **Target args bind by position.** A name in a target argument slot binds the target's parameter *at that position*, whatever the parameter is called: `extend [U]` binds Array's element type as `U`, and `extend Pair[B, A]` binds Pair's first parameter as `B`. A name that already names a type in scope is that type instead (`extend Pair[T, Int64]` above).
 - **Declaring a target arg is allowed and changes nothing.** `extend[T] Holder[T]` means exactly `extend Holder[T]`: a declared name that appears as a target arg is that target parameter, not a second one. Declaring it is the way to bind a target arg whose name would otherwise resolve to a type in scope.
 - **Extra params are what declaration is for.** Params the target doesn't bind, such as `T` above or `E` in `extend[E] Result[T, HttpError]: FromResidual[E]`, must be declared.
 - **Undeclared names in the conformance are types.** In `extend Int64: Reads[V]`, `V` names a type in scope. Only target arg slots bind implicitly, so a struct named `V` is never shadowed by a protocol argument.
@@ -310,13 +310,9 @@ Extensions can add protocol conformances with additional constraints using where
 ### Basic Where Clause
 
 ```kestrel
-protocol Equatable {
-    func equals(other: Self) -> lang.i1
-}
-
 extend Box[T] where T: Equatable {
-    func hasSameValue(other: Box[T]) -> lang.i1 {
-        self.value.equals(other.value)
+    func hasSameValue(other: Box[T]) -> Bool {
+        self.value == other.value
     }
 }
 ```
@@ -329,25 +325,25 @@ Where clauses can include multiple constraints:
 
 ```kestrel
 protocol Comparable {
-    func lessThan(other: Self) -> lang.i1
+    func lessThan(other: Self) -> Bool
 }
 
-protocol Hashable {
-    func hash() -> lang.i64
+protocol Digestible {
+    func digest() -> Int64
 }
 
 struct SortedBox[T] where T: Comparable {
     var value: T
 }
 
-extend SortedBox[T] where T: Hashable {
-    func getHash() -> lang.i64 {
-        self.value.hash()
+extend SortedBox[T] where T: Digestible {
+    func getHash() -> Int64 {
+        self.value.digest()
     }
 }
 ```
 
-This extension requires both the inherited constraint (`T: Comparable` from `SortedBox`) and the additional constraint (`T: Hashable` from the extension).
+This extension requires both the inherited constraint (`T: Comparable` from `SortedBox`) and the additional constraint (`T: Digestible` from the extension).
 
 ### Constrained Protocol Extensions
 
@@ -380,23 +376,23 @@ When multiple extensions could apply to a type, the most specific one wins:
 
 ```kestrel
 extend Box[T] {
-    func describe() -> lang.str {
+    func describe() -> String {
         "generic box"
     }
 }
 
-extend Box[lang.i64] {
-    func describe() -> lang.str {
-        "lang.i64 box"
+extend Box[Int64] {
+    func describe() -> String {
+        "Int64 box"
     }
 }
 
 func test() {
-    let box1 = Box[lang.str](value: "hello")
+    let box1 = Box[String](value: "hello")
     box1.describe()  // "generic box"
 
-    let box2 = Box[lang.i64](value: 42)
-    box2.describe()  // "lang.i64 box" (more specific wins)
+    let box2 = Box[Int64](value: 42)
+    box2.describe()  // "Int64 box" (more specific wins)
 }
 ```
 
@@ -409,22 +405,22 @@ struct Pair[T, U] {
 }
 
 extend Pair[T, U] {
-    func describe() -> lang.str { "generic pair" }
+    func describe() -> String { "generic pair" }
 }
 
-extend Pair[T, lang.i64] {
-    func describe() -> lang.str { "half specialized" }
+extend Pair[T, Int64] {
+    func describe() -> String { "half specialized" }
 }
 
-extend Pair[lang.i64, lang.i64] {
-    func describe() -> lang.str { "fully specialized" }
+extend Pair[Int64, Int64] {
+    func describe() -> String { "fully specialized" }
 }
 ```
 
 Specificity is based on the number of concrete type arguments:
 - `Pair[T, U]`: specificity 0
-- `Pair[T, lang.i64]`: specificity 1
-- `Pair[lang.i64, lang.i64]`: specificity 2
+- `Pair[T, Int64]`: specificity 1
+- `Pair[Int64, Int64]`: specificity 2
 
 ### Protocol Extension Constraints
 
@@ -452,14 +448,14 @@ A type can have multiple extensions, and they're all merged together:
 
 ```kestrel
 extend Point {
-    func sum() -> lang.i64 {
-        lang.i64_add(self.x, self.y)
+    func sum() -> Int64 {
+        self.x + self.y
     }
 }
 
 extend Point {
-    func product() -> lang.i64 {
-        lang.i64_mul(self.x, self.y)
+    func product() -> Int64 {
+        self.x * self.y
     }
 }
 
@@ -475,17 +471,17 @@ func test() {
 Protocol conformance can be declared in one extension and satisfied by methods in another:
 
 ```kestrel
-protocol Hashable {
-    func hash() -> lang.i64
+protocol Digestible {
+    func digest() -> Int64
 }
 
 extend Point {
-    func hash() -> lang.i64 {
-        lang.i64_add(self.x, self.y)
+    func digest() -> Int64 {
+        self.x + self.y
     }
 }
 
-extend Point: Hashable { }  // Satisfied by previous extension
+extend Point: Digestible { }  // Satisfied by previous extension
 ```
 
 ## Protocol Extensions
@@ -579,16 +575,16 @@ Extension members can have their own visibility modifiers:
 
 ```kestrel
 extend Point {
-    public func publicSum() -> lang.i64 {
-        lang.i64_add(self.x, self.y)
+    public func publicSum() -> Int64 {
+        self.x + self.y
     }
 
-    private func internalHelper() -> lang.i64 {
-        lang.i64_mul(self.x, self.y)
+    private func internalHelper() -> Int64 {
+        self.x * self.y
     }
 
-    func doubleSum() -> lang.i64 {
-        lang.i64_mul(self.internalHelper(), 2)
+    func doubleSum() -> Int64 {
+        self.internalHelper() * 2
     }
 }
 ```
@@ -605,8 +601,8 @@ extend Point {
 
     func add(other: Self) -> Self {
         Point(
-            x: lang.i64_add(self.x, other.x),
-            y: lang.i64_add(self.y, other.y)
+            x: self.x + other.x,
+            y: self.y + other.y
         )
     }
 }
@@ -620,12 +616,12 @@ Extensions can only add computed properties, not stored properties:
 
 ```kestrel
 extend Point {
-    var magnitude: lang.i64 {  // Valid - computed property
-        lang.i64_add(lang.i64_mul(self.x, self.x), lang.i64_mul(self.y, self.y))
+    var magnitude: Int64 {  // Valid - computed property
+        self.x * self.x + self.y * self.y
     }
 
     // Invalid - cannot add stored properties
-    // var z: lang.i64  // ERROR
+    // var z: Int64  // ERROR
 }
 ```
 
@@ -635,9 +631,9 @@ Built-in primitive types cannot be extended:
 
 ```kestrel
 // Invalid - cannot extend primitive types
-extend lang.i64 {  // ERROR
-    func doubled() -> lang.i64 {
-        lang.i64_mul(self, 2)
+extend Int64 {  // ERROR
+    func doubled() -> Int64 {
+        self * 2
     }
 }
 ```
@@ -648,8 +644,8 @@ Extensions must target the actual type, not type aliases:
 
 ```kestrel
 struct Point {
-    var x: lang.i64
-    var y: lang.i64
+    var x: Int64
+    var y: Int64
 }
 
 type MyPoint = Point
@@ -671,17 +667,17 @@ Extensions cannot redefine members that already exist on the type:
 
 ```kestrel
 struct Point {
-    var x: lang.i64
-    var y: lang.i64
+    var x: Int64
+    var y: Int64
 
-    func sum() -> lang.i64 {
-        lang.i64_add(self.x, self.y)
+    func sum() -> Int64 {
+        self.x + self.y
     }
 }
 
 extend Point {
     // Invalid - sum() already exists
-    func sum() -> lang.i64 {  // ERROR: duplicate
+    func sum() -> Int64 {  // ERROR: duplicate
         0
     }
 }
@@ -693,11 +689,11 @@ Two extensions with the same specificity cannot define the same member:
 
 ```kestrel
 extend Point {
-    func foo() -> lang.i64 { 1 }
+    func foo() -> Int64 { 1 }
 }
 
 extend Point {
-    func foo() -> lang.i64 { 2 }  // ERROR: duplicate
+    func foo() -> Int64 { 2 }  // ERROR: duplicate
 }
 ```
 
@@ -705,11 +701,11 @@ But different specificity levels can define the same member:
 
 ```kestrel
 extend Box[T] {
-    func describe() -> lang.str { "generic" }
+    func describe() -> String { "generic" }
 }
 
-extend Box[lang.i64] {
-    func describe() -> lang.str { "lang.i64" }  // OK - more specific
+extend Box[Int64] {
+    func describe() -> String { "Int64" }  // OK - more specific
 }
 ```
 
@@ -723,7 +719,7 @@ Extensions can be applied to:
 
 Extensions cannot be applied to:
 
-- Primitive types (`lang.i64`, `lang.str`, etc.)
+- Primitive types (`Int64`, `String`, etc.)
 - Type aliases
 - Function types
 - Tuple types
@@ -735,11 +731,11 @@ Extensions cannot be applied to:
 ```kestrel
 struct Array[T] {
     private var storage: Buffer[T]
-    private var count: lang.i64
+    private var count: Int64
 }
 
 extend Array[T] {
-    func isEmpty() -> lang.i1 {
+    func isEmpty() -> Bool {
         self.count == 0
     }
 
@@ -757,17 +753,17 @@ extend Array[T] {
 
 ```kestrel
 protocol Comparable {
-    func lessThan(other: Self) -> lang.i1
+    func lessThan(other: Self) -> Bool
 }
 
 struct Point {
-    var x: lang.i64
-    var y: lang.i64
+    var x: Int64
+    var y: Int64
 }
 
 // Add conformance after Point is defined
 extend Point: Comparable {
-    func lessThan(other: Point) -> lang.i1 {
+    func lessThan(other: Point) -> Bool {
         if self.x == other.x {
             self.y < other.y
         } else {
@@ -837,8 +833,8 @@ struct Container[T] {
     var value: T
 }
 
-// Only Container[lang.i64] conforms to Printable
-extend Container[lang.i64]: Printable {
+// Only Container[Int64] conforms to Printable
+extend Container[Int64]: Printable {
     func print() { }
 }
 
@@ -848,10 +844,10 @@ func usePrintable(p: Printable) {
 
 func main() {
     let c = Container(value: 42)
-    usePrintable(c)  // OK - Container[lang.i64] conforms
+    usePrintable(c)  // OK - Container[Int64] conforms
 
     // let s = Container(value: "hello")
-    // usePrintable(s)  // ERROR - Container[lang.str] doesn't conform
+    // usePrintable(s)  // ERROR - Container[String] doesn't conform
 }
 ```
 
@@ -924,6 +920,6 @@ When resolving a method call on a value:
 
 ### Constraint Inheritance
 
-Extensions on generic types inherit constraints from the target type. For `extend SortedBox[T] where T: Hashable`, the full constraint set includes:
+Extensions on generic types inherit constraints from the target type. For `extend SortedBox[T] where T: Digestible`, the full constraint set includes:
 - Inherited: `T: Comparable` (from `SortedBox` definition)
-- Added: `T: Hashable` (from extension where clause)
+- Added: `T: Digestible` (from extension where clause)

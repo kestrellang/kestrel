@@ -5531,7 +5531,7 @@ free it.
 
 ```
 let cstr = "Hello, C!".toCString();
- puts(cstr);
+unsafe { puts(cstr) };   // extern calls are unsafe
 cstr.free();
 ```
 
@@ -6305,8 +6305,8 @@ Returns true if `substring` appears anywhere in this string.
 ##### Examples
 
 ```
-"hello world".contains(substring: "world");  // true
-"hello world".contains(substring: "xyz");    // false
+"hello world".contains("world");  // true
+"hello world".contains("xyz");    // false
 ```
 
 _Defined in `lang/std/text/str.ks`._

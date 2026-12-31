@@ -1311,7 +1311,7 @@ operand magnitude for relative-error checks.
 
 ```
 func almostEqual(a: Float64, b: Float64) -> Bool {
-    (a - b).abs() < Float64.epsilon * a.abs().max(b.abs());
+    (a - b).abs() < Float64.epsilon * a.abs().maximum(b.abs())
 }
 ```
 
@@ -2804,7 +2804,7 @@ operand magnitude for relative-error checks.
 
 ```
 func almostEqual(a: Float64, b: Float64) -> Bool {
-    (a - b).abs() < Float64.epsilon * a.abs().max(b.abs());
+    (a - b).abs() < Float64.epsilon * a.abs().maximum(b.abs())
 }
 ```
 
@@ -3425,9 +3425,9 @@ let d = a.addChecked(Int64.maxValue);  // None (overflow detected)
 
 ```
 // Bit twiddling
-(0b1010).countOnes      // 2
-(1).shiftLeft(by: 4)    // 16
-(-1).leadingZeros       // 0  (all bits set)
+(0b1010).countOnes;     // 2
+1 << 4;                 // 16
+(-1).leadingZeros;      // 0  (all bits set)
 ```
 
 ### Representation
@@ -4981,9 +4981,9 @@ let d = a.addChecked(Int64.maxValue);  // None (overflow detected)
 
 ```
 // Bit twiddling
-(0b1010).countOnes      // 2
-(1).shiftLeft(by: 4)    // 16
-(-1).leadingZeros       // 0  (all bits set)
+(0b1010).countOnes;     // 2
+1 << 4;                 // 16
+(-1).leadingZeros;      // 0  (all bits set)
 ```
 
 ### Representation
@@ -6487,9 +6487,9 @@ let d = a.addChecked(Int64.maxValue);  // None (overflow detected)
 
 ```
 // Bit twiddling
-(0b1010).countOnes      // 2
-(1).shiftLeft(by: 4)    // 16
-(-1).leadingZeros       // 0  (all bits set)
+(0b1010).countOnes;     // 2
+1 << 4;                 // 16
+(-1).leadingZeros;      // 0  (all bits set)
 ```
 
 ### Representation
@@ -8006,9 +8006,9 @@ let d = a.addChecked(Int64.maxValue);  // None (overflow detected)
 
 ```
 // Bit twiddling
-(0b1010).countOnes      // 2
-(1).shiftLeft(by: 4)    // 16
-(-1).leadingZeros       // 0  (all bits set)
+(0b1010).countOnes;     // 2
+1 << 4;                 // 16
+(-1).leadingZeros;      // 0  (all bits set)
 ```
 
 ### Representation
@@ -10122,9 +10122,9 @@ let d = a.addChecked(Int64.maxValue);  // None (overflow detected)
 
 ```
 // Bit twiddling
-(0b1010).countOnes      // 2
-(1).shiftLeft(by: 4)    // 16
-(-1).leadingZeros       // 0  (all bits set)
+(0b1010).countOnes;     // 2
+1 << 4;                 // 16
+(-1).leadingZeros;      // 0  (all bits set)
 ```
 
 ### Representation
@@ -11590,9 +11590,9 @@ let d = a.addChecked(Int64.maxValue);  // None (overflow detected)
 
 ```
 // Bit twiddling
-(0b1010).countOnes      // 2
-(1).shiftLeft(by: 4)    // 16
-(-1).leadingZeros       // 0  (all bits set)
+(0b1010).countOnes;     // 2
+1 << 4;                 // 16
+(-1).leadingZeros;      // 0  (all bits set)
 ```
 
 ### Representation
@@ -13033,9 +13033,9 @@ let d = a.addChecked(Int64.maxValue);  // None (overflow detected)
 
 ```
 // Bit twiddling
-(0b1010).countOnes      // 2
-(1).shiftLeft(by: 4)    // 16
-(-1).leadingZeros       // 0  (all bits set)
+(0b1010).countOnes;     // 2
+1 << 4;                 // 16
+(-1).leadingZeros;      // 0  (all bits set)
 ```
 
 ### Representation
@@ -14460,9 +14460,9 @@ let d = a.addChecked(Int64.maxValue);  // None (overflow detected)
 
 ```
 // Bit twiddling
-(0b1010).countOnes      // 2
-(1).shiftLeft(by: 4)    // 16
-(-1).leadingZeros       // 0  (all bits set)
+(0b1010).countOnes;     // 2
+1 << 4;                 // 16
+(-1).leadingZeros;      // 0  (all bits set)
 ```
 
 ### Representation
