@@ -138,14 +138,14 @@ func zip[A, B](first: [A], second: [B]) -> [(A, B)]
 Bounds may themselves be generic protocols:
 
 ```kestrel
-struct Counter[T] where T: Iterator[Int] { }
+struct Counter[T] where T: Iterator, T.Item = Int { }
 ```
 
 ### Where Clauses on Functions
 
 ```kestrel
 func max[T](a: T, b: T) -> T where T: Comparable {
-    if a.greaterThan(other: b) { a } else { b }
+    if a > b { a } else { b }
 }
 ```
 
@@ -334,7 +334,7 @@ func sort[T](items: [T]) -> [T] where T: Comparable {
     // ...
 }
 
-let sorted = sort(items: [3, 1, 2])
+let sorted = sort([3, 1, 2]);
 ```
 
 ### Constrained Extension
@@ -351,27 +351,27 @@ extend Box[T] where T: Cloneable {
 
 ```kestrel
 protocol Container[T] {
-    func add(item: T)
+    mutating func add(item: T)
     func read() -> T
 }
 
 struct IntBag: Container[Int] {
     var items: [Int]
 
-    func add(item: Int) { items.append(item) }
-    func read() -> Int { items(0) }
+    mutating func add(item: Int) { self.items.append(item); }
+    func read() -> Int { self.items(0) }
 }
 ```
 
 ### Multi-Parameter Default
 
 ```kestrel
-protocol Multipliable[Rhs = Self] {
-    func multiply(other: Rhs) -> Self
+protocol Scalable[By = Self] {
+    func scaled(by factor: By) -> Self
 }
 
-// No need to spell out Rhs = Number
-struct Number: Multipliable { ... }
+// No need to spell out By = Number
+struct Number: Scalable { ... }
 ```
 
 ## Best Practices

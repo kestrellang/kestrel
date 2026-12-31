@@ -29,8 +29,8 @@ import std.iter.(Iterator)
 /// }
 ///
 /// match parseAndDouble("21") {
-///     .Ok(let v)  => print("got \(v)"),
-///     .Err(let e) => print("failed: \(e)")
+///     .Ok(v)  => print("got \(v)"),
+///     .Err(e) => print("failed: \(e)")
 /// }
 /// ```
 ///

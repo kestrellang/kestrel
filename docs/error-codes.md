@@ -369,7 +369,7 @@ These apply to non-`Copyable` types, which move instead of copy.
 | E503 | cannot move '{name}' out of a borrowed value · a function that consumes a non-copyable `{ty}` cannot be used as a function value | A non-copyable value can't be moved out of a place you only borrow (e.g. a plain `x: T` parameter, or through get/set accessors). A call through a function value only lends its arguments, so a function that consumes a move-only one can't be such a value. |
 | E504 *(warning)* | returned reference points into local '{name}', whose storage dies when the function returns | A `Pointer`-derived reference into dead stack storage escapes (unverified pointer territory). |
 | E505 | static variable '{name}' has non-Static type '{ty}' | A global lives for the whole program, so its type must be `Static` (reference-free). |
-| E506 | cannot move captured value '{name}' out of a closure | A `normal` / `mutating` / `escaping` closure may be called more than once but holds a single non-copyable value, so its body can't move that capture out. **Lifted inside a `consuming` body** — a one-shot closure runs at most once, so moving captures out is exactly what it is for. (A `consuming` body moving a capture the frame only *borrows* is still rejected.) |
+| E506 | cannot move captured value '{name}' out of a closure | A `normal` / `mutating` / `any` / `any mutating` closure may be called more than once but holds a single non-copyable value, so its body can't move that capture out. **Lifted inside an `any consuming` body** — a one-shot closure runs at most once, so moving captures out is exactly what it is for. |
 | E507 | cannot move / consume / destroy '{name}' while a closure capturing it is live · a closure viewing '{name}' cannot outlive '{name}' | The freeze rule (docs/design/closures.md). While a live `normal` / `mutating` closure carries a view of a place, that place cannot be moved, passed to a `consuming` parameter, or `deinit`ed, and a value carrying the view cannot be stored into a longer-lived binding. Plain reassignment stays legal. The closure analogue of E498. |
 | E508 *(warning)* | `Cloneable` type `{name}` has a `deinit` that calls `{extern}`; mark it `@observabledrop` | Emitted after monomorphization. A `Cloneable` type whose `deinit` reaches an observable extern (closing a file or socket) may have a copy dropped early by the copy lifetime passes; `@observabledrop` keeps its drops at scope end. See `docs/plans/observable_drop/observable_drop-design.md`. |
 | E509 | a reference to '{name}' is stored somewhere that outlives '{name}' · a reference to a temporary is stored somewhere that outlives it | A value carrying a reference to `x` (written `&x`, or borrowed by a `&T` slot as in `View(r: x)`) is stored where it outlives `x`, so the reference would dangle: a binding in an outer scope, a `mutating` parameter or receiver, or the writable argument of a call that keeps its `&T` parameter. A `mutating` parameter can't keep a parameter lent as a plain `T` either: declare it `&T`. Returns are covered by E494. |
@@ -420,8 +420,8 @@ func capture() {
                                      //              out of a closure
 }
 
-// The same literal is legal against a `consuming` expected type:
-func runOnce(consuming f: consuming () -> Res) -> Int64 { f().id }
+// The same literal is legal against an `any consuming` expected type:
+func runOnce(consuming f: any consuming () -> Res) -> Int64 { f().id }
 ```
 
 ### Example — E507 (freeze rule)
@@ -456,10 +456,10 @@ func outlives() -> Int64 {
 | E600 | *(reserved — not emitted)* | The check moved into the constraint solver, where an arity-mismatched `it` surfaces as inference error **E108**. The code is held so it is not reallocated. |
 | E601 | closure has {actual} parameters, but expected {expected} | The closure's parameter count doesn't match the expected function type. |
 | E602 | *(reserved — not implemented)* | Closure escape analysis; the descriptor is registered but no emit site exists yet. |
-| E603 | cannot assign to captured variable '{name}' / cannot mutate captured variable '{name}' | A **normal** closure captures read-only views, so any write to a place rooted at a capture is rejected: an assignment (`x = v`, `c.n = 5`), a compound assignment (`x += 1`), a `mutating` method (`xs.append(1)`), a `mutating` argument, or a write inside a nested `mutating` closure. The note points at the fix: give the closure a `mutating` expected type (e.g. `mutating () -> ()`) to write back to the original, or fold the value and return it. Lifted for `mutating` (its views are `&mutating`) and for `consuming` / `escaping` (they own their captures). |
-| E604 | cannot assign to closure parameter '{name}' | Closure parameters are immutable. |
+| E603 | cannot assign to captured variable '{name}' / cannot mutate captured variable '{name}' | A **normal** closure captures read-only views, so any write to a place rooted at a capture is rejected: an assignment (`x = v`, `c.n = 5`), a compound assignment (`x += 1`), a `mutating` method (`xs.append(1)`), a `mutating` argument, or a write inside a nested `mutating` closure. The note points at the fix: give the closure a `mutating` expected type (e.g. `mutating () -> ()`) to write back to the original, or fold the value and return it. Lifted for `mutating` (its views are `&mutating`), `any mutating` and `any consuming` (they own their captures mutably). An `any` closure owns its captures but shares them, so a write needs `any mutating`. |
+| E604 | cannot assign to closure parameter '{name}' | Closure parameters are immutable. In practice the general mutability check reports E200 for the same assignment first. |
 | E605 | parameter/return type does not conform to FFISafe | `@extern` signatures may only use FFI-safe types. |
-| E606 | could not infer type for closure parameter | The closure needs type context (annotate the parameter or the binding). |
+| E606 | could not infer type for closure parameter | The closure needs type context (annotate the parameter or the binding). Emitted only when inference reported no other error, so a closure with no context usually shows E105 instead. |
 | E607 | subscript must have at least one parameter | Subscripts index by something; zero-parameter subscripts aren't allowed. |
 | E608 | subscript must have a body | Subscript declarations outside protocols need an implementation. |
 | E609 | @extern functions cannot be generic | Generic functions have no stable ABI to export. |
@@ -543,35 +543,35 @@ members and `lazy` properties.
 ## E624–E626 — Closure kinds
 
 A function type may name a closure *kind* — `mutating (T) -> U`,
-`consuming (T) -> U`, `escaping (T) -> U`; an unmarked type is the *normal*
-kind. The kind fixes how the closure holds its captures and how it may be
+`any (T) -> U`, `any mutating (T) -> U`, `any consuming (T) -> U`; an unmarked
+type is the *normal* kind. The `any` kinds box an owned environment. The kind fixes how the closure holds its captures and how it may be
 called — see [memory-model/closures.md](memory-model/closures.md).
 
 | Code | Message | Explanation |
 |---|---|---|
-| E624 | closure kind mismatch: expected {expected}, found {actual} | The closure value's kind does not pass where the expected kind is required. Only `normal → mutating`, `escaping → normal`, `escaping → consuming`, and the same-kind diagonal are accepted. |
-| E624 | an owning closure cannot capture '{name}': it carries a reference | An `escaping` / `consuming` literal snapshots its captures into an environment that may outlive the frame, so it cannot capture a ref binding or any other non-`Static` value. Copy the referenced value into a `let` first and capture that. |
-| E625 | a '{kind}' closure parameter must have the '{kind}' access mode | A `mutating`-kind parameter must be declared `mutating`, and a `consuming`-kind parameter `consuming` — the kind dictates the access the callee needs to call it. |
-| E626 | stored {field / enum case} '{name}' cannot hold a '{kind}' closure | A stored field or enum payload (directly, in a tuple, or through a type alias) cannot have a normal or `mutating` function type: a view closure keeps views into the frame that created it, and a stored one could leave that frame through a `mutating` method. Write `escaping` or `consuming` so the closure owns its captures. Generic storage (`[() -> ()]`) is rejected by the `Static` bound instead (E107): view closures are not `Static`. See [design/closure-fields.md](design/closure-fields.md). |
+| E624 | closure kind mismatch: expected {expected}, found {actual} | The closure value's kind does not pass where the expected kind is required. Besides the same-kind diagonal, only `normal → mutating`, `any → normal`, `any → mutating`, `any → any mutating`, `any → any consuming`, `any mutating → mutating` and `any mutating → any consuming` are accepted. |
+| E624 | an owning closure cannot capture '{name}': it carries a reference | An `any` / `any mutating` / `any consuming` literal snapshots its captures into an environment that may outlive the frame, so it cannot capture a ref binding or any other non-`Static` value. Copy the referenced value into a `let` first and capture that. |
+| E625 | a '{kind}' closure parameter must have the '{kind}' access mode | A `mutating` / `any mutating` parameter must be declared `mutating`, and an `any consuming` parameter `consuming` — the kind dictates the access the callee needs to call it. |
+| E626 | stored {field / enum case} '{name}' cannot hold a '{kind}' closure | A stored field or enum payload (directly, in a tuple, or through a type alias) cannot have a normal or `mutating` function type: a view closure keeps views into the frame that created it, and a stored one could leave that frame through a `mutating` method. Write `any`, `any mutating` or `any consuming` so the closure owns its captures. Generic storage (`[() -> ()]`) is rejected by the `Static` bound instead (E107): view closures are not `Static`. See [design/closure-fields.md](design/closure-fields.md). |
 
 ### Example — E624 (passing table)
 
 ```kestrel
-func takesConsuming(consuming f: consuming () -> Int64) -> Int64 { f() }
+func takesConsuming(consuming f: any consuming () -> Int64) -> Int64 { f() }
 
 func demo(x: Int64) -> Int64 {
     let n: () -> Int64 = { x };
     takesConsuming(n)
-    // error[E624]: closure kind mismatch: expected a 'consuming' closure,
+    // error[E624]: closure kind mismatch: expected an 'any consuming' closure,
     //              found a normal closure
 }
 ```
 
 A normal or `mutating` closure holds *views* of the enclosing frame, so it
-owns nothing a `consuming` slot could take and can never reach an `escaping`
-slot. A `consuming` closure is one-shot and fits only a `consuming` slot. An
-`escaping` closure passes everywhere except `mutating` (its calls are shared,
-not exclusive).
+owns nothing an `any` slot could take. An `any consuming` closure is one-shot
+and fits only an `any consuming` slot. An `any` closure passes everywhere: its
+environment is owned and shared. An `any mutating` closure passes to
+`mutating` and `any consuming` slots.
 
 ### Example — E625 (kind / access-mode pairing)
 

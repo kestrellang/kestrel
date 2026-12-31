@@ -26,7 +26,7 @@ package browser (below). Every command takes `--help`.
 | `flock new <name>` / `flock init` | Make a package; asks for the details unless `-y` (`--lib` for a library) |
 | `flock build` | Build the package's binaries (`--release`, `--bin <name>`, `--workspace`) |
 | `flock run [-- args]` | Build and run a binary; its exit code becomes flock's |
-| `flock check` | Type-check without building |
+| `flock check` | Report errors and warnings without building |
 | `flock test [filter]` | Build and run each `tests/*.ks` with an `@main`; `[dev-dependencies]` are available |
 | `flock add <pkg>…` | Add dependencies: `org/pkg`, `org/pkg@^1.2`, `org/images/jpeg`, a bare `pkg` (looked up in the stores), or a directory. `--dev`, `--store <name>` |
 | `flock remove <pkg>…` | Remove dependencies |

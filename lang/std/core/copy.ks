@@ -25,7 +25,7 @@ public protocol Copyable {}
 /// # Examples
 ///
 /// ```
-/// let a = RcBox(value: 1);
+/// let a = RcBox(1);
 /// let b = a;            // implicit clone() — refcount bumps to 2
 /// let c = a.clone();    // explicit clone — refcount bumps to 3
 /// ```

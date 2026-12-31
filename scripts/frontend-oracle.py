@@ -5,8 +5,8 @@ Runs two `kestrel` CLI binaries (a frozen *baseline* and the *new* build) over
 the whole `.ks` corpus and compares what they produce:
 
   cst   `kestrel dump cst`          — tree diff after the normalisations below
-  diag  `kestrel dump diagnostics`  — diagnostic multiset (severity, code,
-                                      message, file:line, label text)
+  diag  `kestrel check`             — front-end diagnostic multiset (severity,
+                                      code, message, file:line, label text)
   exec  `kestrel build` + run       — `// test: execution` files only:
                                       build status, exit code, stdout
 
@@ -51,6 +51,7 @@ errors are listed separately (recovery is expected to differ there).
 
 import argparse
 import concurrent.futures as cf
+import functools
 import os
 import re
 import subprocess
@@ -168,6 +169,14 @@ def out_path(out, kind, path):
     return Path(out) / kind / (path + ".txt")
 
 
+@functools.cache
+def diag_command(binary):
+    """The front-end-diagnostics command. A baseline from before `kestrel check`
+    spells it `dump diagnostics`."""
+    code, _, _ = run([binary, "check", "--help"], 60)
+    return ["check", "--front-end-only"] if code == 0 else ["dump", "diagnostics"]
+
+
 def collect_one(binary, out, kind, path):
     dest = out_path(out, kind, path)
     if dest.exists():
@@ -178,7 +187,7 @@ def collect_one(binary, out, kind, path):
         code, so, se = run([binary, "dump", "cst", path], 120)
         text = f"exit: {code}\n--- stderr\n{ANSI.sub('', se)}--- stdout\n{so}"
     elif kind == "diag":
-        cmd = [binary] + std_flags(path, cfg) + ["dump", "diagnostics"] + file_args(path, cfg)
+        cmd = [binary] + std_flags(path, cfg) + diag_command(binary) + file_args(path, cfg)
         code, so, se = run(cmd, 300)
         text = f"exit: {code}\n{ANSI.sub('', se)}"
     elif kind == "exec":

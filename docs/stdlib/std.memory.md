@@ -20,7 +20,7 @@ don't need to.
 var alloc = SystemAllocator();
 if let .Some(p) = alloc.allocate(Layout.of[Int64]()) {
     // ... use p ...
-    alloc.deallocate(p, Layout.of[Int64]())
+    unsafe { alloc.deallocate(p, Layout.of[Int64]()) }
 }
 ```
 
@@ -1760,10 +1760,10 @@ strong-cycle collection; the `SharedBox` protocol itself promises neither.
 ### Examples
 
 ```
-let a = RcBox(value: [1, 2, 3]);
+let a = RcBox([1, 2, 3]);
 var b = a.clone();          // shares storage; refCount == 2
 b.value.append(4);           // every handle sees it
-&a.value;                   // read-only borrow: [1, 2, 3, 4]
+let v = &a.value;          // read-only borrow: [1, 2, 3, 4]
 ```
 
 ### Representation

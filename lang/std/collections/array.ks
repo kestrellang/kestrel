@@ -216,8 +216,8 @@ struct ArrayStorage[T, A]: Cloneable where A: Allocator {
 /// let copy = names;      // O(1) — shares storage with `names`
 /// names.append("Carol"); // O(1) clone happens here, `copy` is unchanged
 ///
-/// for n in names.iter() { ... }
-/// let pivot = names.partition(by: { (n) in n.count > 3 });
+/// for n in names.iter() { print(n); }
+/// let pivot = names.partition(by: { (n) in n.bytes.count > 3 });
 /// ```
 ///
 /// # Indexing
@@ -1861,7 +1861,7 @@ extend Array[T, A] {
     ///
     /// ```
     /// let words = ["hi", "hello", "hey"];
-    /// let byLen = words.sorted(byKey: { (w) in w.count });
+    /// let byLen = words.sorted(byKey: { (w) in w.bytes.count });
     /// ```
     public func sorted[K](consuming byKey key: (T) -> K) -> Array[T, A] where K: Comparable {
         var copy = self.clone();

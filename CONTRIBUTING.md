@@ -10,8 +10,9 @@ git clone https://github.com/kestrellang/kestrel.git
 cd kestrel
 git checkout nightly
 
-# Build the compiler. Needs LLVM 18 development files; if the build can't
-# find them, set LLVM_SYS_181_PREFIX (e.g. /usr/lib/llvm-18).
+# Build the compiler. Needs LLVM 18 development files (on Debian/Ubuntu:
+# llvm-18-dev libzstd-dev libxml2-dev libffi-dev zlib1g-dev); if the build
+# can't find them, set LLVM_SYS_181_PREFIX (e.g. /usr/lib/llvm-18).
 cargo build --release --bin kestrel
 
 # Build flock (written in Kestrel) with that compiler
@@ -29,7 +30,7 @@ cargo fmt --check
 cargo clippy
 ```
 
-The `.ks` test suite (`kestrel-test-suite`) must be run through the `triage` CLI, not `cargo test` — triage records results in `.triage/triage.db`, supports background runs (`triage --async`), and is safe alongside other agents working in the same tree. See `.claude/skills/triage/SKILL.md` and [`docs/contributing/index.md`](docs/contributing/index.md) for details.
+The `.ks` test suite (`kestrel-test-suite`) must be run through the `triage` CLI, not `cargo test`. `triage` is local tooling in `external/triage`, which is gitignored, so a fresh clone doesn't have it; ask a maintainer for it if you need to run the suite. Triage records results in `.triage/triage.db`, supports background runs (`triage --async`), and is safe alongside other agents working in the same tree. See `.claude/skills/triage/SKILL.md` and [`docs/contributing/index.md`](docs/contributing/index.md) for details.
 
 ## Documentation
 

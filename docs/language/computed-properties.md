@@ -49,9 +49,11 @@ needs; a temporary moves in for free. Subscript setters work the same way.
 Type-level computed properties:
 
 ```kestrel
-struct Int64 {
-    public static var zero: Int64 { Int64(value: 0) }
-    public static var maxValue: Int64 { Int64(value: 9223372036854775807) }
+struct Money {
+    var cents: Int64
+
+    public static var zero: Money { Money(cents: 0) }
+    public static var maxValue: Money { Money(cents: Int64.maxValue) }
 }
 ```
 
@@ -127,7 +129,7 @@ struct Stack[T] {
     var top?: T {
         get {
             if self.items.isEmpty { return null; }
-            .Some(self.items(at: self.items.count - 1))
+            .Some(self.items(self.items.count - 1))
         }
     }
 }
@@ -335,7 +337,7 @@ struct Point {
     var x: Int
     var y: Int
 
-    var magnitude: Float64 { sqrt(self.x * self.x + self.y * self.y) }
+    var magnitude: Float64 { Float64(rounding: self.x * self.x + self.y * self.y).sqrt() }
 }
 
 enum Optional[T] {
@@ -351,7 +353,7 @@ enum Optional[T] {
 }
 
 extend String {
-    var isEmpty: Bool { self.count == 0 }
+    var isBlank: Bool { self.trimmed().isEmpty }
 }
 ```
 
@@ -380,10 +382,12 @@ struct Rectangle {
 ### Type Constants
 
 ```kestrel
-struct UInt8 {
-    public static var zero: UInt8 { UInt8(value: 0) }
-    public static var min: UInt8 { UInt8(value: 0) }
-    public static var max: UInt8 { UInt8(value: 255) }
+struct Percent {
+    var value: UInt8
+
+    public static var zero: Percent { Percent(value: 0) }
+    public static var min: Percent { Percent(value: 0) }
+    public static var max: Percent { Percent(value: 100) }
 }
 ```
 

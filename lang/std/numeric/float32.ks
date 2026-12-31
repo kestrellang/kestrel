@@ -122,7 +122,7 @@ public struct Float32:
     ///
     /// ```
     /// func almostEqual(a: Float64, b: Float64) -> Bool {
-    ///     (a - b).abs() < Float64.epsilon * a.abs().max(b.abs());
+    ///     (a - b).abs() < Float64.epsilon * a.abs().maximum(b.abs())
     /// }
     /// ```
     public static var epsilon: Float32 { Float32(floatLiteral: 1.1920929e-7) }
@@ -187,13 +187,13 @@ public struct Float32:
 
     /// @name Float Literal
     /// Compiler-emitted bridge for floating-point literals via
-    /// `ExpressibleByFloatLiteral`. Rarely called directly.
+    /// `ExpressibleByFloatLiteral`. Sugar-only: float literals call it, and code can't call it by name.
     ///
     /// # Examples
     ///
     /// ```
     /// let x: Float64 = 3.14;                  // implicit
-    /// let y = Float64(floatLiteral: 3.14);    // explicit
+    /// let y: Float64 = 3;                     // an integer literal works too
     /// ```
     public init(floatLiteral value: lang.f64) {
         self.raw = lang.cast_f64_f32(value)

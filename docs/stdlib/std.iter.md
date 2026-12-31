@@ -1487,9 +1487,9 @@ i.e. they are already in the order `comparator` defines.
 
 ```
 // Descending check
-[5, 4, 3, 2, 1].iter().isSorted { (a, b) in a >= b };   // true
+[5, 4, 3, 2, 1].iter().isSorted(by: { (a, b) in a >= b });   // true
 // By absolute value
-[-1, 2, -3, 4].iter().isSorted { (a, b) in a.abs() <= b.abs() };   // true
+[-1, 2, -3, 4].iter().isSorted(by: { (a, b) in a.abs() <= b.abs() });   // true
 ```
 
 _Defined in `lang/std/iter/iterator.ks`._
@@ -1507,7 +1507,7 @@ over `isSorted(by:)` for the common "by-key" shape.
 
 ```
 let words = ["a", "bb", "ccc"];
-words.iter().isSorted { it.count };   // true
+words.iter().isSorted(byKey: { (w) in w.bytes.count });   // true
 ```
 
 _Defined in `lang/std/iter/iterator.ks`._
@@ -1548,7 +1548,7 @@ fires when the downstream pulls a value.
 
 ```
 [1, 2, 3].iter().map { it * 2 }.collect();         // [2, 4, 6]
-["hi", "yo"].iter().map { it.count }.collect();    // [2, 2]
+["hi", "yo"].iter().map { it.bytes.count }.collect();    // [2, 2]
 ```
 
 _Defined in `lang/std/iter/iterator.ks`._

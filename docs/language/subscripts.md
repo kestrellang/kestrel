@@ -61,8 +61,8 @@ produce `Optional[T]`. Assigning to it is E214; a `mutating ref` lending
 ```kestrel
 subscript(checked index: Int64)? -> T {
     get {
-        if index < 0 || index >= self.count { return null; }
-        .Some(self(at: index))
+        if index < 0 or index >= self.count { return null; }
+        .Some(self(index))
     }
 }
 ```
@@ -117,13 +117,13 @@ public subscript(unchecked index: Int) -> T {
 
 Usage:
 ```kestrel
-array(index: 0)       // requires explicit label
+array(0)              // one-name parameter: no label
 array(safe: 0)        // labeled subscript
 array(wrapping: -1)   // wrapping access
 array(unchecked: 0)   // unchecked access
 ```
 
-**Important:** Unlike functions, subscript parameters do NOT use implicit labels. You must provide an explicit label in the subscript declaration to call it with a label. A subscript declared as `subscript(index: Int)` must be called as `array(index: 0)`, not `array(0)`.
+**Labels follow the function rules.** A parameter with one name takes no label: `subscript(index: Int)` is called as `array(0)`, and writing `array(index: 0)` is E113. Give the parameter two names (`subscript(safe index: Int)`) to call it with a label.
 
 ### Multiple Parameters
 
@@ -151,7 +151,7 @@ Subscripts can be generic:
 ```kestrel
 public subscript[K](key: K) -> Optional[V] where K: Hashable {
     get { self.lookup(key: key) }
-    set { self.insert(key: key, value: newValue) }
+    set { self.insert(key, newValue) }
 }
 ```
 
@@ -228,10 +228,10 @@ Single-expression getter bodies return implicitly:
 
 ```kestrel
 // Implicit return
-public subscript(index: Int) -> T { self.data(index: index) }
+public subscript(index: Int) -> T { self.data(index) }
 
 // Equivalent explicit return
-public subscript(index: Int) -> T { get { return self.data(index: index) } }
+public subscript(index: Int) -> T { get { return self.data(index) } }
 ```
 
 ### Setter Parameter
@@ -240,10 +240,10 @@ The setter receives an implicit `newValue` parameter:
 
 ```kestrel
 // Valid - uses implicit newValue
-set { self.data(index: index) = newValue }
+set { self.data(index) = newValue }
 
 // NOT supported - explicit parameter name
-set(value) { self.data(index: index) = value }  // NOT VALID
+set(value) { self.data(index) = value }  // NOT VALID
 ```
 
 ### Labels follow the function rule
@@ -304,8 +304,8 @@ struct Matrix[T] {
     private var columns: Int
 
     public subscript(row: Int, column: Int) -> T {
-        get { self.data(index: row * self.columns + column) }
-        set { self.data(index: row * self.columns + column) = newValue }
+        get { self.data(row * self.columns + column) }
+        set { self.data(row * self.columns + column) = newValue }
     }
 }
 
@@ -319,26 +319,23 @@ enum JSON {
 
     public subscript(key: String) -> Optional[JSON] {
         match self {
-            .Object(let dict) => dict(key: key),
+            .Object(dict) => dict(key),
             _ => .None
         }
     }
 
     public subscript(index: Int) -> Optional[JSON] {
         match self {
-            .Array(let arr) => arr(safe: index),
+            .Array(arr) => arr(checked: index),
             _ => .None
         }
     }
 }
 
 extend String {
-    public subscript(index: Int) -> Optional[Char] {
-        self.char(at: index)
-    }
-
-    public subscript(range: Range[Int]) -> Optional[StringSlice] {
-        self.slice(range: range)
+    // The `index`th character, counting Unicode scalars
+    public subscript(scalar index: Int) -> Optional[Char] {
+        self.chars.iter().skip(index).next()
     }
 }
 ```
@@ -396,11 +393,11 @@ struct Array[T] {
 struct Dictionary[K, V] where K: Hashable {
     // Key access - unlabeled
     public subscript(key: K) -> Optional[V] {
-        get { self.get(key: key) }
+        get { self.get(key) }
         set {
             match newValue {
-                .Some(let value) => self.insert(key: key, value: value),
-                .None => self.remove(key: key)
+                .Some(value) => self.insert(key, value),
+                .None => self.remove(key)
             }
         }
     }
@@ -408,13 +405,13 @@ struct Dictionary[K, V] where K: Hashable {
     // Default value access
     public subscript(key: K, default defaultValue: V) -> V {
         get {
-            match self.get(key: key) {
-                .Some(let value) => value,
+            match self.get(key) {
+                .Some(value) => value,
                 .None => defaultValue
             }
         }
         set {
-            self.insert(key: key, value: newValue)
+            self.insert(key, newValue)
         }
     }
 }
@@ -437,14 +434,14 @@ struct Grid[T] {
     public var height: Int
 
     public subscript(x: Int, y: Int) -> T {
-        get { self.data(index: y * self.width + x) }
-        set { self.data(index: y * self.width + x) = newValue }
+        get { self.data(y * self.width + x) }
+        set { self.data(y * self.width + x) = newValue }
     }
 
     public subscript(safe x: Int, y: Int) -> Optional[T] {
         get {
             if x >= 0 and x < self.width and y >= 0 and y < self.height {
-                .Some(self.data(index: y * self.width + x))
+                .Some(self.data(y * self.width + x))
             } else {
                 .None
             }
