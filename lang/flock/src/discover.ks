@@ -9,6 +9,7 @@ import ignore.(Finder)
 import flock.source.(joinPath)
 import flock.error.(FlockError)
 import flock.manifest.(BinDecl)
+import flock.registry.(shortName)
 
 // ============================================================================
 // BINARY TARGETS
@@ -31,7 +32,8 @@ public struct BinTarget: Cloneable {
 }
 
 /// Discovers a package's binary targets, Cargo-style:
-///   - `<src>/main.ks`        -> a bin named after the package
+///   - `<src>/main.ks`        -> a bin named after the package (`jpeg` for
+///                               `images/jpeg`)
 ///   - `<src>/bin/*.ks`       -> one bin per direct child, named after the stem
 ///   - `[[bin]] { name, path }` -> overrides a convention bin of the same name,
 ///                                 or adds a new target (path relative to root)
@@ -44,7 +46,7 @@ public func discoverBins(rootDir rootDir: String, sourceDir sourceDir: String, p
     // src/main.ks -> default bin named after the package.
     let mainPath = joinPath(base: srcDir, rel: "main.ks");
     if Path(mainPath).exists() {
-        result.append(BinTarget(name: packageName, entry: mainPath))
+        result.append(BinTarget(name: shortName(packageName), entry: mainPath))
     }
 
     // src/bin/*.ks -> one bin each (direct children only).

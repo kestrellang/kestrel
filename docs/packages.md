@@ -17,14 +17,14 @@ Every package in [`lang/`](../lang/), by area. Each links to its README.
 | Package | Description |
 | --- | --- |
 | [quill](../lang/quill) | Format-agnostic serialization (`Serialize` / `Deserialize`) |
-| [quill-json](../lang/quill-json) | JSON, JSON5/JSONC and JSON Lines |
-| [quill-toml](../lang/quill-toml) | TOML 1.0 |
-| [quill-yaml](../lang/quill-yaml) | YAML 1.2 |
-| [quill-csv](../lang/quill-csv) | CSV and TSV |
-| [quill-msgpack](../lang/quill-msgpack) | MessagePack |
-| [quill-cbor](../lang/quill-cbor) | CBOR |
-| [quill-form](../lang/quill-form) | `application/x-www-form-urlencoded` |
-| [quill-env](../lang/quill-env) | `.env` files |
+| [quill/json](../lang/quill-json) | JSON, JSON5/JSONC and JSON Lines |
+| [quill/toml](../lang/quill-toml) | TOML 1.0 |
+| [quill/yaml](../lang/quill-yaml) | YAML 1.2 |
+| [quill/csv](../lang/quill-csv) | CSV and TSV |
+| [quill/msgpack](../lang/quill-msgpack) | MessagePack |
+| [quill/cbor](../lang/quill-cbor) | CBOR |
+| [quill/form](../lang/quill-form) | `application/x-www-form-urlencoded` |
+| [quill/env](../lang/quill-env) | `.env` files |
 
 ## Compression and archives
 
@@ -53,18 +53,18 @@ Every package in [`lang/`](../lang/), by area. Each links to its README.
 | Package | Description |
 | --- | --- |
 | [images](../lang/images) | Image decoding, encoding and processing; PNG, QOI, BMP and ICO built in |
-| [images-jpeg](../lang/images-jpeg) | JPEG |
-| [images-webp](../lang/images-webp) | WebP |
-| [images-gif](../lang/images-gif) | GIF, still and animated |
-| [images-tiff](../lang/images-tiff) | TIFF |
-| [images-exr](../lang/images-exr) | OpenEXR |
-| [images-hdr](../lang/images-hdr) | Radiance HDR |
-| [images-dds](../lang/images-dds) | DDS (BC1–BC7) |
-| [images-tga](../lang/images-tga) | TGA |
-| [images-pnm](../lang/images-pnm) | Netpbm and PFM |
-| [images-psd](../lang/images-psd) | Photoshop PSD/PSB |
-| [images-heif](../lang/images-heif) | AVIF and HEIC headers and metadata |
-| [images-jxl](../lang/images-jxl) | JPEG XL headers and metadata |
+| [images/jpeg](../lang/images-jpeg) | JPEG |
+| [images/webp](../lang/images-webp) | WebP |
+| [images/gif](../lang/images-gif) | GIF, still and animated |
+| [images/tiff](../lang/images-tiff) | TIFF |
+| [images/exr](../lang/images-exr) | OpenEXR |
+| [images/hdr](../lang/images-hdr) | Radiance HDR |
+| [images/dds](../lang/images-dds) | DDS (BC1–BC7) |
+| [images/tga](../lang/images-tga) | TGA |
+| [images/pnm](../lang/images-pnm) | Netpbm and PFM |
+| [images/psd](../lang/images-psd) | Photoshop PSD/PSB |
+| [images/heif](../lang/images-heif) | AVIF and HEIC headers and metadata |
+| [images/jxl](../lang/images-jxl) | JPEG XL headers and metadata |
 
 ## Terminal and CLI
 

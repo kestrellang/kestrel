@@ -14,7 +14,7 @@ Format-agnostic serialization for Kestrel. Quill provides an intermediate Value 
 Quill separates serialization into two concerns:
 
 1. **Type conversion** - your types conform to `Serialize` and `Deserialize` to convert to/from `Value`
-2. **Format encoding** - format libraries (quill-json, quill-toml) conform to `Format` to encode/decode `Value` to/from strings
+2. **Format encoding** - format libraries (quill/json, quill/toml) conform to `Format` to encode/decode `Value` to/from strings
 
 This means you write serialization logic once and get support for every format.
 
@@ -91,14 +91,14 @@ protocol Format {
 
 ## Format Libraries
 
-- **kestrel/quill-json** - JSON, JSON Lines, and JSON5 / JSONC (lenient reading)
-- **kestrel/quill-toml** - TOML 1.0
-- **kestrel/quill-form** - `application/x-www-form-urlencoded` (form bodies, query strings)
-- **kestrel/quill-env** - `.env` files
-- **kestrel/quill-cbor** - CBOR (RFC 8949), the first binary format
-- **kestrel/quill-msgpack** - MessagePack
-- **kestrel/quill-csv** - CSV and TSV (RFC 4180)
-- **kestrel/quill-yaml** - YAML 1.2 (core schema)
+- **kestrel/quill/json** - JSON, JSON Lines, and JSON5 / JSONC (lenient reading)
+- **kestrel/quill/toml** - TOML 1.0
+- **kestrel/quill/form** - `application/x-www-form-urlencoded` (form bodies, query strings)
+- **kestrel/quill/env** - `.env` files
+- **kestrel/quill/cbor** - CBOR (RFC 8949), the first binary format
+- **kestrel/quill/msgpack** - MessagePack
+- **kestrel/quill/csv** - CSV and TSV (RFC 4180)
+- **kestrel/quill/yaml** - YAML 1.2 (core schema)
 
 Text formats share `quill.cursor.TextCursor`, and their parse errors are a
 `SyntaxError` with line and column, wrapped as `DeserializeErrorKind.Syntax`.

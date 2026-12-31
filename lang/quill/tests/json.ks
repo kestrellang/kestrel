@@ -1,4 +1,4 @@
-// quill-json checks: the RFC 8259 grammar, error positions, the depth
+// quill/json checks: the RFC 8259 grammar, error positions, the depth
 // limit, the emitter, and JSON Lines. Prints one PASS/FAIL line per check.
 
 module quill.tests.json

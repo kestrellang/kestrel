@@ -1,4 +1,4 @@
-# images-psd
+# images/psd
 
 Photoshop PSD and PSB decoding for [`images`](../images), in pure Kestrel. It reads the merged composite that Photoshop stores after the layers, so a document opens as it last looked. Layers themselves are skipped, and PSD can't be written.
 

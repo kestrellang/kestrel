@@ -7,7 +7,7 @@ TOML support for the quill serialization framework.
 ```toml
 [dependencies]
 "kestrel/quill" = "^0.3.0"
-"kestrel/quill-toml" = "^0.3.0"
+"kestrel/quill/toml" = "^0.3.0"
 ```
 
 ## Usage

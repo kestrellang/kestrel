@@ -1,6 +1,7 @@
 [package]
-name = "quill-env"
+name = "quill/env"
 version = "0.1.0"
+renamed-from = "quill-env"
 kestrel = ">=0.20"
 description = ".env (dotenv) file support for quill"
 author = "jkpdino"

@@ -1,6 +1,6 @@
 [package]
 name = "swoop"
-version = "0.4.0"
+version = "0.5.0"
 kestrel = ">=0.20"
 description = "HTTP client library for Kestrel"
 author = "jkpdino"
@@ -10,7 +10,7 @@ repository = "https://github.com/kestrellang/kestrel"
 [dependencies]
 http = { path = "../http" }
 quill = { path = "../quill" }
-quill-json = { path = "../quill-json" }
+"quill/json" = { path = "../quill-json" }
 
 [build]
 link = ["ssl", "crypto"]

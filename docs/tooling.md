@@ -181,7 +181,7 @@ full table with every flag):
 | `flock build` / `flock run` | Build the package's binaries / build and run one (`--release`, `--bin <name>`). |
 | `flock check` | Type-check without building. |
 | `flock test [filter]` | Build and run each `tests/*.ks` that has an `@main`. |
-| `flock add` / `flock remove` | Edit `[dependencies]` (`org/pkg`, `org/pkg@^1.2`, a bare name looked up in the stores, or a directory). |
+| `flock add` / `flock remove` | Edit `[dependencies]` (`org/pkg`, `org/pkg@^1.2`, `org/images/jpeg`, a bare name looked up in the stores, or a directory). |
 | `flock update` / `flock tree` / `flock outdated` | Move locked versions forward / show the dependency tree / show newer versions. |
 | `flock search` / `flock info` / `flock browse` | Find packages in the stores; `browse` (or bare `flock` in a terminal) opens the package browser. |
 | `flock install [pkg]` | Build optimized binaries and install them into `~/.flock/bin` (`--debug` to opt out). |

@@ -1,4 +1,4 @@
-# images-pnm
+# images/pnm
 
 Netpbm (PBM, PGM, PPM, PAM) and PFM decoding and encoding for [`images`](../images), in pure Kestrel.
 

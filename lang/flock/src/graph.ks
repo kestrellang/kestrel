@@ -17,6 +17,7 @@ import flock.manifest.(Manifest, BuildConfig, BinDecl, readManifest)
 import flock.store.(Store, StoreSet, VersionEntry)
 import flock.lock.(LockFile, LockEntry)
 import flock.cache.(fetchPackage)
+import flock.registry.(splitPackageName)
 import semver.(Version, VersionReq)
 import clutch.output.(status)
 import flock.compiler.(compilerVersion, compilerSatisfies)
@@ -164,6 +165,9 @@ public func resolve(root root: ResolvedPackage, stores stores: StoreSet, lock lo
     var chosen: [String: Choice] = [:];
     // Path packages by key, so two different directories can't share one.
     var pathDirs: [String: String] = [:];
+    // And by directory: manifests may key one directory differently
+    // (`quill-json`, `"quill/json"`), and it must be compiled once.
+    var pathKeys: [String: String] = [:];
     var queue = Array[(String, ResolvedPackage, Bool)]();
     queue.append((root.name.clone(), root.clone(), true));
     var head: Int64 = 0;
@@ -186,10 +190,10 @@ public func resolve(root root: ResolvedPackage, stores stores: StoreSet, lock lo
         var depKeys = Array[String]();
         var registryDetails: (String, String)? = null;
         for dep in deps {
-            depKeys.append(dep.name.clone());
             match dep.spec {
                 .Path(rel) => {
                     let dir = normalize(joinPath(base: package.rootDir, rel: rel));
+                    depKeys.append(pathKeys(dir) ?? dep.name);
                     if let some seen = pathDirs(dep.name) {
                         if seen != dir {
                             throw FlockError.DependencyNotFound("\(dep.name) is a path dependency in two places: \(seen) and \(dir)")
@@ -197,6 +201,8 @@ public func resolve(root root: ResolvedPackage, stores stores: StoreSet, lock lo
                         continue
                     }
                     pathDirs(dep.name.clone()) = dir.clone();
+                    if pathKeys(dir).isSome { continue }
+                    pathKeys(dir.clone()) = dep.name.clone();
                     let manifest = try readManifest(dir);
                     let resolved = ResolvedPackage(name: manifest.package.name.clone(), version: manifest.package.version.clone(), rootDir: dir.clone(), manifest: manifest);
                     let relPath = Path(dir.clone()).relative(to: Path(lockDir)).map({ it.string }) ?? dir.clone();
@@ -204,6 +210,7 @@ public func resolve(root root: ResolvedPackage, stores stores: StoreSet, lock lo
                     queue.append((dep.name.clone(), resolved, false));
                 },
                 .Registry(req) => {
+                    depKeys.append(dep.name.clone());
                     if let some choice = chosen(dep.name) {
                         if not req.matches(choice.version) {
                             throw FlockError.DependencyNotFound("\(dep.name): \(key) requires \(req), but \(choice.version) was chosen for \(choice.requiredBy) (which requires \(choice.requirement))")
@@ -236,8 +243,26 @@ public func resolve(root root: ResolvedPackage, stores stores: StoreSet, lock lo
         nodes.append(node);
     }
 
+    try refuseOldNames(nodes);
     let sorted = try topologicalSort(nodes);
     .Ok(Resolution(nodes: sorted, lock: LockFile(packages: entries)))
+}
+
+/// Fails when a registry package is in the build under its old and its new
+/// name: both define the same modules, which the compiler would report as
+/// duplicate declarations.
+func refuseOldNames(nodes: Array[DepNode]) -> () throws FlockError {
+    for node in nodes {
+        guard let some old = node.manifest.package.renamedFrom else { continue }
+        guard let some (org, _) = splitPackageName(name: node.key) else { continue }
+        let oldKey = "\(org)/\(old)";
+        for user in nodes {
+            if user.depKeys.contains(oldKey) {
+                throw FlockError.DependencyNotFound("\(oldKey) is now \(node.key), and this build has both: \(user.key) still depends on the old name, so change it or update to a version that uses the new one")
+            }
+        }
+    }
+    .Ok(())
 }
 
 /// Picks the store, version and expected checksum for a registry dependency.

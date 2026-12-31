@@ -1,4 +1,4 @@
-# images-tiff
+# images/tiff
 
 TIFF decoding and encoding for [`images`](../images), in pure Kestrel.
 

@@ -10,8 +10,8 @@ repository = "https://github.com/kestrellang/kestrel"
 [dependencies]
 clutch = { path = "../clutch" }
 quill = { path = "../quill" }
-quill-toml = { path = "../quill-toml" }
-quill-json = { path = "../quill-json" }
+"quill/toml" = { path = "../quill-toml" }
+"quill/json" = { path = "../quill-json" }
 swoop = { path = "../swoop" }
 http = { path = "../http" }
 semver = { path = "../semver" }

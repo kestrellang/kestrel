@@ -1,6 +1,7 @@
 [package]
-name = "quill-yaml"
+name = "quill/yaml"
 version = "0.1.0"
+renamed-from = "quill-yaml"
 kestrel = ">=0.20"
 description = "YAML 1.2 support for quill"
 author = "jkpdino"

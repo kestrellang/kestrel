@@ -1,4 +1,4 @@
-# images-tga
+# images/tga
 
 Truevision TGA decoding and encoding for [`images`](../images), in pure Kestrel.
 
