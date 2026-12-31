@@ -214,7 +214,9 @@ fn resolve_first_segment(
 
     if segments.len() == 1 {
         // Single segment must be a type
-        return Err(match find_type_entity(ctx, &entities) {
+        return Err(match find_type_entity(ctx, &entities)
+            .or_else(|| type_behind_values(ctx, first, &entities, root))
+        {
             Some(e) => TypeResolution::Found(e),
             None => TypeResolution::NotAType(entities[0]),
         });
@@ -222,6 +224,41 @@ fn resolve_first_segment(
 
     // Multi-segment: first can be a module or type, prefer types
     Ok(find_type_entity(ctx, &entities).unwrap_or(entities[0]))
+}
+
+/// A type that the values in `shadowing` hide: `case Bool(Bool)` names the
+/// case in value position but the type `Bool` in its payload. Retries the
+/// name from outside the scope that declares the shadowing values, only when
+/// none of them is a type or a module.
+fn type_behind_values(
+    ctx: &QueryContext<'_>,
+    name: &str,
+    shadowing: &[Entity],
+    root: Entity,
+) -> Option<Entity> {
+    let mut entities = shadowing.to_vec();
+    for _ in 0..8 {
+        if entities
+            .iter()
+            .any(|&e| ctx.get::<NodeKind>(e) == Some(&NodeKind::Module))
+        {
+            return None;
+        }
+        let owner = ctx.parent_of(*entities.first()?)?;
+        let outer = ctx.parent_of(owner)?;
+        entities = match ctx.query(ResolveName {
+            name: name.to_string(),
+            context: outer,
+            root,
+        }) {
+            NameResolution::Found(found) | NameResolution::Ambiguous(found) => found,
+            NameResolution::NotFound => return None,
+        };
+        if let Some(e) = find_type_entity(ctx, &entities) {
+            return Some(e);
+        }
+    }
+    None
 }
 
 /// Resolve one path segment relative to `current`.
