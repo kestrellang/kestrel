@@ -1032,13 +1032,17 @@ public struct Int16:
     /// `count % bitWidth`, same as `shiftLeft`.
     public consuming func shiftRight(consuming by count: Int64) -> Int16 { Int16(raw: lang.i16_signed_shr(self.raw, lang.cast_i64_i16(count.raw))) }
 
+    /// Right shift that fills with zeros even when the type is signed, so a
+    /// rotate doesn't smear the sign bit.
+    private func shiftRightZeroFilling(by count: Int64) -> Int16 { Int16(raw: lang.i16_unsigned_shr(self.raw, lang.cast_i64_i16(count.raw))) }
+
     /// Rotates bits left by `count`, modulo `bitWidth`. Bits shifted past the
-    /// MSB re-enter at the LSB.
+    /// MSB re-enter at the LSB. The bit pattern rotates, sign bit included.
     public func rotateLeft(by count: Int64) -> Int16 {
         let bits: Int64 = 16;
         let c = count.modulo(by: bits);
         if c == 0 { self }
-        else { self.shiftLeft(by: c).bitwiseOr(self.shiftRight(by: bits - c)) }
+        else { self.shiftLeft(by: c).bitwiseOr(self.shiftRightZeroFilling(by: bits - c)) }
     }
 
     /// Rotates bits right by `count`, modulo `bitWidth`. Mirror of
@@ -1047,7 +1051,7 @@ public struct Int16:
         let bits: Int64 = 16;
         let c = count.modulo(by: bits);
         if c == 0 { self }
-        else { self.shiftRight(by: c).bitwiseOr(self.shiftLeft(by: bits - c)) }
+        else { self.shiftRightZeroFilling(by: c).bitwiseOr(self.shiftLeft(by: bits - c)) }
     }
 
     // ========================================================================

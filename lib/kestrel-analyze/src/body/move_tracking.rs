@@ -2303,8 +2303,12 @@ fn check_call_arg_outlives(
             // Only a destination whose type can hold the argument's type is
             // where it may come to rest (`r.read(into: rest.mutatingSlice(0..))`
             // on a plain struct `r` stores nothing).
+            //
+            // An argument passed as what it points at (`s.bytes` for a
+            // `&Slice[UInt8]`) hands over a reference, never itself.
             let mut carried = Carried::default();
-            if dest_may_hold(mcx, dest, arg.value) {
+            let passed_whole = !mcx.cx.typed.arg_indirection_peels.contains_key(&arg.value);
+            if passed_whole && dest_may_hold(mcx, dest, arg.value) {
                 collect_carried(mcx, state, arg.value, &mut carried);
             }
             // A `&T` parameter also hands over the argument's own place. The
@@ -2495,7 +2499,7 @@ fn peel_ref(ty: &ResolvedTy) -> &ResolvedTy {
 fn dest_may_refer_to(mcx: &MoveCtx<'_>, dest: HirExprId, value: HirExprId) -> bool {
     let cx = mcx.cx;
     let types = &cx.typed.expr_types;
-    let (Some(d), Some(v)) = (types.get(&dest), types.get(&value)) else {
+    let (Some(d), Some(v)) = (types.get(&dest), passed_type(mcx, value)) else {
         return true;
     };
     let d = peel_ref(d);
@@ -2630,6 +2634,17 @@ fn collect_carried(mcx: &MoveCtx<'_>, state: &State, expr: HirExprId, out: &mut 
             collect_carried(mcx, state, *inner, out)
         },
         HirExpr::Sugar { inner, .. } => collect_carried(mcx, state, *inner, out),
+        // A property that computes a ref-carrying value (`xs.first`) is a
+        // method call in all but spelling: it views its receiver.
+        HirExpr::Field { base, .. }
+            if is_computed_property(mcx, expr)
+                && result_carries_refs(mcx, expr)
+                && !is_lent_slice(mcx, expr) =>
+        {
+            collect_result_sources(mcx, state, expr, Some(*base), &[], out);
+        },
+        // A plain value read out of a view (`s.bytes.count`) refers to nothing.
+        HirExpr::Field { .. } | HirExpr::TupleIndex { .. } if holds_no_refs(mcx, expr) => {},
         HirExpr::Field { base, .. } | HirExpr::TupleIndex { base, .. } => {
             collect_carried(mcx, state, *base, out)
         },
@@ -2654,8 +2669,9 @@ fn collect_carried(mcx: &MoveCtx<'_>, state: &State, expr: HirExprId, out: &mut 
                 // (`mk(xs, 0, 1)` -> a slice): it can only have rooted its
                 // references at the arguments that may hold what it points
                 // at, the same sources MIR lowering joins into the result's
-                // root.
-                collect_result_sources(mcx, state, expr, None, args, out);
+                // root. A subscript (`dict(key)`) also reads its callee.
+                let receiver = is_subscript_call(mcx, expr).then_some(*callee);
+                collect_result_sources(mcx, state, expr, receiver, args, out);
             } else if is_init {
                 for arg in args {
                     collect_carried(mcx, state, arg.value, out);
@@ -2729,6 +2745,13 @@ fn collect_lent(mcx: &MoveCtx<'_>, state: &State, expr: HirExprId, out: &mut Car
     while let HirExpr::Sugar { inner: i, .. } = &cx.hir.exprs[inner] {
         inner = *i;
     }
+    // The slot refers to whichever branch's value is picked.
+    if let Some(values) = branch_values(cx.hir, inner) {
+        for value in values {
+            collect_lent(mcx, state, value, out);
+        }
+        return;
+    }
     let ty = cx.typed.expr_types.get(&inner);
     let is_ref = matches!(ty, Some(ResolvedTy::Ref { .. }));
     match &cx.hir.exprs[inner] {
@@ -2757,6 +2780,26 @@ fn collect_lent(mcx: &MoveCtx<'_>, state: &State, expr: HirExprId, out: &mut Car
             out.temporary.get_or_insert(expr);
         },
         _ => {},
+    }
+}
+
+/// The values an `if`, `match` or block may evaluate to, or `None` for any
+/// other expression. Such a value is lent as the place it names, not copied.
+fn branch_values(hir: &HirBody, expr: HirExprId) -> Option<Vec<HirExprId>> {
+    match &hir.exprs[expr] {
+        HirExpr::Match { arms, .. } => Some(arms.iter().map(|arm| arm.body).collect()),
+        HirExpr::If {
+            then_body,
+            else_body,
+            ..
+        } => Some(
+            std::iter::once(then_body)
+                .chain(else_body)
+                .filter_map(|body| body.tail_expr)
+                .collect(),
+        ),
+        HirExpr::Block { body, .. } => Some(body.tail_expr.into_iter().collect()),
+        _ => None,
     }
 }
 
@@ -2797,7 +2840,7 @@ fn collect_result_sources(
         .into_iter()
         .chain(args.iter().map(|a| a.value))
         .collect();
-    for arg in ref_sources(mcx, call, &exprs) {
+    for arg in ref_sources(mcx, call, receiver, &exprs) {
         if consumed.contains(&arg) {
             collect_carried(mcx, state, arg, out);
         } else {
@@ -2806,14 +2849,51 @@ fn collect_result_sources(
     }
 }
 
+/// Is `expr` a read of a property with a getter, rather than a stored field?
+fn is_computed_property(mcx: &MoveCtx<'_>, expr: HirExprId) -> bool {
+    let field = mcx.cx.typed.resolutions.get(&expr);
+    field
+        .and_then(|&f| mcx.cx.query.get::<kestrel_ast_builder::FieldClass>(f))
+        .is_some_and(|class| !class.is_stored_instance())
+}
+
+/// Is `expr` an unsized value (`s.bytes`)? It is only ever lent, like a `&T`,
+/// so nothing holds it by value.
+fn is_lent_slice(mcx: &MoveCtx<'_>, expr: HirExprId) -> bool {
+    let ty = mcx.cx.typed.expr_types.get(&expr);
+    ty.is_some_and(|ty| is_unsized_view(mcx, ty))
+}
+
+/// Is the call `expr` a subscript on its callee (`xs(0)`)?
+fn is_subscript_call(mcx: &MoveCtx<'_>, expr: HirExprId) -> bool {
+    let callee = mcx.cx.typed.resolutions.get(&expr);
+    callee.is_some_and(|&e| mcx.cx.query.get::<NodeKind>(e) == Some(&NodeKind::Subscript))
+}
+
 /// Does this call's RESULT carry references by value (a non-`Static`
 /// aggregate such as a slice struct holding `&Array[T]`)? A bare `&T` result
 /// is excluded: in every storing position it decays to an owned copy.
 fn result_carries_refs(mcx: &MoveCtx<'_>, call: HirExprId) -> bool {
-    let cx = mcx.cx;
-    match cx.typed.expr_types.get(&call) {
+    match mcx.cx.typed.expr_types.get(&call) {
         None | Some(ResolvedTy::Ref { .. }) => false,
-        Some(ty) => !crate::staticness::resolved_ty_is_static(cx.query, ty, cx.entity, cx.root),
+        Some(_) => !holds_no_refs(mcx, call),
+    }
+}
+
+/// Is `expr`'s settled type `Static`, so that its value holds no reference?
+fn holds_no_refs(mcx: &MoveCtx<'_>, expr: HirExprId) -> bool {
+    let cx = mcx.cx;
+    let ty = cx.typed.expr_types.get(&expr);
+    ty.is_some_and(|ty| crate::staticness::resolved_ty_is_static(cx.query, ty, cx.entity, cx.root))
+}
+
+/// The type an argument is passed as: what it points at when the parameter
+/// takes that (`s.bytes` for a `&Slice[UInt8]`), else its own.
+fn passed_type<'a>(mcx: &'a MoveCtx<'_>, arg: HirExprId) -> Option<&'a ResolvedTy> {
+    let typed = mcx.cx.typed;
+    match typed.arg_indirection_peels.get(&arg) {
+        Some(peels) => peels.last().map(|peel| &peel.target),
+        None => typed.expr_types.get(&arg),
     }
 }
 
@@ -2821,14 +2901,25 @@ fn result_carries_refs(mcx: &MoveCtx<'_>, call: HirExprId) -> bool {
 /// whose type can hold what the result points at
 /// (`kestrel_semantics::ref_source_mask`, the same rule MIR lowering joins
 /// roots by). An argument with no settled type counts as a source.
-fn ref_sources(mcx: &MoveCtx<'_>, call: HirExprId, args: &[HirExprId]) -> Vec<HirExprId> {
-    let types = &mcx.cx.typed.expr_types;
+/// Each is judged by the type it is passed as.
+fn ref_sources(
+    mcx: &MoveCtx<'_>,
+    call: HirExprId,
+    receiver: Option<HirExprId>,
+    args: &[HirExprId],
+) -> Vec<HirExprId> {
+    let typed = mcx.cx.typed;
+    let types = &typed.expr_types;
+    let passed = |arg: HirExprId| match typed.indirection_peels.get(&call) {
+        Some(peels) if receiver == Some(arg) => peels.last().map(|peel| &peel.target),
+        _ => passed_type(mcx, arg),
+    };
     let Some(result) = types.get(&call).map(resolved_to_hir) else {
         return args.to_vec();
     };
     let arg_tys: Vec<HirTy> = args
         .iter()
-        .map(|a| types.get(a).map_or_else(opaque_hir_ty, resolved_to_hir))
+        .map(|a| passed(*a).map_or_else(opaque_hir_ty, resolved_to_hir))
         .collect();
     let mut layer = kestrel_semantics::HirRefSources {
         ctx: mcx.cx.query,
@@ -2879,6 +2970,12 @@ fn collect_borrowed_arg(
     out: &mut Carried,
 ) {
     let cx = mcx.cx;
+    if let Some(values) = branch_values(cx.hir, arg) {
+        for value in values {
+            collect_borrowed_arg(mcx, state, call, value, out);
+        }
+        return;
+    }
     let types = &cx.typed.expr_types;
     let points_into = match (types.get(&call), types.get(&arg)) {
         (Some(result), Some(arg)) => {
@@ -2891,8 +2988,11 @@ fn collect_borrowed_arg(
         },
         _ => true,
     };
-    if points_into && let Some(place) = place_key_of(cx.query, cx.typed, cx.hir, arg) {
-        out.places.push(place);
+    if points_into {
+        // `s.bytes` names no place of its own, but lends one.
+        let place = place_key_of(cx.query, cx.typed, cx.hir, arg);
+        out.places
+            .extend(place.or_else(|| borrowed_storage_place(mcx, arg)));
     }
     collect_carried(mcx, state, arg, out);
 }
