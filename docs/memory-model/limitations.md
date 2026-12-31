@@ -82,6 +82,8 @@ func bad() -> &Int64 {
 - **Long-lived views** — a struct holding `&T` cannot itself be stored long-term (non-`Static`); views are for passing down and across, not for keeping.
 - **Unchecked: changing the owner of a live heap reference** — `let e = &xs(0)` points into `xs`'s heap buffer. Calling a `mutating` method (`xs.append(..)`), reassigning `xs`, or `deinit xs` while `e` is still used can reallocate or free that buffer, leaving `e` dangling. The compiler does not reject this: Kestrel has no exclusivity rule, and a fix waits on a future exclusive-access feature. Copy the element (`let e = xs(0)`) or use the reference within one expression instead. References to locals and their fields (`&x`, `&s.name`) are not affected — that storage stays put for the whole scope.
 
+- **Unchecked: the same through a pattern binding** (#348) — a binding that matches the payload of an `Optional[&T]` is a hidden reference into the collection, with no `&` written: `if let some v = d(k)`, `guard let some v = xs.first`, a `.Some(v) =>` arm, and the element of `for r in xs.refs()`. While `v` is in use, mutating the collection (`clear`, `append`, `insert`, `remove`), reassigning it, or passing it to a `consuming` parameter can free the storage `v` points into. The compiler does not reject any of these yet. Reading the collection, or changing other variables, is fine. Copy the value out first (`let v = xs(0)`, or `let copy = v;` before the change) when the body needs to change the collection.
+
 ---
 
 ## No Lifetime Annotations
