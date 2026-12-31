@@ -1,5 +1,7 @@
 // test: execution
 // stdlib: true
+// host: linux
+// macOS fails shutdown(.Both) after the peer shut down writes (#342).
 
 // A TCP listener on a picked loopback port, a client connecting by address
 // and by name, shutdown, `tryClone`, a refused connection, and a write to a
