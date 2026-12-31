@@ -684,7 +684,7 @@ public struct UInt16:
     ///
     /// Traps on division by zero (LLVM `udiv`/`sdiv` are UB on zero — the
     /// process aborts before producing a result).
-    public consuming func divide(consuming other: UInt16) -> UInt16 { UInt16(raw: lang.i16_unsigned_div(self.raw, other.raw)) }
+    public consuming func divide(consuming other: UInt16) -> UInt16 { if other == 0 { fatalError("division by zero: UInt16 /") } UInt16(raw: lang.i16_unsigned_div(self.raw, other.raw)) }
 
     /// `self % other` — truncated remainder; the result has the sign of
     /// `self` for signed types.
@@ -692,7 +692,7 @@ public struct UInt16:
     /// # Errors
     ///
     /// Traps on division by zero, like `divide`.
-    public consuming func remainder(consuming other: UInt16) -> UInt16 { UInt16(raw: lang.i16_unsigned_rem(self.raw, other.raw)) }
+    public consuming func remainder(consuming other: UInt16) -> UInt16 { if other == 0 { fatalError("division by zero: UInt16 %") } UInt16(raw: lang.i16_unsigned_rem(self.raw, other.raw)) }
 
     /// Euclidean modulo. For unsigned types this is the same as `%`
     /// (`remainder`); it exists so generic code can use one name.
