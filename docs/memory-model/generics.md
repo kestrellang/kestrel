@@ -32,14 +32,10 @@ If the argument is *Cloneable*, generic copies dispatch to its `clone()` at mono
 
 ## Relaxing the Bound: `not Copyable`
 
-Code that must work with **any** type (including move-only resources) removes the default bound with `not Copyable`, either inline or in a `where` clause:
+Code that must work with **any** type (including move-only resources) removes the default bound with `not Copyable` in a `where` clause (inline bounds like `[T: P]` don't parse; write them in `where`):
 
 ```kestrel
-struct Slot[T: not Copyable] {
-    var value: T
-}
-
-struct Slot2[T] where T: not Copyable {   // equivalent
+struct Slot[T] where T: not Copyable {
     var value: T
 }
 
@@ -62,9 +58,9 @@ A `not Copyable`-bounded generic accepts *both* copyable and non-copyable argume
 | Syntax | Meaning | Body can copy `T`? |
 |--------|---------|--------------------|
 | `[T]` | implicit `T: Copyable` | Yes |
-| `[T: Copyable]` / `where T: Copyable` | explicit | Yes |
-| `[T: Cloneable]` / `where T: Cloneable` | requires `clone()` | Yes (via clone) |
-| `[T: not Copyable]` / `where T: not Copyable` | no Copyable requirement | No |
+| `where T: Copyable` | explicit | Yes |
+| `where T: Cloneable` | requires `clone()` | Yes (via clone) |
+| `where T: not Copyable` | no Copyable requirement | No |
 | `where T: not Static` | `T` may contain references (see below) | — |
 
 Bounds combine with ordinary protocol bounds: `func printAll[T](items: ...) where T: not Copyable, T: Printable`.
@@ -108,8 +104,8 @@ extend Optional[T]: Copyable where T: Copyable { }
 Conditional method availability works the same way and is used extensively:
 
 ```kestrel
-struct List[T: not Copyable] {
-    mutating func push(item: consuming T) { ... }        // always available
+struct List[T] where T: not Copyable {
+    mutating func push(consuming item: T) { ... }        // always available
     func cloned() -> List[T] where T: Cloneable { ... }  // only for cloneable T
 }
 ```

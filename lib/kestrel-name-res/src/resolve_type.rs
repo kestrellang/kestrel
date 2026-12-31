@@ -148,6 +148,11 @@ fn resolve_path_steps(
             {
                 return result;
             }
+            // Inside a protocol's own body, `Self.Item` names what the bare
+            // `Item` does: the protocol's associated type.
+            if in_protocol_body(ctx, context) {
+                return resolve_path_steps(ctx, &segments[1..], context, root, steps);
+            }
         }
         // Bare "Self" — return SelfType for contextual resolution by caller
         if segments.len() == 1 {
@@ -209,14 +214,53 @@ fn resolve_first_segment(
 
     if segments.len() == 1 {
         // Single segment must be a type
-        return Err(match find_type_entity(ctx, &entities) {
-            Some(e) => TypeResolution::Found(e),
-            None => TypeResolution::NotAType(entities[0]),
-        });
+        return Err(
+            match find_type_entity(ctx, &entities)
+                .or_else(|| type_behind_values(ctx, first, &entities, root))
+            {
+                Some(e) => TypeResolution::Found(e),
+                None => TypeResolution::NotAType(entities[0]),
+            },
+        );
     }
 
     // Multi-segment: first can be a module or type, prefer types
     Ok(find_type_entity(ctx, &entities).unwrap_or(entities[0]))
+}
+
+/// A type that the values in `shadowing` hide: `case Bool(Bool)` names the
+/// case in value position but the type `Bool` in its payload. Retries the
+/// name from outside the scope that declares the shadowing values, only when
+/// none of them is a type or a module.
+fn type_behind_values(
+    ctx: &QueryContext<'_>,
+    name: &str,
+    shadowing: &[Entity],
+    root: Entity,
+) -> Option<Entity> {
+    let mut entities = shadowing.to_vec();
+    for _ in 0..8 {
+        if entities
+            .iter()
+            .any(|&e| ctx.get::<NodeKind>(e) == Some(&NodeKind::Module))
+        {
+            return None;
+        }
+        let owner = ctx.parent_of(*entities.first()?)?;
+        let outer = ctx.parent_of(owner)?;
+        entities = match ctx.query(ResolveName {
+            name: name.to_string(),
+            context: outer,
+            root,
+        }) {
+            NameResolution::Found(found) | NameResolution::Ambiguous(found) => found,
+            NameResolution::NotFound => return None,
+        };
+        if let Some(e) = find_type_entity(ctx, &entities) {
+            return Some(e);
+        }
+    }
+    None
 }
 
 /// Resolve one path segment relative to `current`.
@@ -283,6 +327,20 @@ fn find_type_entity(ctx: &QueryContext<'_>, entities: &[Entity]) -> Option<Entit
         .iter()
         .find(|&&e| ctx.has::<Typed>(e) || ctx.get::<NodeKind>(e) == Some(&NodeKind::TypeParameter))
         .copied()
+}
+
+/// Whether `context` sits in a protocol declaration (not an extension of
+/// one, which the callers above handle).
+fn in_protocol_body(ctx: &QueryContext<'_>, context: Entity) -> bool {
+    let mut current = Some(context);
+    while let Some(entity) = current {
+        match ctx.get::<NodeKind>(entity) {
+            Some(NodeKind::Protocol) => return true,
+            Some(NodeKind::Extension | NodeKind::Struct | NodeKind::Enum) => return false,
+            _ => current = ctx.parent_of(entity),
+        }
+    }
+    false
 }
 
 /// Try to resolve "Self" as a synthetic type parameter in protocol extensions.

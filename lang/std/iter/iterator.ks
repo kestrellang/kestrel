@@ -191,7 +191,7 @@ extend Iterator {
     ///
     /// ```
     /// [1, 2, 3].iter().map { it * 2 }.collect();         // [2, 4, 6]
-    /// ["hi", "yo"].iter().map { it.count }.collect();    // [2, 2]
+    /// ["hi", "yo"].iter().map { it.bytes.count }.collect();    // [2, 2]
     /// ```
     public consuming func map[U, F](consuming as transform: F) -> MapIterator[Self, U, F] where F: mutating (Item) -> U, F: not Copyable, F: not Static {
         MapIterator(inner: self, as: transform)
@@ -968,9 +968,9 @@ extend Iterator {
     ///
     /// ```
     /// // Descending check
-    /// [5, 4, 3, 2, 1].iter().isSorted { (a, b) in a >= b };   // true
+    /// [5, 4, 3, 2, 1].iter().isSorted(by: { (a, b) in a >= b });   // true
     /// // By absolute value
-    /// [-1, 2, -3, 4].iter().isSorted { (a, b) in a.abs() <= b.abs() };   // true
+    /// [-1, 2, -3, 4].iter().isSorted(by: { (a, b) in a.abs() <= b.abs() });   // true
     /// ```
     public consuming func isSorted(by comparator: some (&Item, &Item) -> Bool) -> Bool {
         if let .Some(first) = self.next() {
@@ -992,7 +992,7 @@ extend Iterator {
     ///
     /// ```
     /// let words = ["a", "bb", "ccc"];
-    /// words.iter().isSorted { it.count };   // true
+    /// words.iter().isSorted(byKey: { (w) in w.bytes.count });   // true
     /// ```
     public consuming func isSorted[K](consuming byKey key: some (Item) -> K) -> Bool where K: Comparable {
         // Carry the previous key so each element's key is computed once.

@@ -749,7 +749,7 @@ fn container_arity(module: &dyn VerifyModule, ty: TyId) -> Option<usize> {
 /// So collapse every address to the `Uninit` that created it, and key init
 /// state by that root instead. Flow-insensitive and computed once per body.
 #[derive(Debug, Default)]
-struct AddrAliases {
+pub(crate) struct AddrAliases {
     /// address value -> the `Uninit` result that created its storage.
     root: FxHashMap<ValueId, ValueId>,
     /// Params reachable from two *different* roots. Nothing can be said about
@@ -773,7 +773,10 @@ impl AddrAliases {
     }
 
     /// `container_arity(ty)` is the field count of a struct or tuple type.
-    fn build_with(body: &OssaBody, container_arity: impl Fn(TyId) -> Option<usize>) -> AddrAliases {
+    pub(crate) fn build_with(
+        body: &OssaBody,
+        container_arity: impl Fn(TyId) -> Option<usize>,
+    ) -> AddrAliases {
         let mut aliases = AddrAliases::default();
 
         // Roots.
@@ -862,7 +865,7 @@ impl AddrAliases {
     }
 
     /// The slot `v` names, or `None` when it cannot be attributed to one.
-    fn resolve(&self, v: ValueId) -> Option<ValueId> {
+    pub(crate) fn resolve(&self, v: ValueId) -> Option<ValueId> {
         if self.poisoned.contains(&v) {
             return None;
         }

@@ -251,7 +251,7 @@ Labels are required and must match the enum case declaration (consistent with in
 Destructures structs using curly brace syntax with named fields:
 
 ```kestrel
-struct Point { x: Int, y: Int }
+struct Point { var x: Int; var y: Int }
 
 match p {
     Point { x: 0, y } => "on y-axis",
@@ -264,7 +264,7 @@ match p {
 Use `..` to ignore remaining fields:
 
 ```kestrel
-struct Person { name: String, age: Int, email: String }
+struct Person { var name: String; var age: Int; var email: String }
 
 match person {
     Person { name, .. } => greet(name),
@@ -289,9 +289,9 @@ When matching structs with private fields from outside the defining module, you 
 
 ```kestrel
 // In module geometry
-pub struct Point {
-    pub x: Int,
-    y: Int,      // private
+public struct Point {
+    public var x: Int
+    private var y: Int
 }
 
 // In another module
@@ -650,16 +650,13 @@ var_stmt := "var" pattern (":" type)? "=" expr
 
 The following features are not part of the initial design but may be added later:
 
-### For-Loop Patterns
+### Refutable For-Loop Patterns
 
-Destructuring in for loops (requires for-loop implementation first):
+Irrefutable destructuring already works in `for` loops (`for (key, value) in dict { … }`).
+A refutable pattern that skips non-matching elements is not supported yet (E301):
 
 ```kestrel
-for (key, value) in map {
-    use(key, value)
-}
-
-for .Some(item) in optionalItems {
+for .Some(item) in optionalItems {   // E301 today
     process(item)
 }
 ```

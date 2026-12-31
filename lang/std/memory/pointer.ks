@@ -119,9 +119,9 @@ public struct RawPointer: Equatable, FFISafe, Hashable {
 /// ```
 /// var x = 42;
 /// let p = Pointer(to: x);
-/// p.read()                       // 42
-/// p.write(100)                   // x is now 100
-/// p.pointee = 7                  // x is now 7
+/// unsafe { p.read() };          // 42
+/// unsafe { p.write(100) };       // x is now 100
+/// unsafe { p.mutatingValue = 7 }; // x is now 7
 /// ```
 ///
 /// # Representation

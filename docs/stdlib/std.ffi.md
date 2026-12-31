@@ -24,7 +24,7 @@ the caller must `free()` the result.
 func puts(s: CString) -> Int32
 
 let cstr = "Hello, C!".toCString();
- puts(cstr);
+unsafe { puts(cstr) };   // extern calls are unsafe
 cstr.free();
 ```
 

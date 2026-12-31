@@ -29,7 +29,7 @@ import std.iter.(Iterator)
 /// }
 ///
 /// match find(42) {
-///     .Some(let u) => print(u.name),
+///     .Some(u) => print(u.name),
 ///     .None        => print("Not found")
 /// }
 /// ```

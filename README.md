@@ -123,7 +123,7 @@ Kestrel is in preview, so expect breaking changes. The latest release is 0.17, a
 
 ## Building from Source
 
-You need Rust (pinned in `rust-toolchain.toml`) and LLVM 18 with its development files (`brew install llvm@18`, or `llvm-18-dev` on Debian and Ubuntu). If the build can't find LLVM, set `LLVM_SYS_181_PREFIX`, for example to `/usr/lib/llvm-18`.
+You need Rust (pinned in `rust-toolchain.toml`) and LLVM 18 with its development files (`brew install llvm@18`, or on Debian and Ubuntu `llvm-18-dev` plus the libraries it links: `libzstd-dev`, `libxml2-dev`, `libffi-dev` and `zlib1g-dev`). If the build can't find LLVM, set `LLVM_SYS_181_PREFIX`, for example to `/usr/lib/llvm-18`.
 
 ```bash
 git clone https://github.com/kestrellang/kestrel && cd kestrel

@@ -865,11 +865,11 @@ apply(c, with: { (mutating x: Counter) in x.n = x.n + 3; x.n });
 
 Conventions are checked contravariantly: a closure whose parameter is `mutating` cannot be passed where a plain (borrowing) parameter is expected. Only `mutating` is spellable inside a function type today — `consuming` parameter conventions in function types are not yet supported.
 
-Closure parameters are immutable by default — assigning to one is E604:
+Closure parameters are immutable by default — assigning to one is an error (E200, the same error as any `let`):
 
 ```kestrel
 let f: (Int64) -> Int64 = { (x) in
-    x = 10;   // ERROR[E604]: cannot assign to closure parameter 'x'
+    x = 10;   // ERROR[E200]: cannot assign to immutable variable 'x'
     x
 };
 ```
@@ -918,7 +918,7 @@ let g: (Int64) -> Int64 = { (x: Int64) in x * 2 };
 func transform(x: Int64, f: (Int64) -> Int64) -> Int64 { f(x) }
 transform(5, { (x) in x * 2 });
 
-// ERROR[E606]: cannot infer without context
+// ERROR[E105]: could not infer type — no context for `x`
 let h = { (x) in x };
 ```
 
@@ -973,24 +973,27 @@ func makeAdder(n: Int64) -> (Int64) -> Int64 {
 The E494 diagnostic tells you the fix directly:
 
 > *a normal or `mutating` closure holds VIEWS into this frame, so it cannot leave it*
-> *write an owning kind in the expected/return type — `any (…) -> …` (shared environment, callable many times) or `any consuming (…) -> …` (unique environment, called once) — and the literal is rebuilt with owned captures*
+> *write a boxed kind in the expected/return type — `any (…) -> …` (shared environment, callable many times) or `any consuming (…) -> …` (unique environment, called once) — and the literal is rebuilt with owned captures*
 
-The check is provenance-based, not syntactic, so laundering a view closure through a `let` binding or a struct field is caught too:
+The check is provenance-based, not syntactic, so laundering a view closure through a `let` binding is caught too:
 
 ```kestrel
-struct Holder { var f: () -> Int64 }
-
-func make() -> Holder {
+func make() -> () -> Int64 {
     let n: Int64 = 41;
-    Holder(f: { () in n + 1 })   // ERROR[E494] — tracked through the field
+    let f: () -> Int64 = { () in n + 1 };
+    f                            // ERROR[E494] — tracked through the binding
 }
 ```
 
+A struct field or enum payload can't hold a view closure at all (E626), so a view closure can't leave through one either; see [Stored in Structs](#stored-in-structs).
+
 ### Stored in Structs
+
+A stored field holds an owning kind: `any` (shared, callable many times) or `any consuming` (called once). A normal or `mutating` function type in a field is E626, because a view closure would keep views into the frame that built the struct.
 
 ```kestrel
 struct Handler {
-    let action: (Int64) -> Int64
+    let action: any (Int64) -> Int64
 }
 
 let h = Handler(action: { it * 2 });
@@ -999,19 +1002,11 @@ let h = Handler(action: { it * 2 });
 
 Parentheses around the field access are required when calling: `(h.action)(arg)`.
 
-A normal-kind field makes the struct frame-bound. Use `any` for a struct that is returned or stored:
-
-```kestrel
-struct Handler {
-    let action: any (Int64) -> Int64
-}
-```
-
 ### Stored in Enums
 
 ```kestrel
 enum Action {
-    case Transform(f: (Int64) -> Int64)
+    case Transform(f: any (Int64) -> Int64)   // payloads follow the field rule (E626)
     case NoOp
 }
 
@@ -1027,7 +1022,7 @@ match action {
 
 ```kestrel
 struct Provider[T] {
-    let provide: () -> T
+    let provide: any () -> T
 }
 
 let p = Provider[Int64](provide: { 42 });
@@ -1278,8 +1273,8 @@ closure_kind ::= 'mutating' | 'any' ('mutating' | 'consuming')?
 | [E601](../error-codes.md#e600e614-e623--closures-externs--declaration-shape) | Closure parameter count doesn't match the expected type |
 
 | [E603](../error-codes.md#e600e614-e623--closures-externs--declaration-shape) | Assigning to a capture in a normal body — the note points at `mutating` |
-| [E604](../error-codes.md#e600e614-e623--closures-externs--declaration-shape) | Assigning to a closure parameter |
-| [E606](../error-codes.md#e600e614-e623--closures-externs--declaration-shape) | Could not infer a closure parameter type — add an annotation or context |
+| [E604](../error-codes.md#e600e614-e623--closures-externs--declaration-shape) | Assigning to a closure parameter (in practice the general E200 fires first) |
+| [E606](../error-codes.md#e600e614-e623--closures-externs--declaration-shape) | Could not infer a closure parameter type — add an annotation or context (only when inference reported nothing else; usually you see E105) |
 | [E624](../error-codes.md#e624e625--closure-kinds) | Passing-table rejection; also an owning capture of a frame-provenance value |
 | [E625](../error-codes.md#e624e625--closure-kinds) | A `mutating` / `consuming`-kind parameter declared with the wrong access mode |
 

@@ -162,8 +162,8 @@ extend StringSlice {
     /// # Examples
     ///
     /// ```
-    /// "hello world".contains(substring: "world");  // true
-    /// "hello world".contains(substring: "xyz");    // false
+    /// "hello world".contains("world");  // true
+    /// "hello world".contains("xyz");    // false
     /// ```
     public func contains(substring: &StringSlice) -> Bool {
         self.firstIndex(of: substring).isSome

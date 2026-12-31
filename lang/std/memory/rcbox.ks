@@ -36,10 +36,10 @@ struct RcBoxStorage[T]: not Copyable where T: not Copyable, T: not Sized, T: not
 /// # Examples
 ///
 /// ```
-/// let a = RcBox(value: [1, 2, 3]);
+/// let a = RcBox([1, 2, 3]);
 /// var b = a.clone();          // shares storage; refCount == 2
 /// b.value.append(4);           // every handle sees it
-/// &a.value;                   // read-only borrow: [1, 2, 3, 4]
+/// let v = &a.value;          // read-only borrow: [1, 2, 3, 4]
 /// ```
 ///
 /// # Representation

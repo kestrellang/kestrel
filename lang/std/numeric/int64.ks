@@ -42,9 +42,9 @@ import std.numeric.(UInt8, Int64, UInt64, Float32, Float64)
 ///
 /// ```
 /// // Bit twiddling
-/// (0b1010).countOnes      // 2
-/// (1).shiftLeft(by: 4)    // 16
-/// (-1).leadingZeros       // 0  (all bits set)
+/// (0b1010).countOnes;     // 2
+/// 1 << 4;                 // 16
+/// (-1).leadingZeros;      // 0  (all bits set)
 /// ```
 ///
 /// # Representation
@@ -578,12 +578,13 @@ public struct Int64:
         if Bool(boolLiteral: lang.overflow_checks()) and self == Int64.minValue and other == -1 {
             fatalError("arithmetic overflow: Int64.minValue / -1")
         }
+        if other == 0 { fatalError("division by zero: Int64 /") }
         Int64(raw: lang.i64_signed_div(self.raw, other.raw))
     }
 
     /// `self / other`, with `minValue / -1` wrapping to `minValue`.
     /// Still traps on division by zero.
-    public func divideWrapping(other: Int64) -> Int64 { Int64(raw: lang.i64_signed_div(self.raw, other.raw)) }
+    public func divideWrapping(other: Int64) -> Int64 { if other == 0 { fatalError("division by zero: Int64 /") } Int64(raw: lang.i64_signed_div(self.raw, other.raw)) }
 
     /// `self % other` — truncated remainder; the result has the sign of
     /// `self` for signed types.
@@ -591,7 +592,7 @@ public struct Int64:
     /// # Errors
     ///
     /// Traps on division by zero, like `divide`.
-    public consuming func remainder(consuming other: Int64) -> Int64 { Int64(raw: lang.i64_signed_rem(self.raw, other.raw)) }
+    public consuming func remainder(consuming other: Int64) -> Int64 { if other == 0 { fatalError("division by zero: Int64 %") } Int64(raw: lang.i64_signed_rem(self.raw, other.raw)) }
 
     /// Euclidean modulo: the result is always in `0..<|other|`, whatever
     /// the signs. Differs from `%` (`remainder`) only when `self` is

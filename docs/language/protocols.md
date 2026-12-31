@@ -35,18 +35,18 @@ protocol Drawable {
 ### Protocol with Methods
 
 ```kestrel
-protocol Comparable {
+protocol Ordered {
     func lessThan(other: Self) -> Bool
     func greaterThan(other: Self) -> Bool
-    func equals(other: Self) -> Bool
+    func same(as other: Self) -> Bool
 }
 ```
 
 ### Public Protocol
 
 ```kestrel
-public protocol Equatable {
-    func equals(other: Self) -> Bool
+public protocol Named {
+    func name() -> String
 }
 ```
 
@@ -65,8 +65,8 @@ Protocols can require instance methods, static methods, and initializers.
 Instance methods are declared without the `self` parameter (like all methods in Kestrel):
 
 ```kestrel
-protocol Hashable {
-    func hash() -> Int
+protocol Identified {
+    func id() -> Int64
 }
 ```
 
@@ -98,8 +98,8 @@ protocol Factory {
 ### Initializers
 
 ```kestrel
-protocol ExpressibleByIntegerLiteral {
-    init(intLiteral value: Int)
+protocol ExpressibleByIntLiteral {
+    init(intLiteral value: lang.i64)
 }
 ```
 
@@ -123,18 +123,19 @@ struct Person: Greetable {
 A requirement that exists for a piece of syntax can be marked `@sugarOnly`. Conformers still implement it, but outside the protocol's module the only way to reach it is the syntax:
 
 ```kestrel
-public protocol ModuloAssign[Other = Self] {
+// lang/std/core/assign.ks
+public protocol RemainderAssign[Other = Self] {
     @sugarOnly
-    @builtin(.ModuloAssignMethod)
-    mutating func modAssign(other: Other)
+    @builtin(.RemainderAssignMethod)
+    mutating func remainderAssign(other: Other)
 }
 
 var a = 7;
-a %= 3;          // OK: the syntax
-a.modAssign(3);  // error E115: 'modAssign' can only be used through its syntax
+a %= 3;                // OK: the syntax
+a.remainderAssign(3);  // error E115: 'remainderAssign' can only be used through its syntax
 ```
 
-The rule covers the requirement itself (`t.modAssign(3)` on `T: ModuloAssign`) and every type's implementation of it (`Int64.modAssign`). Three places may still call it by name:
+The rule covers the requirement itself (`t.remainderAssign(3)` on `T: RemainderAssign`) and every type's implementation of it (`Int64.remainderAssign`). Three places may still call it by name:
 
 - code in the protocol's own module;
 - code in the module that wrote the implementation, so your own types keep calling their own methods and inits;
@@ -259,12 +260,12 @@ protocol Mapping[K, V] {
 ### Generic Protocols with Defaults
 
 ```kestrel
-protocol Multipliable[Rhs = Self] {
-    func multiply(other: Rhs) -> Self
+protocol Scalable[By = Self] {
+    func scaled(by factor: By) -> Self
 }
 
-struct Number: Multipliable {
-    func multiply(other: Number) -> Number { ... }
+struct Number: Scalable {               // By = Number
+    func scaled(by factor: Number) -> Number { ... }
 }
 ```
 
@@ -366,13 +367,13 @@ This is primarily used with the `Copyable` protocol to indicate move-only types.
 ```kestrel
 struct Point { var x: Int; var y: Int }
 
-protocol Hashable {
-    func hash() -> Int
+protocol Identified {
+    func id() -> Int
 }
 
-extend Point: Hashable {
-    func hash() -> Int {
-        x + y * 31
+extend Point: Identified {
+    func id() -> Int {
+        self.x + self.y * 31
     }
 }
 ```
@@ -380,9 +381,9 @@ extend Point: Hashable {
 ### Multiple Conformances
 
 ```kestrel
-extend Point: Hashable, Equatable {
-    func hash() -> Int { x + y * 31 }
-    func equals(other: Point) -> Bool { x == other.x && y == other.y }
+extend Point: Identified, Equatable {
+    func id() -> Int { self.x + self.y * 31 }
+    func isEqual(to other: Point) -> Bool { self.x == other.x and self.y == other.y }
 }
 ```
 
@@ -410,7 +411,7 @@ extend Box[Int] {
 ```kestrel
 extend Box[T] where T: Equatable {
     func contains(item: T) -> Bool {
-        self.value.equals(item)
+        self.value == item
     }
 }
 ```
@@ -494,28 +495,28 @@ struct File: not Copyable {
 For types that support explicit cloning:
 
 ```kestrel
-protocol Cloneable {
+protocol Cloneable: Copyable {
     func clone() -> Self
 }
 ```
 
 ### Equatable
 
-For types that support equality comparison:
+For types that support equality comparison (`==` and `!=`):
 
 ```kestrel
 protocol Equatable {
-    func equals(other: Self) -> Bool
+    func isEqual(to other: Self) -> Bool
 }
 ```
 
 ### Comparable
 
-For types that support ordering:
+For types that support ordering. One `compare` gives a type `<`, `<=`, `>` and `>=`:
 
 ```kestrel
-protocol Comparable {
-    func lessThan(other: Self) -> Bool
+protocol Comparable: Equatable {
+    func compare(other: Self) -> Ordering
 }
 ```
 
@@ -525,8 +526,8 @@ These protocols enable custom types to be created from literals:
 
 ```kestrel
 @builtin(.ExpressibleByIntLiteral)
-protocol ExpressibleByIntegerLiteral {
-    init(intLiteral value: Int)
+protocol ExpressibleByIntLiteral {
+    init(intLiteral value: lang.i64)
 }
 
 @builtin(.ExpressibleByFloatLiteral)
@@ -536,7 +537,7 @@ protocol ExpressibleByFloatLiteral {
 
 @builtin(.ExpressibleByStringLiteral)
 protocol ExpressibleByStringLiteral {
-    init(stringLiteral value: String)
+    init(stringLiteral ptr: lang.ptr[lang.i8], length: lang.i64)
 }
 
 @builtin(.ExpressibleByBoolLiteral)
@@ -553,11 +554,12 @@ protocol ExpressibleByNullLiteral {
 Example usage:
 
 ```kestrel
-struct Percentage: ExpressibleByIntegerLiteral {
+struct Percentage: ExpressibleByIntLiteral {
     var value: Int
 
-    init(intLiteral value: Int) {
-        self.value = value
+    init(intLiteral value: lang.i64) {
+        let v: Int = value;   // the raw literal converts to `Int` through its annotation
+        self.value = v;
     }
 }
 
@@ -569,60 +571,71 @@ let p: Percentage = 50;  // Uses intLiteral initializer
 Operators in Kestrel are protocol-based. Types implement operators by conforming to operator protocols:
 
 ```kestrel
-// Arithmetic operators
-protocol Addable {
-    func add(other: Self) -> Self
+// Arithmetic operators (lang/std/core/arithmetic.ks; abridged)
+public protocol Addable[Other = Self] {
+    type Output
+    static var zero: Self { get }
+    consuming func add(consuming other: Other) -> Output
 }
 
-protocol Subtractable {
-    func subtract(other: Self) -> Self
+public protocol Subtractable[Other = Self] {
+    type Output
+    consuming func subtract(consuming other: Other) -> Output
 }
 
-protocol Multipliable {
-    func multiply(other: Self) -> Self
+public protocol Multipliable[Other = Self] {
+    type Output
+    static var one: Self { get }
+    consuming func multiply(consuming other: Other) -> Output
 }
 
-protocol Divisible {
-    func divide(other: Self) -> Self
+public protocol Divisible[Other = Self] {
+    type Output
+    consuming func divide(consuming other: Other) -> Output
 }
 
-// Comparison operators
-protocol Equatable {
-    func equals(other: Self) -> Bool
+// Comparison operators (lang/std/core/protocols.ks)
+public protocol Equatable {
+    func isEqual(to other: Self) -> Bool          // == and !=
 }
 
-protocol Comparable {
-    func lessThan(other: Self) -> Bool
-    func greaterThan(other: Self) -> Bool
-    func lessThanOrEqual(other: Self) -> Bool
-    func greaterThanOrEqual(other: Self) -> Bool
+public protocol Comparable: Equatable {
+    func compare(other: Self) -> Ordering         // <, <=, > and >=
 }
 
 // Unary operators
-protocol Negatable {
-    func negate() -> Self
+public protocol Negatable {
+    type Output
+    consuming func negate() -> Output
 }
 ```
+
+A type conforming to two operator protocols binds each `Output` by its protocol
+(`type Addable.Output = …`); a bare `type Output` is ambiguous (E445).
 
 Example implementation:
 
 ```kestrel
 struct Number: Addable, Subtractable {
+    type Addable.Output = Number
+    type Subtractable.Output = Number
     var value: Int
 
-    func add(other: Number) -> Number {
+    static var zero: Number { Number(value: 0) }
+
+    consuming func add(consuming other: Number) -> Number {
         Number(value: self.value + other.value)
     }
 
-    func subtract(other: Number) -> Number {
+    consuming func subtract(consuming other: Number) -> Number {
         Number(value: self.value - other.value)
     }
 }
 
-let a = Number(value: 5)
-let b = Number(value: 3)
-let sum = a + b      // Calls a.add(other: b)
-let diff = a - b     // Calls a.subtract(other: b)
+let a = Number(value: 5);
+let b = Number(value: 3);
+let sum = a + b;      // Calls a.add(b)
+let diff = a - b;     // Calls a.subtract(b)
 ```
 
 ## The Self Type
@@ -631,10 +644,10 @@ The `Self` type refers to the conforming type:
 
 ```kestrel
 protocol Equatable {
-    func equals(other: Self) -> Bool
+    func isEqual(to other: Self) -> Bool
 }
 
-protocol Cloneable {
+protocol Cloneable: Copyable {
     func clone() -> Self
 }
 ```
@@ -647,8 +660,8 @@ struct Point: Equatable {
     var y: Int
 
     // Self = Point
-    func equals(other: Point) -> Bool {
-        x == other.x && y == other.y
+    func isEqual(to other: Point) -> Bool {
+        self.x == other.x and self.y == other.y
     }
 }
 ```
@@ -676,13 +689,13 @@ struct Circle: Drawable {
 Implementations must exactly match the protocol requirement:
 
 ```kestrel
-protocol Hashable {
-    func hash() -> Int
+protocol Identified {
+    func id() -> Int
 }
 
-struct Point: Hashable {
-    func hash() -> String { "" }
-    // Error: method 'hash' has wrong return type
+struct Point: Identified {
+    func id() -> String { "" }
+    // Error: method 'id' has wrong return type
 }
 ```
 
@@ -922,27 +935,31 @@ struct IntArray: Collection {
 
 ```kestrel
 struct Vector: Addable, Subtractable, Equatable {
+    type Addable.Output = Vector
+    type Subtractable.Output = Vector
     var x: Int
     var y: Int
 
-    func add(other: Vector) -> Vector {
+    static var zero: Vector { Vector(x: 0, y: 0) }
+
+    consuming func add(consuming other: Vector) -> Vector {
         Vector(x: self.x + other.x, y: self.y + other.y)
     }
 
-    func subtract(other: Vector) -> Vector {
+    consuming func subtract(consuming other: Vector) -> Vector {
         Vector(x: self.x - other.x, y: self.y - other.y)
     }
 
-    func equals(other: Vector) -> Bool {
-        self.x == other.x && self.y == other.y
+    func isEqual(to other: Vector) -> Bool {
+        self.x == other.x and self.y == other.y
     }
 }
 
-let v1 = Vector(x: 1, y: 2)
-let v2 = Vector(x: 3, y: 4)
-let sum = v1 + v2           // Vector(x: 4, y: 6)
-let diff = v1 - v2          // Vector(x: -2, y: -2)
-let same = v1 == v2         // false
+let v1 = Vector(x: 1, y: 2);
+let v2 = Vector(x: 3, y: 4);
+let sum = v1 + v2;           // Vector(x: 4, y: 6)
+let diff = v1 - v2;          // Vector(x: -2, y: -2)
+let same = v1 == v2;         // false
 ```
 
 ### Complete Example: Generic Protocol with Constraints
