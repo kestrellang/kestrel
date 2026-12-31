@@ -19,6 +19,7 @@ use super::exprs::{self, ExprInfo, at_expr_start};
 use super::patterns::pattern;
 use super::types::ty;
 use crate::core::Parser;
+use crate::syntax_error::{SyntaxError, codes, kind_spelling};
 
 /// Where a block sits. It decides which statements are allowed and which
 /// expressions count as statements without a `;`.
@@ -155,6 +156,7 @@ fn expr_item(p: &mut Parser<'_>, flavor: BlockFlavor) {
     let Some(info) = exprs::expr(p) else {
         return;
     };
+    skip_stray_closers(p);
     if p.at(K::Semicolon) {
         expression_statement(p, info, true);
         return;
@@ -171,6 +173,21 @@ fn expr_item(p: &mut Parser<'_>, flavor: BlockFlavor) {
     }
     // Something else follows: this was meant to be a statement.
     expression_statement(p, info, true);
+}
+
+/// A `)` or `]` right after a complete expression closes nothing: report it
+/// and drop it, so the expression keeps its place (often the block's value)
+/// instead of being told it lacks a `;`.
+fn skip_stray_closers(p: &mut Parser<'_>) {
+    while let Some(kind @ (K::RParen | K::RBracket)) = p.current() {
+        let range = p.error_range();
+        p.push_error(SyntaxError::new(
+            codes::UNEXPECTED_TOKEN,
+            format!("unmatched `{}`", kind_spelling(kind)),
+            range,
+        ));
+        p.err_bump();
+    }
 }
 
 /// `Statement > ExpressionStatement > expr ;?` around an already parsed

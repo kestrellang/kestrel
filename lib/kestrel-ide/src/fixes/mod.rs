@@ -201,6 +201,10 @@ pub fn fixes(world: &World, root: Entity, problem: &Problem) -> Vec<Fix> {
         "E644" => one(at.trust_conformance()),
         "E647" => one(at.export_function()),
         "E701" => one(at.escape_as_unicode()),
+        "E800" if message.contains("not `==`") => vec![Fix::only(
+            "Replace '==' with '='",
+            vec![Edit::replace(problem.file, problem.range.clone(), "=")],
+        )],
         "E801" => vec![Fix::only(
             "Insert ';'",
             vec![Edit::insert(problem.file, problem.range.end, ";")],

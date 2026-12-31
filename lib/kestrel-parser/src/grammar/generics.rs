@@ -25,6 +25,7 @@ use kestrel_syntax_tree::SyntaxKind as K;
 use super::types::{adjacent, ty};
 use super::{delimited, name};
 use crate::core::Parser;
+use crate::syntax_error::{SyntaxError, codes};
 
 /// `[T, U = Default]`, if present.
 pub(super) fn opt_type_parameter_list(p: &mut Parser<'_>) {
@@ -124,12 +125,25 @@ fn where_constraint(p: &mut Parser<'_>) {
     // `Name`, `T.Item` an `AssociatedTypeTarget`.
     let segments = wpath_len(p);
     let after = p.nth(segments * 2 - 1);
-    if after == Some(K::Equals) {
+    // `T.Item == Int64` is a common slip for `=`: report it and parse the
+    // constraint as written, so the rest of the declaration (its body
+    // included) still parses.
+    if after == Some(K::Equals) || after == Some(K::EqualsEquals) {
         let m = p.start();
         let target = p.start();
         wpath(p);
         target.complete(p, K::AssociatedTypeTarget);
-        p.bump(K::Equals);
+        if p.at(K::EqualsEquals) {
+            let range = p.error_range();
+            p.push_error(SyntaxError::new(
+                codes::UNEXPECTED_TOKEN,
+                "a type equality is written with `=`, not `==`",
+                range,
+            ));
+            p.err_bump();
+        } else {
+            p.bump(K::Equals);
+        }
         ty(p);
         m.complete(p, K::TypeEquality);
         return;
