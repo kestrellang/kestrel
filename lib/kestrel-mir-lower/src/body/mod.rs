@@ -652,13 +652,15 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
         self.local_use_counts = self.count_local_uses();
         self.local_read_counts = self.count_local_reads();
 
-        let locals: Vec<_> = self
+        // From `hir.params`, not the first N locals: a destructured parameter's
+        // bindings sit between it and the next parameter.
+        let params: Vec<_> = self
             .hir
-            .locals
+            .params
             .iter()
-            .map(|(id, l)| (id, l.clone()))
+            .map(|&id| (id, self.hir.locals[id].clone()))
             .collect();
-        let params_len = self.hir.params.len();
+        let params_len = params.len();
         let statements: Vec<_> = self.hir.statements.clone();
 
         let entry = self.new_block();
@@ -712,10 +714,7 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
             })
             .unwrap_or(false);
         let mut pending_ref_param_views: Vec<(ValueId, TyId, HirLocalId)> = Vec::new();
-        for (i, (hir_id, local)) in locals.iter().enumerate() {
-            if i >= params_len {
-                break;
-            }
+        for (i, (hir_id, local)) in params.iter().enumerate() {
             let ty = self.resolve_local_type(*hir_id);
             let convention = param_conventions
                 .get(i)
