@@ -57,8 +57,8 @@ struct Unit: Equatable, Cloneable {
 /// # Examples
 ///
 /// ```
-/// let set: Set = [1, 2, 3];
-/// for item in set { print(item); }
+/// let s: Set[Int64] = [1, 2, 3];
+/// for item in s { print(item); }
 /// ```
 ///
 /// # Representation
@@ -93,7 +93,7 @@ public struct SetIterator[T, H = DefaultHasher, A = GlobalAllocator]: Iterator w
     /// # Examples
     ///
     /// ```
-    /// var it = Set([1, 2]).iter();
+    /// var it = Set(from: [1, 2]).iter();
     /// it.next();  // Some(1)  — order unspecified
     /// it.next();  // Some(2)
     /// it.next();  // None
@@ -126,13 +126,13 @@ public struct SetIterator[T, H = DefaultHasher, A = GlobalAllocator]: Iterator w
 /// # Examples
 ///
 /// ```
-/// var fruits: Set = ["apple", "banana", "cherry"];
+/// var fruits: Set[String] = ["apple", "banana", "cherry"];
 /// fruits.insert("date");
 /// fruits.contains("apple");   // true
 /// fruits.remove("banana");
 ///
-/// let a: Set = [1, 2, 3];
-/// let b: Set = [3, 4, 5];
+/// let a: Set[Int64] = [1, 2, 3];
+/// let b: Set[Int64] = [3, 4, 5];
 /// a.union(b);                  // {1, 2, 3, 4, 5}
 /// a.intersection(b);           // {3}
 /// a.isSubset(of: b);           // false
@@ -145,7 +145,7 @@ public struct SetIterator[T, H = DefaultHasher, A = GlobalAllocator]: Iterator w
 ///
 /// ```
 /// let empty: Set[Int64] = [];
-/// let numbers: Set = [1, 2, 3];
+/// let numbers: Set[Int64] = [1, 2, 3];
 /// let strings: Set[String] = ["a", "b", "c"];
 /// ```
 ///
@@ -224,7 +224,7 @@ public struct Set[T, H = DefaultHasher, A = GlobalAllocator]: Iterable, Cloneabl
     /// # Examples
     ///
     /// ```
-    /// Set([1, 2, 3]).count;   // 3
+    /// Set(from: [1, 2, 3]).count;   // 3
     /// Set[Int64]().count;     // 0
     /// ```
     public var count: Int64 {
@@ -241,8 +241,8 @@ public struct Set[T, H = DefaultHasher, A = GlobalAllocator]: Iterable, Cloneabl
     /// # Examples
     ///
     /// ```
-    /// let set = Set[String](capacity: 100);
-    /// set.capacity;  // 128
+    /// let s = Set[String](capacity: 100);
+    /// s.capacity;  // 128
     /// ```
     public var capacity: Int64 {
         get { self.dict.capacity }
@@ -255,7 +255,7 @@ public struct Set[T, H = DefaultHasher, A = GlobalAllocator]: Iterable, Cloneabl
     ///
     /// ```
     /// Set[Int64]().isEmpty;   // true
-    /// Set([1]).isEmpty;       // false
+    /// Set(from: [1]).isEmpty;       // false
     /// ```
     public var isEmpty: Bool {
         get { self.dict.isEmpty }
@@ -273,9 +273,9 @@ public struct Set[T, H = DefaultHasher, A = GlobalAllocator]: Iterable, Cloneabl
     /// # Examples
     ///
     /// ```
-    /// let set: Set = [1, 2, 3];
-    /// set.contains(2);  // true
-    /// set.contains(5);  // false
+    /// let s: Set[Int64] = [1, 2, 3];
+    /// s.contains(2);  // true
+    /// s.contains(5);  // false
     /// ```
     public func contains(element: T) -> Bool {
         self.dict.contains(element)
@@ -290,8 +290,9 @@ public struct Set[T, H = DefaultHasher, A = GlobalAllocator]: Iterable, Cloneabl
     /// # Examples
     ///
     /// ```
-    /// for item in set.iter() { print(item); }
-    /// let arr = Array(from: set);
+    /// let s: Set[Int64] = [1, 2, 3];
+    /// for item in s.iter() { print(item); }
+    /// let arr = Array(from: s);
     /// ```
     public func iter() -> SetIterator[T, H, A] {
         SetIterator(dictIter: self.dict.iter())
@@ -311,9 +312,9 @@ public struct Set[T, H = DefaultHasher, A = GlobalAllocator]: Iterable, Cloneabl
     /// # Examples
     ///
     /// ```
-    /// var set: Set = [1, 2];
-    /// set.insert(3);  // true; set == {1, 2, 3}
-    /// set.insert(2);  // false; already present
+    /// var s: Set[Int64] = [1, 2];
+    /// s.insert(3);  // true; s == {1, 2, 3}
+    /// s.insert(2);  // false; already present
     /// ```
     public mutating func insert(element: T) -> Bool {
         let oldValue = self.dict.insert(element, Unit());
@@ -343,9 +344,9 @@ public struct Set[T, H = DefaultHasher, A = GlobalAllocator]: Iterable, Cloneabl
     /// # Examples
     ///
     /// ```
-    /// var set: Set = [1, 2];
-    /// set.insert(contentsOf: [3, 4, 5]);  // {1, 2, 3, 4, 5}
-    /// set.insert(contentsOf: 5..<8);      // {1, 2, 3, 4, 5, 6, 7}
+    /// var s: Set[Int64] = [1, 2];
+    /// s.insert(contentsOf: [3, 4, 5]);  // {1, 2, 3, 4, 5}
+    /// s.insert(contentsOf: 5..<8);      // {1, 2, 3, 4, 5, 6, 7}
     /// ```
     public mutating func insert[I](contentsOf elements: I) where I: Iterable, I: not Static, I.Item = T {
         var iter = elements.iter();
@@ -362,8 +363,8 @@ public struct Set[T, H = DefaultHasher, A = GlobalAllocator]: Iterable, Cloneabl
     /// # Examples
     ///
     /// ```
-    /// var a: Set = [1, 2];
-    /// let b: Set = [2, 3];
+    /// var a: Set[Int64] = [1, 2];
+    /// let b: Set[Int64] = [2, 3];
     /// a.formUnion(b);  // a == {1, 2, 3}
     /// ```
     public mutating func formUnion(other: Set[T, H, A]) {
@@ -390,9 +391,9 @@ public struct Set[T, H = DefaultHasher, A = GlobalAllocator]: Iterable, Cloneabl
     /// # Examples
     ///
     /// ```
-    /// var set: Set = [1, 2, 3];
-    /// set.remove(2);  // .Some(2); set == {1, 3}
-    /// set.remove(5);  // .None;    set unchanged
+    /// var s: Set[Int64] = [1, 2, 3];
+    /// s.remove(2);  // .Some(2); s == {1, 3}
+    /// s.remove(5);  // .None;    s unchanged
     /// ```
     public mutating func remove(element: T) -> T? {
         match self.dict.removeEntry(element) {
@@ -409,9 +410,9 @@ public struct Set[T, H = DefaultHasher, A = GlobalAllocator]: Iterable, Cloneabl
     /// # Examples
     ///
     /// ```
-    /// var set: Set = [1, 2, 3];
-    /// set.clear();      // set == {}
-    /// set.capacity;     // unchanged
+    /// var s: Set[Int64] = [1, 2, 3];
+    /// s.clear();      // s == {}
+    /// s.capacity;     // unchanged
     /// ```
     public mutating func clear() {
         self.dict.clear()
@@ -426,8 +427,8 @@ public struct Set[T, H = DefaultHasher, A = GlobalAllocator]: Iterable, Cloneabl
     /// # Examples
     ///
     /// ```
-    /// var set: Set = [1, 2, 3, 4, 5];
-    /// set.retain { (x) in x % 2 == 0 };  // {2, 4}
+    /// var s: Set[Int64] = [1, 2, 3, 4, 5];
+    /// s.retain { (x) in x % 2 == 0 };  // {2, 4}
     /// ```
     public mutating func retain(where predicate: some (&T) -> Bool) {
         var toRemove: Array[T] = [];
@@ -449,8 +450,8 @@ public struct Set[T, H = DefaultHasher, A = GlobalAllocator]: Iterable, Cloneabl
     /// # Examples
     ///
     /// ```
-    /// var set: Set = [1, 2, 3, 4, 5];
-    /// set.removeAll { (x) in x % 2 == 0 };  // {1, 3, 5}
+    /// var s: Set[Int64] = [1, 2, 3, 4, 5];
+    /// s.removeAll { (x) in x % 2 == 0 };  // {1, 3, 5}
     /// ```
     public mutating func removeAll(where predicate: some (&T) -> Bool) {
         var toRemove: Array[T] = [];
@@ -475,8 +476,8 @@ public struct Set[T, H = DefaultHasher, A = GlobalAllocator]: Iterable, Cloneabl
     /// # Examples
     ///
     /// ```
-    /// var a: Set = [1, 2, 3];
-    /// let b: Set = [2, 3, 4];
+    /// var a: Set[Int64] = [1, 2, 3];
+    /// let b: Set[Int64] = [2, 3, 4];
     /// a.formIntersection(b);  // a == {2, 3}
     /// ```
     public mutating func formIntersection(other: Set[T, H, A]) {
@@ -501,8 +502,8 @@ public struct Set[T, H = DefaultHasher, A = GlobalAllocator]: Iterable, Cloneabl
     /// # Examples
     ///
     /// ```
-    /// var a: Set = [1, 2, 3];
-    /// let b: Set = [2, 3, 4];
+    /// var a: Set[Int64] = [1, 2, 3];
+    /// let b: Set[Int64] = [2, 3, 4];
     /// a.formDifference(b);  // a == {1}
     /// ```
     public mutating func formDifference(other: Set[T, H, A]) {
@@ -528,8 +529,8 @@ public struct Set[T, H = DefaultHasher, A = GlobalAllocator]: Iterable, Cloneabl
     /// # Examples
     ///
     /// ```
-    /// var a: Set = [1, 2, 3];
-    /// let b: Set = [2, 3, 4];
+    /// var a: Set[Int64] = [1, 2, 3];
+    /// let b: Set[Int64] = [2, 3, 4];
     /// a.formSymmetricDifference(b);  // a == {1, 4}
     /// ```
     public mutating func formSymmetricDifference(other: Set[T, H, A]) {
@@ -571,8 +572,8 @@ public struct Set[T, H = DefaultHasher, A = GlobalAllocator]: Iterable, Cloneabl
     /// # Examples
     ///
     /// ```
-    /// let a: Set = [1, 2, 3];
-    /// let b: Set = [3, 4, 5];
+    /// let a: Set[Int64] = [1, 2, 3];
+    /// let b: Set[Int64] = [3, 4, 5];
     /// a.union(b);  // {1, 2, 3, 4, 5}
     /// ```
     public func union(other: Set[T, H, A]) -> Set[T, H, A] {
@@ -591,8 +592,8 @@ public struct Set[T, H = DefaultHasher, A = GlobalAllocator]: Iterable, Cloneabl
     /// # Examples
     ///
     /// ```
-    /// let a: Set = [1, 2, 3];
-    /// let b: Set = [2, 3, 4];
+    /// let a: Set[Int64] = [1, 2, 3];
+    /// let b: Set[Int64] = [2, 3, 4];
     /// a.intersection(b);  // {2, 3}
     /// ```
     public func intersection(other: Set[T, H, A]) -> Set[T, H, A] {
@@ -617,8 +618,8 @@ public struct Set[T, H = DefaultHasher, A = GlobalAllocator]: Iterable, Cloneabl
     /// # Examples
     ///
     /// ```
-    /// let a: Set = [1, 2, 3];
-    /// let b: Set = [2, 3, 4];
+    /// let a: Set[Int64] = [1, 2, 3];
+    /// let b: Set[Int64] = [2, 3, 4];
     /// a.difference(b);  // {1}
     /// b.difference(a);  // {4}
     /// ```
@@ -645,8 +646,8 @@ public struct Set[T, H = DefaultHasher, A = GlobalAllocator]: Iterable, Cloneabl
     /// # Examples
     ///
     /// ```
-    /// let a: Set = [1, 2, 3];
-    /// let b: Set = [2, 3, 4];
+    /// let a: Set[Int64] = [1, 2, 3];
+    /// let b: Set[Int64] = [2, 3, 4];
     /// a.symmetricDifference(b);  // {1, 4}
     /// ```
     public func symmetricDifference(other: Set[T, H, A]) -> Set[T, H, A] {
@@ -687,8 +688,8 @@ public struct Set[T, H = DefaultHasher, A = GlobalAllocator]: Iterable, Cloneabl
     /// # Examples
     ///
     /// ```
-    /// let a: Set = [1, 2];
-    /// let b: Set = [1, 2, 3];
+    /// let a: Set[Int64] = [1, 2];
+    /// let b: Set[Int64] = [1, 2, 3];
     /// a.isSubset(of: b);  // true
     /// b.isSubset(of: a);  // false
     /// a.isSubset(of: a);  // true
@@ -715,8 +716,8 @@ public struct Set[T, H = DefaultHasher, A = GlobalAllocator]: Iterable, Cloneabl
     /// # Examples
     ///
     /// ```
-    /// let a: Set = [1, 2];
-    /// let b: Set = [1, 2, 3];
+    /// let a: Set[Int64] = [1, 2];
+    /// let b: Set[Int64] = [1, 2, 3];
     /// a.isStrictSubset(of: b);  // true
     /// a.isStrictSubset(of: a);  // false (equal, not strict)
     /// ```
@@ -732,8 +733,8 @@ public struct Set[T, H = DefaultHasher, A = GlobalAllocator]: Iterable, Cloneabl
     /// # Examples
     ///
     /// ```
-    /// let a: Set = [1, 2, 3];
-    /// let b: Set = [1, 2];
+    /// let a: Set[Int64] = [1, 2, 3];
+    /// let b: Set[Int64] = [1, 2];
     /// a.isSuperset(of: b);  // true
     /// b.isSuperset(of: a);  // false
     /// ```
@@ -749,8 +750,8 @@ public struct Set[T, H = DefaultHasher, A = GlobalAllocator]: Iterable, Cloneabl
     /// # Examples
     ///
     /// ```
-    /// let a: Set = [1, 2, 3];
-    /// let b: Set = [1, 2];
+    /// let a: Set[Int64] = [1, 2, 3];
+    /// let b: Set[Int64] = [1, 2];
     /// a.isStrictSuperset(of: b);  // true
     /// a.isStrictSuperset(of: a);  // false (equal, not strict)
     /// ```
@@ -767,9 +768,9 @@ public struct Set[T, H = DefaultHasher, A = GlobalAllocator]: Iterable, Cloneabl
     /// # Examples
     ///
     /// ```
-    /// let a: Set = [1, 2];
-    /// let b: Set = [3, 4];
-    /// let c: Set = [2, 3];
+    /// let a: Set[Int64] = [1, 2];
+    /// let b: Set[Int64] = [3, 4];
+    /// let c: Set[Int64] = [2, 3];
     /// a.isDisjoint(with: b);  // true
     /// a.isDisjoint(with: c);  // false (share 2)
     /// ```
@@ -800,8 +801,8 @@ public struct Set[T, H = DefaultHasher, A = GlobalAllocator]: Iterable, Cloneabl
     /// # Examples
     ///
     /// ```
-    /// Set([1, 2, 3]).contains { (x) in x > 2 };  // true
-    /// Set([1, 2, 3]).contains { (x) in x > 5 };  // false
+    /// Set(from: [1, 2, 3]).contains(where: { (x) in x > 2 });  // true
+    /// Set(from: [1, 2, 3]).contains(where: { (x) in x > 5 });  // false
     /// ```
     public func contains(where predicate: some (&T) -> Bool) -> Bool {
         var iter = self.iter();
@@ -822,9 +823,9 @@ public struct Set[T, H = DefaultHasher, A = GlobalAllocator]: Iterable, Cloneabl
     /// # Examples
     ///
     /// ```
-    /// let set: Set = [1, 2, 3, 4, 5];
-    /// set.find { (x) in x > 3 };   // Some(4) or Some(5)
-    /// set.find { (x) in x > 99 };  // None
+    /// let s: Set[Int64] = [1, 2, 3, 4, 5];
+    /// s.find { (x) in x > 3 };   // Some(4) or Some(5)
+    /// s.find { (x) in x > 99 };  // None
     /// ```
     public func find(where predicate: some (&T) -> Bool) -> Optional[&T] {
         for slot in 0..<self.dict.slotCount {
@@ -844,8 +845,8 @@ public struct Set[T, H = DefaultHasher, A = GlobalAllocator]: Iterable, Cloneabl
     /// # Examples
     ///
     /// ```
-    /// Set([2, 4, 6]).all { (x) in x % 2 == 0 };  // true
-    /// Set([1, 2, 4]).all { (x) in x % 2 == 0 };  // false
+    /// Set(from: [2, 4, 6]).all { (x) in x % 2 == 0 };  // true
+    /// Set(from: [1, 2, 4]).all { (x) in x % 2 == 0 };  // false
     /// Set[Int64]().all { (x) in false };           // true (vacuous)
     /// ```
     public func all(where predicate: some (&T) -> Bool) -> Bool {
@@ -867,7 +868,7 @@ public struct Set[T, H = DefaultHasher, A = GlobalAllocator]: Iterable, Cloneabl
     /// # Examples
     ///
     /// ```
-    /// Set([1, 2, 3]).any { (x) in x > 2 };  // true
+    /// Set(from: [1, 2, 3]).any { (x) in x > 2 };  // true
     /// Set[Int64]().any { (x) in true };     // false (empty)
     /// ```
     public func any(where predicate: some (&T) -> Bool) -> Bool {
@@ -883,7 +884,7 @@ public struct Set[T, H = DefaultHasher, A = GlobalAllocator]: Iterable, Cloneabl
     /// # Examples
     ///
     /// ```
-    /// Set([1, 2, 3, 4, 5]).countItems { (x) in x % 2 == 0 };  // 2
+    /// Set(from: [1, 2, 3, 4, 5]).countItems { (x) in x % 2 == 0 };  // 2
     /// Set[Int64]().countItems { (x) in true };                // 0
     /// ```
     public func countItems(where predicate: some (&T) -> Bool) -> Int64 {
@@ -911,8 +912,8 @@ public struct Set[T, H = DefaultHasher, A = GlobalAllocator]: Iterable, Cloneabl
     /// # Examples
     ///
     /// ```
-    /// let set: Set = [1, 2, 3, 4, 5];
-    /// let evens = set.filter { (x) in x % 2 == 0 };  // {2, 4}
+    /// let s: Set[Int64] = [1, 2, 3, 4, 5];
+    /// let evens = s.filter { (x) in x % 2 == 0 };  // {2, 4}
     /// ```
     public func filter(where predicate: some (&T) -> Bool) -> Set[T, H, A] {
         var result = Set[T, H, A](allocator: self.allocator);
@@ -935,12 +936,12 @@ public struct Set[T, H = DefaultHasher, A = GlobalAllocator]: Iterable, Cloneabl
     /// # Examples
     ///
     /// ```
-    /// let set: Set = [1, 2, 3];
-    /// let doubled = set.map { (x) in x * 2 };
+    /// let s: Set[Int64] = [1, 2, 3];
+    /// let doubled = s.map { (x) in x * 2 };
     /// // {2, 4, 6}
     ///
-    /// let words: Set = ["Hello", "WORLD"];
-    /// let lower = words.map { (s) in s.lowercase() };
+    /// let words: Set[String] = ["Hello", "WORLD"];
+    /// let lower = words.map { (w) in w.lowercased() };
     /// // {"hello", "world"} — even though both originals lowercase to distinct strings
     /// ```
     public func map[U](transform: (T) -> U) -> Set[U, H] where U: Hashable {
@@ -963,8 +964,8 @@ public struct Set[T, H = DefaultHasher, A = GlobalAllocator]: Iterable, Cloneabl
     /// # Examples
     ///
     /// ```
-    /// let set: Set = ["1", "two", "3"];
-    /// let nums = set.compactMap { (s) in Int64.parse(s) };
+    /// let s: Set[String] = ["1", "two", "3"];
+    /// let nums = s.compactMap { (t) in Int64(parsing: t) };
     /// // {1, 3}  — "two" failed to parse
     /// ```
     public func compactMap[U](transform: (T) -> U?) -> Set[U, H] where U: Hashable {
@@ -988,8 +989,8 @@ public struct Set[T, H = DefaultHasher, A = GlobalAllocator]: Iterable, Cloneabl
     /// # Examples
     ///
     /// ```
-    /// let set: Set = [1, 2];
-    /// let expanded = set.flatMap { (x) in Set([x, x * 10]) };
+    /// let s: Set[Int64] = [1, 2];
+    /// let expanded = s.flatMap { (x) in Set(from: [x, x * 10]) };
     /// // {1, 10, 2, 20}
     /// ```
     public func flatMap[U](transform: (T) -> Set[U, H]) -> Set[U, H] where U: Hashable {
@@ -1017,8 +1018,8 @@ public struct Set[T, H = DefaultHasher, A = GlobalAllocator]: Iterable, Cloneabl
     /// # Examples
     ///
     /// ```
-    /// var set = Set[String]();
-    /// set.reserveCapacity(1000);
+    /// var s = Set[String]();
+    /// s.reserveCapacity(1000);
     /// // No reallocations for the first ~750 inserts.
     /// ```
     public mutating func reserveCapacity(minimumCapacity: Int64) {
@@ -1042,9 +1043,9 @@ public struct Set[T, H = DefaultHasher, A = GlobalAllocator]: Iterable, Cloneabl
     /// # Examples
     ///
     /// ```
-    /// var set = Set[String](capacity: 1000);
-    /// set.insert("a");
-    /// set.shrinkToFit();  // capacity drops toward count
+    /// var s = Set[String](capacity: 1000);
+    /// s.insert("a");
+    /// s.shrinkToFit();  // capacity drops toward count
     /// ```
     public mutating func shrinkToFit() {
         if self.capacity > self.count {
@@ -1071,8 +1072,8 @@ public struct Set[T, H = DefaultHasher, A = GlobalAllocator]: Iterable, Cloneabl
     /// # Examples
     ///
     /// ```
-    /// let set: Set = [1, 2, 3];
-    /// let arr = set.toArray();  // [1, 2, 3] in some order
+    /// let s: Set[Int64] = [1, 2, 3];
+    /// let arr = s.toArray();  // [1, 2, 3] in some order
     /// ```
     public func toArray() -> Array[T] {
         var result = Array[T]();
@@ -1110,7 +1111,7 @@ public struct Set[T, H = DefaultHasher, A = GlobalAllocator]: Iterable, Cloneabl
     /// # Examples
     ///
     /// ```
-    /// let a: Set = [1, 2, 3];
+    /// let a: Set[Int64] = [1, 2, 3];
     /// var b = a.clone();   // O(1), shares storage
     /// b.insert(4);         // b deep-copies here; a is unchanged
     /// ```
@@ -1131,9 +1132,9 @@ extend Set[T, H, A] where A: Defaultable {
     /// # Examples
     ///
     /// ```
-    /// let set = Set[String]();
-    /// set.isEmpty;   // true
-    /// set.capacity;  // 0
+    /// let s = Set[String]();
+    /// s.isEmpty;   // true
+    /// s.capacity;  // 0
     /// ```
     public init() {
         self.init(allocator: A());
@@ -1151,9 +1152,9 @@ extend Set[T, H, A] where A: Defaultable {
     /// # Examples
     ///
     /// ```
-    /// var set = Set[String](capacity: 1000);
-    /// set.capacity;  // 1024
-    /// set.count;     // 0
+    /// var s = Set[String](capacity: 1000);
+    /// s.capacity;  // 1024
+    /// s.count;     // 0
     /// ```
     public init(capacity capacity: Int64) {
         self.init(capacity: capacity, allocator: A());
@@ -1172,7 +1173,7 @@ extend Set[T, H, A] where A: Defaultable {
     ///
     /// ```
     /// let arr = [1, 2, 2, 3, 3, 3];
-    /// let set = Set(from: arr);    // {1, 2, 3}
+    /// let s = Set(from: arr);    // {1, 2, 3}
     /// let r   = Set(from: 1..<4);  // {1, 2, 3}
     /// ```
     public init[I](from elements: I) where I: Iterable, I: not Static, I.Item = T {
@@ -1185,7 +1186,7 @@ extend Set[T, H, A] where A: Defaultable {
 
     /// @name Array Literal
     /// Creates a set from an array literal slice — emitted by the
-    /// compiler when you write `let s: Set = [1, 2, 3]`.
+    /// compiler when you write `let s: Set[Int64] = [1, 2, 3]`.
     ///
     /// Pre-allocates capacity to the literal's element count (so the
     /// build avoids resizing) and inserts each element. Duplicates
@@ -1195,7 +1196,7 @@ extend Set[T, H, A] where A: Defaultable {
     ///
     /// ```
     /// // Triggered by the array-literal-with-Set-annotation syntax:
-    /// let nums: Set = [1, 2, 3];
+    /// let nums: Set[Int64] = [1, 2, 3];
     /// ```
     public init(arrayLiteral elements: LiteralSlice[T]) {
         self.init(capacity: elements.count, allocator: A());
@@ -1223,8 +1224,8 @@ extend Set[T, H, A]: Equatable where T: Hashable, H: Hasher, H: Defaultable {
     /// # Examples
     ///
     /// ```
-    /// Set([1, 2, 3]).isEqual(to: Set([3, 2, 1]));  // true
-    /// Set([1, 2]).isEqual(to: Set([1, 2, 3]));     // false
+    /// Set(from: [1, 2, 3]).isEqual(to: Set(from: [3, 2, 1]));  // true
+    /// Set(from: [1, 2]).isEqual(to: Set(from: [1, 2, 3]));     // false
     /// ```
     public func isEqual(to other: Set[T, H, A]) -> Bool {
         if self.count != other.count {
@@ -1253,8 +1254,8 @@ extend Set[T, H, A]: Hashable where T: Hashable, H: Hasher, H: Defaultable {
     ///
     /// ```
     /// var h = DefaultHasher();
-    /// let s: Set = [1, 2, 3];
-    /// s.hash(into: h);   // same digest as for a set built as [3, 2, 1]
+    /// let s: Set[Int64] = [1, 2, 3];
+    /// s.hash(into: h);   // same digest as for a s built as [3, 2, 1]
     /// ```
     public func hash[H2](mutating into hasher: H2) where H2: Hasher {
         var combined: UInt64 = 0;
@@ -1286,9 +1287,8 @@ extend Set[T, H, A]: Formattable where T: Formattable, T: Hashable, H: Hasher, H
     /// # Examples
     ///
     /// ```
-    /// Set([1, 2, 3]).format();  // "{1, 2, 3}" — order unspecified
-    /// Set[Int64]().format();    // "{}"
-    /// "\(Set([1, 2, 3]))";      // "{1, 2, 3}" via interpolation
+    /// Set[Int64]().formatted();    // "{}"
+    /// "\(Set(from: [1, 2, 3]))";      // "{1, 2, 3}" via interpolation
     /// ```
     public func format(mutating into writer: some Formatter, options: FormatOptions = FormatOptions.default()) {
         writer.append(char: '{');
@@ -1324,7 +1324,7 @@ extend Set[T, H, A] where T: Hashable, T: Cloneable, H: Hasher, H: Defaultable {
     /// # Examples
     ///
     /// ```
-    /// let a: Set = [[1, 2], [3, 4]];  // Set of arrays
+    /// let a: Set[Array[Int64]] = [[1, 2], [3, 4]];  // Set of arrays
     /// let b = a.deepClone();          // fully independent copy
     /// ```
     public func deepClone() -> Set[T, H, A] {
@@ -1352,7 +1352,7 @@ extend Set[T, H, A] where T: Hashable, T: Comparable, H: Hasher, H: Defaultable 
     /// # Examples
     ///
     /// ```
-    /// Set([3, 1, 4]).min();  // Some(1)
+    /// Set(from: [3, 1, 4]).min();  // Some(1)
     /// Set[Int64]().min();    // None
     /// ```
     public func min() -> Optional[&T] {
@@ -1366,7 +1366,7 @@ extend Set[T, H, A] where T: Hashable, T: Comparable, H: Hasher, H: Defaultable 
     /// # Examples
     ///
     /// ```
-    /// Set([3, 1, 4]).max();  // Some(4)
+    /// Set(from: [3, 1, 4]).max();  // Some(4)
     /// Set[Int64]().max();    // None
     /// ```
     public func max() -> Optional[&T] {
@@ -1397,7 +1397,7 @@ extend Set[T, H, A] where T: Hashable, T: Comparable, H: Hasher, H: Defaultable 
     /// # Examples
     ///
     /// ```
-    /// Set([3, 1, 4, 1, 5]).sorted();  // [1, 3, 4, 5]
+    /// Set(from: [3, 1, 4, 1, 5]).sorted();  // [1, 3, 4, 5]
     /// ```
     public func sorted() -> Array[T] {
         var arr = self.toArray();
@@ -1422,7 +1422,7 @@ extend Set[T, H, A] where T: Hashable, T: Addable, T.Output = T, T: Defaultable,
     /// # Examples
     ///
     /// ```
-    /// Set([1, 2, 3]).sum();  // 6
+    /// Set(from: [1, 2, 3]).sum();  // 6
     /// Set[Int64]().sum();    // 0
     /// ```
     public func sum() -> T {
@@ -1464,7 +1464,7 @@ extend Set[T, H, A] where T: Hashable, T: Addable, T.Output = T, T: Defaultable,
 /// # Examples
 ///
 /// ```
-/// let numbers: Set = [1, 2, 3];
+/// let numbers: Set[Int64] = [1, 2, 3];
 /// let strings: Set[String] = ["a", "b", "c"];
 /// let empty: Set[Int64] = [];
 /// ```

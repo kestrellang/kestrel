@@ -47,10 +47,10 @@ func main() {
 Moves are enforced by the compiler's move checker: using a value after it was moved is E500 (`use_after_move`), using a value that was moved on only some control-flow paths is E501 (`maybe_moved`), moving a non-copyable value out from behind a borrow is E503 (`move_out_of_borrow`), and moving a captured value out of a multi-call closure body is E506 (`move_captured_out_of_closure` — lifted inside a one-shot `consuming` closure). For the full ownership model, see [docs/memory-model/](../memory-model/overview.md).
 
 ### RAII and Deinit
-Resources are managed via Resource Acquisition Is Initialization (RAII). Types can define a `deinit` block that runs when the value goes out of scope.
+Resources are managed via Resource Acquisition Is Initialization (RAII). A `not Copyable` type can define a `deinit` block that runs when the value goes out of scope (a Copyable type with a `deinit` is E514, since every copy would run it).
 
 ```kestrel
-struct File {
+struct File: not Copyable {
     var handle: Int;
     
     deinit {

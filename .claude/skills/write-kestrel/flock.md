@@ -25,7 +25,7 @@ one with `toolchain = "nightly"` in its `[package]` table.
 | `flock init` / `flock new <dir>` | Scaffold a binary package (`flock.toml` + `src/main.ks`) here or in a new directory; `--lib` for a library (`src/lib.ks`) |
 | `flock add kestrel/quill/json` | Add a dependency to `flock.toml` (`org/pkg@^1.2`, a local directory, `--dev` for `[dev-dependencies]`) |
 | `flock remove <name>` | Remove a dependency |
-| `flock check` | Type-check without building |
+| `flock check` | Report errors and warnings without building |
 | `flock build` | Build; the binary lands in the package root, named after the package |
 | `flock run` | Build and run (`--bin <name>` picks a target; arguments after `--` go to it) |
 | `flock test` | Build and run the tests in `tests/` |

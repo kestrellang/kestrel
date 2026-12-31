@@ -1,10 +1,11 @@
 //! Kestrel CLI driver (lib).
 //!
 //! `kestrel build` compiles source files into an executable.
+//! `kestrel check` reports errors and warnings without building.
 //! `kestrel fmt` formats source files.
 //! `kestrel dump <kind>` prints compiler-internal representations for triage.
 //!
-//! Dump kinds today: tokens, cst, mir, cranelift, diagnostics.
+//! Dump kinds today: tokens, cst, mir, cranelift, llvm.
 //!
 //! For `mir`, `--stage <s>` (`-s`) selects which pipeline stage to print
 //! (`--list-stages` lists them; `-s all` prints every stage). Default is `verify`.
@@ -69,6 +70,7 @@ fn run() -> Result<(), ExitCode> {
     let cli = Cli::parse();
     match cli.command {
         Command::Build(args) => build(&cli.globals, args),
+        Command::Check(args) => check(&cli.globals, args),
         Command::Fmt(args) => fmt::fmt(&args, cli.globals.verbose),
         Command::Dump(args) => dump(&cli.globals, args),
     }
@@ -98,7 +100,7 @@ struct Globals {
     #[arg(short, long, global = true)]
     verbose: bool,
 
-    /// Path to standard library (overrides default `lang/std/`).
+    /// Path to the standard library (overrides `KESTREL_STD` and the default lookup).
     #[arg(long = "std", global = true, value_name = "PATH")]
     std_path: Option<String>,
 
@@ -111,12 +113,20 @@ struct Globals {
 enum Command {
     /// Build an executable from source files.
     Build(BuildArgs),
+    /// Report errors and warnings without building.
+    ///
+    /// Runs everything `build` does up to monomorphization, ownership and escape
+    /// checks included. Doesn't need a `@main`, so it works on a library.
+    Check(CheckArgs),
     /// Format source files in place.
     Fmt(fmt::FmtArgs),
     /// Dump a compiler-internal representation to stdout.
     ///
     /// Diagnostics always go to stderr, so `kestrel dump mir f.ks > out.txt`
     /// captures the dump while errors still show in the terminal.
+    ///
+    /// For working on the compiler: the output can change at any time.
+    #[command(hide = true)]
     Dump(DumpArgs),
 }
 
@@ -164,6 +174,18 @@ struct BuildArgs {
 }
 
 #[derive(Args)]
+struct CheckArgs {
+    /// Source files (.ks) to check.
+    #[arg(required = true)]
+    files: Vec<String>,
+
+    /// Stop before MIR lowering, which skips the ownership and escape checks.
+    /// For `scripts/frontend-oracle.py`, which compares front ends only.
+    #[arg(long = "front-end-only", hide = true)]
+    front_end_only: bool,
+}
+
+#[derive(Args)]
 struct DumpArgs {
     /// Which representation to print.
     kind: DumpKind,
@@ -176,7 +198,7 @@ struct DumpArgs {
     #[arg(long = "function", short = 'f')]
     function_filter: Option<String>,
 
-    /// For `mir`/`mir`: which pipeline stage to print (see `--list-stages`).
+    /// For `mir`: which pipeline stage to print (see `--list-stages`).
     /// Defaults to `verify`. `all` prints every stage.
     #[arg(long = "stage", short = 's', value_enum)]
     stage: Option<DumpStage>,
@@ -241,8 +263,6 @@ enum DumpKind {
     Cranelift,
     /// Optimized LLVM IR for the whole module (honours `-O`, default `-O2`).
     Llvm,
-    /// All accumulated diagnostics (lex, parse, infer, analyze).
-    Diagnostics,
 }
 
 // ============================================================================
@@ -261,7 +281,7 @@ fn build(globals: &Globals, args: BuildArgs) -> Result<(), ExitCode> {
     // than to surface a confusing MIR-lowering cascade downstream.
     // `emit_diagnostics`/`has_errors` cover both diagnostic halves (F17).
     // Analyzer warnings print here too (E461 unknown attribute, …); without
-    // them a build silently accepted what `kestrel dump diagnostics` flags.
+    // them a build silently accepted what `kestrel check` flags.
     driver.emit_diagnostics_with_warnings().ok();
     if driver.has_errors() {
         return Err(ExitCode::FAILURE);
@@ -342,6 +362,41 @@ fn build(globals: &Globals, args: BuildArgs) -> Result<(), ExitCode> {
 }
 
 // ============================================================================
+// Check
+// ============================================================================
+
+/// `build` without codegen: the front end, then MIR lowering and verification,
+/// where the ownership and escape checks live (E494, E503).
+fn check(globals: &Globals, args: CheckArgs) -> Result<(), ExitCode> {
+    let (compiler, _std_dir) = globals.load_compiler(&args.files)?;
+    let driver = CompilerDriver::new(&compiler);
+    driver.infer_all();
+    // No binary, so no `@main` needed.
+    driver.analyze_all(false);
+
+    // As in `build`: don't lower a program the front end rejected.
+    driver.emit_diagnostics_with_warnings().ok();
+    if driver.has_errors() {
+        return Err(ExitCode::FAILURE);
+    }
+    if args.front_end_only {
+        return Ok(());
+    }
+
+    // Lowering accumulates coded diagnostics, then returns only a count.
+    let lowered = compiler.lower_to_mir();
+    driver.emit_diagnostics().ok();
+    if let Err(e) = lowered {
+        eprintln!("error: {e}");
+        return Err(ExitCode::FAILURE);
+    }
+    if driver.has_errors() {
+        return Err(ExitCode::FAILURE);
+    }
+    Ok(())
+}
+
+// ============================================================================
 // Dump
 // ============================================================================
 
@@ -353,7 +408,7 @@ fn dump(globals: &Globals, args: DumpArgs) -> Result<(), ExitCode> {
     }
     // `--stage` only makes sense for the MIR dump.
     if args.stage.is_some() && !matches!(args.kind, DumpKind::Mir) {
-        eprintln!("error: --stage is only valid with `mir` (alias `mir`)");
+        eprintln!("error: --stage is only valid with `mir`");
         return Err(ExitCode::FAILURE);
     }
 
@@ -376,21 +431,12 @@ fn dump(globals: &Globals, args: DumpArgs) -> Result<(), ExitCode> {
         DumpKind::Mir => dump_mir(&compiler, args.stage, args.function_filter.as_deref()),
         DumpKind::Cranelift => dump_cranelift(&compiler),
         DumpKind::Llvm => dump_llvm(&compiler, args.opt_level),
-        DumpKind::Diagnostics => {
-            // Emitted below; no stdout output for this kind.
-            Ok(())
-        },
         DumpKind::Tokens | DumpKind::Cst => unreachable!("handled above"),
     };
 
     // Both halves, always — before the summary line, so the coded diagnostic
-    // is what the user reads and the count is just the epilogue. `dump
-    // diagnostics` promises every diagnostic, so it adds analyzer warnings.
-    if matches!(args.kind, DumpKind::Diagnostics) {
-        driver.emit_diagnostics_with_warnings().ok();
-    } else {
-        driver.emit_diagnostics().ok();
-    }
+    // is what the user reads and the count is just the epilogue.
+    driver.emit_diagnostics().ok();
     if let Err(message) = outcome {
         eprintln!("error: {message}");
         return Err(ExitCode::FAILURE);

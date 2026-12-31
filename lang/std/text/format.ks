@@ -67,7 +67,7 @@ public enum Alignment: Equatable, Matchable {
     /// # Examples
     ///
     /// ```
-    /// Alignment.Right.matches(.Right);  // true
+    /// Alignment.Right == .Right;  // true. `matches` itself is sugar-only, so it can't be called by name
     /// ```
     public func matches(other: Alignment) -> Bool {
         self.isEqual(to: other)
@@ -125,7 +125,7 @@ public enum Sign: Equatable, Matchable {
     /// # Examples
     ///
     /// ```
-    /// Sign.Space.matches(.Space);  // true
+    /// Sign.Space == .Space;  // true. `matches` itself is sugar-only, so it can't be called by name
     /// ```
     public func matches(other: Sign) -> Bool {
         self.isEqual(to: other)
@@ -190,7 +190,7 @@ public enum FloatStyle: Equatable, Matchable {
     /// # Examples
     ///
     /// ```
-    /// FloatStyle.Auto.matches(.Auto);  // true
+    /// FloatStyle.Auto == .Auto;  // true. `matches` itself is sugar-only, so it can't be called by name
     /// ```
     public func matches(other: FloatStyle) -> Bool {
         self.isEqual(to: other)

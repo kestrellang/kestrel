@@ -491,8 +491,10 @@ Renders as `"true"` / `"false"`. With `options.debug`, wraps as
 ##### Examples
 
 ```
-true.formatted()                                       // "true"
-false.formatted(FormatOptions.debug())                 // "Bool(false)"
+true.formatted();       // "true"
+var opts = FormatOptions();
+opts.debug = true;
+false.formatted(opts);   // "Bool(false)"
 ```
 
 _Defined in `lang/std/core/bool.ks`._
@@ -647,7 +649,7 @@ refcount.
 ### Examples
 
 ```
-let a = RcBox(value: 1);
+let a = RcBox(1);
 let b = a;            // implicit clone() — refcount bumps to 2
 let c = a.clone();    // explicit clone — refcount bumps to 3
 ```
@@ -2770,8 +2772,8 @@ nothing.
 
 ```
 for i in 0..<3 { print(i) }   // 0, 1, 2
-(0..<10).contains(5)          // true
-(0..<0).isEmpty()             // true
+(0..<10).contains(5);         // true
+(0..<0).isEmpty;              // true
 ```
 
 ### Representation

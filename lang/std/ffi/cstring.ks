@@ -48,7 +48,7 @@ import std.text.(String)
 /// func puts(s: CString) -> Int32
 ///
 /// let cstr = "Hello, C!".toCString();
-///  puts(cstr);
+/// unsafe { puts(cstr) };   // extern calls are unsafe
 /// cstr.free();
 /// ```
 ///
@@ -156,7 +156,7 @@ extend String {
     ///
     /// ```
     /// let cstr = "Hello, C!".toCString();
-    ///  puts(cstr);
+    /// unsafe { puts(cstr) };   // extern calls are unsafe
     /// cstr.free();
     /// ```
     public func toCString() -> CString {

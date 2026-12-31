@@ -102,7 +102,7 @@ kestrel dump mir -s all repro.ks    # every MIR stage: raw, drop-fix, thunk, dro
 kestrel dump mir -f name repro.ks   # only functions whose name contains `name`
 kestrel dump cranelift repro.ks     # Cranelift IR (CLIF), pre-optimization
 kestrel dump llvm repro.ks          # LLVM IR, post-optimization (-O0 for unoptimized)
-kestrel dump diagnostics repro.ks   # all accumulated diagnostics
+kestrel check repro.ks              # errors and warnings only, no build
 ```
 
 Dumps go to stdout; diagnostics to stderr. Capture with

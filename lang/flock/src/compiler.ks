@@ -1,7 +1,7 @@
 // Compiler invocation.
 //
-// The kestrel binary has `build` and `dump`; flock builds `run` (build to a
-// temporary file, then run it) and `check` (`dump diagnostics`) on top.
+// flock uses the kestrel binary's `build` and `check`, and builds `run` (build
+// to a temporary file, then run it) on top.
 // The compiler is `$KESTREL` when set, else `kestrel` from PATH.
 
 module flock.compiler
@@ -74,9 +74,9 @@ public func build(unit: CompileUnit, output output: String, release release: Boo
     .Ok(())
 }
 
-/// Type-checks `sources` without building (`kestrel dump diagnostics`).
+/// Checks `sources` without building (`kestrel check`).
 public func check(sources: Array[String]) -> () throws FlockError {
-    var args = ["dump", "diagnostics"];
+    var args = ["check"];
     for s in sources { args.append(s.clone()); }
     let code = try runProgram(compilerPath(), args);
     if code != 0 { throw FlockError.CompilerFailed(code) }

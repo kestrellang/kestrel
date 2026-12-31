@@ -23,13 +23,14 @@ kestrel <COMMAND> [OPTIONS]
 
 Commands:
   build  Build an executable from source files
+  check  Report errors and warnings without building
   fmt    Format source files in place
-  dump   Dump a compiler-internal representation to stdout
 ```
 
-There is no `kestrel run` or `kestrel check` — those are `flock` commands
-(see [flock](#flock--package-manager)). To type-check without producing a
-binary, use `kestrel dump diagnostics` or `flock check`.
+`kestrel dump`, for working on the compiler itself, is
+[documented below](#kestrel-dump--inspecting-compiler-stages) but hidden from
+`--help`. There is no `kestrel run`; that is a `flock` command (see
+[flock](#flock--package-manager)).
 
 ### Global options
 
@@ -38,7 +39,6 @@ Available on every subcommand:
 | Flag | Meaning |
 |---|---|
 | `--target <TRIPLE>` | Target triple for cross-compilation (e.g. `x86_64-unknown-linux-gnu`). Also selects `@platform` conditionals (darwin/linux/emscripten). `wasm64-unknown-emscripten` builds for the browser with the LLVM backend: the compiler emits LLVM bitcode and links with `emcc` (Memory64), and the output is named for what `emcc` should produce, e.g. `-o index.html`. |
-| `--link-arg <ARG>` | Pass one argument verbatim to the linker driver (repeatable), e.g. `--link-arg=-sUSE_SDL=2`. |
 | `-v`, `--verbose` | Verbose output (stdlib path, files read, output path). |
 | `--std <PATH>` | Path to the standard library (overrides the default lookup below). |
 | `--no-std` | Compile without the standard library. |
@@ -74,6 +74,7 @@ written and the exit code is nonzero.
 | `--overflow-checks <on\|off>` | Trap on integer overflow (`on`) or wrap (`off`). Defaults to `on` at `-O0` and `off` at `-O1`/`-O2`. |
 | `-l`, `--link <LIBRARY>` | Link with a library (repeatable; use `:libname.a` for static). |
 | `-L`, `--library-path <PATH>` | Add a library search path (repeatable). |
+| `--link-arg <ARG>` | Pass one argument verbatim to the linker driver (repeatable), e.g. `--link-arg=-sUSE_SDL=2`. |
 | `--framework <NAME>` | Link a macOS framework (repeatable). |
 
 #### Environment variable overrides
@@ -91,6 +92,18 @@ passing flags:
 # Optimized (LLVM) build regardless of flags:
 KESTREL_OPT=2 kestrel build main.ks -o app
 ```
+
+### `kestrel check` — check without building
+
+```
+kestrel check <FILES>...
+```
+
+Reports errors and warnings on stderr without writing a binary, and exits
+nonzero if there are any errors. It runs everything `kestrel build` does up to
+monomorphization, including the ownership and escape checks (E494, E503). It
+doesn't need an `@main`, so it works on a library. Only errors from
+monomorphization, the backend or the linker are left for `kestrel build`.
 
 ### `kestrel fmt`
 
@@ -120,6 +133,10 @@ Prints a compiler-internal representation to **stdout**; diagnostics always
 go to **stderr**, so `kestrel dump mir f.ks > out.txt` captures the dump
 while errors still show in the terminal.
 
+It's for working on the compiler: `kestrel --help` doesn't list it, and its
+output can change at any time. To see a program's errors, use
+[`kestrel check`](#kestrel-check--check-without-building).
+
 The available dump kinds (these are the exact names — there are no separate
 AST/HIR/type dumps in the current CLI):
 
@@ -130,7 +147,6 @@ AST/HIR/type dumps in the current CLI):
 | `mir` | The MIR (OSSA) module, at a selectable pipeline stage. |
 | `cranelift` | Cranelift IR produced from the monomorphized MIR. |
 | `llvm` | Optimized LLVM IR for the whole module (honours `-O`, default `-O2`). |
-| `diagnostics` | All accumulated diagnostics (lex, parse, infer, analyze) — nothing on stdout. Useful as a "check" mode. |
 
 | Flag | Meaning |
 |---|---|
@@ -156,7 +172,6 @@ kestrel dump mir -s mono main.ks         # after monomorphization
 kestrel dump mir -s all -f myFunc main.ks  # every stage, one function
 kestrel dump cranelift main.ks           # backend IR
 kestrel dump llvm main.ks               # optimized LLVM IR (-O0/-O1/-O2, default -O2)
-kestrel dump diagnostics main.ks         # errors/warnings only
 ```
 
 ---
@@ -179,7 +194,7 @@ full table with every flag):
 |---|---|
 | `flock new <name>` / `flock init` | Make a package (`--lib` for a library). |
 | `flock build` / `flock run` | Build the package's binaries / build and run one (`--release`, `--bin <name>`). |
-| `flock check` | Type-check without building. |
+| `flock check` | Report errors and warnings without building (runs [`kestrel check`](#kestrel-check--check-without-building)). |
 | `flock test [filter]` | Build and run each `tests/*.ks` that has an `@main`. |
 | `flock add` / `flock remove` | Edit `[dependencies]` (`org/pkg`, `org/pkg@^1.2`, `org/images/jpeg`, a bare name looked up in the stores, or a directory). |
 | `flock update` / `flock tree` / `flock outdated` | Move locked versions forward / show the dependency tree / show newer versions. |

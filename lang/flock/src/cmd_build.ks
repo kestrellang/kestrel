@@ -109,7 +109,7 @@ public func runCommand(options: BuildOptions, args: Array[String]) -> Int32 thro
     runProgram(output, args)
 }
 
-/// `flock check`: type-check every package without building.
+/// `flock check`: check every package without building.
 public func checkCommand(options: BuildOptions) -> () throws FlockError {
     let watch = Stopwatch.start();
     for project in try targetProjects(options.workspace) {

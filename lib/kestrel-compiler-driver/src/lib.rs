@@ -300,8 +300,8 @@ impl<'a> CompilerDriver<'a> {
     }
 
     /// Analyzer diagnostics that belong on stderr: errors, plus warnings when
-    /// `include_warnings` (`kestrel dump diagnostics` promises every
-    /// diagnostic; `build` keeps its output to errors). Info stays in the
+    /// `include_warnings` (`kestrel build` and `kestrel check` want
+    /// them; `dump` keeps its output to errors). Info stays in the
     /// summary.
     fn emittable_analyze(
         summary: &AnalyzeSummary,

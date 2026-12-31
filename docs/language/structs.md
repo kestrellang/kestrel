@@ -138,9 +138,11 @@ struct Temperature {
 ### Static Computed Properties
 
 ```kestrel
-struct Int64 {
-    public static var zero: Int64 { Int64(value: 0) }
-    public static var max: Int64 { Int64(value: 9223372036854775807) }
+struct Money {
+    var cents: Int64
+
+    public static var zero: Money { Money(cents: 0) }
+    public static var max: Money { Money(cents: Int64.maxValue) }
 }
 ```
 
@@ -205,7 +207,7 @@ struct Point {
     var x: Int
     var y: Int
 
-    init(x: Int, y: Int) {
+    init(x x: Int, y y: Int) {
         self.x = x;
         self.y = y;
     }
@@ -215,7 +217,7 @@ struct Point {
         self.y = 0;
     }
 
-    init(value: Int) {
+    init(value value: Int) {
         self.x = value;
         self.y = value;
     }
@@ -485,7 +487,7 @@ Structs can be generic over one or more type parameters.
 struct Box[T] {
     var value: T
 
-    init(value: T) {
+    init(value value: T) {
         self.value = value;
     }
 
@@ -507,7 +509,7 @@ struct Pair[A, B] {
     var first: A
     var second: B
 
-    init(first: A, second: B) {
+    init(first first: A, second second: B) {
         self.first = first;
         self.second = second;
     }
@@ -594,9 +596,9 @@ func example() {
 To modify a struct in a function, use `mutating`:
 
 ```kestrel
-func offset(mutating p: Point, by: Int) {
-    p.x = p.x + by;
-    p.y = p.y + by;
+func offset(mutating p: Point, by amount: Int) {
+    p.x = p.x + amount;
+    p.y = p.y + amount;
 }
 
 func example() {
@@ -695,7 +697,7 @@ struct Database: not Copyable {
         Database(connection: conn)
     }
 
-    func query(sql: String) -> Result[Data, Error] {
+    func query(sql: String) -> Result[Data, any Error] {
         // Execute query
     }
 
@@ -749,15 +751,11 @@ struct Stack[T] {
     }
 
     mutating func pop() -> Optional[T] {
-        if self.items.isEmpty() {
-            .None
-        } else {
-            .Some(self.items.removeLast())
-        }
+        self.items.popLast()
     }
 
     func isEmpty() -> Bool {
-        self.items.isEmpty()
+        self.items.isEmpty
     }
 }
 
@@ -788,11 +786,11 @@ struct Wrapper[T]: Container {
     var items: Array[T]
 
     var count: Int {
-        self.items.count()
+        self.items.count
     }
 
     func isEmpty() -> Bool {
-        self.items.isEmpty()
+        self.items.isEmpty
     }
 }
 ```

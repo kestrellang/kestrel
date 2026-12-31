@@ -155,7 +155,7 @@ There is no exclusivity rule: two `mutating` closures over the same place are pe
 An `any` closure owns snapshots of its captures in a **shared heap environment** (a `SharedBox` — by default the refcounting `RcBox`; see [shared-box.md](../design/shared-box.md)). It is **Cloneable, not bitwise-Copyable**: duplicating a handle retains the environment rather than duplicating it, so copies **share state**. This is the deliberate exception to Kestrel's value semantics, and the keyword marks it.
 
 ```kestrel
-func makeCounter(start: Int64) -> any () -> Int64 {
+func makeCounter(start: Int64) -> any mutating () -> Int64 {
     var count = start;
     { () in count = count + 1; count }   // snapshots count; mutates its own copy
 }
@@ -244,19 +244,19 @@ Conventions are checked contravariantly: a `mutating`-param closure cannot be pa
 
 ## Escape Rule: View Kinds Stay in the Frame
 
-A view-kind environment lives in the frame that created it, so the provenance escape checker (the same **E494** machinery used for references — see [diagnostics.md](diagnostics.md)) rejects any route out of that frame. The check is provenance-based, not syntactic — laundering through a binding or a struct field is still caught:
+A view-kind environment lives in the frame that created it, so the provenance escape checker (the same **E494** machinery used for references — see [diagnostics.md](diagnostics.md)) rejects any route out of that frame. The check is provenance-based, not syntactic — laundering through a binding is still caught, and a struct field or enum payload can't hold a view kind at all (**E626**):
 
 ```kestrel
 func makeAdder(n: Int64) -> (Int64) -> Int64 {
     { it + n }   // ERROR(E494): captures local `n`, which does not outlive the call
 }
 
-struct Holder { var f: () -> Int64 }
-
-func make() -> Holder {
-    let n: Int64 = 41;
-    Holder(f: { () in n + 1 })   // ERROR(E494) — root tracked through the field
+func makeLaundered(n: Int64) -> (Int64) -> Int64 {
+    let f = { it + n };
+    f            // ERROR(E494): still rooted in the call's frame
 }
+
+struct Holder { var f: () -> Int64 }   // ERROR(E626): a field needs `any` or `any consuming`
 ```
 
 E494 on a closure carries a fix-it note suggesting an owning kind. Writing `any (Int64) -> Int64` (shared, multi-call) or `any consuming (Int64) -> Int64` (unique, one-shot) in the return type rebuilds the literal with owned captures and makes it returnable:
@@ -267,7 +267,7 @@ func makeAdder(n: Int64) -> any (Int64) -> Int64 {
 }
 ```
 
-A struct holding a view-kind closure field becomes frame-bound the same way; an `any` field keeps the struct storable long-term.
+Struct fields and enum payloads therefore always use a boxed kind (`any`, `any mutating`, `any consuming`), which keeps the struct storable long-term.
 
 Capturing a **reference binding** (`let r = &x;`) in a view kind is legal — the view is frame-bound, so it cannot outlive the borrow. (This is why E212 is **retired**.) An owning kind still rejects it: there is nothing durable to own (E624).
 

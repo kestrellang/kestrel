@@ -89,8 +89,8 @@ public struct RangeIterator[T]: Iterator, DoubleEndedIterator where T: Steppable
 ///
 /// ```
 /// for i in 0..<3 { print(i) }   // 0, 1, 2
-/// (0..<10).contains(5)          // true
-/// (0..<0).isEmpty()             // true
+/// (0..<10).contains(5);         // true
+/// (0..<0).isEmpty;              // true
 /// ```
 ///
 /// # Representation

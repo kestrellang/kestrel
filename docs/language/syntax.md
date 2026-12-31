@@ -61,16 +61,11 @@ struct Pair[T, U] {
 
 // Methods and initializers
 struct Circle {
-    let radius: Float64;
+    var radius: Float64;
     
     // Initializer
-    init(radius: Float64) {
+    init(radius radius: Float64) {
         self.radius = radius;
-    }
-    
-    // Deinitializer (RAII)
-    deinit {
-        // Cleanup resources
     }
     
     // Method - NOTE: Unlike Rust, methods do NOT take `self` as a parameter.
@@ -91,6 +86,15 @@ struct Circle {
     // Static method - no self available
     static func unit() -> Circle {
         Circle(radius: 1.0)
+    }
+}
+
+// Deinitializer (RAII): only on a `not Copyable` type (E514 otherwise)
+struct FileHandle: not Copyable {
+    let fd: Int;
+
+    deinit {
+        // Close the descriptor
     }
 }
 ```
@@ -223,7 +227,7 @@ extend Shape: Drawable {
 }
 
 // Generic constraint
-func render[T: Drawable](item: T) {
+func render[T](item: T) where T: Drawable {
     item.draw();
 }
 
@@ -333,13 +337,13 @@ See [Error Handling](error-handling.md) for the full model (`Result`, the `T thr
 
 ```kestrel
 // Function returning Result
-func openFile(path: String) -> Result[File, Error] {
+func openFile(path: String) -> Result[File, any Error] {
     // ...
     .Ok(file)
 }
 
 // Try operator
-func readConfig() -> Result[Config, Error] {
+func readConfig() -> Result[Config, any Error] {
     let file = try openFile("config.txt");
     // ...
     .Ok(config)

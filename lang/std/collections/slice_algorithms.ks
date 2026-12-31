@@ -267,7 +267,7 @@ extend Array[T, A] {
     /// ```
     /// let words = ["alpha", "beta"];
     /// for w in words.refs() {
-    ///     print(w.len());   // reads in place — no element copy
+    ///     print(w.bytes.count);   // reads in place — no element copy
     /// }
     /// ```
     public func refs() -> ArrayRefsIterator[T, A] {
