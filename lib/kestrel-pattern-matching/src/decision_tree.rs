@@ -181,7 +181,14 @@ fn compile_matrix(
         .filter(|row| row.pats.iter().all(|p| p.is_wildcard_like()))
     {
         if !first.has_guard {
-            return compile_leaf(hir, query, root, &matrix.rows[..1], arm_pat_ids, scrutinee_ty);
+            return compile_leaf(
+                hir,
+                query,
+                root,
+                &matrix.rows[..1],
+                arm_pat_ids,
+                scrutinee_ty,
+            );
         }
         // The guard can fail, and the rows below still have columns to test:
         // compile them as a matrix, not as leaves that would match blindly
@@ -194,8 +201,23 @@ fn compile_matrix(
                 .collect(),
             col_types: matrix.col_types.clone(),
         };
-        let failure = compile_matrix(hir, query, root, &rest, col_paths, arm_pat_ids, scrutinee_ty);
-        let mut tree = compile_leaf(hir, query, root, &matrix.rows[..1], arm_pat_ids, scrutinee_ty);
+        let failure = compile_matrix(
+            hir,
+            query,
+            root,
+            &rest,
+            col_paths,
+            arm_pat_ids,
+            scrutinee_ty,
+        );
+        let mut tree = compile_leaf(
+            hir,
+            query,
+            root,
+            &matrix.rows[..1],
+            arm_pat_ids,
+            scrutinee_ty,
+        );
         if let DecisionTree::Guard { failure: slot, .. } = &mut tree {
             **slot = failure;
         }
