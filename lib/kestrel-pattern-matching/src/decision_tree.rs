@@ -172,56 +172,13 @@ fn compile_matrix(
     // that row into every branch: a match of n boolean columns whose first
     // row is all wildcards otherwise builds 2^n - 1 switches (H25). A guard
     // on that row falls through to the remaining rows inside the leaf.
-    if matrix.is_unit() {
-        return compile_leaf(hir, query, root, &matrix.rows, arm_pat_ids, scrutinee_ty);
-    }
-    if let Some(first) = matrix
-        .rows
-        .first()
-        .filter(|row| row.pats.iter().all(|p| p.is_wildcard_like()))
+    if matrix.is_unit()
+        || matrix
+            .rows
+            .first()
+            .is_some_and(|row| row.pats.iter().all(|p| p.is_wildcard_like()))
     {
-        if !first.has_guard {
-            return compile_leaf(
-                hir,
-                query,
-                root,
-                &matrix.rows[..1],
-                arm_pat_ids,
-                scrutinee_ty,
-            );
-        }
-        // The guard can fail, and the rows below still have columns to test:
-        // compile them as a matrix, not as leaves that would match blindly
-        // (#347).
-        let rest = PatternMatrix {
-            rows: matrix.rows[1..]
-                .iter()
-                .filter(|r| r.arm_index != first.arm_index)
-                .cloned()
-                .collect(),
-            col_types: matrix.col_types.clone(),
-        };
-        let failure = compile_matrix(
-            hir,
-            query,
-            root,
-            &rest,
-            col_paths,
-            arm_pat_ids,
-            scrutinee_ty,
-        );
-        let mut tree = compile_leaf(
-            hir,
-            query,
-            root,
-            &matrix.rows[..1],
-            arm_pat_ids,
-            scrutinee_ty,
-        );
-        if let DecisionTree::Guard { failure: slot, .. } = &mut tree {
-            **slot = failure;
-        }
-        return tree;
+        return compile_leaf(hir, query, root, &matrix.rows, arm_pat_ids, scrutinee_ty);
     }
 
     // Select best column (most distinct constructors)

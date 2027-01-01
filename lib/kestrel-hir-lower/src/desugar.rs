@@ -671,11 +671,7 @@ impl LowerCtx<'_> {
                 tail_expr: Some(loop_expr),
             },
             span: span.clone(),
-            // A drop scope: `$iter` and `$seq` drop when the loop exits,
-            // where the borrow checker already takes them to end. Living to
-            // the function's end ran an iterator's deinit after code that
-            // follows the loop, past the life of what it borrows.
-            own_scope: true,
+            own_scope: false,
         });
 
         // Mark the desugared subtree with a Sugar wrapper so post-typing

@@ -12,7 +12,6 @@ use crate::ty::MirTy;
 pub struct TypeFacts {
     observable: FxHashMap<TyId, bool>,
     raw_pointer: FxHashMap<TyId, bool>,
-    holds_ref: FxHashMap<TyId, bool>,
 }
 
 impl TypeFacts {
@@ -41,29 +40,6 @@ impl TypeFacts {
             _ => false,
         };
         self.observable.insert(ty, v);
-        v
-    }
-
-    /// A value of `ty` can hold a second-class reference (`&T`) into someone
-    /// else's storage: `Optional[&T]`, a view struct with a `&T` field, a
-    /// view closure. Such a value keeps that storage borrowed for as long as
-    /// it lives, whatever `end_borrow` the borrow it came from has passed.
-    pub fn holds_ref(&mut self, mono: &MonoModule, ty: TyId) -> bool {
-        if let Some(&v) = self.holds_ref.get(&ty) {
-            return v;
-        }
-        self.holds_ref.insert(ty, false);
-        let v = match mono.ty_arena.get(ty).clone() {
-            MirTy::Ref { .. } | MirTy::FuncThick { .. } => true,
-            MirTy::Tuple(ts) => ts.iter().any(|t| self.holds_ref(mono, *t)),
-            MirTy::Named { entity, type_args } => {
-                type_args.iter().any(|t| self.holds_ref(mono, *t))
-                    || nominal(mono, entity, &type_args)
-                        .is_some_and(|(_, fields)| fields.iter().any(|t| self.holds_ref(mono, *t)))
-            },
-            _ => false,
-        };
-        self.holds_ref.insert(ty, v);
         v
     }
 

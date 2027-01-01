@@ -575,22 +575,7 @@ fn at_cond_trailing_closure(p: &Parser<'_>) -> bool {
                 | K::Else
                 | K::RBrace
                 | K::RParen
-                | K::RBracket
-                // A statement keyword can't continue the head, so the `{`
-                // seen so far was the body: `match g(1) { … } if c { … }`.
-                | K::If
-                | K::While
-                | K::For
-                | K::Loop
-                | K::Match
-                | K::Let
-                | K::Var
-                | K::Guard
-                | K::Return
-                | K::Break
-                | K::Continue
-                | K::Throw
-                | K::Deinit,
+                | K::RBracket,
             )
             | None => return false,
             Some(_) => i += 1,
