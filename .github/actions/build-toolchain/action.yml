@@ -62,7 +62,9 @@ runs:
       shell: bash
       run: |
         rm -f jessup   # never package a stale binary
+        # Unoptimized, jessup takes minutes to hash and unpack a toolchain.
+        FLAG=$([ "${{ inputs.profile }}" = "release" ] && echo "--release" || echo "")
         KESTREL=../../target/${{ inputs.profile }}/kestrel \
-          KESTREL_STD=../std ../../lang/flock/flock build
+          KESTREL_STD=../std ../../lang/flock/flock build $FLAG
         test -f jessup || { echo "ERROR: jessup binary not produced"; exit 1; }
         file jessup
