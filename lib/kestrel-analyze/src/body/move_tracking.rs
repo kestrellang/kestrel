@@ -362,6 +362,11 @@ struct State {
     /// (design: "every binding or temporary that may carry the view extends
     /// the freeze to the end of its own lexical extent").
     carriers: HashMap<LocalId, Vec<PlaceKey>>,
+    /// Which locals may refer to a temporary that a `let` keeps alive, and the
+    /// bindings of those `let`s: in `let v = wrap(make())` the temporary lives
+    /// as long as `v`. Apart from `carriers`, because moving `v` itself
+    /// doesn't end the temporary.
+    let_temporaries: HashMap<LocalId, Vec<LocalId>>,
     /// Freeze violations already reported, keyed by the FROZEN place's root.
     /// Deliberately separate from `reported`: that set is shared across
     /// E500/E501/E503/E506, so reusing it would let an unrelated move
@@ -379,11 +384,24 @@ impl State {
             local_depth: HashMap::new(),
             frozen: HashMap::new(),
             carriers: HashMap::new(),
+            let_temporaries: HashMap::new(),
             freeze_reported: HashSet::new(),
         }
     }
 
     /// `local` may now also hold references to `places`.
+    fn carry_temporaries(&mut self, local: LocalId, owners: Vec<LocalId>) {
+        if owners.is_empty() {
+            return;
+        }
+        let set = self.let_temporaries.entry(local).or_default();
+        for owner in owners {
+            if !set.contains(&owner) {
+                set.push(owner);
+            }
+        }
+    }
+
     fn carry(&mut self, local: LocalId, places: Vec<PlaceKey>) {
         if places.is_empty() {
             return;
@@ -403,6 +421,8 @@ struct Carried {
     places: Vec<PlaceKey>,
     /// A borrowed value that no binding names, gone when its statement ends.
     temporary: Option<HirExprId>,
+    /// Bindings whose `let` keeps such a value alive (`State::let_temporaries`).
+    let_temporaries: Vec<LocalId>,
 }
 
 struct MoveCtx<'a> {
@@ -523,6 +543,9 @@ fn analyze_stmt(
                     check_outlives(mcx, &mut state, diags, &carried.places, depth, *val);
                     state.carriers.insert(*local, carried.places);
                 }
+                let mut owners = carried.let_temporaries;
+                owners.extend(carried.temporary.map(|_| *local));
+                state.carry_temporaries(*local, owners);
                 // `let b = x` / `let b = p.a` moves a non-Copyable place
                 // (the whole local, or just that field — a partial move).
                 record_operand_move(mcx, &mut state, diags, *val, FreezeReason::Move);
@@ -657,6 +680,7 @@ fn analyze_expr(
                     *value,
                 );
                 state.carry(tid, carried.places);
+                state.carry_temporaries(tid, carried.let_temporaries);
             }
             // The value is moved into the target (`x = y`, `x = p.a`), except
             // by a self-assignment `x = x`, which moves nothing, and by an
@@ -2325,9 +2349,11 @@ fn check_call_arg_outlives(
                 }
                 carried.places.append(&mut lent.places);
                 carried.temporary = carried.temporary.or(lent.temporary);
+                carried.let_temporaries.append(&mut lent.let_temporaries);
             }
             check_stored(mcx, state, diags, &carried, root, call, arg.value);
             state.carry(root, carried.places);
+            state.carry_temporaries(root, carried.let_temporaries);
         }
     }
 }
@@ -2418,6 +2444,27 @@ fn check_stored(
                 Some(help),
             ));
         }
+    }
+    let outlived = carried
+        .let_temporaries
+        .iter()
+        .find(|&owner| state.local_depth.get(owner).copied().unwrap_or(0) > dest_depth);
+    // Into a `mutating` parameter it leaves the call: that is E494's to report.
+    if let Some(&owner) = outlived
+        && !is_mutating_param(mcx.cx, dest)
+        && state.freeze_reported.insert(owner)
+    {
+        let name = &hir.locals[owner].name;
+        diags.push(stored_reference_diag(
+            mcx,
+            site,
+            "a temporary",
+            format!(
+                "the temporary lives only as long as '{name}', so the reference would \
+                 dangle"
+            ),
+            Some("bind the value with `let` first, where the destination is declared".into()),
+        ));
     }
     if let Some(temporary) = carried.temporary {
         diags.push(stored_reference_diag(
@@ -2624,6 +2671,9 @@ fn collect_carried(mcx: &MoveCtx<'_>, state: &State, expr: HirExprId, out: &mut 
             if let Some(places) = state.carriers.get(local) {
                 out.places.extend(places.iter().cloned());
             }
+            if let Some(owners) = state.let_temporaries.get(local) {
+                out.let_temporaries.extend(owners);
+            }
         },
         // `&x` carries the place it refers to (checked against the
         // destination's lifetime by `check_outlives`).
@@ -2783,6 +2833,81 @@ fn collect_lent(mcx: &MoveCtx<'_>, state: &State, expr: HirExprId, out: &mut Car
     }
 }
 
+/// Can `call`'s result point into `arg`'s own storage, by their types?
+fn may_point_into_arg(mcx: &MoveCtx<'_>, call: HirExprId, arg: HirExprId) -> bool {
+    let cx = mcx.cx;
+    let types = &cx.typed.expr_types;
+    let (Some(result), Some(arg)) = (types.get(&call), types.get(&arg)) else {
+        return true;
+    };
+    let mut layer = kestrel_semantics::HirRefSources {
+        ctx: cx.query,
+        root: cx.root,
+    };
+    let (result, arg) = (resolved_to_hir(result), resolved_to_hir(peel_ref(arg)));
+    kestrel_semantics::may_point_into(&mut layer, &result, &arg)
+}
+
+/// The temporary `call`'s result must point into, because everything else it
+/// could point into is one as well (`wrap(make())`). With another `source`
+/// left, as in `find(xs, "key")`, the signature doesn't say which one it is,
+/// so the call gets the benefit of the doubt.
+fn only_temporary_source(
+    mcx: &MoveCtx<'_>,
+    call: HirExprId,
+    sources: &[HirExprId],
+    consumed: &[HirExprId],
+) -> Option<HirExprId> {
+    let mut sources = sources
+        .iter()
+        .copied()
+        .filter(|&arg| !is_static_text(mcx, arg));
+    let first = sources.next()?;
+    let dies = |arg: HirExprId| {
+        !consumed.contains(&arg)
+            && is_owned_temporary(mcx, arg)
+            && may_point_into_arg(mcx, call, arg)
+    };
+    (dies(first) && sources.all(dies)).then_some(first)
+}
+
+/// A string literal typed as a slice: static data, which never dangles.
+fn is_static_text(mcx: &MoveCtx<'_>, expr: HirExprId) -> bool {
+    matches!(mcx.cx.hir.exprs[expr], HirExpr::Literal { .. }) && is_lent_slice(mcx, expr)
+}
+
+/// Does `expr` make a new owned value, which dies with its statement? One that
+/// picks between values does if any of them is new.
+fn is_owned_temporary(mcx: &MoveCtx<'_>, expr: HirExprId) -> bool {
+    let cx = mcx.cx;
+    if let HirExpr::Sugar { inner, .. } = &cx.hir.exprs[expr] {
+        return is_owned_temporary(mcx, *inner);
+    }
+    if let Some(values) = branch_values(cx.hir, expr) {
+        return values.into_iter().any(|v| is_owned_temporary(mcx, v));
+    }
+    // A subscript reads a place that something else owns.
+    if is_subscript_call(mcx, expr) || cx.typed.field_subscripts.contains_key(&expr) {
+        return false;
+    }
+    let lent = matches!(
+        cx.typed.expr_types.get(&expr),
+        None | Some(ResolvedTy::Ref { .. })
+    ) || is_lent_slice(mcx, expr);
+    !lent
+        && matches!(
+            cx.hir.exprs[expr],
+            HirExpr::Literal { .. }
+                | HirExpr::Call { .. }
+                | HirExpr::MethodCall { .. }
+                | HirExpr::ProtocolCall { .. }
+                | HirExpr::Tuple { .. }
+                | HirExpr::Array { .. }
+                | HirExpr::Dict { .. }
+                | HirExpr::ImplicitMember { .. }
+        )
+}
+
 /// The values an `if`, `match` or block may evaluate to, or `None` for any
 /// other expression. Such a value is lent as the place it names, not copied.
 fn branch_values(hir: &HirBody, expr: HirExprId) -> Option<Vec<HirExprId>> {
@@ -2840,7 +2965,11 @@ fn collect_result_sources(
         .into_iter()
         .chain(args.iter().map(|a| a.value))
         .collect();
-    for arg in ref_sources(mcx, call, receiver, &exprs) {
+    let sources = ref_sources(mcx, call, receiver, &exprs);
+    out.temporary = out
+        .temporary
+        .or_else(|| only_temporary_source(mcx, call, &sources, &consumed));
+    for arg in sources {
         if consumed.contains(&arg) {
             collect_carried(mcx, state, arg, out);
         } else {
@@ -2976,19 +3105,9 @@ fn collect_borrowed_arg(
         }
         return;
     }
-    let types = &cx.typed.expr_types;
-    let points_into = match (types.get(&call), types.get(&arg)) {
-        (Some(result), Some(arg)) => {
-            let mut layer = kestrel_semantics::HirRefSources {
-                ctx: cx.query,
-                root: cx.root,
-            };
-            let (result, arg) = (resolved_to_hir(result), resolved_to_hir(peel_ref(arg)));
-            kestrel_semantics::may_point_into(&mut layer, &result, &arg)
-        },
-        _ => true,
-    };
-    if points_into {
+    // An owned value made for the call is nobody's place, whatever it was
+    // made from (`k.clone()`): `only_temporary_source` judges it.
+    if may_point_into_arg(mcx, call, arg) && !is_owned_temporary(mcx, arg) {
         // `s.bytes` names no place of its own, but lends one.
         let place = place_key_of(cx.query, cx.typed, cx.hir, arg);
         out.places
@@ -3272,6 +3391,9 @@ fn join_freeze_state<'a>(out: &mut State, branches: impl Iterator<Item = &'a Sta
                     set.push(p.clone());
                 }
             }
+        }
+        for (&local, owners) in &b.let_temporaries {
+            out.carry_temporaries(local, owners.clone());
         }
         out.local_depth.extend(b.local_depth.iter());
         out.freeze_reported
