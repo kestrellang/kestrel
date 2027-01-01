@@ -16,8 +16,10 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # One publish at a time: two would fight over the same release.
+    concurrency: publish-beta
     steps:
-      # gh release delete/create need a git repo context (resolves the repo).
+      # For the publish script, and for gh, which finds the repo from git.
       - uses: actions/checkout@v4
 
       - name: Download all artifacts
@@ -32,10 +34,9 @@ jobs:
           COMMIT_SHA: ${{ github.sha }}
         run: |
           DATE="$(date -u +%Y-%m-%d)"
-          gh release delete beta --yes --cleanup-tag || true
-          gh release create beta \
-            --title "Beta $DATE" \
-            --notes "Automated beta build from the \`beta\` branch — the current release-train stabilization candidate.
+          scripts/publish-rolling-release.sh beta \
+            "Beta $DATE" \
+            "Automated beta build from the \`beta\` branch — the current release-train stabilization candidate.
 
           **Commit:** $COMMIT_SHA
           **Date:** $DATE
@@ -49,7 +50,5 @@ jobs:
           \`\`\`
 
           Or download the toolchain tarball for your platform below." \
-            --prerelease \
-            --target beta \
             artifacts/kestrel-*.tar.gz \
             artifacts/jessup-*.tar.gz
