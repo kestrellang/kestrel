@@ -325,6 +325,7 @@ pub(super) fn solve_overloaded_call(
         Narrowed::ByLabels(picks) => match picks.as_slice() {
             [] => SolveResult::Error(InferError::NoMatchingOverload {
                 name: overload_name,
+                candidates: Vec::new(),
                 span,
             }),
             [one] => emit_resolved_call(ctx, *one, &type_args, args, result, expr, span),

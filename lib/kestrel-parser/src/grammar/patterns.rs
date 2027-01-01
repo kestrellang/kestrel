@@ -23,6 +23,7 @@
 //! bare. Function and closure parameters use the irrefutable subset
 //! ([`param_pattern`]).
 
+use crate::syntax_error::{SyntaxError, codes};
 use kestrel_syntax_tree::SyntaxKind as K;
 
 use super::types::cast_target_ty;
@@ -77,14 +78,59 @@ fn pat(p: &mut Parser<'_>) {
     let Some(first) = base(p) else {
         return;
     };
-    if !p.at(K::Or) {
+    if !p.at_any(&[K::Or, K::Pipe]) {
         return;
     }
     let m = first.precede(p);
-    while p.eat(K::Or) {
+    while p.eat(K::Or) || eat_pipe_as_or(p) {
         base(p);
     }
     m.complete(p, K::OrPattern);
+}
+
+/// `.A | .B` is a common slip for `.A or .B`: report it, then read the `|`
+/// as `or` so the arm (and the match's exhaustiveness) survive.
+fn eat_pipe_as_or(p: &mut Parser<'_>) -> bool {
+    if !p.at(K::Pipe) {
+        return false;
+    }
+    let range = p.error_range();
+    p.push_error(SyntaxError::new(
+        codes::UNEXPECTED_TOKEN,
+        "alternatives in a pattern are separated by `or`, not `|`",
+        range,
+    ));
+    p.err_bump();
+    true
+}
+
+/// `Int64.minValue` or `Int64.minValue..<0` in a pattern: only literals can
+/// appear there. Consumes the path (and a range tail) into an `Error` node so
+/// it is not read as a catch-all binding of `Int64`.
+fn path_in_pattern(p: &mut Parser<'_>) -> K {
+    let start = p.token_pos();
+    p.bump(K::Identifier);
+    while p.at(K::Dot) && p.nth_at(1, K::Identifier) {
+        p.bump(K::Dot);
+        p.bump(K::Identifier);
+    }
+    if p.at_any(&[K::DotDot, K::DotDotEquals, K::DotDotLess]) {
+        p.bump_any();
+        if !signed_number(p) && p.at(K::Identifier) {
+            p.bump(K::Identifier);
+            while p.at(K::Dot) && p.nth_at(1, K::Identifier) {
+                p.bump(K::Dot);
+                p.bump(K::Identifier);
+            }
+        }
+    }
+    let range = p.range_of(start).start..p.range_of(p.token_pos() - 1).end;
+    p.push_error(SyntaxError::new(
+        codes::EXPECTED_PATTERN,
+        "a pattern can only match literals; bind the value and compare it in a guard (`n if n < Int64.maxValue`)",
+        range,
+    ));
+    K::Error
 }
 
 fn base(p: &mut Parser<'_>) -> Option<crate::core::CompletedMarker> {
@@ -157,6 +203,9 @@ fn base(p: &mut Parser<'_>) -> Option<crate::core::CompletedMarker> {
         Some(K::Dot) => {
             enum_pattern(p);
             K::EnumPattern
+        },
+        Some(K::Identifier) if p.nth_at(1, K::Dot) && p.nth_at(2, K::Identifier) => {
+            path_in_pattern(p)
         },
         Some(K::Identifier) if p.nth_at(1, K::LBrace) => {
             struct_pattern(p, pat);

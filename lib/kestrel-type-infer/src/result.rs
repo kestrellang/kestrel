@@ -1005,6 +1005,9 @@ pub(crate) fn describe_error(ctx: &InferCtx<'_>, err: &InferError) -> String {
             if let Some(hint) = describe_lossy_conversion(ctx, *ty, *protocol, protocol_args) {
                 return format!("{} !: {} ({})", ty_name, proto_name, hint);
             }
+            if let Some(hint) = describe_operator_hook(ctx, *ty, *protocol) {
+                return format!("{} !: {} ({})", ty_name, proto_name, hint);
+            }
             if let Some(why) = describe_static_failure(ctx, *ty, *protocol)
                 .or_else(|| describe_unsized_value(ctx, *ty, *protocol))
                 .or_else(|| describe_sized_failure(ctx, *ty, *protocol))
@@ -1242,6 +1245,57 @@ pub(crate) fn describe_error(ctx: &InferCtx<'_>, err: &InferError) -> String {
             crate::error::describe_fn_kind(*actual)
         ),
     }
+}
+
+/// Hint for a failed operator hook protocol (`Equal`, `Less`, `BitwiseNot`,
+/// `Coalesce`, `FromResidual`): the hook's name means nothing to the user, so
+/// say what to write instead.
+fn describe_operator_hook(ctx: &InferCtx<'_>, ty: TyVar, protocol: Entity) -> Option<String> {
+    use kestrel_hir::builtin::Builtin;
+    let is = |b: Builtin| ctx.resolver.builtin(b) == Some(protocol);
+    let is_param = matches!(
+        ctx.slot(ctx.resolve(ty)),
+        TySlot::Resolved(TyKind::Param { .. })
+    );
+    if is_param && (is(Builtin::EqualsOperatorProtocol) || is(Builtin::NotEqualsOperatorProtocol)) {
+        return Some("'==' and '!=' need 'where T: Equatable'".into());
+    }
+    if is_param
+        && (is(Builtin::LessThanOperatorProtocol)
+            || is(Builtin::LessOrEqualOperatorProtocol)
+            || is(Builtin::GreaterThanOperatorProtocol)
+            || is(Builtin::GreaterOrEqualOperatorProtocol))
+    {
+        return Some("'<', '<=', '>' and '>=' need 'where T: Comparable'".into());
+    }
+    if is(Builtin::BitwiseNotOperatorProtocol)
+        && nominal_entity(ctx, ty).is_some_and(|e| ctx.resolver.builtin(Builtin::Bool) == Some(e))
+    {
+        return Some("'!' is bitwise not; negate a Bool with 'not'".into());
+    }
+    // `Set(from: xs.iter())`: an Iterator is deliberately not Iterable.
+    if is(Builtin::IterableProtocol)
+        && let Some(iterator) = ctx.resolver.builtin(Builtin::IteratorProtocol)
+        && let TySlot::Resolved(kind) = ctx.slot(ctx.resolve(ty))
+        && ctx.resolver.conforms_to(kind, iterator)
+    {
+        return Some(
+            "an Iterator is not Iterable; pass the collection itself instead of its 'iter()'"
+                .into(),
+        );
+    }
+    if is(Builtin::CoalesceOperatorProtocol) {
+        return Some("'??' needs an Optional or a Result on its left".into());
+    }
+    if is(Builtin::FromResidualProtocol) {
+        return Some(
+            "'try' passes the error up, so the enclosing function must return a Result or \
+             Optional that can carry it; to fall back to a value instead, drop 'try' \
+             and write 'f() ?? fallback'"
+                .into(),
+        );
+    }
+    None
 }
 
 /// "Because" detail for an unsized nominal (`StringSlice`, `Slice[T]`)

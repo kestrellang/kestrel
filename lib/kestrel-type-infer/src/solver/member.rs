@@ -802,6 +802,7 @@ pub(super) fn solve_member(
                         ctx.poison(result);
                         return SolveResult::Error(InferError::NoMatchingOverload {
                             name: name.to_string(),
+                            candidates: Vec::new(),
                             span,
                         });
                     },
@@ -869,6 +870,7 @@ pub(super) fn solve_member(
                     ctx.poison(result);
                     return SolveResult::Error(InferError::NoMatchingOverload {
                         name: name.to_string(),
+                        candidates: Vec::new(),
                         span,
                     });
                 },
@@ -1770,6 +1772,7 @@ pub(super) fn solve_implicit(
                 Err(_) if has_enum_case(ctx, &kind, name) => {
                     return SolveResult::Error(InferError::NoMatchingOverload {
                         name: name.to_string(),
+                        candidates: Vec::new(),
                         span,
                     });
                 },
@@ -1814,6 +1817,7 @@ pub(super) fn solve_implicit(
                 .unwrap_or_else(|| name.to_string());
             return SolveResult::Error(InferError::NoMatchingOverload {
                 name: case_name,
+                candidates: Vec::new(),
                 span,
             });
         }

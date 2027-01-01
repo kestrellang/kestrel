@@ -229,7 +229,7 @@ func bad() -> &Int64 {
 The same rule catches indirect escapes:
 
 - Returning a field of a local, or a local laundered through a ref-carrying struct field (`Cursor(item: &local)`) — E494 ("this value: it carries a reference that borrows…").
-- A returned **view-kind** closure (normal or `mutating`) capturing anything local — E494 ("this closure: it captures…"). Owning kinds (`escaping` / `consuming`) snapshot their captures and are returnable; see [Closures](closures.md).
+- A returned **view-kind** closure (normal or `mutating`) capturing anything local — E494 ("this closure: it captures…"). Owning kinds (`any` / `any consuming`) snapshot their captures and are returnable; see [Closures](closures.md).
 - Wrapping a reference to a local into `Optional[&T]` from an iterator's `next()` — E494.
 
 Related enforcement: a reference cannot stay live across a conditional block merge or loop back-edge (E497 — hoist it into a binding first), and the owner cannot be consumed while a reference into it is live (E498). A view-kind closure *may* capture a named ref binding — its environment is frame-bound, so the view cannot outlive the borrow — but an owning closure cannot (E624), and a place viewed by a live closure is frozen against destruction (E507). `return Pointer(to: local).value` earns a warning (E504) rather than an error, because pointer-derived references are unverified by contract.
@@ -264,7 +264,7 @@ That's the entire model. There are no lifetime parameters, no `'a`, no borrow an
 | E209 | Ref binding declared `var` — ref bindings must be `let` |
 | E210 | `&mutating` borrow of an immutable place |
 | E211 | *Retired* — `&` binder patterns are allowed in every pattern position (see [Pattern Matching](pattern-matching.md#reference-binding-pattern)); a `let` destructure of a temporary is E499 |
-| E212 | *Retired* — view-kind closures may capture ref bindings; an owning (`escaping`/`consuming`) closure that tries is E624 |
+| E212 | *Retired* — view-kind closures may capture ref bindings; an owning (`any` / `any consuming`) closure that tries is E624 |
 | E503 | Decay would move a non-Copyable value out of a borrow |
 | E504 | *Warning:* returning a pointer-derived reference to a local of the same function |
 | E505 | Module-level/static value of a non-storable (reference-carrying) type |
