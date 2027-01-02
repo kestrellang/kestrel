@@ -1427,19 +1427,16 @@ fn record_stored_operand(
     }
 }
 
-/// An if/match/block result is an owned value: a projection tail (`if c
-/// { p.a } else { … }`) moves out of its root, as MIR lowers it. A bare
-/// local tail keeps its historical treatment (moved by the consumer).
+/// An if/match/block result is an owned value, so a place its tail names
+/// (`if c { n } else { … }`, `if c { p.a } else { … }`) moves out, as MIR
+/// lowers it.
 fn record_tail_move(
     mcx: &MoveCtx<'_>,
     state: &mut State,
     diags: &mut Vec<AnalyzeDiagnostic>,
     tail: Option<HirExprId>,
 ) {
-    let Some(tail) = tail else {
-        return;
-    };
-    if place_key_of(mcx.cx.query, mcx.cx.typed, mcx.cx.hir, tail).is_some_and(|p| !p.is_whole()) {
+    if let Some(tail) = tail {
         record_operand_move(mcx, state, diags, tail, FreezeReason::Move);
     }
 }
