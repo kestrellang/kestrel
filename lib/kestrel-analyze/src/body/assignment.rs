@@ -95,6 +95,7 @@
 //!   ones write through it"
 //! - "set the field exactly once on every path"
 
+use crate::body::access_mode::is_assignable_base;
 use crate::context::BodyContext;
 use crate::diagnostic::*;
 use crate::traits::{AnalyzerId, BodyCheck, Describe};
@@ -452,7 +453,7 @@ fn check_target(
             // e.g., `p.x = 10` where `p` is `let`, or `o.inner.x = 10` where
             // `inner` is `let`, is invalid. Report this as an immutable field
             // access on the assigned field.
-            if !is_mutable_base(cx, *base) {
+            if !is_assignable_base(cx, *base) {
                 diags.push(AnalyzeDiagnostic {
                     descriptor_id: DESCRIPTORS[1].id,
                     severity: DESCRIPTORS[1].default_severity,
@@ -476,7 +477,7 @@ fn check_target(
 
             // Tuple elements are mutable if the local holding the tuple is mutable.
             // Check if the base is a mutable local.
-            if !is_mutable_base(cx, *base) {
+            if !is_assignable_base(cx, *base) {
                 diags.push(AnalyzeDiagnostic {
                     descriptor_id: DESCRIPTORS[1].id,
                     severity: DESCRIPTORS[1].default_severity,
@@ -573,7 +574,7 @@ fn check_target(
                 return;
             }
             let is_static = cx.query.get::<Static>(sub_entity).is_some();
-            if !is_static && !is_mutable_base(cx, *callee) {
+            if !is_static && !is_assignable_base(cx, *callee) {
                 diags.push(AnalyzeDiagnostic {
                     descriptor_id: DESCRIPTORS[1].id,
                     severity: DESCRIPTORS[1].default_severity,
@@ -633,7 +634,7 @@ fn check_target(
                 return;
             }
             let is_static = cx.query.get::<Static>(sub_entity).is_some();
-            if !is_static && !is_mutable_base(cx, *receiver) {
+            if !is_static && !is_assignable_base(cx, *receiver) {
                 diags.push(AnalyzeDiagnostic {
                     descriptor_id: DESCRIPTORS[1].id,
                     severity: DESCRIPTORS[1].default_severity,
@@ -735,48 +736,5 @@ fn is_self_local(cx: &BodyContext<'_>, expr_id: HirExprId) -> bool {
 /// `self.base(i)`) is writable only through a mutable base: a ref field
 /// gives no interior mutability (see `util::stored_ref_field_base`).
 fn ref_field_base_is_mutable(cx: &BodyContext<'_>, expr_id: HirExprId) -> bool {
-    util::stored_ref_field_base(cx, expr_id).is_none_or(|base| is_mutable_base(cx, base))
-}
-
-/// Check whether a base path is mutable. Walks through field / tuple-index
-/// chains: the path is mutable only if the root local is `var` AND every
-/// intermediate field along the chain is settable.
-fn is_mutable_base(cx: &BodyContext<'_>, expr_id: HirExprId) -> bool {
-    // Stage-1 refs: `&mutating T` is a mutable place; a shared `&T` is not
-    // (the assignment-side surface of E207's const-cast guard — the
-    // fact itself is classified once, in `util::ref_place`).
-    if let Some(mutating) = util::ref_place(cx, expr_id) {
-        return mutating && ref_field_base_is_mutable(cx, expr_id);
-    }
-    match &cx.hir.exprs[expr_id] {
-        HirExpr::Local(local_id, _) => {
-            cx.hir.locals[*local_id].is_mut || util::is_mut_borrow_param(cx, *local_id)
-        },
-        HirExpr::Field { base, .. } => {
-            if let Some(&field_entity) = cx.typed.resolutions.get(&expr_id)
-                && cx.query.get::<Settable>(field_entity).is_none()
-            {
-                return false;
-            }
-            is_mutable_base(cx, *base)
-        },
-        HirExpr::TupleIndex { base, .. } => is_mutable_base(cx, *base),
-        // Chained subscripts: `matrix(i)(j) = v`. The inner `matrix(i)` must
-        // itself be a settable subscript with a mutable base.
-        HirExpr::Call { callee, .. } => {
-            if let Some(&ent) = cx.typed.resolutions.get(&expr_id) {
-                let is_sub = cx
-                    .query
-                    .get::<NodeKind>(ent)
-                    .is_some_and(|k| *k == NodeKind::Subscript);
-                if is_sub && cx.query.get::<Settable>(ent).is_none() {
-                    return false;
-                }
-            }
-            is_mutable_base(cx, *callee)
-        },
-        // Non-place expressions (call results, literals, etc.) — conservatively
-        // treat as mutable; the type inference / validation phases handle these.
-        _ => true,
-    }
+    util::stored_ref_field_base(cx, expr_id).is_none_or(|base| is_assignable_base(cx, base))
 }

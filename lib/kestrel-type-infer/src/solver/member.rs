@@ -1715,6 +1715,8 @@ fn has_enum_case(ctx: &InferCtx<'_>, kind: &TyKind, name: &str) -> bool {
     })
 }
 
+/// Resolve `.name` / `.name(args)` on the type expected of it: an enum case, or
+/// a static member or init of that type.
 pub(super) fn solve_implicit(
     ctx: &mut InferCtx<'_>,
     expected: TyVar,
@@ -1722,6 +1724,7 @@ pub(super) fn solve_implicit(
     args: Vec<CallArg>,
     result: TyVar,
     expr: kestrel_hir::body::HirExprId,
+    is_call: bool,
     span: Span,
 ) -> SolveResult {
     let resolved = ctx.resolve(expected);
@@ -1732,6 +1735,7 @@ pub(super) fn solve_implicit(
             args,
             result,
             expr,
+            is_call,
             span,
         });
     }
@@ -1754,10 +1758,6 @@ pub(super) fn solve_implicit(
         Err(_) => {
             // Fall back to static member search (e.g., Result.fromResidual
             // is a static method defined in a FromResidual extension)
-            // `Implicit` does not record whether `()` was written; with args
-            // it is a call, without them a read (only a var/func name clash
-            // can tell the two apart).
-            let is_call = !args.is_empty();
             match ctx
                 .resolver
                 .resolve_static_member(&kind, name, &args, is_call, &|ext| {
@@ -1801,10 +1801,26 @@ pub(super) fn solve_implicit(
         });
     }
 
+    // A static member or init is `Type.name(...)` with the type left out, so
+    // it is checked as one: labels, defaults, bounds and the return type,
+    // which must be the expected type.
+    if ctx.query_ctx.get::<NodeKind>(resolution.entity) != Some(&NodeKind::EnumCase) {
+        return solve_member(
+            ctx,
+            expected,
+            name,
+            args,
+            result,
+            expr,
+            is_call,
+            true,
+            &[],
+            span,
+        );
+    }
+
     // Check labels match for enum case calls (e.g., .Circle(radius: 5.0))
-    if ctx.query_ctx.get::<NodeKind>(resolution.entity) == Some(&NodeKind::EnumCase)
-        && let Some(callable) = ctx.query_ctx.get::<Callable>(resolution.entity)
-    {
+    if let Some(callable) = ctx.query_ctx.get::<Callable>(resolution.entity) {
         let arg_labels: Vec<BindArg> = args.iter().map(BindArg::from).collect();
         if !crate::constraint::labels_match(&callable.params, &arg_labels) {
             let case_name = ctx

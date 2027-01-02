@@ -133,7 +133,7 @@ let tiny: Int8 = 200  // error[E121]: integer literal out of range for `Int8`
 | Code | Message | Explanation |
 |---|---|---|
 | E200 | cannot assign to immutable variable '{name}' | Assignment to a `let` binding; declare it `var` to mutate. |
-| E201 | cannot assign to immutable field '{name}' | Assignment to a `let` field, or to a field without a setter. |
+| E201 | cannot assign to immutable field '{name}' | Assignment to a `let` field, to a field without a setter, or through an immutable base (`s.items(0).x = 1` with `let s`). |
 | E202 | cannot assign to this expression | The left-hand side of the assignment is not an assignable place (e.g. a call result or literal). |
 | E203 | cannot pass immutable binding '{name}' to 'mutating' parameter · cannot call `mutating` closure '{name}': it is bound with 'let' | A `let` binding can't be handed to a parameter that mutates it. Calling a `mutating`-kind closure is an exclusive use of whatever holds it, so it must live in a `var` (or a `mutating` parameter). An argument for a `&mutating T` field or enum payload follows the same rule. |
 | E204 | cannot pass immutable field '{name}' to 'mutating' parameter | An immutable field can't be passed where mutation is required. |
@@ -363,7 +363,7 @@ These apply to non-`Copyable` types, which move instead of copy.
 
 | Code | Message | Explanation |
 |---|---|---|
-| E500 | use of moved value '{name}' | The value was consumed (moved) earlier and then used again. |
+| E500 | use of moved value '{name}' | The value was consumed (moved) earlier and then used again, including later in the same call (`f(x, x)` with two `consuming` parameters). |
 | E501 | value '{name}' may have been moved | The value is moved on some control-flow paths but not others, then used. |
 | E502 | {kind} '{type_name}' has Cloneable field '{field_name}' but does not conform to Cloneable | Containers of `Cloneable` fields must themselves conform to `Cloneable`. |
 | E503 | cannot move '{name}' out of a borrowed value · a function that consumes a non-copyable `{ty}` cannot be used as a function value | A non-copyable value can't be moved out of a place you only borrow (e.g. a plain `x: T` parameter, or through get/set accessors). A call through a function value only lends its arguments, so a function that consumes a move-only one can't be such a value. |
