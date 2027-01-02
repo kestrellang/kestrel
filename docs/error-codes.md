@@ -363,7 +363,7 @@ These apply to non-`Copyable` types, which move instead of copy.
 
 | Code | Message | Explanation |
 |---|---|---|
-| E500 | use of moved value '{name}' | The value was consumed (moved) earlier and then used again. |
+| E500 | use of moved value '{name}' | The value was consumed (moved) earlier and then used again, including later in the same call (`f(x, x)` with two `consuming` parameters). |
 | E501 | value '{name}' may have been moved | The value is moved on some control-flow paths but not others, then used. |
 | E502 | {kind} '{type_name}' has Cloneable field '{field_name}' but does not conform to Cloneable | Containers of `Cloneable` fields must themselves conform to `Cloneable`. |
 | E503 | cannot move '{name}' out of a borrowed value · a function that consumes a non-copyable `{ty}` cannot be used as a function value | A non-copyable value can't be moved out of a place you only borrow (e.g. a plain `x: T` parameter, or through get/set accessors). A call through a function value only lends its arguments, so a function that consumes a move-only one can't be such a value. |

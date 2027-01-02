@@ -55,6 +55,7 @@ use kestrel_semantics::{
     NominalCopySemantics, TypeParamCopyRequirement,
 };
 use kestrel_type_infer::captures::{ProjElem, place_key_of};
+use kestrel_type_infer::mutating_use::call_target;
 use kestrel_type_infer::result::ResolvedTy;
 use kestrel_type_infer::{CaptureKind, ClosureCaptureMap, ClosureCaptures, InferBody, PlaceKey};
 use std::sync::Arc;
@@ -1109,46 +1110,7 @@ fn analyze_expr(
                     true,
                 );
             }
-            for arg in args {
-                state = analyze_expr(mcx, arg.value, state, false, diags);
-            }
-            let callee_entity = match &hir.exprs[*callee] {
-                HirExpr::Def(entity, _, _) => Some(*entity),
-                _ => mcx.cx.typed.resolutions.get(callee).copied(),
-            };
-            // An *explicit* initializer call (`Pointer(to: r)`) resolves the
-            // call id to its Initializer entity, whose params carry real
-            // conventions — a plain param borrows (`init(to value: T)` stores
-            // `ptr_to(value)`, not `value`), a `consuming` one moves. Route it
-            // through the normal consuming-param path so a borrowed operand is
-            // not falsely seen as moved.
-            let explicit_init = mcx.cx.typed.resolutions.get(&id).copied().filter(|&e| {
-                matches!(mcx.cx.query.get::<NodeKind>(e), Some(NodeKind::Initializer))
-            });
-            if let Some(init) = explicit_init {
-                apply_call_moves(mcx, init, args, None, &mut state, diags);
-            } else if stores_operands_by_value(mcx, callee_entity, id) {
-                // Memberwise struct construction (bare `Struct` callee, no
-                // explicit init) or an enum-case payload: each operand is stored
-                // by value into the new aggregate, so a non-Copyable place is
-                // moved into it (#162). The synthesized constructor's params
-                // are always `is_consuming: false`, so the param path can't see
-                // this — record the operand moves directly.
-                for arg in args {
-                    record_stored_operand(mcx, &mut state, diags, arg.value);
-                }
-            } else if let Some(entity) = callee_entity {
-                apply_call_moves(mcx, entity, args, None, &mut state, diags);
-            }
-            check_call_arg_outlives(
-                mcx,
-                &mut state,
-                diags,
-                id,
-                explicit_init.or(callee_entity),
-                args,
-                None,
-            );
+            state = analyze_call_operands(mcx, id, None, args, state, diags);
         },
         HirExpr::MethodCall { receiver, args, .. } => {
             state = analyze_expr(mcx, *receiver, state, false, diags);
@@ -1170,21 +1132,7 @@ fn analyze_expr(
                     true,
                 );
             }
-            for arg in args {
-                state = analyze_expr(mcx, arg.value, state, false, diags);
-            }
-            if let Some(&entity) = mcx.cx.typed.resolutions.get(&id) {
-                apply_call_moves(mcx, entity, args, Some(*receiver), &mut state, diags);
-            }
-            check_call_arg_outlives(
-                mcx,
-                &mut state,
-                diags,
-                id,
-                mcx.cx.typed.resolutions.get(&id).copied(),
-                args,
-                Some(*receiver),
-            );
+            state = analyze_call_operands(mcx, id, Some(*receiver), args, state, diags);
         },
         HirExpr::ProtocolCall { receiver, args, .. } => {
             state = analyze_expr(mcx, *receiver, state, false, diags);
@@ -1193,21 +1141,7 @@ fn analyze_expr(
             if mcx.cx.typed.direct_iterators.contains(&id) {
                 record_operand_move(mcx, &mut state, diags, *receiver, FreezeReason::Move);
             } else {
-                for arg in args {
-                    state = analyze_expr(mcx, arg.value, state, false, diags);
-                }
-                if let Some(method_entity) = util::protocol_call_method(mcx.cx, id) {
-                    apply_call_moves(mcx, method_entity, args, Some(*receiver), &mut state, diags);
-                    check_call_arg_outlives(
-                        mcx,
-                        &mut state,
-                        diags,
-                        id,
-                        Some(method_entity),
-                        args,
-                        Some(*receiver),
-                    );
-                }
+                state = analyze_call_operands(mcx, id, Some(*receiver), args, state, diags);
             }
         },
 
@@ -1238,31 +1172,8 @@ fn analyze_expr(
             }
         },
         HirExpr::ImplicitMember { args, .. } => {
-            if let Some(args) = args {
-                for arg in args {
-                    state = analyze_expr(mcx, arg.value, state, false, diags);
-                }
-                match mcx
-                    .cx
-                    .typed
-                    .resolutions
-                    .get(&id)
-                    .map(|&e| (e, mcx.cx.query.get::<NodeKind>(e)))
-                {
-                    // `.Full(r)` enum case: payload stored by value → operands
-                    // move (#162).
-                    Some((_, Some(NodeKind::EnumCase))) => {
-                        for arg in args {
-                            record_stored_operand(mcx, &mut state, diags, arg.value);
-                        }
-                    },
-                    // `.init(…)` explicit initializer: respect param conventions.
-                    Some((init, Some(NodeKind::Initializer))) => {
-                        apply_call_moves(mcx, init, args, None, &mut state, diags);
-                    },
-                    _ => {},
-                }
-            }
+            let args = args.as_deref().unwrap_or_default();
+            state = analyze_call_operands(mcx, id, None, args, state, diags);
         },
 
         // Leaves
@@ -1290,34 +1201,54 @@ fn analyze_expr(
 
 // ===== Move-trigger helpers =====
 
-/// Apply the move effects of a call: the consuming receiver (if any) and each
-/// consuming argument move their effective MIR places.
-fn apply_call_moves(
+/// Walk the operands of a call, of any kind, and apply what the callee does
+/// with them. The caller has already walked `receiver`.
+///
+/// Each operand is read and then moved before the next one is read, which is
+/// the order MIR lowering takes them in. So `both(n, n)` and `num(n, n.v)`
+/// use `n` after it moved, as in a tuple `(n, n)`.
+fn analyze_call_operands(
     mcx: &MoveCtx<'_>,
-    callee: Entity,
-    args: &[HirCallArg],
+    call: HirExprId,
     receiver: Option<HirExprId>,
-    state: &mut State,
+    args: &[HirCallArg],
+    mut state: State,
     diags: &mut Vec<AnalyzeDiagnostic>,
-) {
-    let Some(callable) = mcx.cx.query.get::<Callable>(callee) else {
-        return;
-    };
-
-    // A `consuming self` receiver takes ownership exactly like a `consuming`
-    // argument — same funnel, so `r.take()` and `sink(r)` agree (including the
-    // freeze consult for a PROJECTED receiver, which `rhs_local` cannot see).
-    if let (Some(recv_id), Some(ReceiverKind::Consuming)) = (receiver, callable.receiver.as_ref()) {
-        record_operand_move(mcx, state, diags, recv_id, FreezeReason::Consume);
-    }
-
-    check_consumed_while_lent(mcx, callable, args, receiver, diags);
-    for (arg, param) in args.iter().zip(arg_params(callable, args)) {
-        if !param.is_some_and(|p| p.is_consuming) {
-            continue;
+) -> State {
+    let cx = mcx.cx;
+    let target = call_target(cx.query, cx.typed, cx.hir, cx.root, call);
+    // A memberwise init or an enum case stores each operand in the new value
+    // (#162). Its synthesized params are never `consuming`, so they can't say
+    // so.
+    let stores = target.is_some_and(|e| {
+        matches!(
+            cx.query.get::<NodeKind>(e),
+            Some(NodeKind::Struct | NodeKind::EnumCase)
+        )
+    });
+    let callable = target
+        .filter(|_| !stores)
+        .and_then(|e| cx.query.get::<Callable>(e));
+    if let Some(callable) = callable {
+        check_consumed_while_lent(mcx, callable, args, receiver, &mut state, diags);
+        // A `consuming self` receiver takes ownership exactly like a
+        // `consuming` argument, so `r.take()` and `sink(r)` agree.
+        if let (Some(recv), Some(ReceiverKind::Consuming)) = (receiver, &callable.receiver) {
+            record_operand_move(mcx, &mut state, diags, recv, FreezeReason::Consume);
         }
-        record_operand_move(mcx, state, diags, arg.value, FreezeReason::Consume);
     }
+    let params = callable.map(|c| arg_params(c, args));
+    for (i, arg) in args.iter().enumerate() {
+        state = analyze_expr(mcx, arg.value, state, false, diags);
+        let param = params.as_ref().and_then(|p| p[i]);
+        if stores {
+            record_stored_operand(mcx, &mut state, diags, arg.value);
+        } else if param.is_some_and(|p| p.is_consuming) {
+            record_operand_move(mcx, &mut state, diags, arg.value, FreezeReason::Consume);
+        }
+    }
+    check_call_arg_outlives(mcx, &mut state, diags, call, target, args, receiver);
+    state
 }
 
 /// The parameter each argument fills.
@@ -1399,6 +1330,7 @@ fn check_consumed_while_lent(
     callable: &Callable,
     args: &[HirCallArg],
     receiver: Option<HirExprId>,
+    state: &mut State,
     diags: &mut Vec<AnalyzeDiagnostic>,
 ) {
     let hir = mcx.cx.hir;
@@ -1420,6 +1352,10 @@ fn check_consumed_while_lent(
         let Some(root) = place_root(hir, arg.value).filter(|r| lent.contains(r)) else {
             continue;
         };
+        // Already gone before the call: reading it is the error (E500).
+        if state.moves.keys().any(|m| m.root == root) || !state.reported.insert(root) {
+            continue;
+        }
         let name = hir.locals[root].name.clone();
         diags.push(AnalyzeDiagnostic {
             descriptor_id: DESCRIPTORS[6].id,
