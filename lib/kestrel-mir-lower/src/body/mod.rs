@@ -3684,6 +3684,7 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
     }
 
     pub fn emit_store_init(&mut self, address: ValueId, value: ValueId) {
+        let value = self.resolve_value(value); // as `emit_store_assign`
         let value = if self.body.value(value).ownership == Ownership::Guaranteed {
             self.emit_copy_value(value)
         } else {
@@ -3713,6 +3714,9 @@ impl<'a, 'w> OssaBodyCtx<'a, 'w> {
     }
 
     pub fn emit_store_assign(&mut self, address: ValueId, value: ValueId) {
+        // Held since before its target was lowered: a branch in between
+        // (`a(if c { 0 } else { 1 }) = v`) renames it.
+        let value = self.resolve_value(value);
         let value = if self.body.value(value).ownership == Ownership::Guaranteed {
             self.emit_copy_value(value)
         } else {
