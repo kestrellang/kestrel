@@ -107,7 +107,27 @@ enum MutClass {
     /// A shared `&T` place (ret_borrow call result). Distinct from Temporary
     /// — temporaries are owned and may be mutated; a shared ref must not be.
     SharedRef,
+    /// Storage that a temporary pointer points at (`p.offset(by: i).value`).
+    /// An assignment may write it, but a `mutating` use may not: it is
+    /// treated like [`MutClass::SharedRef`].
+    PointedAt,
     Temporary,
+    /// The value a subscript without a setter returned (`x(i)`). A temporary,
+    /// except that an assignment into it is an error: `x(i).a = v` looks like
+    /// a write to `x` but would be lost.
+    ReadOnlySubscript,
+}
+
+/// May an assignment write into the place or temporary `expr_id`, as the base
+/// of its target (`base.x = v`, `base(i) = v`)?
+pub(super) fn is_assignable_base(cx: &BodyContext<'_>, expr_id: HirExprId) -> bool {
+    match classify_mutability(cx, expr_id) {
+        MutClass::Mutable | MutClass::Temporary | MutClass::PointedAt => true,
+        MutClass::ImmutableLocal(_)
+        | MutClass::ImmutableField(_)
+        | MutClass::SharedRef
+        | MutClass::ReadOnlySubscript => false,
+    }
 }
 
 impl BodyCheck for AccessModeAnalyzer {
@@ -262,8 +282,13 @@ fn check_borrow_init(
         return;
     }
 
-    match classify_mutability(cx, inner) {
-        MutClass::Temporary => push(
+    // A global read is a copy, whether the global is a `let` or a `var`.
+    let class = match &cx.hir.exprs[inner] {
+        HirExpr::Def(..) => MutClass::Temporary,
+        _ => classify_mutability(cx, inner),
+    };
+    match class {
+        MutClass::Temporary | MutClass::ReadOnlySubscript => push(
             diags,
             "E499",
             "cannot borrow a temporary value".to_string(),
@@ -271,7 +296,7 @@ fn check_borrow_init(
              and borrow that"
                 .to_string(),
         ),
-        MutClass::SharedRef if mutating => push(
+        MutClass::SharedRef | MutClass::PointedAt if mutating => push(
             diags,
             "E210",
             "cannot take a `&mutating` borrow through a shared reference".to_string(),
@@ -351,8 +376,8 @@ fn check_mutating_kind_call(
                 exclusive access — hold it in a `var`, or take it as a `mutating` parameter";
     match classify_mutability(cx, callee) {
         // Owned temporary (an inline literal) or a mutable place: exclusive.
-        MutClass::Mutable | MutClass::Temporary => {},
-        MutClass::SharedRef => {
+        MutClass::Mutable | MutClass::Temporary | MutClass::ReadOnlySubscript => {},
+        MutClass::SharedRef | MutClass::PointedAt => {
             diags.push(shared_ref_diag(
                 span,
                 "cannot call a `mutating` closure through a shared reference",
@@ -407,8 +432,8 @@ fn check_mutating_receiver(
     }
     let span = util::expr_span(cx.hir, recv_id);
     match classify_mutability(cx, recv_id) {
-        MutClass::Mutable | MutClass::Temporary => {}, // ok — owned or mutable place
-        MutClass::SharedRef => {
+        MutClass::Mutable | MutClass::Temporary | MutClass::ReadOnlySubscript => {}, // ok — owned or mutable place
+        MutClass::SharedRef | MutClass::PointedAt => {
             diags.push(shared_ref_diag(
                 span,
                 "cannot call a 'mutating' method through a shared reference",
@@ -461,8 +486,8 @@ fn check_modifying_read(
 ) {
     let span = util::expr_span(cx.hir, base);
     let (code, what) = match classify_mutability(cx, base) {
-        MutClass::Mutable | MutClass::Temporary => return,
-        MutClass::SharedRef => ("E207", "a shared reference".to_string()),
+        MutClass::Mutable | MutClass::Temporary | MutClass::ReadOnlySubscript => return,
+        MutClass::SharedRef | MutClass::PointedAt => ("E207", "a shared reference".to_string()),
         MutClass::ImmutableLocal(name) => ("E203", format!("immutable binding '{name}'")),
         MutClass::ImmutableField(name) => ("E204", format!("immutable field '{name}'")),
     };
@@ -489,7 +514,7 @@ fn check_mutating_arg(cx: &BodyContext<'_>, arg_id: HirExprId, diags: &mut Vec<A
     let span = util::expr_span(cx.hir, arg_id);
     match classify_mutability(cx, arg_id) {
         MutClass::Mutable => {}, // ok
-        MutClass::SharedRef => {
+        MutClass::SharedRef | MutClass::PointedAt => {
             diags.push(shared_ref_diag(
                 span,
                 "cannot pass a shared reference to a 'mutating' parameter",
@@ -527,7 +552,7 @@ fn check_mutating_arg(cx: &BodyContext<'_>, arg_id: HirExprId, diags: &mut Vec<A
                 notes: vec![],
             });
         },
-        MutClass::Temporary => {
+        MutClass::Temporary | MutClass::ReadOnlySubscript => {
             diags.push(AnalyzeDiagnostic {
                 descriptor_id: descriptor("E205").id,
                 severity: descriptor("E205").default_severity,
@@ -574,8 +599,10 @@ fn classify_mutability(cx: &BodyContext<'_>, expr_id: HirExprId) -> MutClass {
         // A pointer-derived `ref` (`tmp.offset(by: i).value` on a
         // `Pointer`) lends storage the receiver only points at, so a
         // temporary receiver doesn't make the place a temporary.
-        if matches!(class, MutClass::Temporary) && pointer_derived_read(cx, expr_id) {
-            return MutClass::SharedRef;
+        if matches!(class, MutClass::Temporary | MutClass::ReadOnlySubscript)
+            && pointer_derived_read(cx, expr_id)
+        {
+            return MutClass::PointedAt;
         }
         return class;
     }
@@ -642,9 +669,30 @@ fn classify_mutability(cx: &BodyContext<'_>, expr_id: HirExprId) -> MutClass {
         },
         // Tuple index — like field access, check the base
         HirExpr::TupleIndex { base, .. } => classify_mutability(cx, *base),
+        // A module-level `let`, or a `let` static named bare. A `var` one stays
+        // a temporary here: a `mutating` use writes it back.
+        HirExpr::Def(entity, _, _)
+            if cx.query.get::<NodeKind>(*entity) == Some(&NodeKind::Field)
+                && !cx.query.has::<Settable>(*entity) =>
+        {
+            MutClass::ImmutableField(util::entity_name(cx.query, *entity))
+        },
+        HirExpr::Call { .. } | HirExpr::MethodCall { .. }
+            if reads_read_only_subscript(cx, expr_id) =>
+        {
+            MutClass::ReadOnlySubscript
+        },
         // Everything else is a temporary (call results, literals, if-exprs, etc.)
         _ => MutClass::Temporary,
     }
+}
+
+/// Is `expr_id` a read of a subscript that can't be assigned to?
+fn reads_read_only_subscript(cx: &BodyContext<'_>, expr_id: HirExprId) -> bool {
+    cx.typed.resolutions.get(&expr_id).is_some_and(|&member| {
+        cx.query.get::<NodeKind>(member) == Some(&NodeKind::Subscript)
+            && !cx.query.has::<Settable>(member)
+    })
 }
 
 /// Does member expression `expr_id` read through a `ref` accessor whose
@@ -673,7 +721,7 @@ fn mutating_ref_class(cx: &BodyContext<'_>, expr_id: HirExprId) -> MutClass {
         return MutClass::Mutable;
     };
     match classify_mutability(cx, base) {
-        MutClass::Temporary => MutClass::Mutable,
+        MutClass::Temporary | MutClass::ReadOnlySubscript => MutClass::Mutable,
         class => class,
     }
 }
