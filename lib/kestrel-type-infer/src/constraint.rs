@@ -244,7 +244,8 @@ pub enum Constraint {
         span: Span,
     },
 
-    /// `.name(args) → result` — implicit enum member.
+    /// `.name(args) → result` — implicit member: an enum case, static member
+    /// or init of the expected type.
     /// Resolved against the expected type. Deferred until expected type is concrete.
     Implicit {
         expected: TyVar,
@@ -252,6 +253,8 @@ pub enum Constraint {
         args: Vec<CallArg>,
         result: TyVar,
         expr: HirExprId,
+        /// Written with `()`.
+        is_call: bool,
         span: Span,
     },
 

@@ -1040,15 +1040,7 @@ impl OssaBodyCtx<'_, '_> {
 
         // Static stored field → global ref + load
         if is_static {
-            let static_entity = resolved.unwrap();
-            self.ctx.register_name(static_entity);
-            let ty = self.resolve_expr_type(expr_id);
-            let addr = self.emit_global_ref(static_entity, ty);
-            // Clone (not raw load): the global retains ownership. A bitwise
-            // load would yield an @owned value that, when dropped after use,
-            // decrements a COW global's refcount it never bumped → frees the
-            // global's storage out from under it (use-after-free).
-            return self.emit_copy_addr(addr, ty);
+            return self.lower_static_field(resolved.unwrap(), expr_id);
         }
 
         // Stored field, read in place. A var-rooted one is a snapshot (`let v
@@ -1223,6 +1215,18 @@ impl OssaBodyCtx<'_, '_> {
     // Implicit member (.None, .Some(x), .fromResidual(x))
     // ================================================================
 
+    /// Read a stored static field: a copy of the global.
+    fn lower_static_field(&mut self, field: Entity, expr_id: HirExprId) -> ValueId {
+        self.ctx.register_name(field);
+        let ty = self.resolve_expr_type(expr_id);
+        let addr = self.emit_global_ref(field, ty);
+        // Clone (not raw load): the global retains ownership. A bitwise
+        // load would yield an @owned value that, when dropped after use,
+        // decrements a COW global's refcount it never bumped → frees the
+        // global's storage out from under it (use-after-free).
+        self.emit_copy_addr(addr, ty)
+    }
+
     fn lower_implicit_member(
         &mut self,
         expr_id: HirExprId,
@@ -1281,23 +1285,32 @@ impl OssaBodyCtx<'_, '_> {
                 );
             }
 
+            // `.zero`, a stored static.
+            let world = self.ctx.world;
+            if world.get::<NodeKind>(resolved_entity) == Some(&NodeKind::Field)
+                && world.get::<Callable>(resolved_entity).is_none()
+                && self.ctx.is_protocol_method(resolved_entity).is_none()
+            {
+                return self.lower_static_field(resolved_entity, expr_id);
+            }
+
+            let method_type_args = self.resolve_type_args(expr_id);
             let (callee, conventions) =
                 if let Some(protocol) = self.ctx.is_protocol_method(resolved_entity) {
                     self.ctx.register_name(protocol);
                     let key = self.ctx.witness_method_key(resolved_entity);
                     let convs = self.collect_witness_conventions(protocol, &key);
-                    let type_args = self.resolve_type_args(expr_id);
                     let c = Callee::Witness {
                         protocol,
                         method: key,
                         self_type: result_ty,
-                        method_type_args: type_args,
+                        method_type_args: method_type_args.clone(),
                     };
                     (c, convs)
                 } else {
-                    let mut type_args = self.resolve_type_args(expr_id);
                     // Static methods on generic types need the parent's type args
-                    type_args = self.prepend_receiver_type_args(result_ty, type_args);
+                    let type_args =
+                        self.prepend_receiver_type_args(result_ty, method_type_args.clone());
                     let self_type = if !type_args.is_empty() {
                         Some(result_ty)
                     } else {
@@ -1308,10 +1321,21 @@ impl OssaBodyCtx<'_, '_> {
                     (c, convs)
                 };
 
-            // Lower args with the actual per-param conventions (no receiver slot — offset 0).
-            let call_args = self.lower_call_args(args.unwrap_or(&[]), &conventions, 0);
-
-            self.emit_call_returning(callee, call_args, result_ty)
+            // Lowered like any static call's: each argument by its parameter's
+            // convention, and skipped parameters filled with their defaults.
+            let wb_mark = self.pending_writebacks.len();
+            let subst = self.callee_subst(resolved_entity, &callee);
+            let call_args = self.lower_call_args_bound(
+                args.unwrap_or(&[]),
+                resolved_entity,
+                &conventions,
+                0,
+                &method_type_args,
+                &subst,
+            );
+            let result = self.emit_call_for_expr(expr_id, callee, call_args, result_ty);
+            self.drain_writebacks(wb_mark);
+            result
         }
     }
 

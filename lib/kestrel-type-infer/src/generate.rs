@@ -856,7 +856,15 @@ fn gen_expr(ctx: &mut InferCtx<'_>, hir: &HirBody, id: HirExprId) -> TyVar {
                     },
                 };
                 ctx.equal(result_tv, home, span.clone());
-                ctx.implicit(result_tv, name_str, arg_tvs, result_tv, id, span.clone());
+                ctx.implicit(
+                    result_tv,
+                    name_str,
+                    arg_tvs,
+                    result_tv,
+                    id,
+                    args.is_some(),
+                    span.clone(),
+                );
                 result_tv
             } else if let Some(requirement) = requirement {
                 crate::solver::requirement_call(
@@ -885,7 +893,15 @@ fn gen_expr(ctx: &mut InferCtx<'_>, hir: &HirBody, id: HirExprId) -> TyVar {
                 }
                 // Implicit constraint: decided here against the home just
                 // equated (or queued while the expected type is still open).
-                ctx.implicit(result_tv, name_str, arg_tvs, result_tv, id, span.clone());
+                ctx.implicit(
+                    result_tv,
+                    name_str,
+                    arg_tvs,
+                    result_tv,
+                    id,
+                    args.is_some(),
+                    span.clone(),
+                );
                 result_tv
             } else {
                 // `.` with no name yet, which the parser reported. It takes

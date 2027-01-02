@@ -1132,9 +1132,10 @@ pub(super) fn try_solve_inner(ctx: &mut InferCtx<'_>, c: Constraint) -> SolveRes
             args,
             result,
             expr,
+            is_call,
             span,
         } => {
-            let r = solve_implicit(ctx, expected, &name, args, result, expr, span);
+            let r = solve_implicit(ctx, expected, &name, args, result, expr, is_call, span);
             // `result` is the expected type's var (`.name` is typed as its
             // home), and an error is only reported once that is concrete —
             // poisoning it would overwrite a known type shared with the
